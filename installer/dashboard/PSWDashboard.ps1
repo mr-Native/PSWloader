@@ -1118,6 +1118,57 @@ function Fill-Tools {
     if (-not (Start-UserTask 'PSWloader Support Zip')) { $t.Status.Text = 'The support task is missing - run the PSWloader updater once.'; $t.Status.Visibility = 'Visible'; return }
     $t.Button.IsEnabled = $false; $t.Status.Text = 'Starting ...'; $t.Status.Visibility = 'Visible'; $script:zip = ''; $script:SupportTimer.Start() } $false $true
   [void]$u.ToolsHelp.Children.Add($script:SupportRow)
+  # v1.9.4 (PSWloader v1.3.2 r5): display mode & recovery (PSWDisplay.ps1 via PSWloader Power task)
+  $dmInfo = & {
+    $kmd = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters' -ErrorAction SilentlyContinue
+    $pwr = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters' -ErrorAction SilentlyContinue
+    $hms = if ($kmd) { $kmd.EnableHotplugModeSet } else { $null }
+    $hm  = if ($pwr) { $pwr.HotplugMode } else { $null }
+    $conv = if ($pwr) { $pwr.HdmiConverter } else { $null }
+    $kept = if ($pwr) { $pwr.HotplugKept } else { $null }
+    $gpuOff = $false
+    try { $g = @(Get-PnpDevice -ErrorAction Stop | Where-Object { $_.InstanceId -match '^PCI\\VEN_1002&DEV_13[0-9A-F]{2}' -and $_.Class -eq 'Display' -and $_.Present }) | Select-Object -First 1
+          if ($g -and ($g.ConfigManagerErrorCode -eq 'CM_PROB_DISABLED' -or $g.Problem -eq 'CM_PROB_DISABLED')) { $gpuOff = $true } } catch { }
+    $st = if ($gpuOff) { 'basic' } elseif ($hms -eq 0 -and $hm -eq 0) { 'keep' } elseif ($null -ne $hms -and ([int]$hms -band 8) -and $hm -eq 4) { 'test' } else { 'normal' }
+    $desc = switch ($st) {
+      'basic'  { 'Basic display (GPU driver off after rescue). Hold the console power button 2-8 s for blind display rescue.' }
+      'keep'   { 'Safe display (firmware picture kept). Hold the console power button 2-8 s for blind display rescue.' }
+      'test'   { 'Runtime display modes (test). Hold the console power button 2-8 s if the screen goes black.' }
+      default  { if ($conv -eq 3 -or $kept -eq 1) { 'Normal (firmware picture kept for stability; change resolution in UEFI Boot Manager -> Display). Hold power button 2-8 s for rescue.' }
+                 else { 'Normal (automatic resolutions & hotplug). Hold the console power button 2-8 s for blind display rescue.' } }
+    }
+    $btn = switch ($st) {
+      'basic'  { 'Restore normal' }
+      'keep'   { 'Restore normal' }
+      'test'   { 'Back to normal' }
+      default  { if ($conv -eq 3 -or $kept -eq 1) { 'Test runtime modes' } else { 'Safe display' } }
+    }
+    $next = switch ($st) {
+      'basic'  { 'normal' }
+      'keep'   { 'normal' }
+      'test'   { 'normal' }
+      default  { if ($conv -eq 3 -or $kept -eq 1) { 'test' } else { 'keep' } }
+    }
+    @{ State = $st; Desc = $desc; Btn = $btn; Next = $next }
+  }
+  $script:DisplayRow = Row 'Display mode' $dmInfo.Desc $dmInfo.Btn ({
+    $target = $dmInfo.Next
+    $msg = switch ($target) {
+      'normal' { "Switch display mode back to Normal and restart Windows now?`n`nOpen programs are closed - save your work first." }
+      'keep'   { "Switch to Safe display (keep the firmware's picture, do not reprogram the HDMI chip) and restart Windows now?`n`nOpen programs are closed - save your work first." }
+      'test'   { "Enable runtime display modes (test) and restart Windows now?`n`nIf the screen goes black or flickers, hold the console power button for 2-8 seconds to return to a working picture.`n`nSave your work first." }
+    }
+    if (Ask 'Display mode' $msg 'Restart') {
+      $reqDir = "$Data\power-req"; $reqFile = "$reqDir\request.json"
+      $req = [ordered]@{ displayState = $target; displayRestart = $true; displayOnly = $true }
+      try { if (-not (Test-Path -LiteralPath $reqDir)) { New-Item -ItemType Directory -Force $reqDir | Out-Null }
+            Set-Content -LiteralPath $reqFile -Value ($req | ConvertTo-Json -Compress) -Encoding UTF8 } catch { Say 'Display mode' 'Could not save the request.'; return }
+      if (-not (Start-UserTask 'PSWloader Power')) { Say 'Display mode' 'The PSWloader Power task is missing - run the PSWloader updater once.'; return }
+      $script:DisplayRow.Tag.Status.Text = 'Restarting in 5 s ...'; $script:DisplayRow.Tag.Status.Visibility = 'Visible'
+      $script:DisplayRow.Tag.Button.IsEnabled = $false
+    }
+  }.GetNewClosure())
+  [void]$u.ToolsHelp.Children.Add($script:DisplayRow)
   # v1.9.2: a page of the Dashboard; a pre-release has no "What's new" (its release notes say what changed)
   if (-not (Test-PswPreRelease)) { [void]$u.ToolsHelp.Children.Add((Row "What's new" 'The new features of this PSWloader release.' "Show" { Show-Page 'WhatsNew' })) }
   [void]$u.ToolsHelp.Children.Add((Row 'Report a problem' 'Open an issue on GitHub - attach the support zip.' 'Open GitHub' { Start-Process "https://github.com/$Repo/issues/new" }))

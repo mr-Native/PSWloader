@@ -18,6 +18,7 @@ int ps5_flava3_video_stage_modex(const struct ps5_hdmi_config *c,unsigned stage,
     if(!out || (stage>7 && stage!=11 && stage!=12 && stage!=13 && stage!=14))return -1;
     if(stage==14 && (!mode || !mode->uw_geometry))return -1;
     const int high=mode && mode->high_tmds;
+    const int clear_scdc=!high && modex && modex->clear_scdc;
     struct ps5_hdmi_commands p={0};
     /* Reuse strict converter/wiring validation without accessing hardware. */
     if(ps5_flava3_prepare_stage(c,0,&p))return -1;
@@ -167,8 +168,8 @@ int ps5_flava3_video_stage_modex(const struct ps5_hdmi_config *c,unsigned stage,
         M(0x7226,0x80,0x80);M(0x7228,0x30,0x30);W(0x7204,0x40);WAIT(0x7204,0x40,0);
         D(10);BEGIN();W(0x7019,high?1:0);W(0x7419,5);W(0x740a,0xff);END();WAIT(0x740a,0xff,0);
         BEGIN();W(0x7404,0);W(0x7a88,0xff);END();WAIT(0x7a84,1,0);
-        BEGIN();W(0x7a8b,5);if(high){W(0x7c00,0x03);W(0x7a80,0xa8,0x20,0x00,0x80);}END();
-        if(high)WAIT(0x7a84,1,0);
+        BEGIN();W(0x7a8b,5);if(high || clear_scdc){W(0x7c00,high?0x03:0x00);W(0x7a80,0xa8,0x20,0x00,0x80);}END();
+        if(high || clear_scdc)WAIT(0x7a84,1,0);
         BEGIN();W(0x7021,0xff);W(0x700a,2);W(0x705f,0x80);END();D(700);W(0x7a8b,0);
         if(ps5_hdmi_commands_event(&p,3,1))return -1;
     }

@@ -1,4 +1,9 @@
-/* ps5-powerbutton.exe v1.0 - user-mode listener for the PS5 power button (ps5pwr v1.10, README "Listener").
+/* ps5-powerbutton.exe v1.1 - user-mode listener for the PS5 power button (ps5pwr v1.10, README "Listener").
+ * v1.1 (PSWloader v1.3.2 r5, GitHub #44): a long press (2..8 s; ps5pwr 1.33 sets Global\Ps5PowerButtonLong) starts the
+ * display rescue "%ProgramFiles%\PSWloader\PSWDisplay.ps1 -Mode Rescue": Windows restarts with the picture the console
+ * started with; a second long press after that restart also turns the GPU driver off. Works without a picture and
+ * before anyone has signed in. Presses within 60 s after a rescue was started are ignored. With an older driver the
+ * long event does not exist: the listener keeps looking for it every 30 s and handles short presses as before.
  * Runs as SYSTEM (scheduled task PS5-PowerButton, at startup). Loop: OpenEvent(SYNCHRONIZE, Global\Ps5PowerButton), retry
  * every 5 s while the driver is not there -> WaitForSingleObject -> run the Windows power-button action of the active power
  * scheme (AC value of SUB_BUTTONS / PBUTTONACTION): 0 nothing, 3 shut down; 1 sleep / 2 hibernate fall back to shut down
@@ -41,6 +46,23 @@ static int enable_shutdown_privilege(void)
     CloseHandle(tok); return ok;
 }
 
+/* v1.1: the display rescue. The script does the work (registry, device, restart) and writes C:\ps5-work\display-rescue.log. */
+static int do_rescue(void)
+{
+    char pf[MAX_PATH], script[MAX_PATH + 64], cmd[2 * MAX_PATH + 160];
+    STARTUPINFOA si = { sizeof si }; PROCESS_INFORMATION pi;
+    DWORD n = GetEnvironmentVariableA("ProgramFiles", pf, sizeof pf);
+    if (!n || n >= sizeof pf) lstrcpyA(pf, "C:\\Program Files");
+    snprintf(script, sizeof script, "%s\\PSWloader\\PSWDisplay.ps1", pf);
+    if (GetFileAttributesA(script) == INVALID_FILE_ATTRIBUTES) { logf_("long press: %s is missing - run the PSWloader updater once", script); return 0; }
+    snprintf(cmd, sizeof cmd, "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"%s\" -Mode Rescue", script);
+    si.dwFlags = STARTF_USESHOWWINDOW; si.wShowWindow = SW_HIDE;
+    if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) { logf_("long press: display rescue not started (%lu)", GetLastError()); return 0; }
+    CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
+    logf_("long press: display rescue started");
+    return 1;
+}
+
 static void do_shutdown(void)
 {
     DWORD rc = InitiateShutdownW(NULL, NULL, 0, SHUTDOWN_POWEROFF | SHUTDOWN_FORCE_OTHERS,
@@ -57,16 +79,26 @@ int main(void)
 {
     HANDLE single = CreateMutexW(NULL, TRUE, L"Global\\Ps5PowerButtonListener");
     if (!single || GetLastError() == ERROR_ALREADY_EXISTS) { logf_("another listener runs - exit"); return 0; }
-    logf_("listener v1.0 start, shutdown privilege=%d", enable_shutdown_privilege());
-    ULONGLONG shutdown_at = 0; int waiting_logged = 0;
+    logf_("listener v1.1 start, shutdown privilege=%d", enable_shutdown_privilege());
+    ULONGLONG shutdown_at = 0, rescue_at = 0; int waiting_logged = 0, long_logged = 0;
     for (;;) {
         HANDLE ev = OpenEventW(SYNCHRONIZE, FALSE, L"Global\\Ps5PowerButton");
         if (!ev) { if (!waiting_logged) { logf_("event not available (%lu) - driver not loaded or button off; retry every 5 s", GetLastError()); waiting_logged = 1; } Sleep(5000); continue; }
         logf_("event opened, waiting for presses"); waiting_logged = 0;
+        HANDLE lev = NULL;
         for (;;) {
-            DWORD w = WaitForSingleObject(ev, INFINITE);
-            if (w != WAIT_OBJECT_0) { logf_("wait failed %lu - reopen", GetLastError()); break; }
+            if (!lev) {                                   /* v1.1: the long-press event of ps5pwr 1.33 */
+                lev = OpenEventW(SYNCHRONIZE, FALSE, L"Global\\Ps5PowerButtonLong");
+                if (lev) { logf_("long-press event opened (display rescue)"); long_logged = 0; }
+                else if (!long_logged) { logf_("long-press event not available (%lu) - driver older than 1.33; retry every 30 s", GetLastError()); long_logged = 1; }
+            }
+            HANDLE h[2] = { ev, lev };
+            DWORD w = WaitForMultipleObjects(lev ? 2 : 1, h, FALSE, lev ? INFINITE : 30000);
+            if (w == WAIT_TIMEOUT) continue;
+            if (w != WAIT_OBJECT_0 && w != WAIT_OBJECT_0 + 1) { logf_("wait failed %lu - reopen", GetLastError()); break; }
             ULONGLONG now = GetTickCount64();
+            if (rescue_at && now - rescue_at < 60000) { logf_("press ignored (display rescue started %llu ms ago)", now - rescue_at); continue; }
+            if (w == WAIT_OBJECT_0 + 1) { if (do_rescue()) rescue_at = now; continue; }
             if (shutdown_at && now - shutdown_at < 10000) { logf_("press ignored (shutdown already started %llu ms ago)", now - shutdown_at); continue; }
             DWORD act = button_action();
             logf_("press: PBUTTONACTION(AC)=%lu", act);
@@ -77,6 +109,7 @@ int main(void)
             default: shutdown_at = now; do_shutdown(); break;
             }
         }
+        if (lev) CloseHandle(lev);
         CloseHandle(ev);
         Sleep(1000);
     }

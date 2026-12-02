@@ -20,5 +20,6 @@ struct ps5_flava3_mode_x {
     struct ps5_flava3_mode m;
     uint8_t manual;                /* 1: write m7042/0x704f=0x12/m7063/m7078 in stage 2                */
     uint8_t m7042[8], m7063[11], m7078[2];
+    uint8_t clear_scdc;            /* 1 (when !m.high_tmds): write SCDC 0x20=0x00 on SCDC sinks (hdmi.c) */
 };
 #endif

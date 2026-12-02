@@ -46,9 +46,12 @@ static int same_timing(const struct ps5_timing *a, const struct ps5_timing *b) {
            a->ht == b->ht && a->v == b->v && a->vs == b->vs && a->ve == b->ve && a->vt == b->vt;
 }
 
-/* ref linux.patch isHdmiModeStock: any 2560x1440 timing at 241.5 or 241.7 MHz uses the bridge's stock 1440p setup */
+/* ref linux.patch isHdmiModeStock: 2560x1440 at 241.5 or 241.7 MHz with CVT-RB horizontal timing (hstart 110) uses
+ * FLAVA3's stock 1440p profile (0x7227=04); a 1440p60 DTD with different horizontal sync/blanking falls through to
+ * setManualTimingFlava3 so the active image is not shifted horizontally on TVs (GitHub #42). */
 static int stock_1440(const struct ps5_timing *t) {
-    return t->h == 2560 && t->v == 1440 && (t->clock_khz == 241500 || t->clock_khz == 241700);
+    return t->h == 2560 && t->v == 1440 && (t->clock_khz == 241500 || t->clock_khz == 241700) &&
+           t->ht == 2720 && t->hs == 2608 && t->he == 2640;
 }
 
 /* 18-byte detailed timing descriptor (VESA E-EDID 1.4 section 3.10.2). 0 = not a usable
@@ -347,6 +350,7 @@ int ps5_flava3_modex_for(enum ps5_mode_id id, struct ps5_flava3_mode_x *o) {
     const struct ps5_mode_entry *m = &ps5_display_modes[id];
     struct flava3_manual mt;
     o->manual = 0;
+    o->clear_scdc = 0;
     for (unsigned i = 0; i < 8; i++) o->m7042[i] = 0;
     for (unsigned i = 0; i < 11; i++) o->m7063[i] = 0;
     o->m7078[0] = o->m7078[1] = 0;

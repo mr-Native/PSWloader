@@ -38,8 +38,15 @@ class Ps5Pwr(unittest.TestCase):
         self.assertIn('MSISupported', INF)
 
     # v1.4 hotplug, never touches ICC outside icc_lock, stops on S5; v1.18.0: ON by default (missing value = 4), 0 switches off
+    # v1.33.0: a missing value is told apart from a set one; behind a converter without confirmed runtime programming
+    # (VERDE) it keeps the firmware's picture: no HDMI events (hp_arm leaves before ps5_hp_events), state inactive
     def test_hotplug_default_on_and_dynamic(self):
-        self.assertIn('reg_dword(L"HotplugMode", PS5_HP_PICK)', C)
+        self.assertIn('reg_dword(L"HotplugMode", HP_CFG_MISSING)', C)
+        self.assertIn('if (missing) m = PS5_HP_PICK;', C)
+        self.assertIn('kept = !cfg_r && e->hp_default && ps5_hp_converter_ok(hp->cfg.converter) && !ps5_hp_converter_confirmed(hp->cfg.converter);', C)
+        self.assertIn('if (!cfg_r && !kept && ps5_hp_converter_ok(hp->cfg.converter)) {', C)
+        self.assertIn('(kept || !ps5_hp_converter_ok(hp->cfg.converter)) ? HP_INACTIVE', C)
+        self.assertIn('RtlZeroMemory(line, sizeof(line));', C)   # v1.33.0: no stack bytes behind a log line
         self.assertIn('if (m > PS5_HP_PICK) m = 0;', C)   # v1.13: 0..4
         self.assertNotIn('HotplugMode, 0x00010001, 1', INF)
 

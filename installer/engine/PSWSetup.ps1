@@ -500,14 +500,22 @@ $Comp.SelfCheck = @{ Default = $true; Phase = 2   # v0.5.6: support tool - C:\PS
                 @((New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1))) `
                 (New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable) }
 }
-$Comp.PowerButton = @{ Default = $true; Phase = 2   # listener for ps5pwr v1.10 power-button presses -> Windows power-button action
+$Comp.PowerButton = @{ Default = $true; Phase = 2   # listener for ps5pwr v1.10+ power-button presses (v1.1: long press = display rescue)
   Detect = { [ordered]@{ Exe = Test-FileHashIs 'C:\ps5-work\ps5-powerbutton.exe' (Get-PayloadEntry 'scripts/ps5-powerbutton.exe').sha256
                          Task = [bool](Get-ScheduledTask -TaskName 'PSW-PowerButton' -ErrorAction SilentlyContinue) } }
   Install = {
+    if ($PSCmdlet.ShouldProcess('PSW-PowerButton', 'stop running listener before updating')) {
+      Stop-ScheduledTask -TaskName 'PSW-PowerButton' -ErrorAction SilentlyContinue
+      Get-Process -Name 'ps5-powerbutton' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+      Start-Sleep -Milliseconds 300
+    }
     Install-PayloadFile PowerButton 'scripts/ps5-powerbutton.exe' 'C:\ps5-work\ps5-powerbutton.exe' | Out-Null
     Remove-LegacyTask 'PS5-PowerButton'
     Register-Task PowerButton 'PSW-PowerButton' (New-ScheduledTaskAction -Execute 'C:\ps5-work\ps5-powerbutton.exe') (New-ScheduledTaskTrigger -AtStartup) `
       (New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartInterval (New-TimeSpan -Minutes 1) -RestartCount 999)
+    if ($PSCmdlet.ShouldProcess('PSW-PowerButton', 'start listener')) {
+      Start-ScheduledTask -TaskName 'PSW-PowerButton' -ErrorAction SilentlyContinue
+    }
   }
 }
 $Comp.Network = @{ Default = $true; Phase = 2   # ps5gbe 1.0.10.0 (0382452a), DHCP (no static address for users)
@@ -876,9 +884,10 @@ $Comp.BootMenu = @{ Default = $true; Phase = 2   # v0.5.5: Start-menu entry "PSW
 # SYSTEM task that every signed-in account may start but not change. Those tasks only run scripts from C:\Program Files\PSWloader
 # (writable for administrators only); their results go to C:\ProgramData\PSWloader\dashboard (users read only).
 $DashFiles = @(@('PSWDashboard.ps1', 'tools/dashboard/PSWDashboard.ps1'), @('PSWFix.ps1', 'tools/dashboard/PSWFix.ps1'),
-               @('PSWPowerApply.ps1', 'tools/dashboard/PSWPowerApply.ps1'),
+               @('PSWPowerApply.ps1', 'tools/dashboard/PSWPowerApply.ps1'), @('PSWDisplay.ps1', 'tools/dashboard/PSWDisplay.ps1'),
                @('PSWSelfCheck.ps1', 'tools/selfcheck/PSWSelfCheck.ps1'), @('psw-welcome.ps1', 'scripts/psw-welcome.ps1'),
-               @('PSWUpdateRun.ps1', 'tools/dashboard/PSWUpdateRun.ps1'), @('PSWUpdateScreen.ps1', 'tools/dashboard/PSWUpdateScreen.ps1'))   # PSWloader v1.3.2: updates in the Dashboard
+               @('psw-display.ps1', 'scripts/psw-display.ps1'),
+               @('PSWUpdateRun.ps1', 'tools/dashboard/PSWUpdateRun.ps1'), @('PSWUpdateScreen.ps1', 'tools/dashboard/PSWUpdateScreen.ps1'))   # PSWloader v1.3.2: updates + display rescue in the Dashboard
 $DashTasks = 'PSWloader Check', 'PSWloader Support Zip', 'PSWloader Boot Manager', 'PSWloader Fix', 'PSWloader Power', 'PSWloader Update'
 $DashLinks = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\PSWloader Dashboard.lnk", "$env:PUBLIC\Desktop\PSWloader Dashboard.lnk"
 $DashRun = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'   # v0.6.4: Dashboard at every sign-in

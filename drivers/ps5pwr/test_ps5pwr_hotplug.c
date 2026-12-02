@@ -742,21 +742,22 @@ static void test_program_timing(void)
     }
 }
 
-/* v1.30: the sink of selfcheck 2026-12-01 (Slim + Hisense): 01 + the same EDID ~250 ms after every bridge start. Echoes are
- * answered with the short list (no HDCP-off/initVerde), the 3rd echo in a row holds until a real replug; events stay on. */
+/* v1.30 echo, since v1.33 for a converter that does not re-detect (FLAVA3): a sink that answers every bridge start with 01 +
+ * the same EDID gets the short list (no HDCP-off/prepare), the 3rd echo in a row holds until a real replug; events stay on.
+ * (The trace this came from - selfcheck 2026-12-01, Slim/VERDE - was the converter's own report: test_verde_redetect.) */
 static void echo(uint64_t t, const uint8_t *raw) { queue_unplug(); queue_edid(raw, 256, 256); tick(t); }
 static void test_echo_loop(void)
 {
     uint8_t raw[256]; raw_edid(EDID_A, raw);
     unsigned st[PS5_HP_MAX_STAGES];
-    mock_reset(); verde_setup(PS5_HP_PICK);
+    mock_reset(); hp_setup(PS5_HP_PICK, 0);
     echo(10000, raw);                                           /* a real replug: the full boot list */
-    CHECK(HP.pending && ps5_hp_stage_list(&HP, st) == 9 && st[0] == 6 && st[1] == 7);
+    CHECK(HP.pending && ps5_hp_stage_list(&HP, st) == 14 && st[0] == 6 && st[1] == 7);
     CHECK(run_due(10500) && HP.c.replay_ok == 1 && HP.c.short_replays == 0);
-    echo(10750, raw);                                           /* echo 1: short list = Linux setHdmiVideoConfigVerde */
-    CHECK(HP.echo_n == 1 && HP.pending && ps5_hp_stage_list(&HP, st) == 7 && st[0] == 0 && st[3] == 3 && st[4] == 11);
+    echo(10750, raw);                                           /* echo 1: short list */
+    CHECK(HP.echo_n == 1 && HP.pending && ps5_hp_stage_list(&HP, st) == 9 && st[0] == 0 && st[5] == 5 && st[6] == 11);
     unsigned before = M.submits;
-    CHECK(run_due(11250) && HP.c.short_replays == 1 && M.submits == before + 7 && !HP.short_next);
+    CHECK(run_due(11250) && HP.c.short_replays == 1 && M.submits == before + 9 && !HP.short_next);
     echo(11500, raw);                                           /* echo 2: short again */
     CHECK(HP.echo_n == 2 && HP.pending && run_due(12000) && HP.c.short_replays == 2);
     echo(12250, raw);                                           /* echo 3: held, nothing scheduled */
@@ -764,25 +765,26 @@ static void test_echo_loop(void)
     for (uint64_t t = 12250; t < 40000; t += 250) { tick(t); CHECK(!run_due(t)); }
     CHECK(HP.c.replays == 3);
     echo(60000, raw);                                           /* a real replug later: full list again */
-    CHECK(!HP.held && HP.echo_n == 0 && HP.pending && ps5_hp_stage_list(&HP, st) == 9 && run_due(60500) && HP.c.replays == 4);
+    CHECK(!HP.held && HP.echo_n == 0 && HP.pending && ps5_hp_stage_list(&HP, st) == 14 && run_due(60500) && HP.c.replays == 4);
     /* a GPU driver mode change (program) opens the echo window too */
-    mock_reset(); verde_setup(PS5_HP_PICK);
+    mock_reset(); hp_setup(PS5_HP_PICK, 0);
     unsigned n; int res[PS5_HP_MAX_STAGES];
     CHECK(ps5_hp_program_mode(&HP, &IO, &PKT, PS5_MODE_1080P60, 0, 0, st, res, &n) == 0);
     ps5_hp_program_done(&HP, 0, 20000);
     echo(20250, raw); CHECK(HP.echo_n == 1 && HP.short_next && HP.pending);
     /* a sink that answers late (> PS5_HP_ECHO_MS) is no echo */
-    mock_reset(); verde_setup(PS5_HP_PICK);
+    mock_reset(); hp_setup(PS5_HP_PICK, 0);
     echo(10000, raw); CHECK(run_due(10500));
     echo(10500 + PS5_HP_ECHO_MS + 1, raw); CHECK(HP.echo_n == 0 && HP.c.echoes == 0 && HP.pending && !HP.short_next);
+    CHECK(HP.c.redetect == 0 && !HP.redetect_until_ms);         /* FLAVA3 has no re-detection window */
 }
-/* v1.31: the verdict on a GPU-driver program (tester, Slim + Hisense: 4K60 programmed, the TV dropped HPD 250 ms after every bridge
- * start, three echoes, hold, black) - prog_seq counts successful programs, prog_echoes the sink's answers since the last one */
+/* v1.31: the verdict on a GPU-driver program - prog_seq counts successful programs, prog_echoes the sink's answers since the
+ * last one. Since v1.33 on a converter that does not re-detect (FLAVA3); behind VERDE the report after a start counts nothing. */
 static void test_program_verdict(void)
 {
     uint8_t raw[256]; raw_edid(EDID_A, raw);
     unsigned st[PS5_HP_MAX_STAGES], n; int res[PS5_HP_MAX_STAGES];
-    mock_reset(); verde_setup(PS5_HP_PICK);
+    mock_reset(); hp_setup(PS5_HP_PICK, 0);
     CHECK(HP.prog_seq == 0 && HP.prog_echoes == 0);
     CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &ps5_display_modes[PS5_MODE_2160P60].t, 0, 0, st, res, &n) == 0);
     ps5_hp_program_done(&HP, 0, 12390);
@@ -797,7 +799,7 @@ static void test_program_verdict(void)
     for (uint64_t t = 25000; t < 40000; t += 250) tick(t);
     CHECK(HP.prog_echoes == 0);
     /* one HDMI handshake blip after a mode change is no rejection (many TVs do it once) */
-    mock_reset(); verde_setup(PS5_HP_PICK);
+    mock_reset(); hp_setup(PS5_HP_PICK, 0);
     CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &ps5_display_modes[PS5_MODE_2160P60].t, 0, 0, st, res, &n) == 0);
     ps5_hp_program_done(&HP, 0, 20000);
     echo(20250, raw); CHECK(HP.prog_echoes == 1 && run_due(20750));
@@ -828,6 +830,133 @@ static void test_pick_not_repeated(void)
     CHECK(HP.pick_new && HP.pick.mode_id != PS5_MODE_3440P100 && ps5_hdmi_mode_stock(&ps5_display_modes[HP.pick.mode_id].t));
 }
 
+/* v1.33: VERDE re-detects the sink after every output start and after events-on (status 03, unplug 01, EDID 02 of the same
+ * sink). Times and order of the first block are the driver log of selfcheck 2026-12-01 21:46 (PS5 Slim, ps5pwr 1.30, GPU driver
+ * 0.7.216.1238): events-on 7110, unplug 7376, EDID 7626; the GPU driver's 3840x2160 program done 12390, unplug 12641, EDID
+ * 12892. There: a boot replay, an abort at stage 13, two short replays and the hold. Now: nothing is replayed. */
+static void verde_arm(unsigned mode, uint64_t now)
+{
+    hp_setup(mode, 0);
+    HP.cfg.converter = PS5_HP_CONVERTER_VERDE;
+    ps5_hp_arm_reset(&HP, now);                                  /* events-on with the converter known, as hp_arm() */
+}
+static unsigned rd_gate_stage = 99;
+static int rd_gate(void *ctx, unsigned index, unsigned stage, int after)
+{
+    (void)ctx; (void)index;
+    if (!after && stage == rd_gate_stage) queue_unplug();        /* the report of stage 3's start arrives while this stage runs */
+    return 0;
+}
+static void test_verde_redetect(void)
+{
+    uint8_t raw[256], other[256]; raw_edid(EDID_A, raw); raw_edid(EDID_B, other);
+    unsigned st[PS5_HP_MAX_STAGES], n; int res[PS5_HP_MAX_STAGES];
+    /* 1. the trace: events-on, then the GPU driver's 4K60 program */
+    mock_reset(); verde_arm(PS5_HP_PICK, 7110);
+    queue_unplug(); tick(7376);
+    queue_edid(raw, 256, 256); tick(7626);
+    CHECK(!HP.pending && !HP.unplugged && HP.c.redetect == 2 && HP.c.unplug == 1 && HP.c.edid == 1 && HP.c.scheduled == 0);
+    for (uint64_t t = 7876; t < 10000; t += 250) { tick(t); CHECK(!run_due(t)); }
+    CHECK(HP.c.replays == 0);                                    /* the firmware's picture is not restarted */
+    rd_gate_stage = 12;                                          /* the report comes in while the audio stage runs */
+    CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &ps5_display_modes[PS5_MODE_2160P60].t, rd_gate, 0, st, res, &n) == 0);
+    rd_gate_stage = 99;
+    CHECK(n == 9 && st[8] == 13 && res[8] == 0);                 /* all stages ran: unmute and audio were not cut off */
+    ps5_hp_program_done(&HP, 0, 12390);
+    tick(12641);                                                 /* the queued unplug */
+    queue_edid(raw, 256, 256); tick(12892);
+    CHECK(!HP.pending && !HP.held && HP.echo_n == 0 && HP.c.echoes == 0 && HP.prog_echoes == 0 && HP.c.redetect == 4);
+    for (uint64_t t = 13142; t < 60000; t += 250) { tick(t); CHECK(!run_due(t)); }
+    CHECK(HP.c.replays == 0 && HP.prog_seq == 1 && HP.prog_echoes == 0 && HP.source == PS5_HP_SRC_PROGRAM);
+    /* 2. a real replug later (TV off/on): one full replay, and its own report is not answered either */
+    queue_unplug(); tick(60000);
+    CHECK(HP.unplugged && HP.c.redetect == 4);
+    queue_edid(raw, 256, 256); tick(63000);
+    CHECK(HP.pending && ps5_hp_stage_list(&HP, st) == 9 && st[0] == 6 && st[1] == 7);
+    CHECK(run_due(63500) && HP.c.replay_ok == 1 && HP.c.short_replays == 0);
+    queue_unplug(); tick(63750); queue_edid(raw, 256, 256); tick(64000);
+    CHECK(!HP.pending && !HP.held && HP.c.redetect == 6);
+    for (uint64_t t = 64250; t < 120000; t += 250) { tick(t); CHECK(!run_due(t)); }
+    CHECK(HP.c.replays == 1 && HP.c.echoes == 0);
+    /* 3. the report during a replay does not abort it (v1.30 log: "replay aborted (-21) at stage 13") */
+    mock_reset(); verde_arm(PS5_HP_REPLAY_BOOT, 1000);
+    queue_unplug(); queue_edid(raw, 256, 256); tick(20000);      /* real replug, long after events-on */
+    CHECK(HP.pending);
+    rd_gate_stage = 11;
+    { int r = ps5_hp_replay(&HP, &IO, &PKT, rd_gate, 0); rd_gate_stage = 99; CHECK(r == 0); ps5_hp_replay_done(&HP, r, 22500); }
+    tick(22750); queue_edid(raw, 256, 256); tick(23000);
+    CHECK(HP.c.replay_ok == 1 && HP.c.replay_abort == 0 && !HP.pending && HP.c.redetect == 2);
+    /* ... but an unplug before the start stage is a real one and stops the replay */
+    queue_unplug(); queue_edid(raw, 256, 256); tick(40000);
+    rd_gate_stage = 1;
+    { int r = ps5_hp_replay(&HP, &IO, &PKT, rd_gate, 0); rd_gate_stage = 99; CHECK(r == PS5_HP_ABORT_UNPLUG); ps5_hp_replay_done(&HP, r, 40600); }
+    CHECK(HP.c.replay_abort == 1);
+    /* 4. a second unplug inside the window is a real one: the sink's next EDID is answered */
+    mock_reset(); verde_arm(PS5_HP_PICK, 1000);
+    CHECK(ps5_hp_program_mode(&HP, &IO, &PKT, PS5_MODE_1080P60, 0, 0, st, res, &n) == 0);
+    ps5_hp_program_done(&HP, 0, 20000);
+    queue_unplug(); tick(20250); queue_edid(raw, 256, 256); tick(20500);
+    CHECK(!HP.pending && HP.c.redetect == 2);
+    queue_unplug(); tick(21000);                                 /* the user pulls the cable 1 s after the mode change */
+    CHECK(HP.unplugged && HP.c.redetect == 2);
+    queue_edid(raw, 256, 256); tick(22000);
+    CHECK(HP.pending && run_due(22500) && HP.c.replays == 1);
+    /* 5. another sink's EDID inside the window is a change of sink, not the report */
+    mock_reset(); verde_arm(PS5_HP_PICK, 1000);
+    CHECK(ps5_hp_program_mode(&HP, &IO, &PKT, PS5_MODE_1080P60, 0, 0, st, res, &n) == 0);
+    ps5_hp_program_done(&HP, 0, 20000);
+    queue_unplug(); tick(20250); queue_edid(other, 256, 256); tick(20500);
+    CHECK(HP.pick_new && HP.pick.seq == 1 && HP.pending && HP.c.redetect == 1);
+    /* 6. the window closes: an unplug 3 s after the start is a plain one, no echo */
+    mock_reset(); verde_arm(PS5_HP_PICK, 1000);
+    CHECK(ps5_hp_program_mode(&HP, &IO, &PKT, PS5_MODE_1080P60, 0, 0, st, res, &n) == 0);
+    ps5_hp_program_done(&HP, 0, 20000);
+    queue_unplug(); tick(20000 + PS5_HP_GUARD_MS);
+    CHECK(HP.unplugged && HP.c.redetect == 0 && HP.c.echoes == 0);
+    /* 7. which converter does what */
+    CHECK(ps5_hp_converter_redetects(PS5_HP_CONVERTER_VERDE) && !ps5_hp_converter_redetects(PS5_HP_CONVERTER_FLAVA3));
+    CHECK(ps5_hp_converter_confirmed(PS5_HP_CONVERTER_FLAVA3) && !ps5_hp_converter_confirmed(PS5_HP_CONVERTER_VERDE));
+}
+
+static void test_flava3_scdc_clear(void)
+{
+    /* v1.33 (GitHub #42): on an SCDC-capable HDMI 2.0 sink, programming a mode <= 340 MHz on FLAVA3 must write
+     * SCDC TMDS_Config 0x20 = 0x00 (0x7c00=0x00 + 0x7a80={a8,20,00,80}) so TVs with HDMI Deep Color ON leave 1/40
+     * scrambling cleanly; an HDMI 1.4 sink without SCDC must not receive that SCDC I2C write. */
+    uint8_t edid_scdc[256];
+    memset(edid_scdc, 0, sizeof edid_scdc);
+    memcpy(edid_scdc, EDID_A, 128);
+    edid_scdc[126] = 1;
+    uint8_t s = 0; for (int i = 0; i < 127; i++) s += edid_scdc[i]; edid_scdc[127] = (uint8_t)-s;
+    /* CTA-861 block with HF-VSDB (OUI C4-5D-D8, ver 1, max TMDS 600 MHz = 120*5, flags 0x80 = SCDC_Present) */
+    edid_scdc[128] = 0x02; edid_scdc[129] = 0x03; edid_scdc[130] = 4 + 8; edid_scdc[131] = 0x00;
+    edid_scdc[132] = 0x67; edid_scdc[133] = 0xd8; edid_scdc[134] = 0x5d; edid_scdc[135] = 0xc4;
+    edid_scdc[136] = 0x01; edid_scdc[137] = 120;  edid_scdc[138] = 0x80; edid_scdc[139] = 0x00;
+    s = 0; for (int i = 128; i < 255; i++) s += edid_scdc[i]; edid_scdc[255] = (uint8_t)-s;
+
+    unsigned st[PS5_HP_MAX_STAGES], n; int res[PS5_HP_MAX_STAGES];
+    static const uint8_t scdc_clr[6] = { 0x7a, 0x80, 0xa8, 0x20, 0x00, 0x80 };
+    int found_scdc = 0, found_no_scdc = 0;
+
+    /* 1) SCDC sink + 1080p60 (<= 340 MHz) -> stage 5 must contain SCDC clear */
+    mock_reset(); hp_setup(PS5_HP_REPLAY_BOOT, 0);
+    memcpy(HP.boot_edid, edid_scdc, sizeof edid_scdc); HP.boot_edid_bytes = sizeof edid_scdc;
+    CHECK(ps5_hp_program_mode(&HP, &IO, &PKT, PS5_MODE_1080P60, 0, 0, st, res, &n) == 0);
+    for (unsigned i = 0; i < M.submits; i++)
+        for (unsigned j = 0; j + sizeof scdc_clr <= M.sub_len[i]; j++)
+            if (!memcmp(M.sub[i] + j, scdc_clr, sizeof scdc_clr)) found_scdc = 1;
+    CHECK(found_scdc == 1);
+
+    /* 2) Non-SCDC sink (EDID_A, HDMI 1.4) + 1080p60 -> stage 5 must NOT touch SCDC */
+    mock_reset(); hp_setup(PS5_HP_REPLAY_BOOT, 0);
+    memcpy(HP.boot_edid, EDID_A, 128); HP.boot_edid_bytes = 128;
+    CHECK(ps5_hp_program_mode(&HP, &IO, &PKT, PS5_MODE_1080P60, 0, 0, st, res, &n) == 0);
+    for (unsigned i = 0; i < M.submits; i++)
+        for (unsigned j = 0; j + sizeof scdc_clr <= M.sub_len[i]; j++)
+            if (!memcmp(M.sub[i] + j, scdc_clr, sizeof scdc_clr)) found_no_scdc = 1;
+    CHECK(found_no_scdc == 0);
+}
+
 int main(int argc, char **argv)
 {
     verbose = argc > 1 && !strcmp(argv[1], "-v");
@@ -855,6 +984,8 @@ int main(int argc, char **argv)
         { "v1.30 echo: short list, hold after 3, program opens the window", test_echo_loop },
         { "v1.29 same sink is not picked again", test_pick_not_repeated },
         { "v1.31 verdict: echoes since the last program (4K60 the sink drops)", test_program_verdict },
+        { "v1.33 VERDE re-detection after our own start: no replay, no echo, no verdict (field trace)", test_verde_redetect },
+        { "v1.33 FLAVA3 SCDC clear on <=340 MHz for SCDC sinks only (#42)", test_flava3_scdc_clear },
     };
     for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
         int before = failures;

@@ -48,6 +48,18 @@ if ($null -ne $req.cuUnlock) {
   Set-GpuCuMode $(if ([bool]$req.cuUnlock) { 40 } else { 24 })
   if ($req.cuOnly) { exit 0 }
 }
+
+# 0c. Display mode (v1.7, PSWloader v1.3.2 r5): normal | keep | basic | test through PSWDisplay.ps1
+if ($null -ne $req.displayState -and [string]$req.displayState -in 'normal', 'keep', 'basic', 'test') {
+  $disp = Join-Path $PSScriptRoot 'PSWDisplay.ps1'
+  if (Test-Path -LiteralPath $disp) {
+    $dArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $disp, '-Mode', 'Set', '-State', [string]$req.displayState, '-By', 'dashboard')
+    if ([bool]$req.displayResetRes) { $dArgs += '-ResetResolution' }
+    if ([bool]$req.displayRestart) { $dArgs += '-Restart' }
+    & powershell.exe @dArgs | Out-Null
+  }
+  if ($req.displayOnly) { exit 0 }
+}
 # v1.5: Efficiency runs the 36 base units - a stored CuMode 40 goes back to 24 (from the next start), whoever asks for Efficiency
 if ([string]$req.powerPreset -eq 'efficiency' -and (Get-GpuCuMode) -eq 40) { Set-GpuCuMode 24 }
 

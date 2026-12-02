@@ -1,0 +1,128 @@
+# PSWDisplay.ps1 v1.0 (PSWloader v1.3.2 r5) - the display states of PSWloader and the way back to a picture.
+# Runs as SYSTEM or as administrator: started by the power-button listener (long press, ps5-powerbutton 1.1) and by the
+# PSWloader Power task (Dashboard, PSWPowerApply.ps1).
+#
+# States (HKLM\SOFTWARE\PSWloader\Display\State):
+#   normal  as shipped: bc250kmd\Parameters\EnableHotplugModeSet = 7, ps5pwr\Parameters\HotplugMode not set. Windows lists
+#           the monitor's resolutions and the display is set up again after a replug. Behind the VERDE HDMI chip (PS5 Slim)
+#           both drivers keep the picture the console started with (GPU driver 0.7.216.1241, ps5pwr 1.33).
+#   keep    safe display: EnableHotplugModeSet = 0, HotplugMode = 0. Windows keeps the picture the console started with
+#           and nothing touches the HDMI chip - the state of PSWloader v1.0/v1.1.
+#   basic   as keep, and the GPU device is disabled: Windows draws with the Microsoft Basic Display Driver into the
+#           firmware's picture (no 3D, no HDMI audio) - the state before the GPU driver was installed.
+#   test    EnableHotplugModeSet = 15, HotplugMode = 4: resolution changes under Windows behind the VERDE HDMI chip (test).
+# Every change takes effect at the next start of Windows.
+#
+#   -Mode Status                 prints the state as JSON, changes nothing
+#   -Mode Set -State <state>     sets a state; -Restart restarts Windows 5 s later
+#   -Mode Rescue                 the long press: normal/test -> keep, keep -> basic, basic stays; always restarts.
+#                                -ResetResolution (basic step does it by itself) sets the firmware's resolution back to
+#                                automatic through psw-display.ps1.
+# Log: C:\ps5-work\display-rescue.log
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+param([ValidateSet('Status', 'Set', 'Rescue')][string]$Mode = 'Status',
+      [ValidateSet('normal', 'keep', 'basic', 'test')][string]$State = 'normal',
+      [switch]$Restart, [switch]$ResetResolution, [string]$By = 'manual')
+$ErrorActionPreference = 'Stop'
+$KmdKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters'
+$PwrKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters'
+$OwnKey = 'HKLM:\SOFTWARE\PSWloader\Display'
+$LogFile = 'C:\ps5-work\display-rescue.log'
+
+function Write-RescueLog([string]$Text) {
+  try {
+    if (-not (Test-Path -LiteralPath 'C:\ps5-work')) { New-Item -ItemType Directory -Force 'C:\ps5-work' | Out-Null }
+    [IO.File]::AppendAllText($LogFile, ('{0:yyyy-MM-dd HH:mm:ss} {1}' -f (Get-Date), $Text) + "`r`n")
+  } catch { }
+}
+function Get-RegValue([string]$Key, [string]$Name) {
+  try { (Get-ItemProperty -Path $Key -Name $Name -ErrorAction Stop).$Name } catch { $null }
+}
+function Set-RegDword([string]$Key, [string]$Name, [int]$Value) {
+  if (-not (Test-Path -LiteralPath $Key)) { New-Item -Path $Key -Force | Out-Null }
+  New-ItemProperty -Path $Key -Name $Name -PropertyType DWord -Value $Value -Force | Out-Null
+}
+function Get-GpuDevice {
+  $all = @(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -match '^PCI\\VEN_1002&DEV_13[0-9A-F]{2}' -and $_.Class -eq 'Display' -and $_.Present })
+  if ($all.Count) { $all[0] } else { $null }
+}
+# the state the registry and the device are in; the stored name only tells who set it
+function Get-DisplayState {
+  $hms = Get-RegValue $KmdKey 'EnableHotplugModeSet'
+  $hm = Get-RegValue $PwrKey 'HotplugMode'
+  $gpu = Get-GpuDevice
+  $off = $gpu -and ($gpu.ConfigManagerErrorCode -eq 'CM_PROB_DISABLED' -or $gpu.Problem -eq 'CM_PROB_DISABLED')
+  $name = if ($off) { 'basic' }
+          elseif ($hms -eq 0 -and $hm -eq 0) { 'keep' }
+          elseif ($null -ne $hms -and ([int]$hms -band 8) -and $hm -eq 4) { 'test' }
+          else { 'normal' }
+  $conv = Get-RegValue $PwrKey 'HdmiConverter'
+  $kept = Get-RegValue $PwrKey 'HotplugKept'
+  [ordered]@{
+    state         = $name
+    stored        = [string](Get-RegValue $OwnKey 'State')
+    changedAt     = [string](Get-RegValue $OwnKey 'ChangedAt')
+    changedBy     = [string](Get-RegValue $OwnKey 'By')
+    hotplugModeSet = $hms
+    hotplugMode   = $hm
+    gpuDisabled   = [bool]$off
+    converter     = $(if ($conv -eq 2) { 'FLAVA3' } elseif ($conv -eq 3) { 'VERDE' } else { '' })
+    firmwarePictureKept = [bool]($name -in 'keep', 'basic' -or ($name -eq 'normal' -and $kept -eq 1))
+  }
+}
+function Set-GpuEnabled([bool]$On) {
+  $gpu = Get-GpuDevice
+  if (-not $gpu) { Write-RescueLog 'gpu: no PS5 display device found'; return }
+  $isOff = ($gpu.ConfigManagerErrorCode -eq 'CM_PROB_DISABLED' -or $gpu.Problem -eq 'CM_PROB_DISABLED')
+  if ($On -eq (-not $isOff)) { return }
+  $verb = if ($On) { '/enable-device' } else { '/disable-device' }
+  $out = & pnputil.exe $verb "$($gpu.InstanceId)" 2>&1 | Out-String
+  Write-RescueLog ("gpu: pnputil {0} exit {1}: {2}" -f $verb, $LASTEXITCODE, (($out -replace '\s+', ' ').Trim()))
+}
+function Set-DisplayState([string]$To, [string]$Who) {
+  $from = (Get-DisplayState).state
+  switch ($To) {
+    'normal' { Set-RegDword $KmdKey 'EnableHotplugModeSet' 7
+               if ($null -ne (Get-RegValue $PwrKey 'HotplugMode')) { Remove-ItemProperty -Path $PwrKey -Name 'HotplugMode' -Force }
+               Set-GpuEnabled $true }
+    'keep'   { Set-RegDword $KmdKey 'EnableHotplugModeSet' 0; Set-RegDword $PwrKey 'HotplugMode' 0; Set-GpuEnabled $true }
+    'basic'  { Set-RegDword $KmdKey 'EnableHotplugModeSet' 0; Set-RegDword $PwrKey 'HotplugMode' 0; Set-GpuEnabled $false }
+    'test'   { Set-RegDword $KmdKey 'EnableHotplugModeSet' 15; Set-RegDword $PwrKey 'HotplugMode' 4; Set-GpuEnabled $true }
+  }
+  if (-not (Test-Path -LiteralPath $OwnKey)) { New-Item -Path $OwnKey -Force | Out-Null }
+  New-ItemProperty -Path $OwnKey -Name 'State' -PropertyType String -Value $To -Force | Out-Null
+  New-ItemProperty -Path $OwnKey -Name 'ChangedAt' -PropertyType String -Value (Get-Date).ToString('o') -Force | Out-Null
+  New-ItemProperty -Path $OwnKey -Name 'By' -PropertyType String -Value $Who -Force | Out-Null
+  Write-RescueLog "state $from -> $To (by $Who)"
+}
+function Reset-FirmwareResolution {
+  $tool = @("$PSScriptRoot\psw-display.ps1", "$env:ProgramFiles\PSWloader\psw-display.ps1") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+  if (-not $tool) { Write-RescueLog 'resolution: psw-display.ps1 not installed, the firmware setting stays'; return }
+  try {
+    $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $tool -Set auto 2>&1 | Out-String
+    Write-RescueLog ("resolution: automatic (exit {0}): {1}" -f $LASTEXITCODE, (($out -replace '\s+', ' ').Trim()))
+  } catch { Write-RescueLog "resolution: $($_.Exception.Message)" }
+}
+function Restart-Console([string]$Why) {
+  Write-RescueLog "restart in 5 s ($Why)"
+  Start-Process -FilePath "$env:SystemRoot\System32\shutdown.exe" -ArgumentList '/r', '/t', '5', '/c', "`"PSWloader: $Why`"" -WindowStyle Hidden
+}
+
+if ($Mode -eq 'Status') { Get-DisplayState | ConvertTo-Json; exit 0 }
+if ($Mode -eq 'Set') {
+  Set-DisplayState $State $By
+  if ($ResetResolution) { Reset-FirmwareResolution }
+  if ($Restart) { Restart-Console "display: $State" }
+  Get-DisplayState | ConvertTo-Json; exit 0
+}
+# Rescue: one step down the ladder per long press, and a restart. A second press within 60 s of the first is the same press.
+$last = Get-RegValue $OwnKey 'RescueAt'
+if ($last) { try { if (((Get-Date) - [datetime]$last).TotalSeconds -lt 60) { Write-RescueLog 'rescue: second request within 60 s ignored'; exit 0 } } catch { } }
+$cur = (Get-DisplayState).state
+$next = if ($cur -eq 'keep' -or $cur -eq 'basic') { 'basic' } else { 'keep' }
+Write-RescueLog "rescue: long press, state $cur -> $next"
+Set-DisplayState $next 'power button'
+New-ItemProperty -Path $OwnKey -Name 'RescueAt' -PropertyType String -Value (Get-Date).ToString('o') -Force | Out-Null
+if ($next -eq 'basic' -or $ResetResolution) { Reset-FirmwareResolution }
+Restart-Console "display rescue ($next)"
+exit 0
