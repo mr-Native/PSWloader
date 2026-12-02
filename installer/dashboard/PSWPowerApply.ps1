@@ -1,4 +1,4 @@
-# PSWPowerApply.ps1 v1.5 (PSWloader v1.3.2; v1.5: Efficiency sets CuMode 40 back to 24 (36 base units from the next start); v1.4: cuUnlock true|false (+ cuOnly) -> bc250kmd\Parameters\CuMode 40|24, all 40 GPU compute units of the base PS5 from the next start (GPU driver 0.7.216.1236); v1.3.1: the live GPU clock of Performance is 2350 MHz on a PS5 Pro (was 2230); v1.3: ledColor mix + ledMix [blue, white, amber] 0..100 -> Led\Mix (ps5pwr 1.24); v1.2: console LED colour + brightness (ledColor blue|white|amber, ledBrightness 0..100 -> ps5pwr Parameters\Led Color/Brightness - the fallback; the Dashboard writes that user-writable key itself); a request with ledOnly changes nothing else; v1.1: the ThermalManager restart waits until the task has stopped; v1.0 PSWloader v1.2.1): SYSTEM helper invoked by the Dashboard's "Power & Fan" tab.
+# PSWPowerApply.ps1 v1.6 (PSWloader v1.3.2; v1.6: CuMode goes to the GPU driver's settings store (SharedState\StateV2, active generation\Data) - it reads Parameters\CuMode only once, at its first start, so the 40-unit switch never reached it; v1.5: Efficiency sets CuMode 40 back to 24 (36 base units from the next start); v1.4: cuUnlock true|false (+ cuOnly) -> bc250kmd\Parameters\CuMode 40|24, all 40 GPU compute units of the base PS5 from the next start (GPU driver 0.7.216.1236); v1.3.1: the live GPU clock of Performance is 2350 MHz on a PS5 Pro (was 2230); v1.3: ledColor mix + ledMix [blue, white, amber] 0..100 -> Led\Mix (ps5pwr 1.24); v1.2: console LED colour + brightness (ledColor blue|white|amber, ledBrightness 0..100 -> ps5pwr Parameters\Led Color/Brightness - the fallback; the Dashboard writes that user-writable key itself); a request with ledOnly changes nothing else; v1.1: the ThermalManager restart waits until the task has stopped; v1.0 PSWloader v1.2.1): SYSTEM helper invoked by the Dashboard's "Power & Fan" tab.
 # Reads a strictly whitelisted request JSON (powerPreset, fanPreset, customCurve) and applies it live:
 #   - powerPreset (efficiency|standard|oc): persists via ps5-thermal-manager.ps1 -SetPreset and updates GPU clock immediately
 #   - fanPreset (0=Silent, 1=Balanced, 2=Performance, 3=Custom): writes ps5pwr\Parameters\FanPreset (picked up within 1 s)
@@ -27,19 +27,29 @@ if ($null -ne $req.ledColor -and $ledColors.ContainsKey([string]$req.ledColor) -
     exit 0 }
 }
 
-# 0b. All 40 GPU compute units (v1.4): the GPU driver reads CuMode at its next start (40 = all units, 24 = as shipped)
+# 0b. All 40 GPU compute units (v1.4): the GPU driver reads CuMode at its next start (40 = all units, 24 = as shipped).
+# v1.6: from its settings store (active StateV2 generation\Data); Parameters only counts before its first start.
+function Set-GpuCuMode([int]$Mode) {
+  $par = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters'
+  if (-not (Test-Path $par)) { New-Item -Path $par -Force | Out-Null }
+  New-ItemProperty -Path $par -Name 'CuMode' -PropertyType DWord -Value $Mode -Force | Out-Null
+  $sv2 = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2'
+  $act = [string](Get-ItemProperty -Path $sv2 -Name Active -ErrorAction SilentlyContinue).Active
+  if ($act -and (Test-Path "$sv2\Generations\$act\Data")) {
+    New-ItemProperty -Path "$sv2\Generations\$act\Data" -Name 'CuMode' -PropertyType DWord -Value $Mode -Force | Out-Null }
+}
+function Get-GpuCuMode {
+  $sv2 = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2'
+  $act = [string](Get-ItemProperty -Path $sv2 -Name Active -ErrorAction SilentlyContinue).Active
+  $k = $(if ($act -and (Test-Path "$sv2\Generations\$act\Data")) { "$sv2\Generations\$act\Data" } else { 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters' })
+  (Get-ItemProperty -Path $k -Name CuMode -ErrorAction SilentlyContinue).CuMode
+}
 if ($null -ne $req.cuUnlock) {
-  $gpuKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters'
-  if (-not (Test-Path $gpuKey)) { New-Item -Path $gpuKey -Force | Out-Null }
-  New-ItemProperty -Path $gpuKey -Name 'CuMode' -PropertyType DWord -Value $(if ([bool]$req.cuUnlock) { 40 } else { 24 }) -Force | Out-Null
+  Set-GpuCuMode $(if ([bool]$req.cuUnlock) { 40 } else { 24 })
   if ($req.cuOnly) { exit 0 }
 }
 # v1.5: Efficiency runs the 36 base units - a stored CuMode 40 goes back to 24 (from the next start), whoever asks for Efficiency
-if ([string]$req.powerPreset -eq 'efficiency') {
-  $gpuKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters'
-  if ((Get-ItemProperty -Path $gpuKey -Name CuMode -ErrorAction SilentlyContinue).CuMode -eq 40) {
-    New-ItemProperty -Path $gpuKey -Name 'CuMode' -PropertyType DWord -Value 24 -Force | Out-Null }
-}
+if ([string]$req.powerPreset -eq 'efficiency' -and (Get-GpuCuMode) -eq 40) { Set-GpuCuMode 24 }
 
 # 1. Custom fan curve (16 bytes: 8x temp_C [40..89], 8x duty_pct [10..100], last point always 100%)
 if ($null -ne $req.customCurve -and @($req.customCurve).Count -eq 16) {

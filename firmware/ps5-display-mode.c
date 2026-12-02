@@ -38,8 +38,11 @@ const struct ps5_mode_entry ps5_display_modes[PS5_MODE_COUNT] = {
 /* ---- EDID ---------------------------------------------------------------------------- */
 /* The sink's sync polarity is not compared: the firmware drives the entry's own, PS5-Linux-proven timing and polarity,
  * and HDMI sinks lock to either polarity (e.g. a 2560x1440 monitor that lists the CVT-RB timings as -H/+V). */
+/* r6.2.10: the clock may differ by one EDID step - a DTD stores it in 10 kHz units, some table entries were measured at
+ * 1 kHz (e.g. a monitor's 2560x1440@120 at 497.76 MHz against the table's 497.75 MHz). */
 static int same_timing(const struct ps5_timing *a, const struct ps5_timing *b) {
-    return a->clock_khz == b->clock_khz && a->h == b->h && a->hs == b->hs && a->he == b->he &&
+    uint32_t d = a->clock_khz > b->clock_khz ? a->clock_khz - b->clock_khz : b->clock_khz - a->clock_khz;
+    return d <= 10u && a->h == b->h && a->hs == b->hs && a->he == b->he &&
            a->ht == b->ht && a->v == b->v && a->vs == b->vs && a->ve == b->ve && a->vt == b->vt;
 }
 
@@ -437,7 +440,7 @@ static int sink_allows(const struct ps5_edid_info *e, uint32_t khz) {   /* the T
     return khz <= limit && (khz <= 340000u || (e->hf_vsdb && e->scdc));
 }
 
-unsigned ps5_edid_candidates(const struct ps5_edid_info *e, struct ps5_mode_candidate *out, unsigned max) {
+unsigned ps5_edid_candidates_for(const struct ps5_edid_info *e, struct ps5_mode_candidate *out, unsigned max, unsigned bridge) {
     struct ps5_timing src[PS5_EDID_INFO_MAX_DTD + 3];
     unsigned ns = 0, n = 0, best = 0;
     if (!e || !e->valid || !out) return 0;
@@ -452,7 +455,7 @@ unsigned ps5_edid_candidates(const struct ps5_edid_info *e, struct ps5_mode_cand
         const struct ps5_timing *t = &src[i];
         if ((t->h & 1u) || t->clock_khz == 0 || t->clock_khz >= 600000u || t->ht > 0x8000u || t->vt > 0x8000u) continue;
         if ((unsigned long long)((t->h + 63u) / 64u * 64u) * 4ull * t->v > 0x2000000ull) continue;
-        if (!sink_allows(e, t->clock_khz) || ps5_flava3_modex_for_timing(t, &fx)) continue;
+        if (!sink_allows(e, t->clock_khz) || (bridge != PS5_BRIDGE_VERDE && ps5_flava3_modex_for_timing(t, &fx))) continue;
         ps5_drive_timing(t, &d);
         for (unsigned k = 0; k < n && !dup; k++) dup = same_timing(&out[k].t, &d) && out[k].t.hpos == d.hpos && out[k].t.vpos == d.vpos;
         if (dup) continue;
@@ -477,3 +480,6 @@ unsigned ps5_edid_candidates(const struct ps5_edid_info *e, struct ps5_mode_cand
     return n;
 }
 
+unsigned ps5_edid_candidates(const struct ps5_edid_info *e, struct ps5_mode_candidate *out, unsigned max) {
+    return ps5_edid_candidates_for(e, out, max, 0);
+}

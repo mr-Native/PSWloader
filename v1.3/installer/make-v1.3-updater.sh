@@ -30,7 +30,7 @@ cp -a "$SP/payload/drivers" "$SP/payload/certs" "$SP/payload/cks" "$SP/payload/v
 cp -a "$SP/payload/tools/dashboard" "$SP/payload/tools/selfcheck" "$SP/payload/tools/ps5pwr" "$P/tools/"
 cp "$SP/payload/scripts/ps5-thermal-manager.ps1" "$P/tools/thermal/"
 cp "$SP/payload/scripts/icons/"* "$P/tools/icons/"
-for f in psw-uefi-bootmanager.ps1 psw-hide-testmode.ps1 psw-startpins.ps1 psw-welcome.ps1 psw-display.ps1 PSWEdition.exe; do
+for f in psw-uefi-bootmanager.ps1 psw-hide-testmode.ps1 psw-startpins.ps1 psw-welcome.ps1 psw-display.ps1 ps5-postboot.ps1 PSWEdition.exe; do
   [ -f "$SP/payload/scripts/$f" ] && cp "$SP/payload/scripts/$f" "$P/tools/"
 done
 cp "$STICK/PSW/pswloader-upl.bin" "$STICK/PSW/pswloader-kernel.bin" "$P/firmware/"

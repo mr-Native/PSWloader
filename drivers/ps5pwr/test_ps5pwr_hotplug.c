@@ -669,11 +669,12 @@ static void test_verde_modes(void)
     M.submits = 0;
     CHECK(ps5_hp_replay(&HP, &IO, &PKT, 0, 0) == 0 && M.submits == pn);
     for (unsigned i = 0; i < pn && i < 16; i++) CHECK(M.sub_len[i] == plen[i] && memcmp(M.sub[i], prog[i], plen[i]) == 0);
-    /* v1.30: 2560x1440@120 and 3440x1440@100 are no stock timings - VERDE refuses them (PS5 Linux), nothing is sent */
+    /* v1.32: 2560x1440@120 and 3440x1440@100 (below 600 MHz) program on VERDE - it passes the DP timing through */
     mock_reset(); verde_setup(PS5_HP_PICK);
-    CHECK(ps5_hp_program_mode(&HP, &IO, &PKT, PS5_MODE_2560P120, 0, 0, st, res, &n) == PS5_HP_NO_MODE && M.submits == 0);
-    CHECK(ps5_hp_program_mode(&HP, &IO, &PKT, PS5_MODE_3440P100, 0, 0, st, res, &n) == PS5_HP_NO_MODE && M.submits == 0);
-    CHECK(HP.source != PS5_HP_SRC_PROGRAM);
+    CHECK(ps5_hp_program_mode(&HP, &IO, &PKT, PS5_MODE_2560P120, 0, 0, st, res, &n) == 0 && M.submits > 0);
+    CHECK(HP.source == PS5_HP_SRC_PROGRAM && HP.mode_id == PS5_MODE_2560P120);
+    mock_reset(); verde_setup(PS5_HP_PICK);
+    CHECK(ps5_hp_program_mode(&HP, &IO, &PKT, PS5_MODE_3440P100, 0, 0, st, res, &n) == 0 && M.submits > 0);
     /* a manual-timing boot mode (720p144) from Ps5HdmiMode is replayed on VERDE */
     mock_reset(); verde_setup(PS5_HP_REPLAY_BOOT); HP.source = PS5_HP_SRC_NONE;
     ps5_flava3_mode_for(PS5_MODE_720P144, &f);
@@ -712,25 +713,31 @@ static void test_program_timing(void)
         CHECK(ps5_hp_replay(&HP, &IO, &PKT, 0, 0) == 0 && M.submits == pn);
         for (unsigned i = 0; i < pn && i < 24; i++) CHECK(M.sub_len[i] == plen[i] && memcmp(M.sub[i], prog[i], plen[i]) == 0);
     }
-    {   /* a CEA timing PS5 Linux does not drive (720p60, VIC 4) is refused on FLAVA3 and (v1.30: stock only) on VERDE */
+    {   /* a CEA timing PS5 Linux does not drive (720p60, VIC 4) is refused on FLAVA3 (no recipe); VERDE programs it (v1.32) */
         struct ps5_timing t = { 74250, 1280, 1390, 1430, 1650, 720, 725, 730, 750, 1, 1 };
         mock_reset(); hp_setup(PS5_HP_REPLAY_BOOT, 0);
         CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &t, 0, 0, st, res, &n) == PS5_HP_NO_MODE && M.submits == 0);
         mock_reset(); verde_setup(PS5_HP_PICK);
-        CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &t, 0, 0, st, res, &n) == PS5_HP_NO_MODE && M.submits == 0);
+        CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &t, 0, 0, st, res, &n) == 0 && M.submits > 0 && HP.generic == 1);
     }
-    {   /* v1.30 VERDE (PS5 Slim): the stock timings program, 4K30 / 1440p120 / an ultrawide are refused (PS5 Linux) */
+    {   /* v1.32 VERDE (PS5 Slim): every timing up to 600 MHz programs (4K30, 1080p240 594.27 MHz of PS5 Linux), 4K120 not */
         struct ps5_timing k30 = { 297000, 3840, 4016, 4104, 4400, 2160, 2168, 2178, 2250, 1, 1 };   /* VIC 95 */
+        struct ps5_timing f240 = { 594270, 1920, 1948, 1980, 2040, 1080, 1137, 1145, 1215, 1, 0 };
+        struct ps5_timing k120 = { 1188000, 3840, 4016, 4104, 4400, 2160, 2168, 2178, 2250, 1, 1 };  /* VIC 117, FRL only */
         mock_reset(); verde_setup(PS5_HP_PICK);
-        CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &k30, 0, 0, st, res, &n) == PS5_HP_NO_MODE && M.submits == 0);
+        CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &k30, 0, 0, st, res, &n) == 0 && M.submits > 0);
+        mock_reset(); verde_setup(PS5_HP_PICK);
+        CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &f240, 0, 0, st, res, &n) == 0 && M.submits > 0);
+        mock_reset(); verde_setup(PS5_HP_PICK);
+        CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &k120, 0, 0, st, res, &n) == PS5_HP_NO_MODE && M.submits == 0);
         for (unsigned id = 0; id < PS5_MODE_COUNT; id++) {
             if (!(PS5_HP_PICK_MASK & (1u << id))) continue;
-            int stock = ps5_hdmi_mode_stock(&ps5_display_modes[id].t);
+            int ok = ps5_display_modes[id].t.clock_khz <= 600000u;
             mock_reset(); verde_setup(PS5_HP_PICK);
             int r1 = ps5_hp_program_timing(&HP, &IO, &PKT, &ps5_display_modes[id].t, 0, 0, st, res, &n);
             mock_reset(); verde_setup(PS5_HP_PICK);
             int r2 = ps5_hp_program_mode(&HP, &IO, &PKT, id, 0, 0, st, res, &n2);
-            CHECK(stock ? (r1 == 0 && r2 == 0) : (r1 == PS5_HP_NO_MODE && r2 == PS5_HP_NO_MODE));
+            CHECK(ok ? (r1 == 0 && r2 == 0) : (r1 == PS5_HP_NO_MODE && r2 == PS5_HP_NO_MODE));
         }
     }
 }
@@ -843,7 +850,7 @@ int main(int argc, char **argv)
         { "v1.13 pick on another sink (HotplugMode 4)", test_pick_on_other_sink },
         { "v1.13 program bridge for a mode id", test_program_mode },
         { "v1.18 VERDE replay (TV off/on, replug)", test_verde_replay },
-        { "v1.18/v1.30 VERDE modes (stock 1440p, ultrawide refused, manual boot mode)", test_verde_modes },
+        { "v1.18/v1.32 VERDE modes (stock 1440p, 1440p120/ultrawide up to 600 MHz, manual boot mode)", test_verde_modes },
         { "v1.28 program bridge for a timing (generic modes)", test_program_timing },
         { "v1.30 echo: short list, hold after 3, program opens the window", test_echo_loop },
         { "v1.29 same sink is not picked again", test_pick_not_repeated },

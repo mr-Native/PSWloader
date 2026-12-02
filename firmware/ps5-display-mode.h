@@ -157,4 +157,7 @@ struct ps5_mode_candidate { struct ps5_timing t; uint16_t refresh_hz; uint8_t vi
  * caller (floating point). preferred = 1 on the panel's native resolution at its highest refresh (without one: the
  * largest area at its highest refresh). Returns the count (<= max). */
 unsigned ps5_edid_candidates(const struct ps5_edid_info *edid, struct ps5_mode_candidate *out, unsigned max);
+/* r6.2.10: the same for a bridge; behind VERDE (PS5_BRIDGE_VERDE) without the FLAVA3 recipe rule - VERDE passes the DP timing
+ * through, so every timing within the sink's TMDS limit up to 600 MHz is a candidate (e.g. 1080p240). */
+unsigned ps5_edid_candidates_for(const struct ps5_edid_info *edid, struct ps5_mode_candidate *out, unsigned max, unsigned bridge);
 #endif

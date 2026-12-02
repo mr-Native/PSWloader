@@ -1,4 +1,4 @@
-# ps5-postboot.ps1 v1.0.3 (v1.0.3: USB hubs and input devices are never switched off to save power; v1.0.2: the hotplug settings of GPU driver 1228+ once the state exists; v1.0.1: every PS5 GPU id, not only 13FC/13FE) - installed by PS5 Windows Setup as task "PS5-BootConfirm" (SYSTEM,
+# ps5-postboot.ps1 v1.0.4 (v1.0.4: the hotplug settings are written only when missing - a value a user set stays; v1.0.3: USB hubs and input devices are never switched off to save power; v1.0.2: the hotplug settings of GPU driver 1228+ once the state exists; v1.0.1: every PS5 GPU id, not only 13FC/13FE) - installed by PS5 Windows Setup as task "PS5-BootConfirm" (SYSTEM,
 # at logon +90 s and at startup +4 min). Replaces the two old tasks PS5ConfirmStart (T1) and PS5NagiStartConfirm (T2).
 #  1. Boot-loop guard of bc250kmd: UnconfirmedStarts=0 in the active StateV2 generation, once the desktop runs
 #     (explorer present) or the GPU reports Status OK. At >= 2 unconfirmed starts the KMD refuses to start (Code 43).
@@ -43,7 +43,8 @@ try {
   $pk = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters'   # v1.0.2
   $hotplugChanged = $false
   foreach ($kv in @(@('EnableHotplugModeSet', 7), @('Ps5EdidDescriptor', 1))) {
-    if ((Get-ItemProperty $pk -Name $kv[0] -ErrorAction SilentlyContinue).($kv[0]) -ne $kv[1]) { New-ItemProperty $pk -Name $kv[0] -PropertyType DWord -Value $kv[1] -Force | Out-Null; $hotplugChanged = $true; L "hotplug setting $($kv[0])=$($kv[1]) set (active from the next start)" } }
+    # r4: only a missing value is set - a value a user (or a repair) wrote stays as it is
+    if ($null -eq (Get-ItemProperty $pk -Name $kv[0] -ErrorAction SilentlyContinue).($kv[0])) { New-ItemProperty $pk -Name $kv[0] -PropertyType DWord -Value $kv[1] -Force | Out-Null; $hotplugChanged = $true; L "hotplug setting $($kv[0])=$($kv[1]) set (active from the next start)" } }
   $a = (Get-ItemProperty $b).Active; $d = "$b\Generations\$a\Data"
   $gens = @(Get-ChildItem "$b\Generations" -ErrorAction SilentlyContinue)
   $gpu = @(Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -match 'VEN_1002&DEV_13[0-9A-F]{2}' })

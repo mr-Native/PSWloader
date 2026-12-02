@@ -655,6 +655,14 @@ if (Test-Path $WcSrc) {
     } catch { LogWarn "Could not set up the What's new window: $_" }
 }
 
+# 5f2. v1.3.2 r4: the boot confirmation script of the task PSW-BootConfirm (C:\ps5-work\ps5-postboot.ps1) comes with the
+#      update too - before, only a new installation brought a new version (r4: hotplug settings only written when missing).
+$PbSrc = Join-Path $ToolsSrc 'ps5-postboot.ps1'
+if ((Test-Path $PbSrc) -and (Test-Path 'C:\ps5-work')) {
+    try { Copy-Item -Path $PbSrc -Destination 'C:\ps5-work\ps5-postboot.ps1' -Force; LogOk 'Boot confirmation script (PSW-BootConfirm) updated' }
+    catch { LogWarn "Could not update the boot confirmation script: $_" }
+}
+
 # 5b. v1.0.5: support tool C:\PSWloader\selfcheck (PSWSelfCheck.cmd -> one zip with every log in ...\results)
 $SelfSrc = Join-Path $ToolsSrc 'selfcheck'
 if (Test-Path $SelfSrc) {

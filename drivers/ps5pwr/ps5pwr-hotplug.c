@@ -14,6 +14,11 @@
 static void copy(uint8_t *d, const uint8_t *s, unsigned n) { for (unsigned i = 0; i < n; i++) d[i] = s[i]; }
 static void zero(void *p, unsigned n) { for (unsigned i = 0; i < n; i++) ((uint8_t *)p)[i] = 0; }
 static int verde(const struct ps5_hp *hp) { return hp->cfg.converter == PS5_HP_CONVERTER_VERDE; }
+/* v1.32: VERDE passes the DP stream timing through (its stages write only the AVI VIC, verde-video.c), up to 600 MHz TMDS
+ * with scrambling as for 4K60; PS5 Linux 1080p240 (594.27 MHz) on VERDE ran with only isHdmiModeValid relaxed. A timing the
+ * GPU driver programs is one the sink's EDID offers within its TMDS limit (ps5-display-mode.c); a sink that rejects it
+ * gets the previous mode back (GPU driver 1239 verdict). The automatic pick for a new sink stays on the stock timings. */
+static int verde_drives(const struct ps5_timing *t) { return t && t->clock_khz <= 600000u; }
 
 /* v1.18: VERDE mode descriptor for verde-video.c. NULL = VIC16 packets (1080p60, as the firmware's SetMode(NULL));
  * 2560x1440 at any rate = the 1440 descriptor (0x400 = 03 and AVI VIC 0, PS5 Linux linkConfigVerde /
@@ -391,9 +396,9 @@ int ps5_hp_program_mode(struct ps5_hp *hp, const struct ps5_icc_io *io, struct p
     int result = 0, have = 0;
     *n = 0;
     if (mode_id >= PS5_MODE_COUNT || !(PS5_HP_PICK_MASK & (1u << mode_id))) return PS5_HP_NO_MODE;
-    if (verde(hp) && !ps5_hdmi_mode_stock(&ps5_display_modes[mode_id].t)) {   /* v1.30: VERDE drives the stock timings only */
-        ps5_hp_log(hp->log_ctx, "hotplug: program refused: mode %u (%s) is not a stock timing - VERDE drives only those (PS5 Linux)",
-                   mode_id, ps5_display_modes[mode_id].name);
+    if (verde(hp) && !verde_drives(&ps5_display_modes[mode_id].t)) {
+        ps5_hp_log(hp->log_ctx, "hotplug: program refused: mode %u (%s, %u kHz) is above the VERDE TMDS limit",
+                   mode_id, ps5_display_modes[mode_id].name, ps5_display_modes[mode_id].t.clock_khz);
         return PS5_HP_NO_MODE;
     }
     have = !ps5_flava3_modex_for((enum ps5_mode_id)mode_id, &mx);
@@ -441,9 +446,8 @@ int ps5_hp_program_timing(struct ps5_hp *hp, const struct ps5_icc_io *io, struct
     int result = 0, vic16;
     *n = 0;
     if (!t || !t->clock_khz || !t->h || !t->v) return PS5_HP_NO_MODE;
-    if (verde(hp) && !ps5_hdmi_mode_stock(t)) {                                /* v1.30: VERDE drives the stock timings only */
-        ps5_hp_log(hp->log_ctx, "hotplug: program refused: %ux%u %u kHz is not a stock timing - VERDE drives only those (PS5 Linux)",
-                   t->h, t->v, t->clock_khz);
+    if (verde(hp) && !verde_drives(t)) {
+        ps5_hp_log(hp->log_ctx, "hotplug: program refused: %ux%u %u kHz is above the VERDE TMDS limit", t->h, t->v, t->clock_khz);
         return PS5_HP_NO_MODE;
     }
     if (ps5_flava3_modex_for_timing(t, &mx)) {

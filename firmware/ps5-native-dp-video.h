@@ -140,19 +140,24 @@ STATIC VOID Ps5NativeDisplaySelect(VOID) {
  }
  EFI_STATUS S=(PS5_DISPLAY_POLICY && Video && Video->GetEdid)?Video->GetEdid(Edid,&Bytes,&Flags,&Updates):EFI_UNSUPPORTED;
  int Parsed=EFI_ERROR(S)?-2:ps5_edid_parse(Edid,(unsigned)Bytes,&Info);
+ UINT32 AutoMask=Mask;
  { /* r6.2.8 (PS5 Slim): behind VERDE PS5 Linux drives only the stock timings (isHdmiModeStock, no extended modes) - an
     * ultrawide or a manual-timing replay there gave a flickering or black picture. The bridge type is the one HdmiProbeDxe
     * published with the EDID (Ps5HdmiBridge, read after GetEdid). */
   STATIC EFI_GUID BGuid=PS5_HDMI_MODE_VENDOR_GUID_INIT; UINT8 Bridge=0; UINTN BLen=1; UINT32 BAttr=0;
   EFI_STATUS Bs=(gRT!=NULL && gRT->GetVariable!=NULL)?gRT->GetVariable(L"Ps5HdmiBridge",&BGuid,&BAttr,&BLen,&Bridge):EFI_UNSUPPORTED;
+  /* r6.2.10: only the automatic choice stays on the stock timings (no way back at boot); the resolution setting (the
+   * user's own choice, PSWloader Display) may take any mode the monitor offers within its TMDS limit - VERDE passes the
+   * DP timing through up to 600 MHz (PS5 Linux 1080p240 at 594.27 MHz behind VERDE), and Windows' GPU driver returns
+   * to the previous mode when a display drops one. */
   if(!EFI_ERROR(Bs) && BLen==1 && Bridge==PS5_BRIDGE_VERDE) {
-   UINT32 Before=Mask; Mask&=ps5_display_stock_mask();
-   DEBUG((DEBUG_ERROR,"PS5 display: VERDE bridge - stock modes only, replay-mask %x -> %x\n",Before,Mask));
+   AutoMask=Mask&ps5_display_stock_mask();
+   DEBUG((DEBUG_ERROR,"PS5 display: VERDE bridge - automatic choice from the stock modes, replay-mask %x -> %x\n",Mask,AutoMask));
   }
  }
- if(Parsed==0)mPs5ModeId=PS5_DISPLAY_POLICY==3?ps5_display_select_largest(&Info,0,Mask):
-                         (PS5_DISPLAY_POLICY==2 && mPs5RefreshMax)?ps5_display_select_refresh_max(&Info,Mask):   /* r5.21: native first */
-                         ps5_display_select(&Info,PS5_DISPLAY_POLICY==1?60:0,Mask);
+ if(Parsed==0)mPs5ModeId=PS5_DISPLAY_POLICY==3?ps5_display_select_largest(&Info,0,AutoMask):
+                         (PS5_DISPLAY_POLICY==2 && mPs5RefreshMax)?ps5_display_select_refresh_max(&Info,AutoMask):   /* r5.21: native first */
+                         ps5_display_select(&Info,PS5_DISPLAY_POLICY==1?60:0,AutoMask);
 /* r5.27: resolution= from the settings wins when the monitor offers it and its replay is compiled in */
  mPs5ChoiceMask=Parsed==0?ps5_display_choice_mask(&Info,Mask):0;
  mPs5ResResult=0;
