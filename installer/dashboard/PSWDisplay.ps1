@@ -123,6 +123,7 @@ $next = if ($cur -eq 'keep' -or $cur -eq 'basic') { 'basic' } else { 'keep' }
 Write-RescueLog "rescue: long press, state $cur -> $next"
 Set-DisplayState $next 'power button'
 New-ItemProperty -Path $OwnKey -Name 'RescueAt' -PropertyType String -Value (Get-Date).ToString('o') -Force | Out-Null
-if ($next -eq 'basic' -or $ResetResolution) { Reset-FirmwareResolution }
+# v1.1 (GitHub #48): reset firmware resolution to auto on BOTH rescue steps (keep and basic) so a bad UEFI resolution is rescued on the first long press
+Reset-FirmwareResolution
 Restart-Console "display rescue ($next)"
 exit 0

@@ -124,6 +124,7 @@ try {
     # resumes from the bytes it has (HTTP Range, a fresh redirect each time), up to 8 tries; a server that ignores the range
     # starts over. The SHA-256 check against GitHub's digest below still decides.
     $total = [int64]$asset.size; $done = [int64]0; $last = [DateTime]::MinValue; $tries = 0
+    $spdPrevDone = [int64]0; $spdPrevAt = Get-Date; $speedBps = [double]0
     $out = [IO.File]::Create($zip); $buf = New-Object byte[] 1048576
     try {
       while ($true) {
@@ -132,14 +133,29 @@ try {
           $wr = [Net.HttpWebRequest]::Create($url); $wr.UserAgent = 'PSWloader-Updater'; $wr.Timeout = 30000; $wr.ReadWriteTimeout = 60000
           if ($done -gt 0) { $wr.AddRange([int64]$done) }
           $resp = $wr.GetResponse()
-          if ($done -gt 0 -and [int]$resp.StatusCode -ne 206) { Log "resume refused (HTTP $([int]$resp.StatusCode)) - from the start"; $out.SetLength(0); $done = 0 }
+          if ($done -gt 0 -and [int]$resp.StatusCode -ne 206) { Log "resume refused (HTTP $([int]$resp.StatusCode)) - from the start"; $out.SetLength(0); $done = 0; $spdPrevDone = 0; $speedBps = 0 }
           if ($done -eq 0 -and $resp.ContentLength -gt 0) { $total = $resp.ContentLength }
+          $spdPrevDone = $done; $spdPrevAt = Get-Date
           $in = $resp.GetResponseStream()
           while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
             $out.Write($buf, 0, $n); $done += $n
-            if (((Get-Date) - $last).TotalMilliseconds -ge 250) {
-              $last = Get-Date; $pct = if ($total -gt 0) { [int](100 * $done / $total) } else { -1 }
-              Set-Status 'downloading' ('Downloading PSWloader {0} - {1:N0} of {2:N0} MB' -f $tag, ($done / 1MB), ($total / 1MB)) $pct @{ done = $done; total = $total }
+            $now = Get-Date
+            if (($now - $last).TotalMilliseconds -ge 250) {
+              $dt = ($now - $spdPrevAt).TotalSeconds
+              if ($dt -ge 0.25) {
+                $instBps = ($done - $spdPrevDone) / $dt
+                $speedBps = if ($speedBps -le 0) { $instBps } else { 0.7 * $speedBps + 0.3 * $instBps }
+                $spdPrevDone = $done; $spdPrevAt = $now
+              }
+              $last = $now; $pct = if ($total -gt 0) { [int](100 * $done / $total) } else { -1 }
+              $etaSec = if ($speedBps -gt 1024 -and $total -gt $done) { [int][Math]::Ceiling(($total - $done) / $speedBps) } else { -1 }
+              $extra = ''
+              if ($speedBps -gt 0) {
+                $spdStr = if ($speedBps -ge 1MB) { '{0:N1} MB/s' -f ($speedBps / 1MB) } else { '{0:N0} KB/s' -f ($speedBps / 1KB) }
+                $etaStr = if ($etaSec -ge 60) { ', ~{0}m {1}s left' -f [int][Math]::Floor($etaSec / 60), ($etaSec % 60) } elseif ($etaSec -ge 0) { ', ~{0}s left' -f $etaSec } else { '' }
+                $extra = " ($spdStr$etaStr)"
+              }
+              Set-Status 'downloading' ('Downloading PSWloader {0} - {1:N1} / {2:N1} MB{3}' -f $tag, ($done / 1MB), ($total / 1MB), $extra) $pct @{ done = $done; total = $total; speedBps = [int64][Math]::Round($speedBps); etaSec = $etaSec }
             }
           }
           if ($total -gt 0 -and $done -lt $total) { throw "the connection ended at $done of $total bytes" }

@@ -1131,8 +1131,8 @@ function Fill-Tools {
           if ($g -and ($g.ConfigManagerErrorCode -eq 'CM_PROB_DISABLED' -or $g.Problem -eq 'CM_PROB_DISABLED')) { $gpuOff = $true } } catch { }
     $st = if ($gpuOff) { 'basic' } elseif ($hms -eq 0 -and $hm -eq 0) { 'keep' } elseif ($null -ne $hms -and ([int]$hms -band 8) -and $hm -eq 4) { 'test' } else { 'normal' }
     $desc = switch ($st) {
-      'basic'  { 'Basic display (GPU driver off after rescue). Hold the console power button 2-8 s for blind display rescue.' }
-      'keep'   { 'Safe display (firmware picture kept). Hold the console power button 2-8 s for blind display rescue.' }
+      'basic'  { 'Basic display (GPU driver off after rescue; Windows Settings locked to boot resolution). Click Restore normal or hold power button 2-8 s.' }
+      'keep'   { 'Safe display (after rescue: Windows Settings is locked to the boot resolution; click Restore normal to unlock or change resolution in UEFI Boot Manager -> Display).' }
       'test'   { 'Runtime display modes (test). Hold the console power button 2-8 s if the screen goes black.' }
       default  { if ($conv -eq 3 -or $kept -eq 1) { 'Normal (firmware picture kept for stability; change resolution in UEFI Boot Manager -> Display). Hold power button 2-8 s for rescue.' }
                  else { 'Normal (automatic resolutions & hotplug). Hold the console power button 2-8 s for blind display rescue.' } }
@@ -1167,7 +1167,7 @@ function Fill-Tools {
       $script:DisplayRow.Tag.Status.Text = 'Restarting in 5 s ...'; $script:DisplayRow.Tag.Status.Visibility = 'Visible'
       $script:DisplayRow.Tag.Button.IsEnabled = $false
     }
-  }.GetNewClosure())
+  }.GetNewClosure()) $false ($dmInfo.State -in 'keep', 'basic')
   [void]$u.ToolsHelp.Children.Add($script:DisplayRow)
   # v1.9.2: a page of the Dashboard; a pre-release has no "What's new" (its release notes say what changed)
   if (-not (Test-PswPreRelease)) { [void]$u.ToolsHelp.Children.Add((Row "What's new" 'The new features of this PSWloader release.' "Show" { Show-Page 'WhatsNew' })) }
@@ -1323,6 +1323,7 @@ $BetaKey = 'HKCU:\Software\PSWloader'
 $u.UpdBeta.IsChecked = ((Get-ItemProperty -Path $BetaKey -Name BetaUpdates -ErrorAction SilentlyContinue).BetaUpdates -eq 1)
 function Find-Update {
   if ($script:UpdBusy) { return }   # v1.9: a download or install is running - its state stays on the page
+  if ((Restore-UpdState) -eq 'busy') { $u.UpdInstall.IsEnabled = $false; return }   # v1.9.5 (#47): attach to an already-running background download/install
   $beta = [bool]$u.UpdBeta.IsChecked
   $u.UpdState.Text = 'Looking for updates ...'; $u.UpdInstall.IsEnabled = $false; $u.UpdInstall.Style = $root.Resources['Btn']
   $u.UpdLatestCap.Text = 'NEWEST VERSION'
