@@ -1,6 +1,6 @@
-# PSWDisplay.ps1 v1.0 (PSWloader v1.3.2 r5) - the display states of PSWloader and the way back to a picture.
-# Runs as SYSTEM or as administrator: started by the power-button listener (long press, ps5-powerbutton 1.1) and by the
-# PSWloader Power task (Dashboard, PSWPowerApply.ps1).
+# PSWDisplay.ps1 v1.1 (PSWloader v1.3.3-beta-r1) - the display states of PSWloader and the way back to a picture.
+# Runs as SYSTEM or as administrator: started by the power-button listener (3x short press within 5 s, ps5-powerbutton 1.3)
+# and by the PSWloader Power task (Dashboard, PSWPowerApply.ps1).
 #
 # States (HKLM\SOFTWARE\PSWloader\Display\State):
 #   normal  as shipped: bc250kmd\Parameters\EnableHotplugModeSet = 7, ps5pwr\Parameters\HotplugMode not set. Windows lists
@@ -22,6 +22,7 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([ValidateSet('Status', 'Set', 'Rescue')][string]$Mode = 'Status',
       [ValidateSet('normal', 'keep', 'basic', 'test')][string]$State = 'normal',
+      [ValidateSet('', 'keep')][string]$PreApplied = '',
       [switch]$Restart, [switch]$ResetResolution, [string]$By = 'manual')
 $ErrorActionPreference = 'Stop'
 $KmdKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters'
@@ -79,15 +80,30 @@ function Set-GpuEnabled([bool]$On) {
   $out = & pnputil.exe $verb "$($gpu.InstanceId)" 2>&1 | Out-String
   Write-RescueLog ("gpu: pnputil {0} exit {1}: {2}" -f $verb, $LASTEXITCODE, (($out -replace '\s+', ' ').Trim()))
 }
+function Reset-GpuBootLoopGuard {
+  try {
+    $st = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2'
+    $a = (Get-ItemProperty -Path $st -Name Active -ErrorAction SilentlyContinue).Active
+    if (-not $a) { return }
+    $d = "$st\Generations\$a\Data"
+    if (-not (Test-Path -LiteralPath $d)) { return }
+    $unc = (Get-ItemProperty -Path $d -Name UnconfirmedStarts -ErrorAction SilentlyContinue).UnconfirmedStarts
+    $step = [string](Get-ItemProperty -Path "$d\StartRecord" -Name Step -ErrorAction SilentlyContinue).Step
+    if (($unc -ge 2) -or ($step -eq 'BootLoopGuard')) {
+      New-ItemProperty -Path $d -Name UnconfirmedStarts -PropertyType DWord -Value 0 -Force | Out-Null
+      Write-RescueLog "gpu: cleared BootLoopGuard (UnconfirmedStarts $unc -> 0, step=$step)"
+    }
+  } catch { }
+}
 function Set-DisplayState([string]$To, [string]$Who) {
   $from = (Get-DisplayState).state
   switch ($To) {
     'normal' { Set-RegDword $KmdKey 'EnableHotplugModeSet' 7
                if ($null -ne (Get-RegValue $PwrKey 'HotplugMode')) { Remove-ItemProperty -Path $PwrKey -Name 'HotplugMode' -Force }
-               Set-GpuEnabled $true }
-    'keep'   { Set-RegDword $KmdKey 'EnableHotplugModeSet' 0; Set-RegDword $PwrKey 'HotplugMode' 0; Set-GpuEnabled $true }
+               Reset-GpuBootLoopGuard; Set-GpuEnabled $true }
+    'keep'   { Set-RegDword $KmdKey 'EnableHotplugModeSet' 0; Set-RegDword $PwrKey 'HotplugMode' 0; Reset-GpuBootLoopGuard; Set-GpuEnabled $true }
     'basic'  { Set-RegDword $KmdKey 'EnableHotplugModeSet' 0; Set-RegDword $PwrKey 'HotplugMode' 0; Set-GpuEnabled $false }
-    'test'   { Set-RegDword $KmdKey 'EnableHotplugModeSet' 15; Set-RegDword $PwrKey 'HotplugMode' 4; Set-GpuEnabled $true }
+    'test'   { Set-RegDword $KmdKey 'EnableHotplugModeSet' 15; Set-RegDword $PwrKey 'HotplugMode' 4; Reset-GpuBootLoopGuard; Set-GpuEnabled $true }
   }
   if (-not (Test-Path -LiteralPath $OwnKey)) { New-Item -Path $OwnKey -Force | Out-Null }
   New-ItemProperty -Path $OwnKey -Name 'State' -PropertyType String -Value $To -Force | Out-Null
@@ -115,15 +131,25 @@ if ($Mode -eq 'Set') {
   if ($Restart) { Restart-Console "display: $State" }
   Get-DisplayState | ConvertTo-Json; exit 0
 }
-# Rescue: one step down the ladder per long press, and a restart. A second press within 60 s of the first is the same press.
+# Rescue: one step down the ladder per 3x press, and a restart. A second press within 60 s of the first is ignored.
+# When ps5-powerbutton.exe v1.3 already wrote 'keep' atomically in C (-PreApplied keep), finish GPU enable + BootLoopGuard
+# clear + UEFI resolution reset + restart without double-stepping to 'basic'.
+if ($PreApplied -eq 'keep') {
+  Write-RescueLog "rescue: 3x press (pre-applied keep), finishing GPU/UEFI reset"
+  Reset-GpuBootLoopGuard
+  Set-GpuEnabled $true
+  Reset-FirmwareResolution
+  Restart-Console "display rescue (keep)"
+  exit 0
+}
 $last = Get-RegValue $OwnKey 'RescueAt'
 if ($last) { try { if (((Get-Date) - [datetime]$last).TotalSeconds -lt 60) { Write-RescueLog 'rescue: second request within 60 s ignored'; exit 0 } } catch { } }
 $cur = (Get-DisplayState).state
 $next = if ($cur -eq 'keep' -or $cur -eq 'basic') { 'basic' } else { 'keep' }
-Write-RescueLog "rescue: long press, state $cur -> $next"
+Write-RescueLog "rescue: 3x press, state $cur -> $next"
 Set-DisplayState $next 'power button'
 New-ItemProperty -Path $OwnKey -Name 'RescueAt' -PropertyType String -Value (Get-Date).ToString('o') -Force | Out-Null
-# v1.1 (GitHub #48): reset firmware resolution to auto on BOTH rescue steps (keep and basic) so a bad UEFI resolution is rescued on the first long press
+# v1.1 (GitHub #48): reset firmware resolution to auto on BOTH rescue steps (keep and basic) so a bad UEFI resolution is rescued on the first 3x press
 Reset-FirmwareResolution
 Restart-Console "display rescue ($next)"
 exit 0

@@ -37,7 +37,7 @@ STATIC VOID EFIAPI Ps5RescuePrintf(EFI_FILE_PROTOCOL *File, CONST CHAR8 *Fmt, ..
 
 STATIC CONST CHAR8 *Ps5RescuePciTag(UINT16 Vid, UINT16 Did, UINT8 ClassCode, UINT8 SubClass) {
   if (Vid == 0x1002) {
-    if (Did == 0x13DB || Did == 0x13DD) return "AMD GPU Oberon (PS5 Fat/Slim)";
+    if (Did == 0x13DB || Did == 0x13DD || Did == 0x13FC || Did == 0x13FE || Did == 0x13E9) return "AMD GPU Oberon (PS5 Fat/Slim)";
     if (Did == 0x13DA || Did == 0x13DC) return "AMD GPU Viola (PS5 Pro)";
     if (ClassCode == 0x03) return "AMD GPU (UNKNOWN/NEW REVISION)";
     if (ClassCode == 0x04) return "AMD Audio/HDMI";

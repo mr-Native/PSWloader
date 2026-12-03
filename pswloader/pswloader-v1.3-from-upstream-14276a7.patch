@@ -474,10 +474,10 @@ index 4f5d799..ac0e272 100644
 -    notify("Could not export Bluetooth pairings - Continuing\n");
 -
 -  size_t vram_size;
-+  /* PSWloader v1.3: Windows default carve-out 4 GiB on all consoles including PS5 Pro (16 GB GDDR6).
++  /* PSWloader v1.3.3-beta-r1: Windows default carve-out 4 GiB on all consoles including PS5 Pro (16 GB GDDR6).
 +   * Together with bc250kmd WDDM 2.0 UMA unified budget this gives 4 GiB guaranteed dedicated VRAM
 +   * plus ~12 GiB system RAM (with shared system memory on top). vram.txt (hex bytes) still overrides;
-+   * accepted are multiples of 16 MiB from 512 MiB to 4 GiB. */
++   * accepted are multiples of 16 MiB from 512 MiB to 6 GiB (e.g. 180000000 = 6 GiB, opt-in; GitHub #38). */
 +  size_t vram_default = (4ULL << 30);
 +  size_t vram_size = vram_default;
 +  const char *vram_from = "default";
@@ -497,11 +497,11 @@ index 4f5d799..ac0e272 100644
 -      vram_size = VRAM_SIZE;
 -    }
 +    size_t v = strtoull(buf_vram, NULL, 16);
-+    if (v >= (512ULL << 20) && v <= (4ULL << 30) && (v & ((16ULL << 20) - 1)) == 0) {
++    if (v >= (512ULL << 20) && v <= (6ULL << 30) && (v & ((16ULL << 20) - 1)) == 0) {
 +      vram_size = v;
 +      vram_from = "vram.txt";
 +    } else
-+      psw_log("vram.txt value '%s' ignored (hex bytes, 20000000..100000000, multiple of 1000000)\n", buf_vram);
++      psw_log("vram.txt value '%s' ignored (hex bytes, 20000000..180000000, multiple of 1000000)\n", buf_vram);
    }
 +  psw_log("VRAM carve-out %lu MiB (%s)\n", (unsigned long)(vram_size >> 20), vram_from);
  
