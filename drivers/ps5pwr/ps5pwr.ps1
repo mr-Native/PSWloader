@@ -1,4 +1,4 @@
-# ps5pwr.ps1 v1.15 (v1.15: -BapmGfxPct <85..100> = BAPM init with the GFX CAC weights scaled (driver op 3, caps 0x800; 100 = stock table); -BoostWindow <gpuMax 2230..2400> <cpuMax 3500..3800> = boost window with a raised ceiling (driver v1.15.0 op 21, caps 0x400), leave with -BoostExit; v1.14: OC ops of driver v1.14.0 (caps 0x200): -GfxVid, -SmuFeatures, -ForceGfxFreq <500..2600 MHz>,
+# ps5pwr.ps1 v1.16 (v1.16: -Hotplug shows the counter redetect of driver 1.33 and cuts a log line at its end; v1.15: -BapmGfxPct <85..100> = BAPM init with the GFX CAC weights scaled (driver op 3, caps 0x800; 100 = stock table); -BoostWindow <gpuMax 2230..2400> <cpuMax 3500..3800> = boost window with a raised ceiling (driver v1.15.0 op 21, caps 0x400), leave with -BoostExit; v1.14: OC ops of driver v1.14.0 (caps 0x200): -GfxVid, -SmuFeatures, -ForceGfxFreq <500..2600 MHz>,
 #   -ForceGfxVid <700..1129 mV>, -Unforce (clock + voltage back to the SMU); CPU (queue 3): -CpuVoltage, -CoreFreq <0..7>,
 #   -SetCpuBoostMax <3200..4000 MHz>, -CpuVidScale <-50..0>, -SetTempLimits <cpu> <gpu> (70..95 C, only lowers), -CpuOcReset
 #   (boost 3500, scale 0); every write op is followed by the matching readback; v1.13: -SetHotplug 4 = replay + pick the new sink's mode; -HotplugPick shows the pick (IOCTL 0x90D);
@@ -279,7 +279,7 @@ if ($SetHotplug -ge 0) {
 if ($Hotplug) {
   $o = [Ps5Pwr]::Call([Ps5Pwr]::HOTPLUG, $null, 12768)
   $u = { param($i) [BitConverter]::ToUInt32($o, 4 * $i) }
-  $names = 'notes hdmi unplug edid edid_same edid_diff edid_bad short_note other_event other_service stale poll_err queue_lost storms guard_ignored baseline scheduled replays replay_ok replay_fail replay_abort retries held log_only' -split ' '
+  $names = 'notes hdmi unplug edid edid_same edid_diff edid_bad short_note other_event other_service stale poll_err queue_lost storms guard_ignored baseline scheduled replays replay_ok replay_fail replay_abort retries held log_only echoes short_replays redetect' -split ' '
   $c = [ordered]@{}; for ($i = 0; $i -lt $names.Count; $i++) { $c[$names[$i]] = [BitConverter]::ToUInt32($o, 64 + 4 * $i) }
   $edidLen = [Math]::Min((& $u 9), 256)
   [ordered]@{
@@ -295,7 +295,7 @@ if ($Hotplug) {
   $lines = for ($i = 0; $i -lt 128; $i++) {
     $b = 480 + 96 * $i; $seq = [BitConverter]::ToUInt32($o, $b)
     if ($seq) { [pscustomobject]@{ seq = $seq; ms = [BitConverter]::ToUInt32($o, $b + 4)
-                                   text = [Text.Encoding]::ASCII.GetString($o, $b + 8, 88).TrimEnd([char]0) } }
+                                   text = (([Text.Encoding]::ASCII.GetString($o, $b + 8, 88)) -split [char]0, 2)[0] } }   # v1.16: only up to the first NUL (drivers before 1.33 left stack bytes behind it)
   }
   $lines | Sort-Object seq | ForEach-Object { '{0,6} {1,10} {2}' -f $_.seq, $_.ms, $_.text }
   return

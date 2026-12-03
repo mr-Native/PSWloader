@@ -143,6 +143,11 @@ int ps5_flava3_modex_for(enum ps5_mode_id id, struct ps5_flava3_mode_x *out);
  * the manual timing for every other non-CEA timing up to 297 MHz, and above that the 1440-line geometry path
  * (0x7227 = 5 + stage-14 geometry, as 2560x1440@120 and 3440x1440@60/100). Other CEA timings are not driven. */
 uint8_t ps5_cea_vic_of(const struct ps5_timing *t);                 /* 0 = not a CEA timing PS5 Linux knows */
+/* r6.2.8 (PS5 Slim): PS5 Linux isHdmiModeStock - the only timings it drives behind VERDE (getHdmiExtendedModes() is 0
+ * there): VIC 16 (1080p60), VIC 63 (1080p120), VIC 97 (2160p60), 2560x1440 at 241.5/241.7 MHz. 1 = stock. */
+int ps5_hdmi_mode_stock(const struct ps5_timing *t);
+uint32_t ps5_display_stock_mask(void);                               /* mode ids whose timing is stock (1080p60 always) */
+#define PS5_BRIDGE_VERDE 3u                                         /* ICC hdmi config converter / Ps5HdmiBridge */
 /* the timing the pipe and the bridge drive for t: the manual and geometry recipes take +H/-V (isManualTiming) */
 void ps5_drive_timing(const struct ps5_timing *t, struct ps5_timing *drive);
 int ps5_flava3_modex_for_timing(const struct ps5_timing *t, struct ps5_flava3_mode_x *out);   /* 0 = the bridge can drive t */
@@ -152,4 +157,7 @@ struct ps5_mode_candidate { struct ps5_timing t; uint16_t refresh_hz; uint8_t vi
  * caller (floating point). preferred = 1 on the panel's native resolution at its highest refresh (without one: the
  * largest area at its highest refresh). Returns the count (<= max). */
 unsigned ps5_edid_candidates(const struct ps5_edid_info *edid, struct ps5_mode_candidate *out, unsigned max);
+/* r6.2.10: the same for a bridge; behind VERDE (PS5_BRIDGE_VERDE) without the FLAVA3 recipe rule - VERDE passes the DP timing
+ * through, so every timing within the sink's TMDS limit up to 600 MHz is a candidate (e.g. 1080p240). */
+unsigned ps5_edid_candidates_for(const struct ps5_edid_info *edid, struct ps5_mode_candidate *out, unsigned max, unsigned bridge);
 #endif

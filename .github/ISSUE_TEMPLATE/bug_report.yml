@@ -1,0 +1,78 @@
+name: Bug Report / Problem
+description: Report a problem with PSWloader (logs required)
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### Please attach logs before submitting
+        Issues without logs are very difficult to diagnose. Please collect the matching log first:
+
+        1. **Windows is installed and reaches the desktop:**
+           Open **PSWloader Dashboard -> Tools -> Support zip** and drag & drop the generated `.zip` file into the Logs box below.
+        2. **Windows is not installed yet or does not reach the desktop (black screen, stuck, reboot to GameOS, missing disks):**
+           Format any USB drive as **FAT32**, create an empty file named **`pswloader.txt`** in its root folder, plug it into the PS5, run `PSWloader.elf` and wake the console (if no picture, wait 1-2 minutes and power off). Then drag & drop **`pswloader.txt`** into the Logs box below.
+
+  - type: dropdown
+    id: console
+    attributes:
+      label: Console Model
+      options:
+        - PS5 Fat (CFI-10xx / CFI-11xx / CFI-12xx)
+        - PS5 Slim (CFI-20xx / CFI-21xx / CFI-22xx)
+        - PS5 Pro (CFI-70xx)
+    validations:
+      required: true
+
+  - type: input
+    id: cfi_fw
+    attributes:
+      label: Exact Model (CFI) & PS5 System Software Version
+      placeholder: "e.g. CFI-2016, Firmware 13.40"
+    validations:
+      required: true
+
+  - type: input
+    id: psw_version
+    attributes:
+      label: PSWloader Version
+      placeholder: "e.g. v1.3.2 (PSWloader.elf 2026-12-03)"
+    validations:
+      required: true
+
+  - type: input
+    id: display
+    attributes:
+      label: TV / Monitor Model & Resolution
+      placeholder: "e.g. LG C2 4K 120Hz / ASUS 1440p 120Hz"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue clearly and the steps to reproduce it.
+      placeholder: "Describe what happened, what you tried, and whether it happens on cold boot or restart..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs (Support zip or pswloader.txt)
+      description: Drag and drop your Support zip (from PSWloader Dashboard -> Tools) or your pswloader.txt (from a FAT32 USB drive) here.
+      placeholder: "Drag & drop Support zip or pswloader.txt here..."
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Checklist
+      options:
+        - label: I have attached the required log file (Support zip or pswloader.txt) above.
+          required: true
+        - label: I confirmed kstuff and etaHEN are NOT running when starting PSWloader.elf.
+          required: true

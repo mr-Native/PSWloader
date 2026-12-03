@@ -1,0 +1,211 @@
+diff --git a/driver/umd/d3d12/engine-ddi/caps.cpp b/driver/umd/d3d12/engine-ddi/caps.cpp
+index 0054a201..c5abbca0 100644
+--- a/driver/umd/d3d12/engine-ddi/caps.cpp
++++ b/driver/umd/d3d12/engine-ddi/caps.cpp
+@@ -54,6 +54,16 @@ static_assert(D3D12DDI_SHADER_MIN_PRECISION_10_BIT == static_cast<int>(D3D12_SHA
+ // Tier 1 is the only mesh shader tier at 0092 (H:9353-9357), and the DDI and API values are equal.
+ static_assert(D3D12DDI_MESH_SHADER_TIER_NOT_SUPPORTED == static_cast<int>(D3D12_MESH_SHADER_TIER_NOT_SUPPORTED) &&
+               D3D12DDI_MESH_SHADER_TIER_1 == static_cast<int>(D3D12_MESH_SHADER_TIER_1), "mesh shader tier");
++static_assert(D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED ==
++                  static_cast<int>(D3D12_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED) &&
++              D3D12DDI_VARIABLE_SHADING_RATE_TIER_1 == static_cast<int>(D3D12_VARIABLE_SHADING_RATE_TIER_1) &&
++              D3D12DDI_VARIABLE_SHADING_RATE_TIER_2 == static_cast<int>(D3D12_VARIABLE_SHADING_RATE_TIER_2),
++              "variable shading rate tier");
++static_assert(D3D12DDI_SAMPLER_FEEDBACK_TIER_NOT_SUPPORTED ==
++                  static_cast<int>(D3D12_SAMPLER_FEEDBACK_TIER_NOT_SUPPORTED) &&
++              D3D12DDI_SAMPLER_FEEDBACK_TIER_0_9 == static_cast<int>(D3D12_SAMPLER_FEEDBACK_TIER_0_9) &&
++              D3D12DDI_SAMPLER_FEEDBACK_TIER_1_0 == static_cast<int>(D3D12_SAMPLER_FEEDBACK_TIER_1_0),
++              "sampler feedback tier");
+ // The view instancing tiers at 0092 are NOT_SUPPORTED to 3 (H:6370-6376), the same four values as the API's.
+ static_assert(D3D12DDI_VIEW_INSTANCING_TIER_NOT_SUPPORTED ==
+                   static_cast<int>(D3D12_VIEW_INSTANCING_TIER_NOT_SUPPORTED) &&
+@@ -88,8 +98,10 @@ public:
+     BC250_VKD3D_VIEW_INSTANCING_CONTRACT view_contract;
+     D3D12_FEATURE_DATA_D3D12_OPTIONS4 options4;
+     D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5;
++    D3D12_FEATURE_DATA_D3D12_OPTIONS6 options6;   // VariableShadingRateTier, ShadingRateImageTileSize, etc.
+     D3D12_FEATURE_DATA_D3D12_OPTIONS7 options7;   // MeshShaderTier, SamplerFeedbackTier
+     D3D12_FEATURE_DATA_D3D12_OPTIONS9 options9;
++    D3D12_FEATURE_DATA_D3D12_OPTIONS10 options10; // VariableRateShadingSumCombiner, MeshShaderPerPrimitiveShadingRate
+     D3D12_FEATURE_DATA_D3D12_OPTIONS11 options11;
+     D3D12_FEATURE_DATA_D3D12_OPTIONS12 options12;
+     D3D12_FEATURE_DATA_D3D12_OPTIONS13 options13;
+@@ -212,11 +224,18 @@ bool mesh_shaders(const AdapterCaps& c) noexcept {
+            reported_shader_model(c) >= D3D_SHADER_MODEL_6_5;
+ }
+ 
+-// Feature level 12_2 needs raytracing tier 1.1, mesh shaders, VRS tier 2 and sampler feedback (DirectX-Specs
+-// D3D12_FeatureLevel12_2.md). build_caps reports no VRS and no sampler feedback while their DDI slots are
+-// fail-safes (SLOTS.md), so its ceiling is 12_1 whatever the mesh shader tier says; 3DPIPELINESUPPORT has the
+-// same ceiling by contract (H:10368-10373).
+-constexpr D3D12DDI_3DPIPELINELEVEL kLevelCeiling = D3D12DDI_3DPIPELINELEVEL_12_1;
++// Feature level 12_2 (DirectX 12 Ultimate) requires raytracing tier 1.1+, mesh shaders tier 1+, VRS tier 2+,
++// sampler feedback tier 0.9+, and shader model 6.5+ (DirectX-Specs D3D12_FeatureLevel12_2.md). Report 12_2
++// dynamically and generically only when the engine and all four DDI paths actually support them; otherwise
++// clamp cleanly to 12_1 (or lower) for any GPU that lacks one of the four pillars.
++bool feature_level_12_2_ready(const AdapterCaps& c) noexcept {
++    return c.levels.MaxSupportedFeatureLevel >= D3D_FEATURE_LEVEL_12_2 &&
++           reported_shader_model(c) >= D3D_SHADER_MODEL_6_5 &&
++           c.report_raytracing_tier && c.options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1 &&
++           mesh_shaders(c) &&
++           c.options6.VariableShadingRateTier >= D3D12_VARIABLE_SHADING_RATE_TIER_2 &&
++           c.options7.SamplerFeedbackTier >= D3D12_SAMPLER_FEEDBACK_TIER_0_9;
++}
+ 
+ D3D12DDI_3DPIPELINELEVEL pipeline_level(D3D_FEATURE_LEVEL level) noexcept {
+     switch (level) {
+@@ -248,7 +267,9 @@ constexpr UINT kDeviceDependentSwizzleCount = 0;
+ D3D12DDI_3DPIPELINELEVEL lower(D3D12DDI_3DPIPELINELEVEL a, D3D12DDI_3DPIPELINELEVEL b) noexcept { return a < b ? a : b; }
+ 
+ D3D12DDI_3DPIPELINELEVEL driver_level(const AdapterCaps& c) noexcept {
+-    return lower(pipeline_level(c.levels.MaxSupportedFeatureLevel), kLevelCeiling);
++    const D3D12DDI_3DPIPELINELEVEL ceiling =
++        feature_level_12_2_ready(c) ? D3D12DDI_3DPIPELINELEVEL_12_2 : D3D12DDI_3DPIPELINELEVEL_12_1;
++    return lower(pipeline_level(c.levels.MaxSupportedFeatureLevel), ceiling);
+ }
+ 
+ // Node-indexed types: *pInfo is the node index (H:152-155, H:250-253). A null pInfo is taken as node 0
+@@ -267,8 +288,10 @@ const char* feature_name(D3D12_FEATURE f) noexcept {
+     case D3D12_FEATURE_D3D12_OPTIONS3: return "D3D12_OPTIONS3";
+     case D3D12_FEATURE_D3D12_OPTIONS4: return "D3D12_OPTIONS4";
+     case D3D12_FEATURE_D3D12_OPTIONS5: return "D3D12_OPTIONS5";
++    case D3D12_FEATURE_D3D12_OPTIONS6: return "D3D12_OPTIONS6";
+     case D3D12_FEATURE_D3D12_OPTIONS7: return "D3D12_OPTIONS7";
+     case D3D12_FEATURE_D3D12_OPTIONS9: return "D3D12_OPTIONS9";
++    case D3D12_FEATURE_D3D12_OPTIONS10: return "D3D12_OPTIONS10";
+     case D3D12_FEATURE_D3D12_OPTIONS11: return "D3D12_OPTIONS11";
+     case D3D12_FEATURE_D3D12_OPTIONS12: return "D3D12_OPTIONS12";
+     case D3D12_FEATURE_D3D12_OPTIONS13: return "D3D12_OPTIONS13";
+@@ -361,7 +384,23 @@ void fill_options(const AdapterCaps& c, uint32_t ddi_version, D3D12DDI_D3D12_OPT
+                            ? D3D12DDI_RAYTRACING_TIER_1_1
+                            : D3D12DDI_RAYTRACING_TIER_NOT_SUPPORTED;
+     if (tier12_reported(c, ddi_version)) o.RaytracingTier = static_cast<D3D12DDI_RAYTRACING_TIER>(rt12::kTier);
+-    o.VariableShadingRateTier = D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED;
++    const auto vrs_tier =
++        c.options6.VariableShadingRateTier > D3D12_VARIABLE_SHADING_RATE_TIER_2
++            ? D3D12DDI_VARIABLE_SHADING_RATE_TIER_2
++            : static_cast<D3D12DDI_VARIABLE_SHADING_RATE_TIER>(c.options6.VariableShadingRateTier);
++    o.VariableShadingRateTier = vrs_tier;
++    if (vrs_tier != D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED) {
++        o.AdditionalShadingRatesSupported = c.options6.AdditionalShadingRatesSupported;
++        o.PerPrimitiveShadingRateSupportedWithViewportIndexing =
++            c.options6.PerPrimitiveShadingRateSupportedWithViewportIndexing;
++        o.ShadingRateImageTileSize =
++            (vrs_tier >= D3D12DDI_VARIABLE_SHADING_RATE_TIER_2 && c.options6.ShadingRateImageTileSize == 0)
++                ? 8u
++                : c.options6.ShadingRateImageTileSize;
++        o.VariableRateShadingSumCombinerSupported = c.options10.VariableRateShadingSumCombinerSupported;
++        o.MeshShaderPerPrimitiveShadingRateSupported =
++            mesh_shaders(c) && c.options10.MeshShaderPerPrimitiveShadingRateSupported;
++    }
+     // Mesh shaders: the engine's own tier, which it derives from VK_EXT_mesh_shader and the two features it needs
+     // (vkd3d-proton device.c, d3d12_device_determine_mesh_shader_tier: meshShader and taskShader both VK_TRUE, else
+     // NOT_SUPPORTED). The only tier at 0092 is 1 (H:9353-9357), so a higher answer of a later engine is reported as
+@@ -373,7 +412,10 @@ void fill_options(const AdapterCaps& c, uint32_t ddi_version, D3D12DDI_D3D12_OPT
+     // no engine answer at all (no D3D12_FEATURE field carries it) and stays FALSE.
+     o.MeshShaderSupportsFullRangeRenderTargetArrayIndex =
+         mesh_shaders(c) && c.options9.MeshShaderSupportsFullRangeRenderTargetArrayIndex;
+-    o.SamplerFeedbackTier = D3D12DDI_SAMPLER_FEEDBACK_TIER_NOT_SUPPORTED;
++    o.SamplerFeedbackTier =
++        c.options7.SamplerFeedbackTier > D3D12_SAMPLER_FEEDBACK_TIER_1_0
++            ? D3D12DDI_SAMPLER_FEEDBACK_TIER_1_0
++            : static_cast<D3D12DDI_SAMPLER_FEEDBACK_TIER>(c.options7.SamplerFeedbackTier);
+     o.ProgrammableSamplePositionsTier = D3D12DDI_PROGRAMMABLE_SAMPLE_POSITIONS_TIER_NOT_SUPPORTED;
+     // Older engines report a tier despite rejecting valid repeated-layer PSOs.
+     // Require the optional full-domain contract as well as this adapter's OPTIONS3.
+@@ -538,8 +580,10 @@ HRESULT query_adapter_caps(const BC250_VKD3D_ENGINE_FUNCS* funcs, const BC250_VK
+             sizeof(c->view_contract), false},
+         {D3D12_FEATURE_D3D12_OPTIONS4, &c->options4, sizeof(c->options4), false},
+         {D3D12_FEATURE_D3D12_OPTIONS5, &c->options5, sizeof(c->options5), false},
++        {D3D12_FEATURE_D3D12_OPTIONS6, &c->options6, sizeof(c->options6), false},
+         {D3D12_FEATURE_D3D12_OPTIONS7, &c->options7, sizeof(c->options7), false},
+         {D3D12_FEATURE_D3D12_OPTIONS9, &c->options9, sizeof(c->options9), false},
++        {D3D12_FEATURE_D3D12_OPTIONS10, &c->options10, sizeof(c->options10), false},
+         {D3D12_FEATURE_D3D12_OPTIONS11, &c->options11, sizeof(c->options11), false},
+         {D3D12_FEATURE_D3D12_OPTIONS12, &c->options12, sizeof(c->options12), false},
+         {D3D12_FEATURE_D3D12_OPTIONS13, &c->options13, sizeof(c->options13), false},
+diff --git a/driver/umd/d3d12/engine-ddi/commands.cpp b/driver/umd/d3d12/engine-ddi/commands.cpp
+index 6dc3cecf..4d5e762f 100644
+--- a/driver/umd/d3d12/engine-ddi/commands.cpp
++++ b/driver/umd/d3d12/engine-ddi/commands.cpp
+@@ -650,13 +650,17 @@ void APIENTRY resolve_subresource_region(D3D12DDI_HCOMMANDLIST hlist, D3D12DDI_H
+     static_assert(D3D12DDI_RESOLVE_MODE_DECOMPRESS == static_cast<int>(D3D12_RESOLVE_MODE_DECOMPRESS) &&
+                   D3D12DDI_RESOLVE_MODE_MIN == static_cast<int>(D3D12_RESOLVE_MODE_MIN) &&
+                   D3D12DDI_RESOLVE_MODE_MAX == static_cast<int>(D3D12_RESOLVE_MODE_MAX) &&
+-                  D3D12DDI_RESOLVE_MODE_AVERAGE == static_cast<int>(D3D12_RESOLVE_MODE_AVERAGE),
++                  D3D12DDI_RESOLVE_MODE_AVERAGE == static_cast<int>(D3D12_RESOLVE_MODE_AVERAGE) &&
++                  D3D12DDI_RESOLVE_MODE_ENCODE_SAMPLER_FEEDBACK_0073 ==
++                      static_cast<int>(D3D12_RESOLVE_MODE_ENCODE_SAMPLER_FEEDBACK) &&
++                  D3D12DDI_RESOLVE_MODE_DECODE_SAMPLER_FEEDBACK_0073 ==
++                      static_cast<int>(D3D12_RESOLVE_MODE_DECODE_SAMPLER_FEEDBACK),
+                   "resolve modes");
+     static_assert(sizeof(D3D12DDI_RECT) == sizeof(D3D12_RECT), "rectangle");
+     CommandListRecord* l = list_of(hlist, "ResourceResolveSubresourceRegion");
+     if (!l || reject_in_compute_table(l)) return;
+     DeviceContext* c = l->h.device;
+-    if (mode > D3D12DDI_RESOLVE_MODE_AVERAGE) return c->report_list(l->rt, E_NOTIMPL);     // sampler feedback
++    if (mode > D3D12DDI_RESOLVE_MODE_DECODE_SAMPLER_FEEDBACK_0073) return c->report_list(l->rt, E_INVALIDARG);
+     auto* d = record_of<ResourceRecord>(dst.pDrvPrivate, Tag::Resource, c);
+     auto* s = record_of<ResourceRecord>(src.pDrvPrivate, Tag::Resource, c);
+     if (!d || !s) return c->report_list(l->rt, E_INVALIDARG);
+diff --git a/driver/umd/d3d12/engine-ddi/descriptors.cpp b/driver/umd/d3d12/engine-ddi/descriptors.cpp
+index 0571fd97..c4fd5ce1 100644
+--- a/driver/umd/d3d12/engine-ddi/descriptors.cpp
++++ b/driver/umd/d3d12/engine-ddi/descriptors.cpp
+@@ -408,6 +408,32 @@ void APIENTRY create_cbv(D3D12DDI_HDEVICE device, const D3D12DDI_CONSTANT_BUFFER
+     c->device->CreateConstantBufferView(&d, D3D12_CPU_DESCRIPTOR_HANDLE{dest.ptr});
+ }
+ 
++void APIENTRY create_sampler_feedback_uav(D3D12DDI_HDEVICE device,
++                                          D3D12DDI_HRESOURCE targeted,
++                                          D3D12DDI_HRESOURCE feedback,
++                                          D3D12DDI_CPU_DESCRIPTOR_HANDLE dest) {
++    DeviceContext* c = resolve(device);
++    if (!c) return;
++    if (!dest.ptr) {
++        c->report(E_INVALIDARG);
++        return;
++    }
++    if (!c->device8) {
++        c->report(E_NOTIMPL);
++        return;
++    }
++    ResourceRecord* t = view_resource(c, targeted);
++    ResourceRecord* f = view_resource(c, feedback);
++    if ((targeted.pDrvPrivate && !t) || (feedback.pDrvPrivate && !f)) {
++        c->report(E_INVALIDARG);
++        return;
++    }
++    c->device8->CreateSamplerFeedbackUnorderedAccessView(
++        t ? static_cast<ID3D12Resource*>(t->h.engine) : nullptr,
++        f ? static_cast<ID3D12Resource*>(f->h.engine) : nullptr,
++        D3D12_CPU_DESCRIPTOR_HANDLE{dest.ptr});
++}
++
+ void APIENTRY create_sampler(D3D12DDI_HDEVICE device, const D3D12DDIARG_CREATE_SAMPLER* args,
+                              D3D12DDI_CPU_DESCRIPTOR_HANDLE dest) {
+     DeviceContext* c = resolve(device);
+@@ -585,6 +611,7 @@ void fill_core_descriptors(D3D12DDI_DEVICE_FUNCS_CORE_0088* t) noexcept {
+     t->pfnGetCPUDescriptorHandleForHeapStart = cpu_start;
+     t->pfnGetGPUDescriptorHandleForHeapStart = gpu_start;
+     t->pfnCreateUnorderedAccessView = create_uav;
++    t->pfnCreateSamplerFeedbackUnorderedAccessView = create_sampler_feedback_uav;
+     t->pfnCreateRenderTargetView = create_rtv;
+     t->pfnCreateShaderResourceView = create_srv;
+     t->pfnCreateDepthStencilView = create_dsv;
+diff --git a/driver/umd/d3d12/engine-ddi/resources.cpp b/driver/umd/d3d12/engine-ddi/resources.cpp
+index 027226ae..51bf49d9 100644
+--- a/driver/umd/d3d12/engine-ddi/resources.cpp
++++ b/driver/umd/d3d12/engine-ddi/resources.cpp
+@@ -154,6 +154,11 @@ D3D12_RESOURCE_ALLOCATION_INFO engine_allocation_info(DeviceContext* c, const D3
+         d1.Alignment = tight_alignment ? 0 : alignment;
+         const UINT32 count = castable_count;
+         result = c->device12->GetResourceAllocationInfo3(0, 1, &d1, &count, &castable, nullptr);
++    } else if (c->device8 && (desc.SamplerFeedbackMipRegion.Width || desc.SamplerFeedbackMipRegion.Height ||
++                              desc.SamplerFeedbackMipRegion.Depth)) {
++        D3D12_RESOURCE_DESC1 d1 = desc;
++        d1.Alignment = tight_alignment ? 0 : alignment;
++        result = c->device8->GetResourceAllocationInfo2(0, 1, &d1, nullptr);
+     } else {
+ #ifdef AMDGPU_WDDM_ENGINE_DDI_HARNESS
+     legacy_sizing_calls.fetch_add(1, std::memory_order_relaxed);

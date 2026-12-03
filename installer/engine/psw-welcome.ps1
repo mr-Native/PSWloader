@@ -1,4 +1,4 @@
-# psw-welcome.ps1 v1.11 (PSWloader v1.3.1; v1.11: a version without its own news (a hotfix such as v1.3.1, or a pre-release) shows one card "Hotfixes for v1.3 - See Release Notes.", and Release notes always opens the release page of the installed version; v1.10: the version comes from the installed version.json (no fixed version any more); a pre-release (e.g. v1.3.1-beta) shows one card "Pre-Release Hotfixes - See Release Notes" and the Release notes button opens its release page; v1.9: the welcome starts with a highlighted note: Secure Boot, TPM 2.0 and CKS-signed drivers, why most anti-cheat games still refuse them and how Buy Me a Coffee can help, without a guarantee; v1.8: before the windows a silent health check with troubleshooting in the background (task PSWloader Fix), a window only when something is left or a restart finishes a repair; v1.7: "Buy me a coffee" no longer closes the window; v1.6: frameless window, Dashboard cards; v1.5: What's new cards without icons (blue bar), banner colours; v1.4: "What's new" as cards with icons, the announced features, Release notes button; v1.3: also "What's new in v1.2" after an update, same look and size; v1.2: WPF;
+# psw-welcome.ps1 v1.15 (PSWloader v1.3.2; v1.15: no "What's new" window any more - a pre-release shows none, a release opens the Dashboard on its "What's new" page (-NewsJson gives the Dashboard the cards); the silent repair shows no window either - what is left or a restart it needs opens the Dashboard on Health; v1.14: no silent repair while an update waits for its restart; v1.13: v1.3.2 cards picture fixes + updates in the Dashboard; v1.12: own news for v1.3.2 (all 40 GPU compute units), a pre-release shows the news of its release (v1.3.2-beta -> v1.3.2) and the hotfix card only without them; v1.11: a version without its own news (a hotfix such as v1.3.1, or a pre-release) shows one card "Hotfixes for v1.3 - See Release Notes.", and Release notes always opens the release page of the installed version; v1.10: the version comes from the installed version.json (no fixed version any more); a pre-release (e.g. v1.3.1-beta) shows one card "Pre-Release Hotfixes - See Release Notes" and the Release notes button opens its release page; v1.9: the welcome starts with a highlighted note: Secure Boot, TPM 2.0 and CKS-signed drivers, why most anti-cheat games still refuse them and how Buy Me a Coffee can help, without a guarantee; v1.8: before the windows a silent health check with troubleshooting in the background (task PSWloader Fix), a window only when something is left or a restart finishes a repair; v1.7: "Buy me a coffee" no longer closes the window; v1.6: frameless window, Dashboard cards; v1.5: What's new cards without icons (blue bar), banner colours; v1.4: "What's new" as cards with icons, the announced features, Release notes button; v1.3: also "What's new in v1.2" after an update, same look and size; v1.2: WPF;
 # v1.1: QR code; v1.0: plain window) - one-time windows after a new installation or an update.
 # Started by the logon task "PSWloader Welcome" (PSWSetup on a new installation: -Welcome; the updater: -Welcome -WhatsNew).
 # It waits for the first sign-in after the restart that follows the installation/update (the boot must be newer than -After),
@@ -7,9 +7,9 @@
 #     (or ProgramData\PSWloader\welcome-shown.txt); never again, also not after later updates;
 #   - What's new in this version once per version - mark WhatsNewShown=<version>; after the welcome if both are due.
 # When nothing is due any more the task removes itself. -Preview <png> [-Page Welcome|WhatsNew] renders a page into a picture.
-param([long]$After = 0, [switch]$Welcome, [switch]$WhatsNew, [string]$Preview = '', [ValidateSet('Welcome', 'WhatsNew')][string]$Page = 'Welcome', [switch]$Show)   # -Show: the -Page once, no marks (Dashboard)
+param([long]$After = 0, [switch]$Welcome, [switch]$WhatsNew, [string]$Preview = '', [ValidateSet('Welcome', 'WhatsNew')][string]$Page = 'Welcome', [switch]$Show, [switch]$NewsJson)   # -Show: the -Page once, no marks (Dashboard); -NewsJson: the news as JSON for the Dashboard
 $ErrorActionPreference = 'Stop'
-$Version = 'v1.3'   # v1.10: fallback only - the installed version (version.json, written by the installer and the updater) wins
+$Version = 'v1.3.2'   # v1.10: fallback only - the installed version (version.json, written by the installer and the updater) wins
 try { $vjNow = Get-Content "$env:ProgramData\PSWloader\version.json" -Raw -ErrorAction Stop | ConvertFrom-Json; if ($vjNow.version) { $Version = [string]$vjNow.version } } catch { }
 $PreRelease = $Version -match '-'                   # v1.10: v1.3.1-beta and the like
 $Url = 'https://buymeacoffee.com/mrnative'
@@ -21,11 +21,11 @@ $task = 'PSWloader Welcome'
 function Remove-WelcomeTask { Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue }
 function Get-Mark([string]$Name) { (Get-ItemProperty -Path $key -Name $Name -ErrorAction SilentlyContinue).$Name }
 function Set-Mark([string]$Name, $Value) {
-  try { New-Item -Path $key -Force -ErrorAction SilentlyContinue | Out-Null; Set-ItemProperty -Path $key -Name $Name -Value $Value -ErrorAction SilentlyContinue } catch { }
+  try { if (-not (Test-Path $key)) { New-Item -Path $key -Force -ErrorAction SilentlyContinue | Out-Null }; Set-ItemProperty -Path $key -Name $Name -Value $Value -ErrorAction SilentlyContinue } catch { }
 }
 
 $showWelcome = $false; $showNews = $false
-if ($Preview -or $Show) { $showWelcome = $Page -eq 'Welcome'; $showNews = $Page -eq 'WhatsNew' }
+if ($Preview -or $Show -or $NewsJson) { $showWelcome = $Page -eq 'Welcome'; $showNews = $Page -eq 'WhatsNew' }
 else {
   $welcomeDone = (Get-Mark 'WelcomeShown') -eq 1 -or (Test-Path -LiteralPath $mark)
   $showWelcome = $Welcome -and -not $welcomeDone
@@ -189,6 +189,14 @@ $NewsByVer = @{
     @([char]0xE7F4, 'M.2 & HDMI Hotplug', 'Generic internal M.2 SSD support and automatic HDMI reconnect recovery.')
   )
 }
+# v1.12/v1.16: news of the releases after v1.3 (newest first; added here so the stick's v1.3 entries stay as they are)
+$NewsByVer['v1.3.2'] = @(
+  @([char]0xE7FC, 'DirectX 12 Ultimate (Feature Level 12_2)', 'Generic DirectX 12 Ultimate support across GPUs (64-bit and 32-bit): DXR 1.2, Mesh Shaders, Variable Rate Shading Tier 2, and Sampler Feedback.'),
+  @([char]0xE950, 'All 40 GPU Compute Units (Experimental)', 'Power & Fan > Performance has a new switch that turns on the 4 extra GPU units of the PS5. Off by default.'),
+  @([char]0xE7F4, 'Picture Fixes & Power Button Gestures', 'Fixes 4K TV / PS5 Slim black screens. Power button: 1x = Reboot, hold 2 s = Shutdown, 3x/5 s = Display Rescue, 5x/5 s = UEFI Boot Manager.'),
+  @([char]0xE895, 'Updates in the Dashboard', 'Check, download and install updates right in the Dashboard with live speed/ETA progress, without an administrator prompt.')
+)
+$NewsOrder = @('v1.3.2') + $NewsOrder
 function Parse-PswVer([string]$V) {
   if ($V -match '(\d+)\.(\d+)(?:\.(\d+))?') {
     return [int]$Matches[1] * 10000 + [int]$Matches[2] * 100 + $(if ($Matches[3]) { [int]$Matches[3] } else { 0 })
@@ -209,9 +217,32 @@ function Get-NewsQueue {
   if (-not $q.Count) { return @($Version) }
   return $q
 }
+function Get-NewsItems([string]$Ver) {
+  $items = $NewsByVer[$Ver]; if (-not $items) { $items = $NewsByVer[($Ver -replace '-.*$', '')] }   # v1.12: a pre-release shows its release's news
+  if (-not $items) {   # v1.11: hotfix or pre-release without own news
+    $base = if ($Ver -match '^(v\d+\.\d+)') { $Matches[1] } else { $Ver }
+    $items = @(, @([char]0xE946, "Hotfixes for $base", 'See Release Notes.'))
+  }
+  if ($items.Count -and $items[0] -isnot [array]) { $items = @(, $items) }   # @(@(a,b,c)) is flattened by PowerShell: one card
+  , $items
+}
+# v1.15: the Dashboard's "What's new" page - the news of every release after the previous installed version (version.json),
+# newest first; a pre-release has none (its release notes say what changed)
+if ($NewsJson) {
+  $prev = ''; try { $prev = [string](Get-Content "$env:ProgramData\PSWloader\version.json" -Raw -ErrorAction Stop | ConvertFrom-Json).previousVersion } catch { }
+  $vers = @()
+  if (-not $PreRelease) {
+    $pn = Parse-PswVer $prev; $cn = Parse-PswVer $Version
+    if ($pn -gt 0) { $vers = @($NewsOrder | Where-Object { $n = Parse-PswVer $_; $n -gt $pn -and $n -le $cn }) }
+    if ($vers -notcontains $Version) { $vers = @($Version) + $vers }   # the installed release first (its hotfix card without own news)
+  }
+  $sections = @($vers | ForEach-Object { [ordered]@{ version = $_; items = @((Get-NewsItems $_) | ForEach-Object { [ordered]@{ title = $_[1]; text = $_[2] } }) } })
+  [ordered]@{ version = $Version; prerelease = $PreRelease; notes = $NotesUrl; sections = $sections } | ConvertTo-Json -Depth 5 -Compress
+  exit 0
+}
 function Build-NewsXaml([string]$Ver, [string]$NextVer = '') {
-  $items = $NewsByVer[$Ver]
-  if ($PreRelease -or -not $items) {   # v1.11: hotfix or pre-release without own news
+  $items = $NewsByVer[$Ver]; if (-not $items) { $items = $NewsByVer[($Ver -replace '-.*$', '')] }   # v1.12: a pre-release shows its release's news
+  if (-not $items) {   # v1.11: hotfix or pre-release without own news
     $base = if ($Ver -match '^(v\d+\.\d+)') { $Matches[1] } else { $Ver }
     $items = @(, @([char]0xE946, "Hotfixes for $base", 'See Release Notes.'))
   }
@@ -440,6 +471,8 @@ function Show-PswChoice([string]$Bar, [string]$Head, [string]$Text, [string[]]$I
 # fix what it can - drivers again, GPU state, devices, tasks -, check again). Only when something is left, or a repair needs
 # a restart, a window says so.
 function Invoke-SilentRepair {
+  # v1.14 (PSWloader v1.3.2): not while an update still waits for a restart (reboot cover marker) - its new drivers load then
+  if (Test-Path -LiteralPath 'C:\PSWSetup\Update\reboot-pending.txt') { return }
   $dd = "$env:ProgramData\PSWloader\dashboard"; $prog = "$dd\fix-progress.txt"
   if (-not (Get-ScheduledTask -TaskName 'PSWloader Fix' -ErrorAction SilentlyContinue)) { return }
   $t0 = Get-Date
@@ -454,6 +487,8 @@ function Invoke-SilentRepair {
   $left = @(@($ch.checks) | Where-Object { $_.state -eq 2 })
   $fixed = @(@($res.actions) | Where-Object { $_.ok -and $_.name -ne 'Check' })
   $dash = "$env:ProgramFiles\PSWloader\PSWDashboard.ps1"
+  # v1.15: with the Dashboard no window - Health lists what is left and shows "Restart pending" for a repair that needs one
+  if (($left.Count -or ($fixed.Count -and $res.restart)) -and (Test-Path -LiteralPath $dash)) { $script:OpenHealth = $true; return }
   if ($left.Count) {
     $list = ($left | Select-Object -First 4 | ForEach-Object { "-  $($_.name): $($_.detail)" }) -join "`n"
     $r = Show-PswDialog -Bar 'PSWloader' -Head 'PSWloader found a problem' -One 'Open PSWloader Dashboard' -Two 'Close' `
@@ -467,6 +502,14 @@ function Invoke-SilentRepair {
   }
 }
 
+function Open-Dashboard([string]$PageName) {   # v1.15: a page of the Dashboard instead of a window (HKCU OpenPage, one instance)
+  $dash = "$env:ProgramFiles\PSWloader\PSWDashboard.ps1"
+  if (-not (Test-Path -LiteralPath $dash)) { return $false }
+  try { $k = 'HKCU:\Software\PSWloader'; if (-not (Test-Path $k)) { New-Item -Path $k -Force | Out-Null }
+        Set-ItemProperty -Path $k -Name OpenPage -Value $PageName -Type String } catch { }
+  Start-Process "$env:SystemRoot\System32\conhost.exe" -ArgumentList "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$dash`""
+  $true
+}
 # each page: mark first (also if it is closed some other way), then show; the task goes when nothing is left
 if ($Show) { if ($showWelcome) { [void](Show-Root (Get-WelcomeRoot)) } else { Show-NewsSequence }; exit 0 }   # Dashboard: no marks, no task changes
 Invoke-SilentRepair   # v1.8
@@ -479,5 +522,9 @@ if ($showWelcome) {
 if ($showNews) {
   Set-Mark 'WhatsNewShown' $Version
   Remove-WelcomeTask
-  Show-NewsSequence
+  # v1.15: no window - a pre-release shows nothing, a release opens the Dashboard on "What's new" (the old window only without
+  # it); Health first when the silent repair left something (What's new stays under Tools and on the update result)
+  if ($script:OpenHealth) { [void](Open-Dashboard 'Health'); $script:OpenHealth = $false }
+  elseif (-not $PreRelease -and -not (Open-Dashboard 'WhatsNew')) { Show-NewsSequence }
 }
+if ($script:OpenHealth) { [void](Open-Dashboard 'Health') }

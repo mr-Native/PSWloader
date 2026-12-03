@@ -1,6 +1,38 @@
 /*
  * ps5pwr - PS5 platform power/indicator driver for native Windows 11.
  *
+ * ps5pwr v1.33.0 (GitHub #33 #40 #43 #44, selfcheck 2026-12-01 of a PS5 Slim):
+ *  - VERDE re-detection: the converter reports unplug + the EDID of the unchanged sink after every output start and after
+ *       events-on. They are its own report, not a replug: no replay, no echo, no verdict count; a replay or program is no
+ *       longer cut off at the stages after the start (ps5pwr-hotplug.h). Before: a replay for every report (v1.18-1.28:
+ *       the picture restarted every 3 s), then two short replays and a hold (v1.30), and the GPU driver took every mode
+ *       change for rejected (v1.31). Counter redetect.
+ *  - a missing Parameters\HotplugMode keeps the firmware's picture behind VERDE (no HDMI events, nothing reprogrammed) -
+ *       runtime programming is not confirmed there; behind FLAVA3 it means 4 as before. HotplugMode set explicitly is
+ *       taken as it is (4 = test the runtime path behind VERDE). Parameters\HdmiConverter (2 FLAVA3, 3 VERDE) and
+ *       HotplugKept (1 = the firmware picture is kept) tell user mode.
+ *  - power button: a long press (2..8 s) sets \BaseNamedObjects\Ps5PowerButtonLong (display rescue of the listener,
+ *       ps5-powerbutton 1.1); before, it was logged and ignored. A double press is still ignored. caps 0x400000.
+ *  - log ring: a line is zero-filled behind its text (the bytes behind it came from the stack and showed up as noise
+ *       in ps5pwr.ps1 -Hotplug and the support zip).
+ * ps5pwr v1.30.0: echo reworked - an unplug within 1.5 s after our own replay or program (the sink's answer to the start) is
+ *       answered with the short list (PS5 Linux re-modeset: stages 0..3 + unmute/audio, no HDCP-off/initVerde reset), 3 echoes in
+ *       a row -> no replays until a real replug; the HDMI events stay on (v1.29 switched them off for a replay, which could leave
+ *       a muted bridge black). Counter quiet_replays -> short_replays.
+ * ps5pwr v1.30.0: PS5 Slim (VERDE) drives only the stock timings, as PS5 Linux isHdmiModeValid (VIC 16/63/97, 2560x1440 at
+ *       241.5/241.7 MHz; getHdmiExtendedModes() is 0 behind VERDE): the pick chooses among those, IOCTL_PS5PWR_HP_PROGRAM and
+ *       _PROGRAM_TIMING refuse any other mode (PS5_HP_NO_MODE, the GPU driver keeps/returns to the old mode). 4K30, 1440p120 or
+ *       an ultrawide made the Slim flicker, and the way back left the picture black.
+ * ps5pwr v1.29.0: echo loop (selfcheck 2026-12-01, PS5 Slim + Hisense TV: HPD pulse ~250 ms after every replay, 93 replays in
+ *       5 minutes, picture flapping). Two echoes in a row -> replays with the HDMI events off like the firmware, events back after
+ *       5 s (doubled per further answer, max 60 s), the events-on answer starts no replay; the sink of the last pick is not
+ *       picked again (each pick = KMD replug + Windows mode change). Counters echoes, quiet_replays appended. ps5pwr-hotplug.h.
+ * ps5pwr v1.32.0: PS5 Slim (VERDE) programs every timing the GPU driver asks for up to 600 MHz TMDS (was: stock only); the
+ *   automatic pick for a new sink stays on the stock timings.
+ * ps5pwr v1.31.0: IOCTL_PS5PWR_HP_VERDICT 0x80026448 (read) = {size 24, version 1, prog_seq, prog_echoes, held, mode_id}: the GPU
+ *       driver (0.7.216.1239+) checks a few seconds after its mode change whether the sink took it - prog_seq counts its successful
+ *       programs, prog_echoes the sink's unplug answers since the last one (an echo = unplug within 1.5 s after a bridge start).
+ *       A sink that drops the new mode again and again (2+ echoes or the echo hold) gets the previous mode back. caps 0x200000.
  * ps5pwr v1.28.0: generic display modes. IOCTL_PS5PWR_HP_PROGRAM_TIMING 0x8002a444 {size 28, clock_khz, h, hs, he, ht, v, vs, ve,
  *       vt, hpos, vpos} programs the HDMI bridge for any timing the GPU driver (0.7.216.1235+) switches to: the recipe comes
  *       from ps5_flava3_modex_for_timing (rules of PS5 Linux isHdmiModeValid: stock VIC 16/63/97 and 1440p, manual timing up
@@ -268,14 +300,16 @@ typedef struct { PS5PWR_GFXCLK_OUT b; ULONG query_mhz, freq_mhz; } PS5PWR_GFXCLK
 #define IOCTL_PS5PWR_VERSION CTL_CODE(0x8002, 0x90A, METHOD_BUFFERED, FILE_READ_ACCESS)   /* v1.12.1 = 0x80026428 */
 typedef struct { ULONG size, major, minor, patch, caps; } PS5PWR_VERSION_OUT;
 #define PS5PWR_VER_MAJOR 1u
-#define PS5PWR_VER_MINOR 28u
+#define PS5PWR_VER_MINOR 33u
 #define PS5PWR_VER_PATCH 0u
-#define PS5PWR_CAPS (0x100000u | 0x08u | 0x10u | 0x20u | 0x40u | 0x80u | 0x100u | 0x200u | 0x400u | 0x800u | 0x1000u | 0x2000u | 0x4000u | 0x8000u | 0x10000u | 0x20000u | 0x40000u | 0x80000u)   /* v1.27.0: 0x80000 GPU_FW (Viola WGPs / SMU block) */   /* v1.24.0: 0x40000 own LED mix (Led\Mix) */   /* v1.23.0: 0x20000 LED colour + brightness */   /* v1.22.0: 0x10000 CPU clock bridge */   /* v1.21.0: 0x8000 CpbDis cleared at start */   /* v1.18.0: 0x4000 hotplug FLAVA3+VERDE, on by default */   /* v1.17.0: 0x2000 PS5 Linux fan curve in the driver */   /* v1.16.0: 0x1000 warm restart left to the firmware */   /* v1.15.0: 0x400 op 21 boost window ceiling, 0x800 BAPM op 3 GFX CAC scale */   /* v1.14.0: 0x200 OC ops 7..20 */   /* v1.13: 0x100 hotplug pick + program */
+#define PS5PWR_CAPS (0x400000u | 0x200000u | 0x100000u | 0x08u | 0x10u | 0x20u | 0x40u | 0x80u | 0x100u | 0x200u | 0x400u | 0x800u | 0x1000u | 0x2000u | 0x4000u | 0x8000u | 0x10000u | 0x20000u | 0x40000u | 0x80000u)   /* v1.27.0: 0x80000 GPU_FW (Viola WGPs / SMU block) */   /* v1.24.0: 0x40000 own LED mix (Led\Mix) */   /* v1.23.0: 0x20000 LED colour + brightness */   /* v1.22.0: 0x10000 CPU clock bridge */   /* v1.21.0: 0x8000 CpbDis cleared at start */   /* v1.18.0: 0x4000 hotplug FLAVA3+VERDE, on by default */   /* v1.17.0: 0x2000 PS5 Linux fan curve in the driver */   /* v1.16.0: 0x1000 warm restart left to the firmware */   /* v1.15.0: 0x400 op 21 boost window ceiling, 0x800 BAPM op 3 GFX CAC scale */   /* v1.14.0: 0x200 OC ops 7..20 */   /* v1.13: 0x100 hotplug pick + program */
 #define IOCTL_PS5PWR_HP_PICK CTL_CODE(0x8002, 0x90D, METHOD_BUFFERED, FILE_READ_ACCESS)      /* v1.13 = 0x80026434 */
 #define IOCTL_PS5PWR_HP_PROGRAM CTL_CODE(0x8002, 0x90E, METHOD_BUFFERED, FILE_WRITE_ACCESS)  /* v1.13 = 0x8002a438 */
 #define IOCTL_PS5PWR_HP_PROGRAM_TIMING CTL_CODE(0x8002, 0x911, METHOD_BUFFERED, FILE_WRITE_ACCESS)  /* v1.28 = 0x8002a444 */
 typedef struct { ULONG size, clock_khz; USHORT h, hs, he, ht, v, vs, ve, vt; UCHAR hpos, vpos, reserved[2]; } PS5PWR_HP_TIMING_IN;
 C_ASSERT(sizeof(PS5PWR_HP_TIMING_IN) == 28);
+#define IOCTL_PS5PWR_HP_VERDICT CTL_CODE(0x8002, 0x912, METHOD_BUFFERED, FILE_READ_ACCESS)   /* v1.31.0 = 0x80026448 */
+typedef struct { ULONG size, version, prog_seq, prog_echoes, held, mode_id; } PS5PWR_HP_VERDICT;
 #define IOCTL_PS5PWR_GPU_FW CTL_CODE(0x8002, 0x910, METHOD_BUFFERED, FILE_READ_ACCESS)   /* v1.27.0 = 0x80026440: GPU driver -> {size, viola_fw, gpu_id} -> {result, before, after, state} */
 typedef struct { ULONG size, viola_fw, gpu_id; } PS5PWR_GPU_FW_IN;
 typedef struct { LONG result; ULONG before, after, state; } PS5PWR_GPU_FW_OUT;   /* state 0 not a Pro, 1 Pro + Viola (WGPs), 2 Pro without Viola (SMU blocked) */
@@ -300,6 +334,7 @@ C_ASSERT(sizeof(PS5PWR_FAN_STATE) == 32 && sizeof(PS5PWR_TCTL) == 8);
 #define HP_ARM_TRIES 5
 #define HP_ARM_RETRY_MS 5000
 enum { HP_IDLE = 0, HP_ARMED = 1, HP_ARM_FAILED = 2, HP_INACTIVE = 3 };
+#define HP_CFG_MISSING 0xFFFFFFFFu     /* v1.33: Parameters\HotplugMode is not there */
 typedef struct { ULONG seq, ms; CHAR text[HP_LOG_TEXT]; } PS5PWR_HP_LOG;
 typedef struct {
     ULONG version, size, cfg_mode, state, mode_source, mode_id, bridge_null, pending;
@@ -339,7 +374,15 @@ typedef struct _EXT {
     ULONG btn_cfg, btn_notes, btn_presses, btn_long, btn_drained, btn_stale, btn_offs;
     ULONGLONG btn_set_ms;                 /* thread only: when the event was set (stale signal expiry) */
     struct ps5_button_keys keys;
-    PKEVENT btn_event; HANDLE btn_handle; /* \BaseNamedObjects\Ps5PowerButton, SYSTEM + Administrators only */
+    PKEVENT btn_event; HANDLE btn_handle; /* \BaseNamedObjects\Ps5PowerButton (1x short -> reboot), SYSTEM + Admins */
+    PKEVENT btn_event_long; HANDLE btn_handle_long; /* \BaseNamedObjects\Ps5PowerButtonLong (3x in 5 s -> display rescue) */
+    PKEVENT btn_event_hold; HANDLE btn_handle_hold; /* \BaseNamedObjects\Ps5PowerButtonHold (>=2 s hold, auto -> shutdown) */
+    PKEVENT btn_event_bootmgr; HANDLE btn_handle_bootmgr; /* \BaseNamedObjects\Ps5PowerButtonBootMgr (5x in 5 s -> UEFI boot mgr) */
+    ULONG btn_double, btn_holds, btn_bootmgrs;
+    ULONGLONG btn_long_ms, btn_hold_ms, btn_bootmgr_ms;
+    ULONG btn_down, btn_hold_fired, btn_click_count;
+    ULONGLONG btn_down_ms, btn_click_first_ms, btn_click_last_ms;
+    ULONG hp_default;                     /* v1.33: 1 = Parameters\HotplugMode is missing (converter default) */
     KBUGCHECK_CALLBACK_RECORD btn_bug;
     LONG btn_bug_reg;
     ULONG btn_event_logged;
@@ -901,7 +944,7 @@ static ULONGLONG now_ms(void) { return KeQueryInterruptTime() / 10000; }
 void ps5_hp_log(void *ctx, const char *fmt, ...)
 {
     PEXT e = ctx; CHAR line[HP_LOG_TEXT]; va_list ap; KIRQL irql;
-    line[0] = 0;
+    RtlZeroMemory(line, sizeof(line));                          /* v1.33: the whole line goes into the ring */
     va_start(ap, fmt);
     (void)RtlStringCbVPrintfA(line, sizeof(line), fmt, ap);     /* truncates, always terminated */
     va_end(ap);
@@ -1008,7 +1051,7 @@ static ULONG hp_arm(PEXT e, ULONG cfg)
     struct ps5_hp *hp = &e->hp; struct ps5_icc_io io;
     UCHAR mode_var[sizeof(struct ps5_hdmi_mode_var)];
     ULONG len = sizeof(hp->boot_edid);
-    int var_r, cfg_r = 1, bridge_r = 0, ev_r = 1;
+    int var_r, cfg_r = 1, bridge_r = 0, ev_r = 1, kept = 0;
     NTSTATUS st = fw_var(L"Ps5HdmiEdid", hp->boot_edid, &len);
     /* v1.7.2 : the boot EDID is only logged/reported, never compared. Booting without a display (or the
      * firmware EDID phase skipped) left hotplug off for the whole session, so a display plugged in later stayed black.
@@ -1030,7 +1073,10 @@ static ULONG hp_arm(PEXT e, ULONG cfg)
         icc_prepare(e);
         icc_io(e, &io, 12000); io.relax = icc_relax_yield;
         cfg_r = ps5_hdmi_read_config_events(&io, &hp->cfg, icc_note, e);
-        if (!cfg_r && ps5_hp_converter_ok(hp->cfg.converter)) {
+        /* v1.33: a missing HotplugMode keeps the firmware's picture where runtime programming is not confirmed (VERDE):
+         * no HDMI events, no replay, the GPU driver's programs are refused (they need the armed state) */
+        kept = !cfg_r && e->hp_default && ps5_hp_converter_ok(hp->cfg.converter) && !ps5_hp_converter_confirmed(hp->cfg.converter);
+        if (!cfg_r && !kept && ps5_hp_converter_ok(hp->cfg.converter)) {
             /* v1.18.0: the bridge readback exists on FLAVA3 only (the firmware's VideoReadRegisters refuses VERDE); without
              * Ps5HdmiMode a VERDE console assumes the firmware default 1080p60, like a failed FLAVA3 readback */
             if (hp->source == PS5_HP_SRC_NONE && hp->cfg.converter == PS5_HP_CONVERTER_FLAVA3 && (bridge_r = ps5_hp_mode_from_bridge(hp, &io)) < 0) ps5_hp_mode_default(hp);
@@ -1041,12 +1087,18 @@ static ULONG hp_arm(PEXT e, ULONG cfg)
         }
     }
     icc_release(e);
-    ULONG state = cfg_r ? HP_ARM_FAILED : !ps5_hp_converter_ok(hp->cfg.converter) ? HP_INACTIVE : ev_r ? HP_ARM_FAILED : HP_ARMED;
+    ULONG state = cfg_r ? HP_ARM_FAILED : (kept || !ps5_hp_converter_ok(hp->cfg.converter)) ? HP_INACTIVE : ev_r ? HP_ARM_FAILED : HP_ARMED;
+    if (!cfg_r) {                                    /* v1.33: for user mode (Dashboard, selfcheck) */
+        ULONG v = hp->cfg.converter; reg_set(L"HdmiConverter", REG_DWORD, &v, sizeof(v));
+        v = (ULONG)kept; reg_set(L"HotplugKept", REG_DWORD, &v, sizeof(v));
+    }
     if (bridge_r < 0) ps5_hp_log(e, "hotplug: %s: assuming 1080p60 (VIC16)", hp->cfg.converter == PS5_HP_CONVERTER_VERDE ?
                                  "VERDE without Ps5HdmiMode" : "bridge readback failed");
+    if (kept) ps5_hp_log(e, "hotplug: no HotplugMode set, converter %u: runtime programming not confirmed", hp->cfg.converter);
     ps5_hp_log(e, "hotplug: arm mode %lu: config %d converter %u events-on %d source %d mode %u -> %s", cfg, cfg_r,
                hp->cfg.converter, ev_r, hp->source, hp->mode_id,
                state == HP_ARMED ? (hp->source == PS5_HP_SRC_NONE ? "armed, replay refused (mode unknown)" : "armed")
+               : kept ? "firmware picture kept"
                : state == HP_INACTIVE ? "inactive (unknown HDMI converter)" : "failed, retry in 5 s");
     log_event(e->self, 0x11, (LONG)state, hp->source);
     return state;
@@ -1123,8 +1175,8 @@ static void hp_tick(PEXT e)
     icc_release(e);
     hp_publish(e);
     if (e->hp_stop || !ps5_hp_due(&e->hp, now)) return;
-    icc_io(e, &io, 12000); io.relax = icc_relax_yield;   /* PS5 Linux ICC_TIMEOUT_MSECS, as HdmiProbeDxe VideoStage */
     KeWaitForSingleObject(&e->hp_seq, Executive, KernelMode, FALSE, NULL);   /* v1.13: never interleave with a program */
+    icc_io(e, &io, 12000); io.relax = icc_relax_yield;   /* PS5 Linux ICC_TIMEOUT_MSECS, as HdmiProbeDxe VideoStage */
     r = ps5_hp_replay(&e->hp, &io, &g_hp_packet, hp_gate, e);
     KeSetEvent(&e->hp_seq, IO_NO_INCREMENT, FALSE);
     now = now_ms();
@@ -1147,7 +1199,24 @@ static void btn_note(void *c, uint8_t svc, uint16_t type, const uint8_t *p, unsi
     UNREFERENCED_PARAMETER(p); UNREFERENCED_PARAMETER(n);
     if (svc != PS5_BUTTON_SERVICE) return;
     e->btn_notes++;
-    if (e->btn_on) (void)ps5_button_event(&e->keys, svc, type, now_ms());   /* 0x8010 down / 0x8011 up, <2 s = short */
+    if (!e->btn_on) return;
+    ULONGLONG now = now_ms();
+    if (type == 0x8010) {
+        e->btn_down = 1; e->btn_hold_fired = 0; e->btn_down_ms = now;
+    } else if (type == 0x8011 && e->btn_down) {
+        e->btn_down = 0;
+        if (!e->btn_hold_fired) {
+            ULONGLONG held = now >= e->btn_down_ms ? now - e->btn_down_ms : 0;
+            if (held < 2000) {
+                if (e->btn_click_count == 0 || (now >= e->btn_click_first_ms && now - e->btn_click_first_ms > 5000)) {
+                    e->btn_click_first_ms = now; e->btn_click_count = 1;
+                } else {
+                    e->btn_click_count++;
+                }
+                e->btn_click_last_ms = now;
+            }
+        }
+    }
 }
 static void btn_drop(void *c, uint8_t svc, uint16_t type, const uint8_t *p, unsigned n)
 {
@@ -1190,11 +1259,12 @@ static VOID btn_bugcheck(PVOID buf, ULONG len)
 }
 /* \BaseNamedObjects\Ps5PowerButton (user mode: "Global\Ps5PowerButton"), auto-reset, SYSTEM + Administrators only:
  * a waiter consumes one short press; nobody else can open, wait (and thereby steal) or set it. */
-static NTSTATUS btn_event_create(PEXT e)
+static NTSTATUS btn_event_open(PCWSTR path, PKEVENT *event, HANDLE *handle)
 {
     ULONG acl_buf[64]; PACL acl = (PACL)acl_buf; SECURITY_DESCRIPTOR sd; OBJECT_ATTRIBUTES oa; HANDLE h; NTSTATUS st;
-    UNICODE_STRING name = RTL_CONSTANT_STRING(L"\\BaseNamedObjects\\Ps5PowerButton");
-    if (e->btn_event) return STATUS_SUCCESS;
+    UNICODE_STRING name;
+    RtlInitUnicodeString(&name, path);
+    if (*event) return STATUS_SUCCESS;
     if (!NT_SUCCESS(st = RtlCreateAcl(acl, sizeof(acl_buf), ACL_REVISION)) ||
         !NT_SUCCESS(st = RtlAddAccessAllowedAce(acl, ACL_REVISION, EVENT_ALL_ACCESS, SeExports->SeLocalSystemSid)) ||
         !NT_SUCCESS(st = RtlAddAccessAllowedAce(acl, ACL_REVISION, EVENT_ALL_ACCESS, SeExports->SeAliasAdminsSid)) ||
@@ -1202,17 +1272,34 @@ static NTSTATUS btn_event_create(PEXT e)
         !NT_SUCCESS(st = RtlSetDaclSecurityDescriptor(&sd, TRUE, acl, FALSE))) return st;
     InitializeObjectAttributes(&oa, &name, OBJ_KERNEL_HANDLE | OBJ_OPENIF, NULL, &sd);
     if (!NT_SUCCESS(st = ZwCreateEvent(&h, EVENT_ALL_ACCESS, &oa, SynchronizationEvent, FALSE))) return st;
-    if (!NT_SUCCESS(st = ObReferenceObjectByHandle(h, EVENT_ALL_ACCESS, *ExEventObjectType, KernelMode, (PVOID *)&e->btn_event, NULL))) {
-        ZwClose(h); e->btn_event = NULL; return st;
+    if (!NT_SUCCESS(st = ObReferenceObjectByHandle(h, EVENT_ALL_ACCESS, *ExEventObjectType, KernelMode, (PVOID *)event, NULL))) {
+        ZwClose(h); *event = NULL; return st;
     }
-    e->btn_handle = h;
-    KeClearEvent(e->btn_event);
+    *handle = h;
+    KeClearEvent(*event);
     return STATUS_SUCCESS;
+}
+/* v1.33: the long-press event is created with the short one; without it only the long press stays without a listener */
+static NTSTATUS btn_event_create(PEXT e)
+{
+    NTSTATUS st = btn_event_open(L"\\BaseNamedObjects\\Ps5PowerButton", &e->btn_event, &e->btn_handle);
+    if (NT_SUCCESS(st)) {
+        (void)btn_event_open(L"\\BaseNamedObjects\\Ps5PowerButtonLong", &e->btn_event_long, &e->btn_handle_long);
+        (void)btn_event_open(L"\\BaseNamedObjects\\Ps5PowerButtonHold", &e->btn_event_hold, &e->btn_handle_hold);
+        (void)btn_event_open(L"\\BaseNamedObjects\\Ps5PowerButtonBootMgr", &e->btn_event_bootmgr, &e->btn_handle_bootmgr);
+    }
+    return st;
 }
 static void btn_event_close(PEXT e)
 {
     if (e->btn_event) { ObDereferenceObject(e->btn_event); e->btn_event = NULL; }
     if (e->btn_handle) { ZwClose(e->btn_handle); e->btn_handle = NULL; }
+    if (e->btn_event_long) { ObDereferenceObject(e->btn_event_long); e->btn_event_long = NULL; }
+    if (e->btn_handle_long) { ZwClose(e->btn_handle_long); e->btn_handle_long = NULL; }
+    if (e->btn_event_hold) { ObDereferenceObject(e->btn_event_hold); e->btn_event_hold = NULL; }
+    if (e->btn_handle_hold) { ZwClose(e->btn_handle_hold); e->btn_handle_hold = NULL; }
+    if (e->btn_event_bootmgr) { ObDereferenceObject(e->btn_event_bootmgr); e->btn_event_bootmgr = NULL; }
+    if (e->btn_handle_bootmgr) { ZwClose(e->btn_handle_bootmgr); e->btn_handle_bootmgr = NULL; }
 }
 /* once per second: Parameters\EnablePowerButton (DWORD, default 1 = on; 0 = kill switch, notifications off) */
 static void btn_config(PEXT e)
@@ -1231,6 +1318,8 @@ static void btn_config(PEXT e)
     icc_acquire(e);
     if (!e->hp_stop && e->mbox) {
         ps5_button_init(&e->keys, 1000);
+        e->btn_down = 0; e->btn_hold_fired = 0; e->btn_click_count = 0;
+        e->btn_down_ms = 0; e->btn_click_first_ms = 0; e->btn_click_last_ms = 0;
         InterlockedExchange(&e->btn_on, 1);        /* before the send: a half-done enable is switched off as well */
         e->btn_enable_result = btn_send(e, 1);
         if (e->btn_enable_result) btn_off_locked(e, "enable failed");   /* error path: off + drain */
@@ -1240,10 +1329,14 @@ static void btn_config(PEXT e)
     ps5_hp_log(e, "button: notifications on: result %ld (try %ld)", e->btn_enable_result, e->btn_tries);
     if (!e->btn_enable_result) e->btn_tries = 0;
 }
-/* every tick while on: poll (unless the hotplug tick already did), hand short presses to user mode */
+/* every tick while on: poll (unless the hotplug tick already did), evaluate gestures:
+ *  - hold >= 2 s (auto, without release) -> Ps5PowerButtonHold (clean shutdown)
+ *  - 5x short within 5 s (immediate)     -> Ps5PowerButtonBootMgr (reboot to UEFI Boot Manager)
+ *  - 3x (or 4x) short within 5 s         -> Ps5PowerButtonLong (display rescue)
+ *  - 1x short                            -> Ps5PowerButton (clean reboot) */
 static void btn_tick(PEXT e)
 {
-    struct ps5_icc_io io; ULONG presses = 0, longs = 0; int k;
+    struct ps5_icc_io io; ULONG presses = 0, longs = 0, holds = 0, bootmgrs = 0, doubles = 0;
     ULONGLONG now;
     icc_acquire(e);
     if (!e->hp_stop && e->mbox && e->btn_on) {
@@ -1251,24 +1344,82 @@ static void btn_tick(PEXT e)
             icc_io(e, &io, 200);
             for (int i = 0; i < 8 && ps5_icc_poll(&io, icc_note, e) > 0; i++) {}
         }
-        while ((k = ps5_button_pop(&e->keys)) != 0) { if (k == PS5_KEY_DOWN) presses++; else longs++; }
+        now = now_ms();
+        if (e->btn_down && !e->btn_hold_fired && now >= e->btn_down_ms && (now - e->btn_down_ms) >= 2000) {
+            e->btn_hold_fired = 1;
+            e->btn_click_count = 0;
+            holds++;
+        } else if (!e->btn_down && e->btn_click_count > 0) {
+            if (e->btn_click_count >= 5) {
+                bootmgrs++;
+                e->btn_click_count = 0;
+            } else if ((now >= e->btn_click_last_ms && (now - e->btn_click_last_ms) >= 1500) ||
+                       (now >= e->btn_click_first_ms && (now - e->btn_click_first_ms) >= 5000)) {
+                if (e->btn_click_count == 1) presses++;
+                else if (e->btn_click_count == 2) doubles++;
+                else longs++; /* 3 or 4 clicks within 5 s -> display rescue */
+                e->btn_click_count = 0;
+            }
+        }
     }
     icc_release(e);
     now = now_ms();
-    if (e->hp_stop) return;                         /* S5/stop in progress: no new shutdown request */
-    if (longs) { e->btn_long += longs; ps5_hp_log(e, "button: %lu long press(es) (2..8 s) ignored", longs); }
-    if (presses && e->btn_event) {
+    if (e->hp_stop) return;                         /* S5/stop in progress: no new action */
+    if (doubles) { e->btn_double += doubles; ps5_hp_log(e, "button: %lu double press(es) ignored", doubles); }
+    if (holds) {
+        e->btn_holds += holds;
+        if (e->btn_event_hold) {
+            KeSetEvent(e->btn_event_hold, IO_NO_INCREMENT, FALSE);
+            e->btn_hold_ms = now ? now : 1;
+            ps5_hp_log(e, "button: hold >=2 s (auto) -> Ps5PowerButtonHold set (total %lu)", e->btn_holds);
+        } else ps5_hp_log(e, "button: hold >=2 s: no event, ignored");
+    } else if (e->btn_hold_ms && now - e->btn_hold_ms >= BTN_STALE_MS) {
+        e->btn_hold_ms = 0;
+        if (e->btn_event_hold && KeReadStateEvent(e->btn_event_hold)) {
+            KeClearEvent(e->btn_event_hold);
+            ps5_hp_log(e, "button: hold not consumed within %u ms -> cleared", BTN_STALE_MS);
+        }
+    }
+    if (bootmgrs) {
+        e->btn_bootmgrs += bootmgrs;
+        if (e->btn_event_bootmgr) {
+            KeSetEvent(e->btn_event_bootmgr, IO_NO_INCREMENT, FALSE);
+            e->btn_bootmgr_ms = now ? now : 1;
+            ps5_hp_log(e, "button: 5x within 5 s -> Ps5PowerButtonBootMgr set (total %lu)", e->btn_bootmgrs);
+        } else ps5_hp_log(e, "button: 5x within 5 s: no event, ignored");
+    } else if (e->btn_bootmgr_ms && now - e->btn_bootmgr_ms >= BTN_STALE_MS) {
+        e->btn_bootmgr_ms = 0;
+        if (e->btn_event_bootmgr && KeReadStateEvent(e->btn_event_bootmgr)) {
+            KeClearEvent(e->btn_event_bootmgr);
+            ps5_hp_log(e, "button: bootmgr press not consumed within %u ms -> cleared", BTN_STALE_MS);
+        }
+    }
+    if (longs) {                                    /* 3x within 5 s -> display rescue */
+        e->btn_long += longs;
+        if (e->btn_event_long) {
+            KeSetEvent(e->btn_event_long, IO_NO_INCREMENT, FALSE);
+            e->btn_long_ms = now ? now : 1;
+            ps5_hp_log(e, "button: 3x within 5 s -> Ps5PowerButtonLong set (total %lu)", e->btn_long);
+        } else ps5_hp_log(e, "button: 3x within 5 s: no event, ignored");
+    } else if (e->btn_long_ms && now - e->btn_long_ms >= BTN_STALE_MS) {
+        e->btn_long_ms = 0;
+        if (e->btn_event_long && KeReadStateEvent(e->btn_event_long)) {
+            KeClearEvent(e->btn_event_long);
+            ps5_hp_log(e, "button: rescue press not consumed within %u ms -> cleared", BTN_STALE_MS);
+        }
+    }
+    if (presses && e->btn_event) {                  /* 1x short -> clean reboot */
         e->btn_presses += presses;
         KeSetEvent(e->btn_event, IO_NO_INCREMENT, FALSE);
         e->btn_set_ms = now ? now : 1;
-        ps5_hp_log(e, "button: short press -> Ps5PowerButton set (total %lu)", e->btn_presses);
+        ps5_hp_log(e, "button: 1x short press -> Ps5PowerButton set (total %lu)", e->btn_presses);
         log_event(e->self, 0x12, (LONG)presses, (LONG)e->btn_presses);
         { ULONG n = e->btn_presses; reg_set(L"PowerButtonPresses", REG_DWORD, &n, sizeof(n)); }
     } else if (e->btn_set_ms && now - e->btn_set_ms >= BTN_STALE_MS) {
         e->btn_set_ms = 0;
         if (e->btn_event && KeReadStateEvent(e->btn_event)) {
             KeClearEvent(e->btn_event); e->btn_stale++;
-            ps5_hp_log(e, "button: press not consumed within %u ms (no listener?) -> cleared", BTN_STALE_MS);
+            ps5_hp_log(e, "button: press not consumed within %u ms -> cleared", BTN_STALE_MS);
         }
     }
 }
@@ -1488,7 +1639,10 @@ static VOID hp_thread(PVOID ctx)
         int second = tick++ % (1000 / HP_TICK_MS) == 0;
         if (second) btn_config(e);                       /* v1.10: EnablePowerButton once per second */
         if (second) {                                    /* HotplugMode once per second */
-            ULONG m = reg_dword(L"HotplugMode", PS5_HP_PICK);   /* v1.18.0: on by default (was 0 = off) */
+            ULONG m = reg_dword(L"HotplugMode", HP_CFG_MISSING);   /* v1.18.0: on by default (was 0 = off) */
+            ULONG missing = m == HP_CFG_MISSING;                 /* v1.33: the converter decides what a missing value means (hp_arm) */
+            if (missing) m = PS5_HP_PICK;
+            if (missing != e->hp_default) { e->hp_default = missing; if (e->hp_state == HP_INACTIVE || e->hp_state == HP_ARMED) { if (e->hp_state == HP_ARMED) hp_disarm(e); e->hp_state = HP_IDLE; tries = 0; retry_at = 0; } }
             if (m > PS5_HP_PICK) m = 0;   /* v1.13: 4 = PICK */
             if (m != e->hp_cfg) {
                 ps5_hp_log(e, "hotplug: HotplugMode %lu -> %lu", e->hp_cfg, m);
@@ -1952,6 +2106,16 @@ static NTSTATUS dispatch_ctl(PDEVICE_OBJECT d, PIRP irp)
         *(LONG *)b = r;
         return complete(irp, STATUS_SUCCESS, 20);
     }
+    if (code == IOCTL_PS5PWR_HP_VERDICT) {   /* v1.31: did the sink take the last program? (read only, no ICC) */
+        PS5PWR_HP_VERDICT *o;
+        if (!e || !e->started || e->hp_state != HP_ARMED) return complete(irp, STATUS_DEVICE_NOT_READY, 0);
+        if (s->Parameters.DeviceIoControl.OutputBufferLength < sizeof(PS5PWR_HP_VERDICT)) return complete(irp, STATUS_BUFFER_TOO_SMALL, 0);
+        o = irp->AssociatedIrp.SystemBuffer;
+        RtlZeroMemory(o, sizeof(*o));
+        o->size = sizeof(*o); o->version = 1;
+        o->prog_seq = e->hp.prog_seq; o->prog_echoes = e->hp.prog_echoes; o->held = (ULONG)e->hp.held; o->mode_id = e->hp.mode_id;
+        return complete(irp, STATUS_SUCCESS, sizeof(*o));
+    }
     if (code == IOCTL_PS5PWR_HP_PROGRAM) {   /* v1.13: program the bridge for a mode id; needs armed hotplug (converter config) */
         PS5PWR_HP_PROGRAM_OUT *o; struct ps5_icc_io io; unsigned st[PS5_HP_MAX_STAGES], n = 0; int res[PS5_HP_MAX_STAGES], r; ULONG id;
         if (!e || !e->started || !e->mbox || e->hp_state != HP_ARMED || e->hp_stop) return complete(irp, STATUS_DEVICE_NOT_READY, 0);
@@ -1963,6 +2127,7 @@ static NTSTATUS dispatch_ctl(PDEVICE_OBJECT d, PIRP irp)
         KeWaitForSingleObject(&e->hp_seq, Executive, KernelMode, FALSE, NULL);
         icc_io(e, &io, 12000); io.relax = icc_relax_yield;
         r = ps5_hp_program_mode(&e->hp, &io, &g_hp_packet, id, hp_gate, e, st, res, &n);
+        ps5_hp_program_done(&e->hp, r, now_ms());   /* v1.30: a bridge start opens the echo window */
         KeSetEvent(&e->hp_seq, IO_NO_INCREMENT, FALSE);
         RtlZeroMemory(o, sizeof(*o));
         o->result = r; o->count = n; o->last_stage = r ? e->hp.last_stage : 0; o->mode_id = id;
@@ -1985,6 +2150,7 @@ static NTSTATUS dispatch_ctl(PDEVICE_OBJECT d, PIRP irp)
         KeWaitForSingleObject(&e->hp_seq, Executive, KernelMode, FALSE, NULL);
         icc_io(e, &io, 12000); io.relax = icc_relax_yield;
         r = ps5_hp_program_timing(&e->hp, &io, &g_hp_packet, &tm, hp_gate, e, st, res, &n);
+        ps5_hp_program_done(&e->hp, r, now_ms());   /* v1.30 */
         KeSetEvent(&e->hp_seq, IO_NO_INCREMENT, FALSE);
         RtlZeroMemory(o, sizeof(*o));
         o->result = r; o->count = n; o->last_stage = r ? e->hp.last_stage : 0; o->mode_id = 0xffffffffu;

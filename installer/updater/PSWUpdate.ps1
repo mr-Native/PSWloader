@@ -60,10 +60,18 @@ $script:RestartTwice = $false
 # 'pnputil /install' rescans the devices: 104D:9107 is stopped, the USB boot disk resets in the same second and the next
 # run ends in BUGCODE_USB3_DRIVER, again at every start until the reinstall finished. ps5pwr is updated without PnP now: the
 # new package is only added, and the service points to its ps5pwr.sys - the next start loads the new driver (one restart).
-function Set-Ps5PwrImageAtBoot([string]$StagedSys) {
+function Set-Ps5PwrImageAtBoot([string]$StagedSys, [string]$NewVer = '') {
     $want = (Get-FileHash -LiteralPath $StagedSys -Algorithm SHA256).Hash
-    $hit = Get-ChildItem "$env:SystemRoot\System32\DriverStore\FileRepository\ps5pwr.inf_amd64_*\ps5pwr.sys" -ErrorAction SilentlyContinue |
+    $repo = "$env:SystemRoot\System32\DriverStore\FileRepository"
+    $hit = Get-ChildItem "$repo\ps5pwr.inf_amd64_*\ps5pwr.sys" -ErrorAction SilentlyContinue |
         Where-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash -eq $want } | Select-Object -First 1
+    if (-not $hit -and $NewVer) {
+        $hit = Get-ChildItem "$repo\ps5pwr.inf_amd64_*\ps5pwr.inf" -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending |
+            Where-Object { (Select-String -LiteralPath $_.FullName -Pattern "^\s*DriverVer\s*=\s*[^,]+,\s*$([regex]::Escape($NewVer))\b" -Quiet) } |
+            ForEach-Object { Get-Item (Join-Path $_.DirectoryName 'ps5pwr.sys') -ErrorAction SilentlyContinue } |
+            Select-Object -First 1
+    }
     if (-not $hit) { return $null }
     $img = '\SystemRoot\System32\DriverStore\FileRepository\' + $hit.Directory.Name + '\ps5pwr.sys'
     Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr' -Name ImagePath -Value $img -Type ExpandString -ErrorAction Stop
@@ -120,6 +128,43 @@ function Mount-Esp {
         return $null
     }
     return $null
+}
+# v1.3.2 (user: "a warm restart does not swap the firmware, r6.2.3 to r6.2.7 needed a new PSWloader.elf"): Mount-Esp took the
+# first system partition Windows listed; with Windows on USB plus an internal ESP (or a second stick) that was not the ESP the
+# firmware reads (the config ESP with \PS5UEFI.CFG). The firmware goes on every ESP that belongs to PSWloader now (Windows boot
+# manager, \PS5UEFI.CFG or \PSWloader), firmware r6.2.9+ also reads the config and the boot ESP and starts the newer file.
+# Returns @( @{ Root = 'S:'; Temp = $true; Disk = 0; Part = 1 }, ... ); each Temp one is removed with Dismount-PswEsp.
+function Mount-PswEsps {
+    $out = @()
+    # the Windows ESP counts only on the disk that holds C: (the boot ESP) - other Windows disks are not PSWloader's
+    $sysDisk = try { (Get-Partition -DriveLetter $env:SystemDrive[0] -ErrorAction Stop).DiskNumber } catch { -1 }
+    $esps = @(Get-Partition -ErrorAction SilentlyContinue | Where-Object { [string]$_.GptType -eq '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' -or $_.IsSystem })
+    foreach ($p in $esps) {
+        $root = $null; $temp = $false
+        if ($p.DriveLetter -and $p.DriveLetter -ne [char]0 -and (Test-Path "$($p.DriveLetter):\")) { $root = "$($p.DriveLetter):" }
+        else {
+            foreach ($c in [char[]]'SRQPONMLKJIHGT') {
+                if (Test-Path "${c}:\") { continue }
+                try { Add-PartitionAccessPath -DiskNumber $p.DiskNumber -PartitionNumber $p.PartitionNumber -AccessPath "${c}:\" -ErrorAction Stop; Start-Sleep -Milliseconds 300 } catch { break }
+                if (Test-Path "${c}:\") { $root = "${c}:"; $temp = $true }
+                break
+            }
+        }
+        if (-not $root) { continue }
+        $mine = (Test-Path "$root\PS5UEFI.CFG") -or (Test-Path "$root\PSWloader") -or
+                (($p.DiskNumber -eq $sysDisk) -and (Test-Path "$root\EFI\Microsoft\Boot\bootmgfw.efi"))
+        $e = @{ Root = $root; Temp = $temp; Disk = $p.DiskNumber; Part = $p.PartitionNumber }
+        if ($mine) { $out += $e } else { Dismount-PswEsp $e }
+    }
+    if (-not $out.Count) {   # the old way as the fallback: mountvol /S (the boot ESP), when no partition could be given a letter
+        $m = Mount-Esp
+        if ($m) { $out += @{ Root = $m.Root; Temp = $false; Disk = -1; Part = -1; Legacy = $m } }
+    }
+    return $out   # not ", $out": the caller collects with @(), a comma made it one item ("S: T:")
+}
+function Dismount-PswEsp($Esp) {
+    if ($Esp -and $Esp.Legacy) { Dismount-Esp $Esp.Legacy; return }
+    if ($Esp -and $Esp.Temp) { try { Remove-PartitionAccessPath -DiskNumber $Esp.Disk -PartitionNumber $Esp.Part -AccessPath "$($Esp.Root)\" -ErrorAction Stop } catch { } }
 }
 function Dismount-Esp($Esp) {
     if ($Esp -and $Esp.Temp) { Start-Process -FilePath "$env:SystemRoot\System32\mountvol.exe" -ArgumentList "$($Esp.Root) /D" -NoNewWindow -Wait | Out-Null }
@@ -280,6 +325,10 @@ try {
     $cs = 'HKLM:\SYSTEM\CurrentControlSet'
     $regs = @(
         @("$cs\Services\bc250kmd\Parameters\DefaultsV2", 'EnableDisplayModes', 2),
+        @("$cs\Services\bc250kmd\Parameters\DefaultsV2", 'EnableDpAudio', 1),
+        @("$cs\Services\bc250kmd\Parameters\DefaultsV2", 'EnableDpAudioContainerId', 1),
+        @("$cs\Services\bc250kmd\Parameters\DefaultsV2", 'EnableDpAudioEndpoint', 1),
+        @("$cs\Services\bc250kmd\Parameters\DefaultsV2", 'EnableDpAudioStream', 1),
         @('HKLM:\SOFTWARE\amdgpu-wddm\DesktopRouter', 'DwmForceCpu', 0),
         @('HKLM:\SOFTWARE\amdgpu-wddm\DesktopRouter', 'RequireKmdSwitches', 0),
         @('HKLM:\SOFTWARE\amdgpu-wddm\DesktopRouter', 'DirectFlipFront', 0),
@@ -295,6 +344,11 @@ try {
     New-ItemProperty -Path 'HKLM:\SOFTWARE\amdgpu-wddm\AppRouter' -Name Mode -Value 'gpu-default' -PropertyType String -Force | Out-Null
     # v1.2.1: DXVK cachedDynamicResources (machine env) - speeds the per-draw dynamic constant-buffer Map, the dominant CPU-submit cost
     [Environment]::SetEnvironmentVariable('DXVK_CONFIG', 'd3d11.cachedDynamicResources=a', 'Machine')
+    # v1.3.2: clear broken VKD3D_CONFIG=single_queue if present (breaks amdgpu_wddm_d3d12.dll inline queue mode)
+    if ([Environment]::GetEnvironmentVariable('VKD3D_CONFIG', 'Machine') -eq 'single_queue') {
+        [Environment]::SetEnvironmentVariable('VKD3D_CONFIG', $null, 'Machine')
+        LogOk "GPU: cleared stale VKD3D_CONFIG=single_queue"
+    }
     LogOk "GPU: driver settings set (DefaultsV2, DesktopRouter, AppRouter, TDR) as by PSWSetup"
 } catch {
     LogWarn "GPU: could not prepare the driver prerequisites: $_"
@@ -379,11 +433,19 @@ if (Test-Path $DriversDir) {
             }
         }
         if (($p.ExitCode -eq 0 -or $p.ExitCode -eq 3010 -or $p.ExitCode -eq 259) -and ($pwrDevs.Count -or $pwrUnbound.Count)) {
+            $pwrVer = ((Select-String -Path $inf.FullName -Pattern '^\s*DriverVer\s*=\s*[^,]+,\s*([0-9.]+)' | Select-Object -First 1).Matches.Groups[1].Value)
             if ($pwrDevs.Count) {
-                $img = $null; try { $img = Set-Ps5PwrImageAtBoot (Join-Path $inf.DirectoryName 'ps5pwr.sys') } catch { $img = $null }
+                $img = $null; try { $img = Set-Ps5PwrImageAtBoot (Join-Path $inf.DirectoryName 'ps5pwr.sys') $pwrVer } catch { $img = $null }
+                $rebindOk = $true
+                foreach ($d in $pwrDevs) {
+                    if (-not (Set-ReinstallAtBoot $d.InstanceId)) { $rebindOk = $false }
+                }
                 if ($img) {
                     $script:DriversInstalled++
-                    LogOk "  Driver $rel staged; the service loads it at the next start ($img) - no device restart now"
+                    LogOk "  Driver $rel staged; the service loads it at the next start ($img, PnP rebind=$rebindOk) - no device restart now"
+                } elseif ($rebindOk) {
+                    $script:DriversInstalled++
+                    LogOk "  Driver $rel staged; PnP rebind scheduled at next start (no live Salina restart now)"
                 } else { LogWarn "  Driver $rel staged, but its file was not found in the driver store - ps5pwr stays on the old version" }
             }
             foreach ($d in $pwrUnbound) {
@@ -438,12 +500,17 @@ try {
 }
 
 # 4b. Ensure BCD flags (testsigning, disabledynamictick, bootstatuspolicy)
+# v1.3.2: with Secure Boot on (v1.3: CKS-signed drivers) Windows refuses test signing - bcdedit returned 1 and the update
+#         ended "with 2 warnings", which read like a failed update; it is not needed there, so it is not set
+$SecureBootOn = $false; try { $SecureBootOn = [bool](Confirm-SecureBootUEFI -ErrorAction Stop) } catch { }
+if ($SecureBootOn) { LogInfo "Secure Boot is on: the drivers run CKS-signed, test signing is not needed" }
 foreach ($target in @('{current}', '{default}')) {
     foreach ($pair in @(
         @('testsigning', 'on'),
         @('disabledynamictick', 'yes'),
         @('bootstatuspolicy', 'IgnoreAllFailures')
     )) {
+        if ($SecureBootOn -and $pair[0] -eq 'testsigning') { continue }
         $bp = Start-Process -FilePath "$env:SystemRoot\System32\bcdedit.exe" `
             -ArgumentList "/set $target $($pair[0]) $($pair[1])" `
             -NoNewWindow -Wait -PassThru
@@ -457,7 +524,7 @@ LogOk "Verified BCD boot configuration"
 # 4c. Prevent Windows Update from overwriting PS5 drivers
 try {
     $wuKey = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate'
-    New-Item -Path $wuKey -Force | Out-Null
+    if (-not (Test-Path $wuKey)) { New-Item -Path $wuKey -Force | Out-Null }   # v1.3.2: -Force on the existing key emptied the WU policies (AU subkey included)
     Set-ItemProperty -Path $wuKey -Name 'ExcludeWUDriversInQualityUpdate' -Value 1 -Type DWord
     LogOk "Verified ExcludeWUDriversInQualityUpdate = 1"
 } catch {
@@ -505,12 +572,54 @@ try {
 try {
     foreach ($hd in @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'PCI\VEN_1002&DEV_13EA*' })) {
         $mk = "HKLM:\SYSTEM\CurrentControlSet\Enum\$($hd.InstanceId)\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties"
-        New-Item -Path $mk -Force | Out-Null
+        if (-not (Test-Path $mk)) { New-Item -Path $mk -Force | Out-Null }   # v1.3.2: -Force emptied the key (MessageNumberLimit)
         if ((Get-ItemProperty -Path $mk -Name MSISupported -ErrorAction SilentlyContinue).MSISupported -ne 1) {
             Set-ItemProperty -Path $mk -Name MSISupported -Value 1 -Type DWord
             LogOk "HDMI audio ($($hd.InstanceId)): MSISupported = 1"
         }
     }
+    # v1.3.2: persistent HDMI audio recovery after GPU updates (restart HDAUDIO codec if HDMI endpoint is missing)
+    $hcod = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'HDAUDIO\FUNC_01&VEN_1002&DEV_AA01*' -and $_.Status -eq 'OK' }) | Select-Object -First 1
+    $hepOk = @(Get-PnpDevice -Class AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -match 'HDMI|High Definition Audio' -and $_.Status -eq 'OK' }).Count -gt 0
+    if ($hcod -and -not $hepOk) {
+        & pnputil.exe /restart-device "$($hcod.InstanceId)" 2>&1 | Out-Null
+        LogOk "HDMI audio: restarted codec $($hcod.InstanceId) to re-enumerate HDMI endpoint"
+    }
+    # v1.3.2: generic CPU/GPU low-latency gaming optimizations for existing installs
+    $mm = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile'
+    if (-not (Test-Path "$mm\Tasks\Games")) { New-Item -Path "$mm\Tasks\Games" -Force | Out-Null }
+    New-ItemProperty -Path $mm -Name 'SystemResponsiveness' -Value 0 -PropertyType DWord -Force | Out-Null
+    New-ItemProperty -Path $mm -Name 'NetworkThrottlingIndex' -Value (-1) -PropertyType DWord -Force | Out-Null
+    New-ItemProperty -Path "$mm\Tasks\Games" -Name 'GPU Priority' -Value 8 -PropertyType DWord -Force | Out-Null
+    New-ItemProperty -Path "$mm\Tasks\Games" -Name 'Priority' -Value 6 -PropertyType DWord -Force | Out-Null
+    New-ItemProperty -Path "$mm\Tasks\Games" -Name 'Scheduling Category' -Value 'High' -PropertyType String -Force | Out-Null
+    New-ItemProperty -Path "$mm\Tasks\Games" -Name 'SFIO Priority' -Value 'High' -PropertyType String -Force | Out-Null
+    New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl' -Name 'Win32PrioritySeparation' -Value 0x26 -PropertyType DWord -Force | Out-Null
+    New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel' -Name 'GlobalTimerResolutionRequests' -Value 1 -PropertyType DWord -Force | Out-Null
+    if (-not (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling')) { New-Item -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling' -Force | Out-Null }
+    New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling' -Name 'PowerThrottlingOff' -Value 1 -PropertyType DWord -Force | Out-Null
+    if (-not (Test-Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR')) { New-Item -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR' -Force | Out-Null }
+    New-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR' -Name 'AllowGameDVR' -Value 0 -PropertyType DWord -Force | Out-Null
+    if (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\DiagTrack') {
+        Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\DiagTrack' -Name 'Start' -Value 4 -Type DWord -ErrorAction SilentlyContinue
+        Stop-Service -Name 'DiagTrack' -Force -ErrorAction SilentlyContinue
+    }
+    foreach ($psOpt in @(
+        @('SUB_PROCESSOR', 'be337238-0d82-4146-a960-4f3749d470c7', 2),
+        @('SUB_PROCESSOR', '36687f9e-e3a5-4dbf-b1dc-15eb381c6863', 0),
+        @('SUB_PROCESSOR', '06cadf0e-64ed-448a-8927-ce7bf90eb35d', 10),
+        @('SUB_PROCESSOR', '4009efa7-e72d-4cba-9edf-91084ea8cbc3', 1),
+        @('501a4d13-42af-4429-9fd1-a8218c268e20', 'ee12f906-d277-404b-b6da-e5fa1a576df5', 0)
+    )) {
+        & powercfg.exe /setacvalueindex SCHEME_CURRENT $psOpt[0] $psOpt[1] "$($psOpt[2])" 2>&1 | Out-Null
+        & powercfg.exe /setdcvalueindex SCHEME_CURRENT $psOpt[0] $psOpt[1] "$($psOpt[2])" 2>&1 | Out-Null
+    }
+    & powercfg.exe /setactive SCHEME_CURRENT 2>&1 | Out-Null
+    try {
+        Add-MpPreference -ExclusionPath @('C:\ProgramData\amdgpu-wddm', 'C:\Program Files\PSWloader', 'C:\ps5-work') -ExclusionExtension @('dxvk-cache', 'vkd3d-cache', 'vkd3d-proton.cache') -ErrorAction SilentlyContinue
+        Set-MpPreference -EnableLowCpuPriority $true -ScanAvgCPULoadFactor 5 -ScanOnlyIfIdleEnabled $true -ErrorAction SilentlyContinue
+    } catch { }
+    LogOk "CPU/GPU: applied low-latency scheduling, aggressive Zen 2 boost, PCIe ASPM off, and shader-cache Defender exclusions"
     $netCls = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}'
     foreach ($sub in @(Get-ChildItem -Path $netCls -ErrorAction SilentlyContinue)) {
         $mid = [string](Get-ItemProperty -Path $sub.PSPath -Name MatchingDeviceId -ErrorAction SilentlyContinue).MatchingDeviceId
@@ -613,6 +722,14 @@ if (Test-Path $WcSrc) {
     } catch { LogWarn "Could not set up the What's new window: $_" }
 }
 
+# 5f2. v1.3.2 r4: the boot confirmation script of the task PSW-BootConfirm (C:\ps5-work\ps5-postboot.ps1) comes with the
+#      update too - before, only a new installation brought a new version (r4: hotplug settings only written when missing).
+$PbSrc = Join-Path $ToolsSrc 'ps5-postboot.ps1'
+if ((Test-Path $PbSrc) -and (Test-Path 'C:\ps5-work')) {
+    try { Copy-Item -Path $PbSrc -Destination 'C:\ps5-work\ps5-postboot.ps1' -Force; LogOk 'Boot confirmation script (PSW-BootConfirm) updated' }
+    catch { LogWarn "Could not update the boot confirmation script: $_" }
+}
+
 # 5b. v1.0.5: support tool C:\PSWloader\selfcheck (PSWSelfCheck.cmd -> one zip with every log in ...\results)
 $SelfSrc = Join-Path $ToolsSrc 'selfcheck'
 if (Test-Path $SelfSrc) {
@@ -692,10 +809,12 @@ try {
             -Trigger (New-ScheduledTaskTrigger -AtLogOn) -Principal (New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Highest) `
             -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5)) | Out-Null
         # pin now in this sign-in (the updater runs as the signed-in account, elevated) and reload the Start menu; the task
-        # finishes at the next sign-in (removes the policy again)
-        try { & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $spDst
+        # finishes at the next sign-in (removes the policy again). v1.3.2: not as SYSTEM (update from the Dashboard) - the export
+        # would be SYSTEM's Start layout and the policy would replace the users' pins; the logon task pins at the next sign-in
+        if ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -eq 'S-1-5-18') { LogInfo 'Start pins: at the next sign-in (logon task)' }
+        else { try { & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $spDst
               Get-Process -Name StartMenuExperienceHost -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-              LogInfo "Start pins: $((Get-Content "$env:ProgramData\PSWloader\startpins.log" -ErrorAction SilentlyContinue | Select-Object -Last 1))" } catch { }
+              LogInfo "Start pins: $((Get-Content "$env:ProgramData\PSWloader\startpins.log" -ErrorAction SilentlyContinue | Select-Object -Last 1))" } catch { } }
         LogOk 'Start menu: PSWloader Dashboard pinned (at the latest after the restart)'
     }
 } catch { LogWarn "Start menu pin: $_" }
@@ -723,6 +842,27 @@ if (Test-Path $FwSrc) {
                 LogWarn "Could not update firmware in $pswDir : $_"
             }
         }
+        $vDir = Join-Path $pswDir 'lib\firmware\amdgpu'
+        if (Test-Path (Join-Path $vDir 'viola_rlc.bin')) {
+            try {
+                $vFiles = @('viola_ce.bin','viola_me.bin','viola_mec.bin','viola_mec2.bin','viola_pfp.bin','viola_rlc.bin','viola_sdma.bin','viola_sdma1.bin')
+                if (@($vFiles | Where-Object { Test-Path (Join-Path $vDir $_) }).Count -eq 8) {
+                    $drvDir = Join-Path $env:SystemRoot 'System32\drivers'
+                    $vSynced = 0
+                    foreach ($vf in $vFiles) {
+                        $src = Join-Path $vDir $vf; $dst = Join-Path $drvDir $vf
+                        if (-not (Test-Path $dst) -or (Get-FileHash $src -Algorithm SHA256).Hash -ne (Get-FileHash $dst -Algorithm SHA256).Hash) {
+                            Copy-Item -Path $src -Destination "$dst.new" -Force
+                            Move-Item -Path "$dst.new" -Destination $dst -Force
+                            $vSynced++
+                        }
+                    }
+                    if ($vSynced -gt 0) { LogOk "PS5 Pro Viola GPU firmware: synced $vSynced/8 viola_*.bin into $drvDir" }
+                }
+            } catch {
+                LogWarn "Could not sync Viola GPU firmware from $vDir : $_"
+            }
+        }
     }
     if ($updatedFw -eq 0) {
         LogInfo "No mounted \PSW\ firmware directory found (All-in-One PSWloader.elf does not require external files)."
@@ -744,29 +884,30 @@ if ([string](Get-CimInstance Win32_BIOS -ErrorAction SilentlyContinue).SMBIOSBIO
 $espSwitchOk = $runRev -ge 5026003
 if (-not $espSwitchOk) { LogInfo "Running firmware $(if ($runRev) { 'r{0}.{1}.{2}' -f [int]($runRev / 1000000), [int]($runRev / 1000 % 1000), [int]($runRev % 1000) } else { 'without revision' }) cannot switch to a firmware on the EFI partition safely - the new firmware comes with the new PSWloader.elf" }
 if (Test-Path $uplSrc) {
-    $esp = Mount-Esp
-    if ($true) {
-        try {
-            if ($esp) {
+    $esps = @(Mount-PswEsps)
+    try {
+        if (-not $esps.Count) { LogWarn "No PSWloader EFI partition reachable - the firmware update needs the new PSWloader.elf" }
+        foreach ($esp in $esps) {
+            $where = "disk $($esp.Disk) partition $($esp.Part)"
+            try {
                 $fwDir = "$($esp.Root)\PSWloader\firmware"
                 if (-not $espSwitchOk) {
                     if (Test-Path "$fwDir\pswloader-upl.bin") {
                         Remove-Item -Path "$fwDir\pswloader-upl.bin", "$fwDir\update.txt" -Force -ErrorAction SilentlyContinue
-                        LogOk "Removed the firmware file from the EFI partition (the running firmware cannot start it safely)" }
-                    throw [System.OperationCanceledException]::new('skip')
+                        LogOk "Removed the firmware file from the EFI partition ($where; the running firmware cannot start it safely)" }
+                    continue
                 }
                 New-Item -ItemType Directory -Path $fwDir -Force | Out-Null
                 Copy-Item -Path $uplSrc -Destination "$fwDir\pswloader-upl.bin.new" -Force   # copy first, then swap: never a half file
                 if ((Get-FileHash "$fwDir\pswloader-upl.bin.new").Hash -ne (Get-FileHash $uplSrc).Hash) { throw 'copy check failed' }
                 Move-Item -Path "$fwDir\pswloader-upl.bin.new" -Destination "$fwDir\pswloader-upl.bin" -Force
-                LogOk "Firmware for the next start placed on the EFI partition (\PSWloader\firmware\pswloader-upl.bin)"
-            } else { LogWarn "EFI partition not reachable - the firmware update needs the new PSWloader.elf" }
-        } catch [System.OperationCanceledException] {
-        } catch {
-            LogWarn "Could not place the firmware on the EFI partition: $_"
-        } finally {
-            Dismount-Esp $esp
+                LogOk "Firmware for the next start placed on the EFI partition ($where, \PSWloader\firmware\pswloader-upl.bin)"
+            } catch {
+                LogWarn "Could not place the firmware on the EFI partition ($where): $_"
+            }
         }
+    } finally {
+        foreach ($esp in $esps) { Dismount-PswEsp $esp }
     }
 }
 

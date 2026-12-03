@@ -38,14 +38,20 @@ const struct ps5_mode_entry ps5_display_modes[PS5_MODE_COUNT] = {
 /* ---- EDID ---------------------------------------------------------------------------- */
 /* The sink's sync polarity is not compared: the firmware drives the entry's own, PS5-Linux-proven timing and polarity,
  * and HDMI sinks lock to either polarity (e.g. a 2560x1440 monitor that lists the CVT-RB timings as -H/+V). */
+/* r6.2.10: the clock may differ by one EDID step - a DTD stores it in 10 kHz units, some table entries were measured at
+ * 1 kHz (e.g. a monitor's 2560x1440@120 at 497.76 MHz against the table's 497.75 MHz). */
 static int same_timing(const struct ps5_timing *a, const struct ps5_timing *b) {
-    return a->clock_khz == b->clock_khz && a->h == b->h && a->hs == b->hs && a->he == b->he &&
+    uint32_t d = a->clock_khz > b->clock_khz ? a->clock_khz - b->clock_khz : b->clock_khz - a->clock_khz;
+    return d <= 10u && a->h == b->h && a->hs == b->hs && a->he == b->he &&
            a->ht == b->ht && a->v == b->v && a->vs == b->vs && a->ve == b->ve && a->vt == b->vt;
 }
 
-/* ref linux.patch isHdmiModeStock: any 2560x1440 timing at 241.5 or 241.7 MHz uses the bridge's stock 1440p setup */
+/* ref linux.patch isHdmiModeStock: 2560x1440 at 241.5 or 241.7 MHz with CVT-RB horizontal timing (hstart 110) uses
+ * FLAVA3's stock 1440p profile (0x7227=04); a 1440p60 DTD with different horizontal sync/blanking falls through to
+ * setManualTimingFlava3 so the active image is not shifted horizontally on TVs (GitHub #42). */
 static int stock_1440(const struct ps5_timing *t) {
-    return t->h == 2560 && t->v == 1440 && (t->clock_khz == 241500 || t->clock_khz == 241700);
+    return t->h == 2560 && t->v == 1440 && (t->clock_khz == 241500 || t->clock_khz == 241700) &&
+           t->ht == 2720 && t->hs == 2608 && t->he == 2640;
 }
 
 /* 18-byte detailed timing descriptor (VESA E-EDID 1.4 section 3.10.2). 0 = not a usable
@@ -162,15 +168,16 @@ static enum ps5_mode_id select_mode(const struct ps5_edid_info *e, unsigned max_
     int best = -1;
     replay_mask |= 1u << PS5_MODE_1080P60;
     if (!e || !e->valid) return PS5_MODE_1080P60;
-    for (int pass = native_first ? 0 : 1; pass < 2 && best < 0; pass++) {
+    for (int pass = native_first ? 0 : 2; pass < 3 && best < 0; pass++) {
         for (int id = 0; id < PS5_MODE_COUNT; id++) {
             const struct ps5_mode_entry *m = &ps5_display_modes[id];
             if (!(replay_mask & (1u << id)) || (max_hz && m->refresh_hz > max_hz)) continue;
             if (!ps5_display_offered(e, (enum ps5_mode_id)id)) continue;
-            if (pass == 0) {      /* the panel's native resolution first */
+            if (pass == 0) {      /* the panel's exact native resolution first */
                 if (!e->has_preferred || m->t.h != e->dtd[0].h || m->t.v != e->dtd[0].v) continue;
                 if (best < 0 || m->refresh_hz > ps5_display_modes[best].refresh_hz) best = id;
-            } else {              /* otherwise the largest area, then the higher refresh */
+            } else {              /* pass 1: largest mode fitting inside native size (ps5-linux b33e7c53); pass 2: any */
+                if (pass == 1 && (!e->has_preferred || m->t.h > e->dtd[0].h || m->t.v > e->dtd[0].v)) continue;
                 if (best < 0) { best = id; continue; }
                 const struct ps5_mode_entry *b = &ps5_display_modes[best];
                 uint32_t am = (uint32_t)m->t.h * m->t.v, ab = (uint32_t)b->t.h * b->t.v;
@@ -344,6 +351,7 @@ int ps5_flava3_modex_for(enum ps5_mode_id id, struct ps5_flava3_mode_x *o) {
     const struct ps5_mode_entry *m = &ps5_display_modes[id];
     struct flava3_manual mt;
     o->manual = 0;
+    o->clear_scdc = 0;
     for (unsigned i = 0; i < 8; i++) o->m7042[i] = 0;
     for (unsigned i = 0; i < 11; i++) o->m7063[i] = 0;
     o->m7078[0] = o->m7078[1] = 0;
@@ -383,6 +391,15 @@ uint8_t ps5_cea_vic_of(const struct ps5_timing *t) {
 static int stock_recipe(const struct ps5_timing *t) {
     uint8_t vic = ps5_cea_vic_of(t);
     return vic == 16 || vic == 63 || vic == 97 || stock_1440(t);
+}
+
+int ps5_hdmi_mode_stock(const struct ps5_timing *t) { return t && stock_recipe(t); }
+
+uint32_t ps5_display_stock_mask(void) {
+    uint32_t m = 1u << PS5_MODE_1080P60;
+    for (unsigned id = 0; id < PS5_MODE_COUNT; id++)
+        if (stock_recipe(&ps5_display_modes[id].t)) m |= 1u << id;
+    return m;
 }
 
 void ps5_drive_timing(const struct ps5_timing *t, struct ps5_timing *d) {
@@ -428,7 +445,7 @@ static int sink_allows(const struct ps5_edid_info *e, uint32_t khz) {   /* the T
     return khz <= limit && (khz <= 340000u || (e->hf_vsdb && e->scdc));
 }
 
-unsigned ps5_edid_candidates(const struct ps5_edid_info *e, struct ps5_mode_candidate *out, unsigned max) {
+unsigned ps5_edid_candidates_for(const struct ps5_edid_info *e, struct ps5_mode_candidate *out, unsigned max, unsigned bridge) {
     struct ps5_timing src[PS5_EDID_INFO_MAX_DTD + 3];
     unsigned ns = 0, n = 0, best = 0;
     if (!e || !e->valid || !out) return 0;
@@ -443,7 +460,7 @@ unsigned ps5_edid_candidates(const struct ps5_edid_info *e, struct ps5_mode_cand
         const struct ps5_timing *t = &src[i];
         if ((t->h & 1u) || t->clock_khz == 0 || t->clock_khz >= 600000u || t->ht > 0x8000u || t->vt > 0x8000u) continue;
         if ((unsigned long long)((t->h + 63u) / 64u * 64u) * 4ull * t->v > 0x2000000ull) continue;
-        if (!sink_allows(e, t->clock_khz) || ps5_flava3_modex_for_timing(t, &fx)) continue;
+        if (!sink_allows(e, t->clock_khz) || (bridge != PS5_BRIDGE_VERDE && ps5_flava3_modex_for_timing(t, &fx))) continue;
         ps5_drive_timing(t, &d);
         for (unsigned k = 0; k < n && !dup; k++) dup = same_timing(&out[k].t, &d) && out[k].t.hpos == d.hpos && out[k].t.vpos == d.vpos;
         if (dup) continue;
@@ -468,3 +485,6 @@ unsigned ps5_edid_candidates(const struct ps5_edid_info *e, struct ps5_mode_cand
     return n;
 }
 
+unsigned ps5_edid_candidates(const struct ps5_edid_info *e, struct ps5_mode_candidate *out, unsigned max) {
+    return ps5_edid_candidates_for(e, out, max, 0);
+}

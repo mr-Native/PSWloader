@@ -33,7 +33,7 @@ try {
   if ($set -and $set -match 'PSWloader') { L 'policy already written, waiting for the next sign-in'; exit 0 }
   foreach ($m in $missing) { $list += [pscustomobject]@{ desktopAppLink = $m } }
   $json = [ordered]@{ pinnedList = $list; applyOnce = $true } | ConvertTo-Json -Depth 6 -Compress
-  New-Item -Path $pol -Force | Out-Null
+  if (-not (Test-Path $pol)) { New-Item -Path $pol -Force | Out-Null }   # never -Force on an existing key: it empties it
   Set-ItemProperty -Path $pol -Name ConfigureStartPins -Value $json -Type String
   Set-ItemProperty -Path $pol -Name ConfigureStartPins_ProviderSet -Value 1 -Type DWord
   L "policy written: $($list.Count) pins ($($missing.Count) added) - applied at the next sign-in"

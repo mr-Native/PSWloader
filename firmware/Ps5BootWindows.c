@@ -103,6 +103,7 @@ STATIC CHAR16 mWindowsPath[]=L"\\EFI\\Boot\\bootx64.efi";
 #ifdef PS5_NATIVE_SETUP
 #include "ps5-vbios-export.h"
 #include "ps5-wifi-fw-export.h"
+#include "ps5-rescue-log.h"
 #endif
 
 STATIC EFI_TEXT_STRING mConsoleOutput;
@@ -677,7 +678,7 @@ STATIC VOID Ps5StartDisplay (VOID)
   Ps5NativeGpuProbe();
 #ifdef PS5_NATIVE_DP_SOURCE
   EFI_STATUS DpStatus=Ps5NativeDpSource();
-  DEBUG((DEBUG_INFO,"PS5 DP source caller: %r\n",DpStatus));
+  DEBUG((DEBUG_ERROR,"PS5 DP source caller: %r\n",DpStatus));   /* r6.2.5: in the log */
   ConsoleSnapshot();
 #endif
 }
@@ -1018,35 +1019,52 @@ STATIC VOID Ps5UpdState(EFI_FILE_PROTOCOL *Root,CONST CHAR8 *Text) {
     UINTN N=AsciiStrLen(Text);F->Write(F,&N,(VOID *)Text);F->Flush(F);F->Close(F);
   }
 }
-STATIC VOID Ps5FirmwareSelfUpdate(EFI_HANDLE Esp)
+/* r6.2.8: read and check \PSWloader\firmware\pswloader-upl.bin of one ESP into the update buffer. Returns its revision
+ * (0 = unusable, Why says why), *SizeOut / *CrcOut / WantText of the file. */
+STATIC UINT32 Ps5UpdProbe(EFI_FILE_PROTOCOL *Root,UINTN *SizeOut,UINT32 *CrcOut,CHAR8 *WantText,UINTN WantLen,CHAR8 *Why,UINTN WhyLen)
+{
+  EFI_FILE_PROTOCOL *F=NULL;UINTN Size=PS5_UPD_MAX;UINT8 *Img=(UINT8 *)(UINTN)PS5_UPD_IMAGE;UINT32 Want=0;
+  *SizeOut=0;*CrcOut=0;AsciiStrCpyS(WantText,WantLen,"?");Why[0]=0;
+  if(Root==NULL || EFI_ERROR(Root->Open(Root,&F,PS5_UPD_FILE,EFI_FILE_MODE_READ,0))){AsciiStrCpyS(Why,WhyLen,"no file");return 0;}
+  EFI_STATUS S=F->Read(F,&Size,Img);F->Close(F);
+  if(EFI_ERROR(S) || Size<8192 || Size>=PS5_UPD_MAX){AsciiStrCpyS(Why,WhyLen,"unreadable or too large");return 0;}
+  if(CompareMem(Img,"PS5UPL01",8)!=0 || *(UINT32 *)(Img+12)!=4096 || *(UINT64 *)(Img+16)!=0x41000000ULL ||
+     *(UINT64 *)(Img+24)+4096>Size){AsciiStrCpyS(Why,WhyLen,"not a PSWloader firmware");return 0;}
+  UINT32 H=0,B=0;gBS->CalculateCrc32(Img,4092,&H);gBS->CalculateCrc32(Img+4096,(UINTN)*(UINT64 *)(Img+24),&B);
+  if(H!=*(UINT32 *)(Img+4092) || B!=*(UINT32 *)(Img+44)){AsciiStrCpyS(Why,WhyLen,"checksum mismatch");return 0;}
+  for(UINTN I=4096;I+24<Size;I++) if(Img[I]=='P' && CompareMem(Img+I,"PSWFWREV:r",10)==0 && Img[I+10]>='0' && Img[I+10]<='9') {   /* digit: not this search string */
+    UINTN J=0;for(;J<15 && J+1<WantLen && Img[I+9+J]>' ' && Img[I+9+J]<0x7F;J++)WantText[J]=(CHAR8)Img[I+9+J];
+    WantText[J]=0;Want=Ps5RevValue(WantText);break;
+  }
+  if(!Want){AsciiStrCpyS(Why,WhyLen,"no revision marker");return 0;}
+  *SizeOut=Size;*CrcOut=B;return Want;
+}
+/* r6.2.8 (user: "a warm restart does not swap the firmware, r6.2.3 to r6.2.7 needed a new PSWloader.elf"): the updater put
+ * the file on the first EFI partition Windows listed, this firmware looked only on the config ESP - with Windows on USB and
+ * an internal ESP (or a second stick) they were different partitions. Now both the config ESP and the ESP of the chosen boot
+ * medium are looked at and the newer file wins (the updater also writes every PSWloader ESP, PSWUpdate.ps1). */
+STATIC VOID Ps5FirmwareSelfUpdate(EFI_HANDLE Esp,EFI_HANDLE Alt)
 {
   volatile UINT64 *U=(volatile UINT64 *)(UINTN)PS5_UPD_CELL;
+  EFI_HANDLE Cand[2]={Esp,(Alt!=Esp)?Alt:NULL};
+  UINT32 Have=Ps5RevValue(PS5_FW_RELEASE),BestWant=0,Crc=0;UINTN Best=2,Last=2,Size=0;CHAR8 WantText[16]="?";
   if(Esp==NULL || mPs5UpdateRun)return;
-  EFI_FILE_PROTOCOL *Root=Ps5PresetRoot(Esp),*F=NULL;
-  if(Root==NULL)return;
-  if(EFI_ERROR(Root->Open(Root,&F,PS5_UPD_FILE,EFI_FILE_MODE_READ,0))){Root->Close(Root);return;}
-  UINTN Size=PS5_UPD_MAX;UINT8 *Img=(UINT8 *)(UINTN)PS5_UPD_IMAGE;
-  EFI_STATUS S=F->Read(F,&Size,Img);F->Close(F);
-  CHAR8 Why[64]="";UINT32 Crc=0,Have=Ps5RevValue(PS5_FW_RELEASE),Want=0;CHAR8 WantText[16]="?";
-  if(EFI_ERROR(S) || Size<8192 || Size>=PS5_UPD_MAX)AsciiStrCpyS(Why,sizeof(Why),"unreadable or too large");
-  else if(CompareMem(Img,"PS5UPL01",8)!=0 || *(UINT32 *)(Img+12)!=4096 || *(UINT64 *)(Img+16)!=0x41000000ULL ||
-          *(UINT64 *)(Img+24)+4096>Size)AsciiStrCpyS(Why,sizeof(Why),"not a PSWloader firmware");
-  else {
-    UINT32 H=0,B=0;gBS->CalculateCrc32(Img,4092,&H);gBS->CalculateCrc32(Img+4096,(UINTN)*(UINT64 *)(Img+24),&B);
-    if(H!=*(UINT32 *)(Img+4092) || B!=*(UINT32 *)(Img+44))AsciiStrCpyS(Why,sizeof(Why),"checksum mismatch");
-    else {
-      Crc=B;
-      for(UINTN I=4096;I+24<Size;I++) if(Img[I]=='P' && CompareMem(Img+I,"PSWFWREV:r",10)==0 && Img[I+10]>='0' && Img[I+10]<='9') {   /* digit: not this search string */
-        UINTN J=0;for(;J<15 && Img[I+9+J]>' ' && Img[I+9+J]<0x7F;J++)WantText[J]=(CHAR8)Img[I+9+J];
-        WantText[J]=0;Want=Ps5RevValue(WantText);break;
-      }
-      if(!Want)AsciiStrCpyS(Why,sizeof(Why),"no revision marker");
-      else if(Want<=Have)AsciiStrCpyS(Why,sizeof(Why),"not newer");
-    }
+  for(UINTN K=0;K<2;K++) {
+    if(Cand[K]==NULL)continue;
+    EFI_FILE_PROTOCOL *Root=Ps5PresetRoot(Cand[K]);if(Root==NULL)continue;
+    CHAR8 Why[48],Wt[16];UINTN Sz=0;UINT32 Cr=0,Want=Ps5UpdProbe(Root,&Sz,&Cr,Wt,sizeof(Wt),Why,sizeof(Why));Root->Close(Root);
+    Last=K;
+    if(Want && Want<=Have)AsciiStrCpyS(Why,sizeof(Why),"not newer");
+    if(Want && Want>Have && Want>BestWant){BestWant=Want;Best=K;Size=Sz;Crc=Cr;AsciiStrCpyS(WantText,sizeof(WantText),Wt);}
+    else if(AsciiStrCmp(Why,"no file")!=0)
+      DEBUG((DEBUG_ERROR,"PS5 firmware update: %a on the %a ESP skipped (%a; file %a, running %a)\n",PS5_UPD_FILE,K?"boot":"config",Why,Wt,mPs5FwRevMarker+9));
   }
-  if(Why[0]){
-    DEBUG((DEBUG_ERROR,"PS5 firmware update: %s skipped (%a; file %a, running %a)\n",PS5_UPD_FILE,Why,WantText,mPs5FwRevMarker+9));
-    Root->Close(Root);return;
+  if(Best>1)return;
+  EFI_FILE_PROTOCOL *Root=Ps5PresetRoot(Cand[Best]);
+  if(Root==NULL)return;
+  if(Last!=Best){   /* the buffer holds the other ESP's file: read the winner again */
+    CHAR8 Why[48],Wt[16];UINTN Sz=0;UINT32 Cr=0;
+    if(Ps5UpdProbe(Root,&Sz,&Cr,Wt,sizeof(Wt),Why,sizeof(Why))!=BestWant || Cr!=Crc){Root->Close(Root);return;}
   }
   CHAR8 St[64];UINTN N=Ps5SetReadFile(Root,PS5_UPD_STATE,St,sizeof(St));CHAR8 Tag[16];UINT32 Tries=0;
   AsciiSPrint(Tag,sizeof(Tag),"%08x",Crc);
@@ -1065,22 +1083,32 @@ STATIC VOID Ps5FirmwareSelfUpdate(EFI_HANDLE Esp)
   { CHAR8 Line[48];AsciiSPrint(Line,sizeof(Line),"pending %a %u %a\r\n",Tag,Tries+1,WantText);Ps5UpdState(Root,Line); }
   Root->Close(Root);
   { EFI_BLOCK_IO_PROTOCOL *Bio=NULL;
-    if(!EFI_ERROR(gBS->HandleProtocol(Esp,&gEfiBlockIoProtocolGuid,(VOID **)&Bio)) && Bio!=NULL && Bio->FlushBlocks!=NULL)Bio->FlushBlocks(Bio); }
+    if(!EFI_ERROR(gBS->HandleProtocol(Cand[Best],&gEfiBlockIoProtocolGuid,(VOID **)&Bio)) && Bio!=NULL && Bio->FlushBlocks!=NULL)Bio->FlushBlocks(Bio); }
   U[1]=PS5_UPD_IMAGE;U[2]=Size;U[3]=1;U[0]=0x3154445055575350ULL;   /* "PSWUPDT1" */
   AsmWbinvd();
-  DEBUG((DEBUG_ERROR,"PS5 firmware update: starting %a from the EFI partition (running %a, %u bytes, crc %a)\n",WantText,PS5_FW_RELEASE,(UINT32)Size,Tag));
+  DEBUG((DEBUG_ERROR,"PS5 firmware update: starting %a from the %a ESP (running %a, %u bytes, crc %a)\n",WantText,Best?"boot":"config",PS5_FW_RELEASE,(UINT32)Size,Tag));
   gRT->ResetSystem(EfiResetCold,EFI_SUCCESS,0,NULL);
   U[0]=0;   /* only if the re-entry was not prepared (then ResetSystem would have switched off already) */
 }
-/* r5.25.13: the updated firmware reached the Windows start - confirm it */
-STATIC VOID Ps5FirmwareUpdateConfirm(EFI_HANDLE Esp)
+/* r5.25.13: the updated firmware reached the Windows start - confirm it. r6.2.8: on every looked-at ESP whose update.txt
+ * names this image (the update may have come from the boot ESP) */
+STATIC VOID Ps5FirmwareUpdateConfirm(EFI_HANDLE Esp,EFI_HANDLE Alt)
 {
   volatile UINT64 *U=(volatile UINT64 *)(UINTN)PS5_UPD_CELL;
+  EFI_HANDLE Cand[2]={Esp,(Alt!=Esp)?Alt:NULL};
   if(!mPs5UpdateRun || Esp==NULL || U[0]!=0x3154445055575350ULL)return;
-  EFI_FILE_PROTOCOL *Root=Ps5PresetRoot(Esp);if(Root==NULL)return;
-  CHAR8 Line[48];AsciiSPrint(Line,sizeof(Line),"ok %08x %a\r\n",*(UINT32 *)(UINTN)(PS5_UPD_IMAGE+44),PS5_FW_RELEASE);
-  Ps5UpdState(Root,Line);Root->Close(Root);
-  DEBUG((DEBUG_ERROR,"PS5 firmware update: %a confirmed (reached the Windows start)\n",PS5_FW_RELEASE));
+  CHAR8 Tag[16];AsciiSPrint(Tag,sizeof(Tag),"%08x",*(UINT32 *)(UINTN)(PS5_UPD_IMAGE+44));
+  for(UINTN K=0;K<2;K++) {
+    if(Cand[K]==NULL)continue;
+    EFI_FILE_PROTOCOL *Root=Ps5PresetRoot(Cand[K]);if(Root==NULL)continue;
+    CHAR8 St[64];UINTN N=Ps5SetReadFile(Root,PS5_UPD_STATE,St,sizeof(St));
+    if(K==0 || (N && AsciiStrStr(St,Tag))) {
+      CHAR8 Line[48];AsciiSPrint(Line,sizeof(Line),"ok %a %a\r\n",Tag,PS5_FW_RELEASE);
+      Ps5UpdState(Root,Line);
+      DEBUG((DEBUG_ERROR,"PS5 firmware update: %a confirmed on the %a ESP (reached the Windows start)\n",PS5_FW_RELEASE,K?"boot":"config"));
+    }
+    Root->Close(Root);
+  }
 }
 /* r5.15.2: the ESP that owns \PS5UEFI.CFG = the internal one that would boot without bootorder=usb (unpinned internal,
  * else the unique non-removable pinned ESP). NULL = no internal Windows (empty target): settings live on the selected medium.
@@ -1547,7 +1575,7 @@ STATIC EFI_STATUS Ps5LaunchWindows(EFI_HANDLE Selected)
   }
   Ps5RecordLastBoot(Selected,"start screen");                    /* r5.25.4: last boot device for a direct start after a restart */
   Ps5PowerPresetSave(mPs5ConfigEsp?mPs5ConfigEsp:Selected);      /* r5.6: only if changed in the menu; r5.15.2: config ESP */
-  Ps5FirmwareUpdateConfirm(mPs5ConfigEsp?mPs5ConfigEsp:Selected); /* r5.25.13 */
+  Ps5FirmwareUpdateConfirm(mPs5ConfigEsp?mPs5ConfigEsp:Selected,Selected); /* r5.25.13; r6.2.8: both ESPs */
   Ps5InstallPStateSsdt();                                        /* r5.12: only with pstates=1 */
 #ifdef PS5_LAB_SANDISK
   Ps5LabSanDiskDefault(Selected);
@@ -2486,7 +2514,7 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
     if (Selected!=NULL) {
       PS5_TS("boot-medium-found");
 #ifdef PS5_NATIVE_SETUP
-      Ps5FirmwareSelfUpdate(mPs5ConfigEsp?mPs5ConfigEsp:Selected);   /* r5.25.13: returns only if nothing newer to start */
+      Ps5FirmwareSelfUpdate(mPs5ConfigEsp?mPs5ConfigEsp:Selected,Selected);   /* r5.25.13: returns only if nothing newer to start; r6.2.8: both ESPs */
 #endif
 #ifdef PS5_USB_MASS_QUIET
       /* r5: booting from the internal NVMe ESP - stop UsbMassStorageDxe from binding further USB disks
@@ -2524,6 +2552,7 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
 #ifdef PS5_NATIVE_DP_VIDEO
         Ps5PublishDisplayInfo(mPs5ConfigEsp?mPs5ConfigEsp:Selected);   /* r5.27: for PSWDisplay in Windows */
 #endif
+        Ps5RescueLogWrite("display-and-disks-ready",Selected,"Display initialized and boot medium selected");
       }
       PS5_TS("display-end");
       /* r5.28.0 (INACCESSIBLE_BOOT_DEVICE 0x7B: after a Windows restart the
@@ -2606,11 +2635,16 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
       PS5_TS("setup-window-end");
       if(EFI_ERROR(SetupStatus)) {
         DEBUG((DEBUG_ERROR,"PS5 native setup: prerequisites failed %r; stopping before OS boot\n",SetupStatus));
+        Ps5RescueLogWrite("setup-failed",Selected,"Native setup prerequisites failed before OS boot");
         ConsoleSnapshot();CpuDeadLoop();
         return SetupStatus;
       }
+      Ps5RescueLogWrite("pre-windows-launch",Selected,"Handing off to Windows EFI boot manager");
 #endif
       { EFI_STATUS Ls=Ps5LaunchWindows(Selected);
+#ifdef PS5_NATIVE_SETUP
+        if (EFI_ERROR(Ls)) Ps5RescueLogWrite("windows-launch-failed",Selected,"Ps5LaunchWindows returned error");
+#endif
         if (mPs5WarmDirectHit && EFI_ERROR(Ls)) Ps5WarmColdRestart("direct boot failed");
         return Ls; }
     }
@@ -2625,6 +2659,7 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
       PS5_TS("display-begin-no-medium");
       Ps5StartDisplay(); DisplayStarted=TRUE;
       PS5_TS("display-end-no-medium");
+      Ps5RescueLogWrite("no-boot-medium-display",NULL,"No bootx64.efi medium found in initial scan; display started");
     }
     if (CycleHold) continue;   /* r5.25.2: waiting after usbpowercycle - no second power cycle, no "no medium" lines */
     UINTN Late=Attempt+1-PS5_BOOT_MEDIUM_QUIET_ATTEMPTS;       /* passes since the display came up */
@@ -2644,6 +2679,7 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
         if (NoMedDiag==NULL) gBS->InstallProtocolInterface(&NoMedDiag,&mPs5DiagGuid,EFI_NATIVE_INTERFACE,&mPs5DiagProtocol); }
 #endif
       Ps5UsbMassAllow("no medium setup");
+      Ps5RescueLogWrite("no-boot-medium-menu",NULL,"No bootx64.efi medium after 13 s; opening UEFI Boot Manager");
       Ps5NativeSetupEnter(NULL);
     }
     if (Late%50!=0) continue;
@@ -2668,6 +2704,9 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
 #endif
   }
   DEBUG((DEBUG_ERROR,"PS5 Windows boot: no bootx64.efi medium after bounded wait\n"));
+#ifdef PS5_NATIVE_SETUP
+  Ps5RescueLogWrite("no-boot-medium-timeout",NULL,"No bootx64.efi medium found after bounded wait");
+#endif
   Print(L"No medium with \\EFI\\Boot\\bootx64.efi. Check the USB disk.\r\n");
   return EFI_NOT_FOUND;
 }

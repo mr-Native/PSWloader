@@ -1,6 +1,6 @@
 <#
-PSWWatch.ps1 v1.3 (v1.3: USB disks run BOT - UASPStor loads pswbot.sys; v1.2: ps5nvmsi off the SCSIAdapter class filters; v1.1: boot guard against INACCESSIBLE_BOOT_DEVICE, see below) - background log for sporadic problems. Runs as SYSTEM from the task "PSWloader Watch"
-(at startup and every minute) and appends to C:\PSWloader\logs\watch\watch.log:
+PSWWatch.ps1 v1.6 (v1.6: persistent HDMI audio self-healing - restarts HDAUDIO codec once per boot if HDMI endpoint is missing after a GPU restart/update; v1.5: Idle process priority so background checks never preempt foreground games; PCI Enum scan runs only on boot or while ps5nvmsi is still a SCSIAdapter class filter; ps5pwr -Hotplug runs in-process without spawning a nested powershell.exe; v1.4: copy of the display state - ps5pwr hotplug log ring and the GPU driver's display trail - per start in ...\watch\display, the last 10 starts kept; v1.3: USB disks run BOT - UASPStor loads pswbot.sys; v1.2: ps5nvmsi off the SCSIAdapter class filters; v1.1: boot guard against INACCESSIBLE_BOOT_DEVICE, see below) - background log for sporadic problems. Runs as SYSTEM from the task "PSWloader Watch"
+(at startup and every 10 minutes) and appends to C:\PSWloader\logs\watch\watch.log:
   - every new warning, error and critical event of the System and Application logs (minus known noise),
     plus boot, shutdown and restart events (who asked for a restart, unexpected shutdowns, bug checks)
   - every change of a device problem (for example the GPU going to Code 43, a USB device dropping off)
@@ -11,6 +11,7 @@ automatic PSWloader logs in C:\ps5-work, C:\PSWSetup\Update and C:\ProgramData\P
 PSWSelfCheck.ps1 puts the whole folder into its zip.
 #>
 $ErrorActionPreference = 'SilentlyContinue'
+try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = [System.Diagnostics.ProcessPriorityClass]::Idle } catch { }
 $Dir = 'C:\PSWloader\logs\watch'
 $Log = Join-Path $Dir 'watch.log'
 $StateFile = Join-Path $Dir 'state.json'
@@ -71,40 +72,6 @@ try {
   }
   $bdf = [int](Get-ItemProperty "$cs\Control" -Name BootDriverFlags -ErrorAction SilentlyContinue).BootDriverFlags
   if (($bdf -band 0x14) -ne 0x14) { Set-ItemProperty "$cs\Control" -Name BootDriverFlags -Value ($bdf -bor 0x14) -Type DWord; W "$(T (Get-Date)) boot guard: BootDriverFlags $bdf -> $($bdf -bor 0x14)" }
-  if (Test-Path "$cs\Services\ps5nvmsi") {
-    $nvmeN = 0
-    foreach ($inst in Get-ChildItem "$cs\Enum\PCI\*\*" -ErrorAction SilentlyContinue) {   # any vendor (e.g. Samsung 144D:A80C)
-      $ip = Get-ItemProperty $inst.PSPath -ErrorAction SilentlyContinue
-      if (-not $ip.Service -or ((@($ip.CompatibleIDs) + @($ip.HardwareID)) -join ' ') -notmatch '(?i)CC_010802') { continue }
-      $nvmeN++
-      if (@($ip.LowerFilters) -notcontains 'ps5nvmsi') {   # v1.2: put in front, never drop another filter of the instance
-        Set-ItemProperty $inst.PSPath -Name LowerFilters -Value ([string[]](@('ps5nvmsi') + @($ip.LowerFilters | Where-Object { $_ }))) -Type MultiString
-        W "$(T (Get-Date)) boot guard: ps5nvmsi lower filter on $($inst.PSChildName)" }
-      $mk = "$($inst.PSPath)\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties"
-      if ((Get-ItemProperty $mk -Name MessageNumberLimit -ErrorAction SilentlyContinue).MessageNumberLimit -ne 1) {
-        New-Item $mk -Force | Out-Null; Set-ItemProperty $mk -Name MessageNumberLimit -Value 1 -Type DWord; W "$(T (Get-Date)) boot guard: MSI limit 1 on $($inst.PSChildName)" }
-    }
-    # v1.2 (USB-NVMe Windows 0x7B): ps5nvmsi must not stay a SCSIAdapter CLASS filter (set by the WinPE hive patch for the first
-    # boot of a fresh install). It also sits under UASPStor of a USB boot disk - if it does not load, that disk fails (0x7B, P2 C0000034).
-    # Off once every NVMe instance carries the device filter (step 3 above), or when Windows does not run from an NVMe-bus disk.
-    $sc = "$cs\Control\Class\{4d36e97b-e325-11ce-bfc1-08002be10318}"
-    $clf = @((Get-ItemProperty $sc -Name LowerFilters -ErrorAction SilentlyContinue).LowerFilters | Where-Object { $_ })
-    if ($clf -contains 'ps5nvmsi') {
-      $bootBus = try { [string](Get-Partition -DriveLetter $env:SystemDrive[0] -ErrorAction Stop | Get-Disk -ErrorAction Stop).BusType } catch { '' }
-      if ($nvmeN -gt 0 -or ($bootBus -and $bootBus -ne 'NVMe')) {
-        $rest = @($clf | Where-Object { $_ -ine 'ps5nvmsi' })
-        if ($rest.Count) { Set-ItemProperty $sc -Name LowerFilters -Value ([string[]]$rest) -Type MultiString } else { Remove-ItemProperty $sc -Name LowerFilters -ErrorAction SilentlyContinue }
-        W "$(T (Get-Date)) boot guard: ps5nvmsi removed from the SCSIAdapter class filters (NVMe instances $nvmeN, system disk bus $bootBus)" }
-    }
-  }
-  if (Test-Path "$cs\Services\ps5m2flt") {
-    $dc = "$cs\Control\Class\{4d36e967-e325-11ce-bfc1-08002be10318}"
-    $uf = @((Get-ItemProperty $dc -Name UpperFilters -ErrorAction SilentlyContinue).UpperFilters | Where-Object { $_ })
-    if ($uf.Count -eq 0 -or $uf[0] -ine 'ps5m2flt') {
-      Set-ItemProperty $dc -Name UpperFilters -Value ([string[]](@('ps5m2flt') + @($uf | Where-Object { $_ -ine 'ps5m2flt' }))) -Type MultiString
-      W "$(T (Get-Date)) boot guard: ps5m2flt first disk upper filter (was: $($uf -join ','))" }
-  }
-
   $st = $null
   if (Test-Path $StateFile) { $st = Get-Content $StateFile -Raw | ConvertFrom-Json }
   $boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
@@ -119,6 +86,42 @@ try {
   }
   $newBoot = -not $st -or $st.boot -ne $bootKey
   $fwlogs = @{}; if ($st -and $st.fwlogs) { foreach ($pr in $st.fwlogs.PSObject.Properties) { $fwlogs[$pr.Name] = $pr.Value } }
+
+  if (Test-Path "$cs\Services\ps5nvmsi") {
+    $sc = "$cs\Control\Class\{4d36e97b-e325-11ce-bfc1-08002be10318}"
+    $clf = @((Get-ItemProperty $sc -Name LowerFilters -ErrorAction SilentlyContinue).LowerFilters | Where-Object { $_ })
+    if ($newBoot -or ($clf -contains 'ps5nvmsi')) {
+      $nvmeN = 0
+      foreach ($inst in Get-ChildItem "$cs\Enum\PCI\*\*" -ErrorAction SilentlyContinue) {   # any vendor (e.g. Samsung 144D:A80C)
+        $ip = Get-ItemProperty $inst.PSPath -ErrorAction SilentlyContinue
+        if (-not $ip.Service -or ((@($ip.CompatibleIDs) + @($ip.HardwareID)) -join ' ') -notmatch '(?i)CC_010802') { continue }
+        $nvmeN++
+        if (@($ip.LowerFilters) -notcontains 'ps5nvmsi') {   # v1.2: put in front, never drop another filter of the instance
+          Set-ItemProperty $inst.PSPath -Name LowerFilters -Value ([string[]](@('ps5nvmsi') + @($ip.LowerFilters | Where-Object { $_ }))) -Type MultiString
+          W "$(T (Get-Date)) boot guard: ps5nvmsi lower filter on $($inst.PSChildName)" }
+        $mk = "$($inst.PSPath)\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties"
+        if ((Get-ItemProperty $mk -Name MessageNumberLimit -ErrorAction SilentlyContinue).MessageNumberLimit -ne 1) {
+          New-Item $mk -Force | Out-Null; Set-ItemProperty $mk -Name MessageNumberLimit -Value 1 -Type DWord; W "$(T (Get-Date)) boot guard: MSI limit 1 on $($inst.PSChildName)" }
+      }
+      # v1.2 (USB-NVMe Windows 0x7B): ps5nvmsi must not stay a SCSIAdapter CLASS filter (set by the WinPE hive patch for the first
+      # boot of a fresh install). It also sits under UASPStor of a USB boot disk - if it does not load, that disk fails (0x7B, P2 C0000034).
+      # Off once every NVMe instance carries the device filter (step 3 above), or when Windows does not run from an NVMe-bus disk.
+      if ($clf -contains 'ps5nvmsi') {
+        $bootBus = try { [string](Get-Partition -DriveLetter $env:SystemDrive[0] -ErrorAction Stop | Get-Disk -ErrorAction Stop).BusType } catch { '' }
+        if ($nvmeN -gt 0 -or ($bootBus -and $bootBus -ne 'NVMe')) {
+          $rest = @($clf | Where-Object { $_ -ine 'ps5nvmsi' })
+          if ($rest.Count) { Set-ItemProperty $sc -Name LowerFilters -Value ([string[]]$rest) -Type MultiString } else { Remove-ItemProperty $sc -Name LowerFilters -ErrorAction SilentlyContinue }
+          W "$(T (Get-Date)) boot guard: ps5nvmsi removed from the SCSIAdapter class filters (NVMe instances $nvmeN, system disk bus $bootBus)" }
+      }
+    }
+  }
+  if (Test-Path "$cs\Services\ps5m2flt") {
+    $dc = "$cs\Control\Class\{4d36e967-e325-11ce-bfc1-08002be10318}"
+    $uf = @((Get-ItemProperty $dc -Name UpperFilters -ErrorAction SilentlyContinue).UpperFilters | Where-Object { $_ })
+    if ($uf.Count -eq 0 -or $uf[0] -ine 'ps5m2flt') {
+      Set-ItemProperty $dc -Name UpperFilters -Value ([string[]](@('ps5m2flt') + @($uf | Where-Object { $_ -ine 'ps5m2flt' }))) -Type MultiString
+      W "$(T (Get-Date)) boot guard: ps5m2flt first disk upper filter (was: $($uf -join ','))" }
+  }
 
   if ($newBoot) {
     $os = Get-CimInstance Win32_OperatingSystem
@@ -203,7 +206,45 @@ try {
   foreach ($d in $cur) { if ($devs -notcontains $d) { W "$(T $now) DEV   problem: $d" } }
   foreach ($d in $devs) { if ($cur -notcontains $d) { W "$(T $now) DEV   cleared: $d" } }
 
-  $o = [ordered]@{ boot = $bootKey; seen = (T $now); rec = $rec; devs = $cur; fwlogs = $fwlogs }
+  # v1.4 (PSWloader v1.3.2): the display state of this start - ps5pwr's hotplug log ring lives only in memory and the GPU
+  # driver's display trail only in its state key; a black screen usually ends with a power cycle, so the last minute is kept here
+  $dd = Join-Path $Dir 'display'; New-Item -ItemType Directory -Force -Path $dd | Out-Null
+  $df = Join-Path $dd ('display-{0}.txt' -f ($bootKey -replace '[^0-9]', ''))
+  $snap = @("==== $(T $now) display state (start $bootKey)")
+  $cli = 'C:\ProgramData\PSWloader\tools\ps5pwr\ps5pwr.ps1'
+  if (Test-Path $cli) { try { $snap += (& $cli -Hotplug -Log (Join-Path $dd 'ps5pwr-last.txt') *>&1 | Out-String -Width 300) } catch { } }
+  try {
+    $sv2 = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2'; $ga = (Get-ItemProperty $sv2 -ErrorAction Stop).Active
+    $trail = @((Get-ItemProperty "$sv2\Generations\$ga\Data\Ps5Modes" -ErrorAction Stop).DisplayTrail)
+    if ($trail.Count) { $snap += '---- GPU driver display trail (seconds since driver start)'; $snap += $trail }
+  } catch { }
+  Set-Content -Path $df -Value $snap -Encoding UTF8
+  Get-ChildItem $dd -Filter 'display-*.txt' | Sort-Object Name -Descending | Select-Object -Skip 10 | Remove-Item -Force
+
+  # v1.6 (PSWloader v1.3.2): persistent HDMI audio self-healing. After a GPU driver restart/update or hotplug,
+  # HDAUDIO\FUNC_01&VEN_1002&DEV_AA01 can stay OK while its HDMI AudioEndpoint disappears. If the codec is OK,
+  # Audiosrv is running, KMD did not refuse dpaudio, and no HDMI AudioEndpoint is OK, restart the codec once per boot.
+  $hdmiHealed = if ($st -and -not $newBoot -and $st.hdmiHealed) { [bool]$st.hdmiHealed } else { $false }
+  if (-not $hdmiHealed) {
+    try {
+      $hcod = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'HDAUDIO\FUNC_01&VEN_1002&DEV_AA01*' -and $_.Status -eq 'OK' }) | Select-Object -First 1
+      $hepOk = @(Get-PnpDevice -Class AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -match 'HDMI|High Definition Audio' -and $_.Status -eq 'OK' }).Count -gt 0
+      $asrvOk = (Get-Service Audiosrv -ErrorAction SilentlyContinue).Status -eq 'Running'
+      $dpRefused = $false
+      try {
+        $sv2a = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2'; $gaa = (Get-ItemProperty $sv2a -ErrorAction Stop).Active
+        $gloga = [string](Get-ItemProperty "$sv2a\Generations\$gaa\Data\StartRecord" -ErrorAction Stop).Log
+        if ($gloga -match 'dpaudio: start refused:') { $dpRefused = $true }
+      } catch { }
+      if ($hcod -and $asrvOk -and -not $dpRefused -and -not $hepOk) {
+        & pnputil.exe /restart-device "$($hcod.InstanceId)" 2>&1 | Out-Null
+        $hdmiHealed = $true
+        W "$(T $now) AUDIO hdmi self-heal: no active HDMI AudioEndpoint -> restarted $($hcod.InstanceId) (exit $LASTEXITCODE)"
+      }
+    } catch { }
+  }
+
+  $o = [ordered]@{ boot = $bootKey; seen = (T $now); rec = $rec; devs = $cur; fwlogs = $fwlogs; hdmiHealed = $hdmiHealed }
   $tmp = "$StateFile.tmp"
   $o | ConvertTo-Json -Depth 4 | Set-Content -Path $tmp -Encoding UTF8
   Move-Item $tmp $StateFile -Force

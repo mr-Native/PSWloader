@@ -1,0 +1,18 @@
+diff --git a/driver/umd/dxvk/ddi-resource.cpp b/driver/umd/dxvk/ddi-resource.cpp
+index 6d2f98c3..7e0c4553 100644
+--- a/driver/umd/dxvk/ddi-resource.cpp
++++ b/driver/umd/dxvk/ddi-resource.cpp
+@@ -259,6 +259,13 @@ HRESULT decode_open_resource(const D3D10DDIARG_OPENRESOURCE &input,BC250_WDDM_AL
+     const auto &a=input.pOpenAllocationInfo2[0];
+     if (!a.hAllocation) return E_INVALIDARG;
+     if (!input.PrivateDriverDataSize) return decode_bare_allocation(a,metadata,desc);
++    // Support E26R v1 (12B) / v2 (16B) records from CPU/legacy UMDs via the LB7A allocation blob.
++    if (input.pPrivateDriverData && (input.PrivateDriverDataSize==12 || input.PrivateDriverDataSize==16)) {
++        unsigned long hdr[2]{};
++        std::memcpy(hdr,input.pPrivateDriverData,sizeof(hdr));
++        if (hdr[0]==BC250_SURFACE_RESOURCE_MAGIC && (hdr[1]==1 || hdr[1]==2))
++            return decode_bare_allocation(a,metadata,desc);
++    }
+     BC250_SHARED_SURFACE_ADMIT admit{};
+     admit.RequireShared=0;
+     admit.AccessMask=BC250_SURFACE_RESOURCE_ACCESS_MASK;

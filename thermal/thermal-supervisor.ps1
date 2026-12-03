@@ -5,6 +5,7 @@
 # outside 70..95 -> 78 as before. Otherwise unchanged (the guard child restarts after IdleExitSeconds, so a new preset
 # applies at the next cycle).
 $ErrorActionPreference = 'Continue'
+try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = [System.Diagnostics.ProcessPriorityClass]::BelowNormal } catch { }
 $SupervisorLog = 'C:\ps5-work\thermal-supervisor.jsonl'
 $Guard = 'C:\ps5-work\thermal-guard-v17.ps1'
 $WatchLog = 'C:\ps5-work\thermal-watchdog-timespy-live.jsonl'
@@ -61,7 +62,7 @@ while ($true) {
     try {
         $child = Start-Process -FilePath $PowerShell -WindowStyle Hidden -PassThru -ArgumentList @(
             '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-            '-File', $Guard, '-ThermalLimitC', "$limit", '-PollMilliseconds', '500',
+            '-File', $Guard, '-ThermalLimitC', "$limit", '-PollMilliseconds', '1500',
             '-ThermalLog', $WatchLog, '-IdleExitSeconds', '15'
         )
         if (-not [Ps5GuardJob]::Assign($Job, $child.Handle)) { Write-SupervisorRow 'job_assign_failed' 1 "pid $($child.Id)" }

@@ -863,7 +863,7 @@ EFI_STATUS EFIAPI Ps5HdmiProbeEntry(EFI_HANDLE ImageHandle,EFI_SYSTEM_TABLE *Sys
 #ifdef PS5_HDMI_PREPARE
   unsigned Completed=0;
   if(Result==0) {
-    DEBUG((DEBUG_INFO,"PS5 HDMI config raw: %02x %02x %02x %02x %02x %02x %02x %02x converter=%u\n",
+    DEBUG((DEBUG_ERROR,"PS5 HDMI config raw: %02x %02x %02x %02x %02x %02x %02x %02x converter=%u\n",
       Config.raw[0],Config.raw[1],Config.raw[2],Config.raw[3],Config.raw[4],Config.raw[5],Config.raw[6],Config.raw[7],Config.converter));
     if(Config.converter==3) {
       DEBUG((DEBUG_ERROR,"PS5 HDMI prepare: VERDE converter (no pre-stage required)\n"));
@@ -897,7 +897,7 @@ EFI_STATUS EFIAPI Ps5HdmiProbeEntry(EFI_HANDLE ImageHandle,EFI_SYSTEM_TABLE *Sys
 #endif
   DEBUG((DEBUG_INFO,"PS5 USB-C: pdcon op mode port0=5 result=%d\n",UsbcResult));
   DEBUG((DEBUG_ERROR,"PS5 LED: colour %u brightness %u%% mix %06x (PswLed, service 9 type 0x20) result=%d\n",LedColor,LedPct,LedMix,LedResult));
-  if(Result==0) DEBUG((DEBUG_INFO,"PS5 HDMI probe: converter=%u TMDS polarity=%u swap=%u DP polarity=%u swap=%u raw-prefix=%02x/%02x/%02x\n",
+  if(Result==0) DEBUG((DEBUG_ERROR,"PS5 HDMI probe: converter=%u TMDS polarity=%u swap=%u DP polarity=%u swap=%u raw-prefix=%02x/%02x/%02x\n",
     Config.converter,Config.tmds_polarity,Config.tmds_swap,Config.dp_polarity,Config.dp_swap,
     Config.raw[0],Config.raw[1],Config.raw[2]));
 #ifdef PS5_HDMI_PREPARE

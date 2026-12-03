@@ -47,6 +47,23 @@
 #define PS5_HP_STORM_MSGS      64u      /* polled messages per window before polling pauses          */
 #define PS5_HP_STORM_PAUSE_MS  10000u
 #define PS5_HP_MAX_STAGES      16u
+/* v1.30 echo (selfcheck 2026-12-01, PS5 Slim on a Hisense TV): the sink pulses HPD ~250 ms after every bridge start, the full
+ * replay (stage 6 HDCP off + 7 initVerde restart the TMDS output) answered the pulse - 93 replays in 5 minutes. An unplug this
+ * soon after our own replay or program is an echo: it is answered with the short list (PS5 Linux re-modeset
+ * setHdmiVideoConfigVerde = stages 0..3 + unmute/audio, no reset; FLAVA3 PLAN.md stage 4), and after PS5_HP_ECHO_HOLD echoes in
+ * a row nothing is replayed until a real replug. The HDMI events stay on (v1.29 switched them off for a replay; a pulse in
+ * that window left the picture black with nobody to restore it). */
+#define PS5_HP_ECHO_MS         1500u
+#define PS5_HP_ECHO_HOLD       3u
+/* v1.33 re-detection (selfcheck 2026-12-01, PS5 Slim / VERDE; GitHub #33 #40 #43 #44): VERDE reports status 03, unplug 01 and
+ * the EDID 02 of the unchanged sink within ~0.5 s of every output start (5/3) and of events-on - after the boot replay,
+ * after the GPU driver's program and after each replay. The "unplug 250 ms after the bridge start" of v1.30 is the poll
+ * tick, not the sink. v1.18-1.28 answered each report with a replay (a flicker every 3 s, without end), v1.30 with two
+ * short replays and a hold, and the GPU driver read them as the sink rejecting the mode (0.7.216.1239). PS5 Linux ignores
+ * EDID events for 3 s after a mode set and never reprograms on unplug. So for PS5_HP_GUARD_MS after our own start (and
+ * PS5_HP_ARM_MS after events-on) ONE unplug and ONE EDID of the same sink are the converter's report: no replay, no
+ * echo, no verdict count, and the stages after the start (unmute, audio) are not cut off by it. A second unplug or
+ * another sink's EDID in that window is a real change. FLAVA3 reports only status 03 after a start and is unchanged. */
 
 /* HotplugMode registry value */
 enum ps5_hp_mode { PS5_HP_OFF = 0, PS5_HP_LOG = 1, PS5_HP_REPLAY_BOOT = 2, PS5_HP_REPLAY_SHORT = 3,
@@ -80,11 +97,13 @@ enum ps5_hp_source { PS5_HP_SRC_NONE = 0, PS5_HP_SRC_VAR = 1, PS5_HP_SRC_BRIDGE 
 struct ps5_hp_counters {
     uint32_t notes, hdmi, unplug, edid, edid_same, edid_diff, edid_bad, short_note,
              other_event, other_service, stale, poll_err, queue_lost, storms, guard_ignored, baseline,
-             scheduled, replays, replay_ok, replay_fail, replay_abort, retries, held, log_only;
+             scheduled, replays, replay_ok, replay_fail, replay_abort, retries, held, log_only,
+             echoes, short_replays,       /* v1.29/v1.30, appended (the IOCTL exports the array) */
+             redetect;                    /* v1.33: converter reports after our own start (unplug or EDID), not answered */
 };
 #define PS5_HP_COUNTER_NAMES "notes hdmi unplug edid edid_same edid_diff edid_bad short_note " \
     "other_event other_service stale poll_err queue_lost storms guard_ignored baseline " \
-    "scheduled replays replay_ok replay_fail replay_abort retries held log_only"
+    "scheduled replays replay_ok replay_fail replay_abort retries held log_only echoes short_replays redetect"
 
 struct ps5_hp_event { uint8_t svc, event, edid_ok, pad; uint16_t type, size; uint32_t bytes; };
 
@@ -113,6 +132,7 @@ struct ps5_hp {
     uint64_t ok_ms[PS5_HP_RATE_MAX];
     unsigned ok_n, window_msgs, attempt;
     int pending, unplugged, baseline_done, held;
+    uint32_t prog_seq, prog_echoes;        /* v1.31: successful KMD programs; echoes since the last one (verdict for the KMD) */
     int last_result;
     unsigned last_stage;
     /* last processed EDID, fixed (Linux fix_edid), for the caller to publish */
@@ -127,6 +147,13 @@ struct ps5_hp {
     int generic;
     struct ps5_timing gen_t;
     struct ps5_flava3_mode_x gen_x;
+    /* v1.30 echo: end of the last good replay/program (0 = no echo window), echoes in a row, next replay = short list */
+    uint64_t echo_ref_ms;
+    unsigned echo_n;
+    int short_next;
+    /* v1.33 re-detection: end of the window after our own start (0 = closed); the one unplug / EDID already taken */
+    uint64_t redetect_until_ms;
+    int redetect_unplug, redetect_edid;
 };
 
 /* supplied by the caller (driver: DbgPrintEx + ring; host test: buffer) */
@@ -153,6 +180,8 @@ typedef int (*ps5_hp_gate)(void *ctx, unsigned index, unsigned stage, int after)
 int ps5_hp_replay(struct ps5_hp *hp, const struct ps5_icc_io *io, struct ps5_hdmi_commands *packet,
                   ps5_hp_gate gate, void *ctx);
 void ps5_hp_replay_done(struct ps5_hp *hp, int result, uint64_t now_ms);
+/* v1.30: a successful IOCTL program (GPU driver mode change) is a bridge start too: opens the echo window */
+void ps5_hp_program_done(struct ps5_hp *hp, int result, uint64_t now_ms);
 /* current mode: 0 ok. from the "Ps5HdmiMode" variable (ps5-hdmi-mode-var.h) */
 int ps5_hp_mode_from_var(struct ps5_hp *hp, const uint8_t *var, unsigned bytes);
 /* from the bridge itself (0x7227 profile, 0x7056 for 3440): unique whitelist match; caller owns ICC.
@@ -162,6 +191,13 @@ void ps5_hp_mode_default(struct ps5_hp *hp);   /* 1080p60 / VIC16 (source DEFAUL
 /* v1.18: is hotplug supported for this converter (FLAVA3 or VERDE, PS5 Linux hdmi_ic_type)? */
 static inline int ps5_hp_converter_ok(unsigned converter)
 { return converter == PS5_HP_CONVERTER_FLAVA3 || converter == PS5_HP_CONVERTER_VERDE; }
+/* v1.33: does this converter re-detect the sink after every output start (unplug + EDID of the unchanged sink)? */
+static inline int ps5_hp_converter_redetects(unsigned converter) { return converter == PS5_HP_CONVERTER_VERDE; }
+/* v1.33: is runtime programming (replay after a replug, mode changes of the GPU driver) confirmed on this converter?
+ * FLAVA3: lab and field. VERDE: every field report of a replay or a mode change ended without a picture, while consoles
+ * that never reprogram keep the firmware's picture (v1.0/v1.1, GitHub #40) - so a missing HotplugMode keeps the firmware
+ * picture there; HotplugMode 4 set explicitly tests the runtime path with the re-detection rule above. */
+static inline int ps5_hp_converter_confirmed(unsigned converter) { return converter == PS5_HP_CONVERTER_FLAVA3; }
 void ps5_hp_edid_fix(uint8_t *edid);           /* Linux fix_edid(): byte 0 = 0, block-0 checksum */
 /* v1.13: pick the mode for an EDID (already fixed); never fails: unparsable EDID -> 1080p60, edid_ok 0. seq untouched. */
 void ps5_hp_pick_from_edid(const uint8_t *edid, unsigned bytes, uint32_t mask, struct ps5_hp_pick *out);

@@ -37,7 +37,8 @@ int ps5_dcn201_link_plan(const struct ps5_dcn201_link *l,unsigned lanes,
                         struct ps5_dcn201_register_write out[3]) {
  if(!valid(l) || !out || !valid_lanes(lanes))return -1;
  uint32_t stride=l->phy*0x400;
- out[0]=(struct ps5_dcn201_register_write){0x155bc+stride,0x70077f00,((l->hpd-1)<<28)|0x100};
+ /* DIG_BE_CNTL: HPD select and DIG_FE_SOURCE_SELECT (one-hot) = the FE of the same instance (r6.2.5, generic) */
+ out[0]=(struct ps5_dcn201_register_write){0x155bc+stride,0x70077f00,((l->hpd-1)<<28)|(0x100U<<l->phy)};
  /* AMD REG_SET(DP_CONFIG,0,DP_UDI_LANES,n-1), not REG_UPDATE. */
  out[1]=(struct ps5_dcn201_register_write){0x1572c+stride,0xffffffff,lanes-1};
  out[2]=(struct ps5_dcn201_register_write){0x15778+stride,0x10,0x10};

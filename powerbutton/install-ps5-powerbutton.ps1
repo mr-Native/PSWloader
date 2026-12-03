@@ -1,4 +1,4 @@
-# install-ps5-powerbutton.ps1 v1.0 - run ELEVATED. -Mode Install | Remove | Status
+# install-ps5-powerbutton.ps1 v1.0 (listener v1.1: long press = display rescue, needs PSWDisplay.ps1 of the Dashboard) - run ELEVATED. -Mode Install | Remove | Status
 # Install: copies ps5-powerbutton.exe (next to this script) to C:\ps5-work\, registers task "PS5-PowerButton" (SYSTEM, at
 # startup, no time limit, restart every 1 min up to 999x on failure) and starts it. Needs ps5pwr v1.10 for presses; with an
 # older driver the listener only logs "event not available" every start and waits.

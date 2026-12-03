@@ -1,0 +1,69 @@
+diff -ru a/src/driver/kmd/bc250kmd.h b/src/driver/kmd/bc250kmd.h
+--- a/src/driver/kmd/bc250kmd.h	2026-12-01 22:54:52.190522170 +0100
++++ b/src/driver/kmd/bc250kmd.h	2026-12-02 11:24:32.744450607 +0100
+@@ -714,6 +714,7 @@
+ void GuardLog(_In_z_ const char* Format, ...);
+ void GuardTrailFlush(void);                                      // 0.7.216.1238: display trail -> Ps5Modes\DisplayTrail (PASSIVE)
+ extern UCHAR g_Ps5HdmiBridge;                                    // 0.7.216.1238: Ps5HdmiBridge (2 FLAVA3, 3 VERDE, 0 unknown)                  // DbgPrintEx and the log ring; IRQL <= DISPATCH_LEVEL
++UCHAR ModesetPs5HdmiBridgeNow(void);                            // 0.7.216.1241: the same from the firmware variable, PASSIVE_LEVEL
+ ULONG GuardReadSetting(_In_z_ PCWSTR Name, ULONG Default);     // REG_DWORD under Parameters, PASSIVE_LEVEL
+ ULONG GuardConsumeSetting(_In_z_ PCWSTR Name, ULONG Default);  // the same, and a value of 1 is written back as 0
+ // EnableHardwarePointer (REG_DWORD under Parameters, read only in DriverEntry, both flavours, absent = 1): the
+diff -ru a/src/driver/kmd/modeset.c b/src/driver/kmd/modeset.c
+--- a/src/driver/kmd/modeset.c	2026-12-01 17:09:37.970771219 +0100
++++ b/src/driver/kmd/modeset.c	2026-12-02 11:24:32.744450607 +0100
+@@ -77,6 +77,18 @@
+ static const GUID g_Ps5EdidGuid = { 0x5efc5ae0, 0xb753, 0x4f7a, { 0xa6, 0x62, 0xe3, 0x4d, 0x15, 0xa6, 0xd8, 0xe5 } };
+ #define PS5_EFI_VARIABLE_NON_VOLATILE 0x1ul
+ #define PS5_EFI_VARIABLE_RUNTIME_ACCESS 0x4ul
++// 0.7.216.1241: the HDMI converter as the firmware publishes it (Ps5HdmiBridge, 1 byte: 2 FLAVA3, 3 VERDE; 0 = not
++// published), read from the variable itself - the hotplug setting is decided before the modeset start fills
++// g_Ps5HdmiBridge. PASSIVE_LEVEL only.
++UCHAR ModesetPs5HdmiBridgeNow(void)
++{
++    UNICODE_STRING name;
++    UCHAR bridge = 0;
++    ULONG len = sizeof(bridge), attr = 0;
++    RtlInitUnicodeString(&name, L"Ps5HdmiBridge");
++    if (!NT_SUCCESS(ExGetFirmwareEnvironmentVariable(&name, (LPGUID)&g_Ps5EdidGuid, &bridge, &len, &attr)) || len != 1) return 0;
++    return bridge;
++}
+ #endif
+ 
+ static void IoOpen(_In_ BC250_DEVICE* Device, _Out_ BC250_DISP_IO* Io, ULONG BudgetUs)
+diff -ru a/src/driver/kmd/wddm.c b/src/driver/kmd/wddm.c
+--- a/src/driver/kmd/wddm.c	2026-12-01 22:55:20.462764081 +0100
++++ b/src/driver/kmd/wddm.c	2026-12-02 11:24:44.180490110 +0100
+@@ -6017,6 +6017,14 @@
+ #define PS5_HP_BIT_WAITER    1u
+ #define PS5_HP_BIT_EDID      2u
+ #define PS5_HP_BIT_MODESET   4u
++/* 0.7.216.1241 (GitHub #33 #40 #43 #44): bit 8 = also behind a converter whose runtime programming is not confirmed.
++ * FLAVA3 is confirmed (lab and field). Behind VERDE (PS5 Slim and late boards) every field report of a mode change or a
++ * replay under Windows ended without a picture, while the firmware's picture, left alone, stays (v1.0/v1.1; #40:
++ * EnableHotplugModeSet 0 + ps5pwr HotplugMode 0 is the stable start). So there the setting counts as 0 without bit 8:
++ * the firmware's mode is the one mode, nothing is reprogrammed, and the resolution is the firmware's (PSWloader
++ * Display, PS5UEFI.CFG resolution=). ps5pwr 1.33 does the same with a missing HotplugMode. Bit 8 (with ps5pwr
++ * HotplugMode 4) opens the runtime path for a test - ps5pwr 1.33 no longer answers VERDE's own reports with replays. */
++#define PS5_HP_BIT_UNCONFIRMED 8u
+ typedef struct _PS5_HP_PICK {                       /* = struct ps5_hp_pick (ps5pwr-hotplug.h, 560 bytes) */
+     ULONG Seq, ModeId, OfferedMask, EdidOk, RefreshHz;
+     ULONG ClockKhz;
+@@ -6073,6 +6081,17 @@
+     ZwClose(key);
+     if (NT_SUCCESS(status) && buffer.Info.Type == REG_DWORD && buffer.Info.DataLength == sizeof(ULONG))
+         RtlCopyMemory(&value, buffer.Info.Data, sizeof(ULONG));
++#if defined(BC250_PS5_STAGE) && BC250_PS5_STAGE >= 5
++    if ((value & (PS5_HP_BIT_WAITER | PS5_HP_BIT_EDID | PS5_HP_BIT_MODESET)) && !(value & PS5_HP_BIT_UNCONFIRMED)) {
++        UCHAR bridge = ModesetPs5HdmiBridgeNow();
++        if (bridge == 3) {                               /* VERDE: the firmware's picture is kept (0.7.216.1241) */
++            static volatile LONG logged = 0;
++            if (InterlockedExchange(&logged, 1) == 0)
++                GuardLog("ps5 hotplug: EnableHotplugModeSet %lu behind VERDE without bit 8: the firmware's picture is kept", value);
++            return 0;
++        }
++    }
++#endif
+     return value & (PS5_HP_BIT_WAITER | PS5_HP_BIT_EDID | PS5_HP_BIT_MODESET);
+ }
+ static PKEVENT Ps5HpOpenEvent(void)

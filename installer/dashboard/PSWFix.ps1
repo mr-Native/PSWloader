@@ -194,7 +194,8 @@ function Fix-Device([string]$Svc, $c, [bool]$Missing) {
   if ($Svc -eq 'ps5pwr') {   # never restarted or reinstalled while Windows runs
     $r = Install-Package $Svc; return New-FixResult $cause $r.Text $(if ($r.Ok) { 'restart' } else { 'failed' }) $(if ($r.Ok) { $NextRestart } else { $NextUpdater }) }
   switch ($cc.Code) {
-    22 { [void](Invoke-Tool 'pnputil.exe' @('/enable-device', $bad[0].PNPDeviceID) 60); $left = Wait-Devices $Svc 20
+    22 { if ($Svc -eq 'bc250kmd') { [void](Reset-GpuBootLoopGuard) }
+         [void](Invoke-Tool 'pnputil.exe' @('/enable-device', $bad[0].PNPDeviceID) 60); $left = Wait-Devices $Svc 20
          return New-FixResult $cause 'device turned on again' $(if ($left.Count) { 'failed' } else { 'fixed' }) $(if ($left.Count) { $NextRestart }) }
     32 { $k = "HKLM:\SYSTEM\CurrentControlSet\Services\$Svc"; $was = (Get-ItemProperty $k -Name Start -ErrorAction SilentlyContinue).Start
          Set-ItemProperty $k -Name Start -Value 3 -Type DWord; [void](Restart-Devices $Svc); $left = Wait-Devices $Svc 20
@@ -232,9 +233,33 @@ function Fix-Device([string]$Svc, $c, [bool]$Missing) {
 # v1.1: the GPU driver creates its state at its first start only while Parameters holds no values besides
 # DefaultsV2 - with the 1230 INF's hotplug values it failed on every fresh install (code 37, 0xC0000182). Values out,
 # device restarted, state created, values back (they are read at the next driver start).
+function Reset-GpuBootLoopGuard {
+  $st = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2'
+  $a = (Get-ItemProperty $st -Name Active -ErrorAction SilentlyContinue).Active
+  if (-not $a) { return $false }
+  $d = "$st\Generations\$a\Data"
+  if (-not (Test-Path $d)) { return $false }
+  $unc = (Get-ItemProperty $d -Name UnconfirmedStarts -ErrorAction SilentlyContinue).UnconfirmedStarts
+  $step = [string](Get-ItemProperty "$d\StartRecord" -Name Step -ErrorAction SilentlyContinue).Step
+  if (($unc -ge 2) -or ($step -eq 'BootLoopGuard')) {
+    New-ItemProperty -Path $d -Name UnconfirmedStarts -PropertyType DWord -Value 0 -Force | Out-Null
+    return $true
+  }
+  return $false
+}
+
 function Repair-GpuState {
   $p = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters'; $st = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2'
-  if ((Test-Path $st) -or -not (Test-Path $p)) { return $null }
+  if (Test-Path $st) {
+    if (Reset-GpuBootLoopGuard) {
+      $cause = 'the graphics driver boot-loop guard refused to start after repeated unconfirmed starts'
+      [void](Restart-Devices 'bc250kmd'); $left = Wait-Devices 'bc250kmd' 25
+      if (-not $left.Count) { return New-FixResult $cause 'boot-loop counter reset to 0 and graphics driver restarted - it works again' 'fixed' }
+      return New-FixResult $cause 'boot-loop counter reset to 0 and graphics driver restarted' 'restart' $NextRestart
+    }
+    return $null
+  }
+  if (-not (Test-Path $p)) { return $null }
   $vals = @((Get-Item $p).Property); if (-not $vals.Count) { return $null }
   $cause = 'the graphics driver could not create its state at its first start - its settings were already filled in by the installation'
   $keep = @{}; foreach ($v in $vals) { $keep[$v] = (Get-ItemProperty $p -Name $v).$v }
@@ -402,7 +427,7 @@ function Fix-Filter([string]$Key) {   # m2filter / usbbot: PSWloader Watch sets 
 function Fix-HdmiAudio {   # v2.1: HDMI sound - cause first (controller, codec, graphics driver audio start, services), then the fitting step
   $ctl = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'PCI\VEN_1002*' -and @($_.CompatibleID) -match 'CC_0403' }) | Select-Object -First 1
   $cod = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'HDAUDIO\FUNC_01&VEN_1002&DEV_AA01*' }) | Select-Object -First 1
-  $hdmiOk = { @(Get-PnpDevice -Class AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -match 'HDMI' -and $_.Status -eq 'OK' }).Count -gt 0 }
+  $hdmiOk = { @(Get-PnpDevice -Class AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -match 'HDMI|High Definition Audio' -and $_.Status -eq 'OK' }).Count -gt 0 }
   $kmd = ''
   try { $sv2 = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2'; $ga = (Get-ItemProperty $sv2 -ErrorAction Stop).Active
         $glog = [string](Get-ItemProperty "$sv2\Generations\$ga\Data\StartRecord" -ErrorAction Stop).Log

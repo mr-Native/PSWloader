@@ -7,7 +7,9 @@ R="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 P="$S/sources/\$OEM\$/\$1/PSWSetup/payload"
 OLDID="$(printf '\107')LXPS5"   # the former lab identity of the stage-1 ACPI tables (must be gone)
 : "${KMD_SYS:?KMD_SYS = the GPU driver build to compare}" "${NVMSI_OUT:=${PSW_WORK:-/opt/pswloader-work}/nvme-msi-out}"; E="$S/sources/\$OEM\$/\$1/PSWSetup/engine"
-VER="${RELEASE_VERSION:-v1.3.1}"
+VER="${RELEASE_VERSION:-v1.3.2}"
+FW="${RELEASE_FWREV:-r6.2.10}"; FWRE="${FW//./\\.}"                    # v1.3.2: firmware + ps5pwr from the release env
+PWRV="${PS5PWR_DRIVERVER:-1.33.1.0}"; PWRS="${PS5PWR_SYS:-$R/drivers/ps5pwr/out/ps5pwr.sys}"
 fail=0; ok(){ echo "OK    $1"; }; bad(){ echo "MISSING $1"; fail=1; }
 chk(){ if eval "$2" >/dev/null 2>&1; then ok "$1"; else bad "$1"; fi; }
 nosig(){ rm -f "$2"; osslsigncode remove-signature -in "$1" -out "$2" >/dev/null 2>&1 || cp "$1" "$2"; }
@@ -26,7 +28,7 @@ PYEOF
 }
 TPM='drivers/ps5tpm/ps5tpm.sys,drivers/ps5tpm/ps5tpmd.exe'
 echo "== firmware / ELF"
-chk "stick UPL = r6.2.4 build"                       "cmp -s '$S/PSW/pswloader-upl.bin' '$UPL' && grep -aq 'r6\.2\.4' '$UPL'"
+chk "stick UPL = $FW build"                         "cmp -s '$S/PSW/pswloader-upl.bin' '$UPL' && grep -aq 'PSWFWREV:$FWRE' '$UPL'"
 chk "stick stage 1 = PSWLDR build, no lab identity"          "cmp -s '$S/PSW/pswloader-kernel.bin' '$ST1' && ! grep -aq "$OLDID" '$ST1'"
 chk "ELF embeds this UPL + stage 1"                   "python3 -c \"import sys;e=open('$ELF','rb').read();sys.exit(0 if open('$UPL','rb').read() in e and open('$ST1','rb').read() in e and '$OLDID'.encode() not in e else 1)\""
 chk "updater firmware = stick firmware"              "cmp -s '$U/payload/firmware/pswloader-upl.bin' '$UPL' && cmp -s '$U/payload/firmware/pswloader-kernel.bin' '$ST1'"
@@ -42,13 +44,17 @@ for d in "$S/PSW/drivers/ps5nvmsi" "$S/PSW/drivers/installdrivers/ps5nvmsi" "$P/
 done
 KV="${KMD_DRIVERVER:-0.7.216.1235}"; KS="$KMD_SYS"
 chk "GPU driver $KV = build, INF stamped"            "same_unsigned '$P/drivers/bc250kmd/bc250kmd.sys' '$KS' && grep -q '^DriverVer.*,$KV' '$P/drivers/bc250kmd/ps5gpu.inf'"
-chk "ps5pwr 1.28.0 = repo build"                     "same_unsigned '$P/drivers/ps5pwr/ps5pwr.sys' '$R/drivers/ps5pwr/out/ps5pwr.sys' && grep -q '1.28.0.0' '$P/drivers/ps5pwr/ps5pwr.inf'"
-chk "selfcheck expects v1.3.1, r6.2.4, GPU $KV, ps5pwr 1.28" "f=\"\$(find '$P/tools/selfcheck' -name PSWSelfCheck.ps1)\"; grep -q \"relVer = '$VER'\" \"\$f\" && grep -q \"bc250kmd = '$KV'; ps5pwr = '1.28.0.0'\" \"\$f\" && grep -q 'r6.2.4' \"\$f\""
+chk "ps5pwr $PWRV = this build"                      "same_unsigned '$P/drivers/ps5pwr/ps5pwr.sys' '$PWRS' && grep -q '$PWRV' '$P/drivers/ps5pwr/ps5pwr.inf'"
+chk "selfcheck expects $VER, $FW, GPU $KV, ps5pwr $PWRV" "f=\"\$(find '$P/tools/selfcheck' -name PSWSelfCheck.ps1)\"; grep -q \"relVer = '$VER'\" \"\$f\" && grep -q \"bc250kmd = '$KV'; ps5pwr = '$PWRV'\" \"\$f\" && grep -q '$FW' \"\$f\""
 chk "status window names Tpm/NetMsi"                 "grep -q \"NetMsi = 'Wi-Fi interrupts'\" \"\$(find '$S/sources' -name psw-firstlogin-status.ps1 | head -1)\""
 echo "== Updater (v1.3 -> v1.3.1)"
 chk "payload version.json $VER, minInstalled v1.3" "grep -q '\"version\": \"$VER\"' '$U/payload/version.json' && grep -q '\"minInstalled\": \"v1.3\"' '$U/payload/version.json'"
 chk "PSWUpdate = repo, runs Tpm + NetMsi"            "cmp -s '$U/engine/PSWUpdate.ps1' '$R/installer/updater/PSWUpdate.ps1' && grep -q 'Cmos,Tpm,NetMsi,Names' '$U/engine/PSWUpdate.ps1'"
-chk "no PSWloader.elf replacement asked (payloadChanged false)" "grep -q '\"payloadChanged\": false' '$U/payload/version.json' && grep -q '\"payloadChanged\": false' '$P/version.json'"
+if [ "${ELF_REQUIRED:-0}" = "1" ]; then
+  chk "PSWloader.elf replacement requested (payloadChanged true)" "grep -q '\"payloadChanged\": true' '$U/payload/version.json' && grep -q '\"payloadChanged\": true' '$P/version.json'"
+else
+  chk "no PSWloader.elf replacement asked (payloadChanged false)" "grep -q '\"payloadChanged\": false' '$U/payload/version.json' && grep -q '\"payloadChanged\": false' '$P/version.json'"
+fi
 chk "PSWUpdate checks minInstalled"                   "grep -q 'MinInstalled' '$U/engine/PSWUpdate.ps1'"
 chk "PSWUpdate resets the saved display config once" "grep -q 'GraphicsDrivers.Configuration' '$U/engine/PSWUpdate.ps1'"
 chk "PSWUpdater.exe checks minInstalled"              "grep -aq 'minInstalled' '$U/PSWUpdater-$VER.exe'"
@@ -57,6 +63,17 @@ chk "setup manifest: hashes + ps5tpm + ps5nvmsi"     "manifest_ok '$U/setup/payl
 chk "drivers = stick drivers"                        "diff -rq '$U/payload/drivers' '$P/drivers'"
 chk "ThermalManager in the updater = repo"               "cmp -s '$U/payload/tools/thermal/ps5-thermal-manager.ps1' '$R/thermal/ps5-thermal-manager.ps1'"
 chk "Dashboard/Selfcheck = Stick"                    "diff -rq '$U/payload/tools/dashboard' '$P/tools/dashboard' && diff -rq '$U/payload/tools/selfcheck' '$P/tools/selfcheck'"
+echo "== updates in the Dashboard (v1.3.2)"
+chk "update worker + screen in the payload = repo, in the manifest" "cmp -s '$P/tools/dashboard/PSWUpdateRun.ps1' '$R/installer/updater/PSWUpdateRun.ps1' && cmp -s '$P/tools/dashboard/PSWUpdateScreen.ps1' '$R/installer/updater/PSWUpdateScreen.ps1' && grep -q 'tools/dashboard/PSWUpdateRun.ps1' '$P/manifest.json' && grep -q 'tools/dashboard/PSWUpdateScreen.ps1' '$P/manifest.json'"
+chk "PSWSetup registers the task PSWloader Update (kept while running)" "grep -q \"n = 'PSWloader Update'\" '$E/PSWSetup.ps1' && grep -q 'is running - kept as it is' '$E/PSWSetup.ps1'"
+chk "updater exe runs without a prompt (asInvoker) and hands over to the Dashboard" "grep -aq 'asInvoker' '$U/PSWUpdater-$VER.exe' && grep -aq 'U.p.d.L.o.c.a.l.V.e.r.s.i.o.n' '$U/PSWUpdater-$VER.exe'"
+chk "Dashboard: update flow + event bridge, update check opens the Dashboard" "grep -q 'PswDashEvents.Watch' '$P/tools/dashboard/PSWDashboard.ps1' && grep -q 'Start-UpdInstall' '$P/tools/dashboard/PSWDashboard.ps1' && grep -q 'opened the Dashboard on Updates' '$U/engine/PSWUpdateCheck.ps1'"
+echo "== all 40 GPU compute units (v1.3.2)"
+chk "GPU driver runs the CU mode on the PS5 (36 in the caps, 40 opt-in) and confirms it" "strings -a '$KS' | grep -q 'caps from the registers' && strings -a '$KS' | grep -q 'ps5-uptime'"
+for d in "$P" "$U/payload"; do
+  chk "Dashboard switch + PowerApply cuUnlock in ${d#$(dirname "$S")/}" "grep -q 'x:Name=\"CuUnlock\"' '$d/tools/dashboard/PSWDashboard.ps1' && grep -q 'cuUnlock' '$d/tools/dashboard/PSWPowerApply.ps1'"
+done
+chk "What's new card v1.3.2" "grep -q \"NewsByVer\['v1.3.2'\]\" '$P/scripts/psw-welcome.ps1'"
 echo "== PowerShell (parser, Register-Task arguments, code in comments)"
 mapfile -t PS < <(find "$S" "$U" -name '*.ps1' | sort)
 out=$(pwsh -NoProfile -File "$R/v1.3-beta/installer/psparse.ps1" -Files "${PS[@]}" 2>&1)

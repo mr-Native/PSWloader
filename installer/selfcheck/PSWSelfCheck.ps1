@@ -397,7 +397,7 @@ Step 'pswloader check' {
   try {
     $hctl = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'PCI\VEN_1002*' -and @($_.CompatibleID) -match 'CC_0403' }) | Select-Object -First 1
     $hcod = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'HDAUDIO\FUNC_01&VEN_1002&DEV_AA01*' }) | Select-Object -First 1
-    $heps = @(Get-PnpDevice -Class AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -match 'HDMI' })
+    $heps = @(Get-PnpDevice -Class AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -match 'HDMI|High Definition Audio' })
     $hok = @($heps | Where-Object { $_.Status -eq 'OK' })
     $kmdAudio = ''
     try { $sv2 = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2'; $ga = (Get-ItemProperty $sv2 -ErrorAction Stop).Active
@@ -568,7 +568,8 @@ Prog 12 'Collecting PSWloader files and logs'
 Step 'pswloader logs' {
   $d = Join-Path $Work 'pswloader'
   foreach ($p in 'C:\ProgramData\PSWloader\version.json', 'C:\ProgramData\PSWloader\journal.json', 'C:\ProgramData\PSWloader\updater.json',
-                 'C:\ProgramData\PSWloader\logs', 'C:\PSWloader\logs\watch', 'C:\PSWloader\logs\ps5btx.log', 'C:\ps5-work\ps5-postboot.log', 'C:\ps5-work\swap-kmd.log') { Copy-IfThere $p $d }
+                 'C:\ProgramData\PSWloader\logs', 'C:\PSWloader\logs\watch', 'C:\ProgramData\PSWloader\update\update-run.log',
+                 'C:\ProgramData\PSWloader\update\status.json', 'C:\ProgramData\PSWloader\update\result.json', 'C:\PSWloader\logs\ps5btx.log', 'C:\ps5-work\ps5-postboot.log', 'C:\ps5-work\swap-kmd.log') { Copy-IfThere $p $d }
   if (Test-Path 'C:\PSWSetup') { Get-ChildItem 'C:\PSWSetup' -File -Include *.log, *.txt, *.json -Recurse -ErrorAction SilentlyContinue |
       Where-Object { $_.Length -lt 20MB } | ForEach-Object { Copy-IfThere $_.FullName (Join-Path $d 'PSWSetup') } }
   Get-ChildItem 'C:\ps5-work' -Filter *.log -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -lt 20MB } |
@@ -715,6 +716,11 @@ Step 'developer details' {
     if (Test-Path $k) { Get-ChildItem $k -Recurse -ErrorAction SilentlyContinue | ForEach-Object { "[$($_.Name)]"; $_ | Get-ItemProperty | Select-Object * -ExcludeProperty PS* | Format-List | Out-String -Width 400 } |
       Set-Content (Join-Path $d "params-$svc.txt") -Encoding UTF8 }
   }
+  # PSWloader v1.3.2: the GPU driver's display trail (hotplug, mode changes, mode list) in full - Format-List cuts arrays
+  try {
+    $sv2 = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2'; $ga = (Get-ItemProperty $sv2 -ErrorAction Stop).Active
+    @((Get-ItemProperty "$sv2\Generations\$ga\Data\Ps5Modes" -ErrorAction Stop).DisplayTrail) | Set-Content (Join-Path $d 'display-trail.txt') -Encoding UTF8
+  } catch { }
   # last 10 starts: start time, how the previous run ended, bug check code
   $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 12, 41, 6008, 1001, 1074 } -MaxEvents 400 -ErrorAction SilentlyContinue | Sort-Object TimeCreated)
   # Windows logs how the previous run ended (41 power lost/hang, 6008 unexpected shutdown, 1001 bug check) during the NEXT start,

@@ -1,4 +1,4 @@
-# set-hw-names.ps1 v1.0 (hardware names: "AMD Oberon (PS5 Custom GPU)" / "AMD Zen 2 (PS5 Custom CPU)")
+# set-hw-names.ps1 v1.1 (v1.1: every PS5 GPU ID PSWSetup's Names check knows - the Slim (13DB) and Pro aborted with 'expected one present 1002:13FC'; hardware names: "AMD Oberon (PS5 Custom GPU)" / "AMD Zen 2 (PS5 Custom CPU)")
 # Display names for the INSTALLED GPU instance without any PnP action (no pnputil, no device restart):
 #   Enum\<PCI\VEN_1002&DEV_13FC...>\DeviceDesc + FriendlyName, class key DriverDesc + HardwareInformation.AdapterString
 #   = "AMD Oberon (PS5 Custom GPU)", ProviderName = "AMD (PS5 port)".
@@ -12,8 +12,8 @@ $Gpu = 'AMD Oberon (PS5 Custom GPU)'; $Prov = 'AMD (PS5 port)'
 $out = 'C:\ps5-work\set-hw-names.txt'; New-Item -ItemType Directory -Force C:\ps5-work | Out-Null
 function W($m) { Add-Content -Path $out -Value $m; $m }
 "=== set-hw-names v1.0 $Mode $(Get-Date -Format o)" | Set-Content $out
-$dev = @(Get-PnpDevice -PresentOnly | Where-Object InstanceId -like 'PCI\VEN_1002&DEV_13FC*')
-if ($dev.Count -ne 1) { W "ABORT: expected one present 1002:13FC, found $($dev.Count)"; exit 2 }
+$dev = @(Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -match '^PCI\\VEN_1002&DEV_13(FC|FE|DB|DC|DA|F9|FA|FB)' })
+if ($dev.Count -ne 1) { W "ABORT: expected one present PS5 GPU (1002:13FC/13FE/13DB/13DC/13DA/13F9/13FA/13FB), found $($dev.Count)"; exit 2 }
 $id = $dev[0].InstanceId
 $enum = "HKLM:\SYSTEM\CurrentControlSet\Enum\$id"
 $drv = (Get-ItemProperty $enum -Name Driver).Driver

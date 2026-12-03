@@ -23,7 +23,8 @@ static void Ps5GpuSnapshot(void){}
 static EFI_BOOT_SERVICES Bs;EFI_BOOT_SERVICES *gBS=&Bs;
 EFI_GUID gEfiPciIoProtocolGuid={0};
 static EFI_PCI_IO_PROTOCOL Pci;
-static UINT32 Route;static unsigned Enabled,Initialized,FailRestore;
+static UINT32 Route,HpdCtl[2];static unsigned Enabled,Initialized,FailRestore;
+static EFI_STATUS EFIAPI StallFn(UINTN Us){(void)Us;return EFI_SUCCESS;}
 VOID *EFIAPI ZeroMem(VOID *P,UINTN N){for(UINTN I=0;I<N;I++)((UINT8*)P)[I]=0;return P;}
 VOID *EFIAPI AllocateZeroPool(UINTN N){return calloc(1,N);}
 VOID EFIAPI FreePool(VOID *P){free(P);}
@@ -39,10 +40,12 @@ static EFI_STATUS EFIAPI Read(EFI_PCI_IO_PROTOCOL *P,EFI_PCI_IO_PROTOCOL_WIDTH W
  if(O==0x14004 || O==0x14204)Value=0x80000110;
  else if(O==0x14f50)Value=0x10ff012;
  else if(O==0x155bc)Value=Route;
+ else if(O==0x14f58 || O==0x14f78)Value=HpdCtl[O==0x14f78];
  *(UINT32*)V=Value;return EFI_SUCCESS;
 }
 static EFI_STATUS EFIAPI Write(EFI_PCI_IO_PROTOCOL *P,EFI_PCI_IO_PROTOCOL_WIDTH W,UINT8 B,UINT64 O,UINTN N,VOID *V){
- assert(B==5 && N==1);if(O==0x155bc){if(Enabled&&FailRestore)return EFI_DEVICE_ERROR;Route=*(UINT32*)V;}return EFI_SUCCESS;
+ assert(B==5 && N==1);if(O==0x14f58 || O==0x14f78)HpdCtl[O==0x14f78]=*(UINT32*)V;
+ if(O==0x155bc){if(Enabled&&FailRestore)return EFI_DEVICE_ERROR;Route=*(UINT32*)V;}return EFI_SUCCESS;
 }
 EFI_STATUS Ps5AtomExecute(EFI_PCI_IO_PROTOCOL *P,const UINT8 *Rom,UINTN Bytes,UINTN Table,UINT32 *Params,UINTN N){
  assert(Table==76 && Bytes==65536 && N==8);
@@ -56,10 +59,11 @@ int main(void){
  assert(Rom==(void*)0xc0000);
  UINT8 *R=(UINT8*)Rom;R[0]=0x55;R[1]=0xaa;R[2]=108;R[0x48]=0x00;R[0x49]=0x01;
  R[0x104]='A';R[0x105]='T';R[0x106]='O';R[0x107]='M';
- Bs.CalculateCrc32=Crc;Bs.LocateHandleBuffer=Locate;Bs.HandleProtocol=Handle;
+ Bs.CalculateCrc32=Crc;Bs.LocateHandleBuffer=Locate;Bs.HandleProtocol=Handle;Bs.Stall=StallFn;
  Pci.Pci.Read=ConfigRead;Pci.Mem.Read=Read;Pci.Mem.Write=Write;
  assert(Ps5NativeDpSource()==EFI_SUCCESS);
  assert(Initialized==1 && Enabled==1 && Route==0x100);
+ assert((HpdCtl[0]&0x10000000) && (HpdCtl[1]&0x10000000) && (HpdCtl[0]&0x1fff)==0x9c4);   /* r6.2.5: HPD switched on like DC */
  /* Also accept Slim / Oberon Plus VBIOS size and GPU PCI ID. */
  Route=Enabled=Initialized=0;R[2]=112;MockGpuId=0x13dc1002;
  assert(Ps5NativeDpSource()==EFI_SUCCESS && Initialized==1 && Enabled==1 && Route==0x100);

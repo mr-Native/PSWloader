@@ -123,6 +123,8 @@ STATIC VOID Ps5FrameRateLog(CONST CHAR8 *When) {
  DEBUG((DEBUG_ERROR,"PS5 display: measured refresh %Lu.%03Lu Hz (%u frames in %Lu ms, %a) for %a\n",MilliHz/1000,MilliHz%1000,Df,
    Dt/1596300ULL,When,ps5_display_modes[mPs5ModeId].name));
 }
+#include "ps5-hdmi-mode-var.h"   /* r6.2.8: vendor GUID of Ps5HdmiBridge (the same as Ps5HdmiEdid) */
+STATIC BOOLEAN mPs5SinkScdc;   /* r6.2.11: sink advertises SCDC (>340 MHz) -> clear SCDC 0x20=0x00 on <=340 MHz modes */
 STATIC VOID Ps5NativeDisplaySelect(VOID) {
  PS5_HDMI_VIDEO_PROTOCOL *Video=NULL;
  if(EFI_ERROR(gBS->LocateProtocol(&mPs5HdmiVideoGuid,NULL,(VOID **)&Video)) || !Video)Video=NULL;
@@ -139,9 +141,24 @@ STATIC VOID Ps5NativeDisplaySelect(VOID) {
  }
  EFI_STATUS S=(PS5_DISPLAY_POLICY && Video && Video->GetEdid)?Video->GetEdid(Edid,&Bytes,&Flags,&Updates):EFI_UNSUPPORTED;
  int Parsed=EFI_ERROR(S)?-2:ps5_edid_parse(Edid,(unsigned)Bytes,&Info);
- if(Parsed==0)mPs5ModeId=PS5_DISPLAY_POLICY==3?ps5_display_select_largest(&Info,0,Mask):
-                         (PS5_DISPLAY_POLICY==2 && mPs5RefreshMax)?ps5_display_select_refresh_max(&Info,Mask):   /* r5.21: native first */
-                         ps5_display_select(&Info,PS5_DISPLAY_POLICY==1?60:0,Mask);
+ UINT32 AutoMask=Mask;
+ { /* r6.2.8 (PS5 Slim): behind VERDE PS5 Linux drives only the stock timings (isHdmiModeStock, no extended modes) - an
+    * ultrawide or a manual-timing replay there gave a flickering or black picture. The bridge type is the one HdmiProbeDxe
+    * published with the EDID (Ps5HdmiBridge, read after GetEdid). */
+  STATIC EFI_GUID BGuid=PS5_HDMI_MODE_VENDOR_GUID_INIT; UINT8 Bridge=0; UINTN BLen=1; UINT32 BAttr=0;
+  EFI_STATUS Bs=(gRT!=NULL && gRT->GetVariable!=NULL)?gRT->GetVariable(L"Ps5HdmiBridge",&BGuid,&BAttr,&BLen,&Bridge):EFI_UNSUPPORTED;
+  /* r6.2.10: only the automatic choice stays on the stock timings (no way back at boot); the resolution setting (the
+   * user's own choice, PSWloader Display) may take any mode the monitor offers within its TMDS limit - VERDE passes the
+   * DP timing through up to 600 MHz (PS5 Linux 1080p240 at 594.27 MHz behind VERDE), and Windows' GPU driver returns
+   * to the previous mode when a display drops one. */
+  if(!EFI_ERROR(Bs) && BLen==1 && Bridge==PS5_BRIDGE_VERDE) {
+   AutoMask=Mask&ps5_display_stock_mask();
+   DEBUG((DEBUG_ERROR,"PS5 display: VERDE bridge - automatic choice from the stock modes, replay-mask %x -> %x\n",Mask,AutoMask));
+  }
+ }
+ if(Parsed==0)mPs5ModeId=PS5_DISPLAY_POLICY==3?ps5_display_select_largest(&Info,0,AutoMask):
+                         (PS5_DISPLAY_POLICY==2 && mPs5RefreshMax)?ps5_display_select_refresh_max(&Info,AutoMask):   /* r5.21: native first */
+                         ps5_display_select(&Info,PS5_DISPLAY_POLICY==1?60:0,AutoMask);
 /* r5.27: resolution= from the settings wins when the monitor offers it and its replay is compiled in */
  mPs5ChoiceMask=Parsed==0?ps5_display_choice_mask(&Info,Mask):0;
  mPs5ResResult=0;
@@ -161,6 +178,7 @@ STATIC VOID Ps5NativeDisplaySelect(VOID) {
    ps5_display_modes[PS5_DISPLAY_FORCE].name,Parsed==0?ps5_display_offered(&Info,(enum ps5_mode_id)PS5_DISPLAY_FORCE):-1,
    (Mask>>PS5_DISPLAY_FORCE)&1U,ps5_display_modes[mPs5ModeId].name));
 #endif
+ mPs5SinkScdc=(Parsed==0 && Info.scdc!=0);
  DEBUG((DEBUG_ERROR,"PS5 display: policy=%u refresh=%a edid=%r bytes=%u flags=%x updates=%u parse=%d replay-mask=%x -> %a\n",
    (UINT32)PS5_DISPLAY_POLICY,mPs5RefreshMax?"max":"native",S,(UINT32)Bytes,Flags,Updates,Parsed,Mask,ps5_display_modes[mPs5ModeId].name));
  if(Parsed==0 && Info.has_preferred)
@@ -168,13 +186,21 @@ STATIC VOID Ps5NativeDisplaySelect(VOID) {
     Info.dtd[0].h,Info.dtd[0].v,Info.dtd[0].clock_khz,Info.dtd_count,Info.vic_count,Info.max_tmds_khz,Info.hf_max_tmds_khz,Info.scdc));
 }
 /* ------------------------------------------------------------------------------------------------ */
+/* r6.2.5 (generic like PS5 Linux / amdgpu DC): the link may sit on any PHY. DC drives a link on PHY n with stream
+ * encoder n (its preferred engine), so the whole DIG/DP block follows the link: every DIG0/DP0 offset (0x154A0-0x1589F,
+ * DCN 2.0.1: DIGn/DPn = DIG0/DP0 + n*0x400) is moved to the instance of the sink's PHY here, in one place. OTG 0 and the
+ * pipe stay; DIG_FE_CNTL selects OTG 0 and DIG_BE_CNTL the FE of the same instance (dcn201-link.c). */
+STATIC UINT32 mPs5DigInst;
+STATIC uint32_t Ps5DigMap(uint32_t Offset) {
+ return (Offset>=0x154A0U && Offset<0x158A0U) ? Offset+0x400U*mPs5DigInst : Offset;
+}
 STATIC int VideoRead(void *Context,uint32_t Offset,uint32_t *Value) {
  EFI_PCI_IO_PROTOCOL *Pci=Context;
- return EFI_ERROR(Pci->Mem.Read(Pci,EfiPciIoWidthUint32,5,Offset,1,Value))?-1:0;
+ return EFI_ERROR(Pci->Mem.Read(Pci,EfiPciIoWidthUint32,5,Ps5DigMap(Offset),1,Value))?-1:0;
 }
 STATIC int VideoWrite(void *Context,uint32_t Offset,uint32_t Value) {
  EFI_PCI_IO_PROTOCOL *Pci=Context;
- return EFI_ERROR(Pci->Mem.Write(Pci,EfiPciIoWidthUint32,5,Offset,1,&Value))?-1:0;
+ return EFI_ERROR(Pci->Mem.Write(Pci,EfiPciIoWidthUint32,5,Ps5DigMap(Offset),1,&Value))?-1:0;
 }
 STATIC void VideoDelay(void *Context,unsigned Us) {(VOID)Context;gBS->Stall(Us);}
 STATIC VOID VideoState(EFI_PCI_IO_PROTOCOL *Pci) {
@@ -443,7 +469,9 @@ STATIC EFI_STATUS Ps5NativeDpArmTiming(EFI_PCI_IO_PROTOCOL *Pci,CONST UINT8 *Rom
 STATIC EFI_STATUS Ps5NativeDpReset(EFI_PCI_IO_PROTOCOL *Pci,CONST UINT8 *Rom,
                                   CONST struct ps5_dcn201_link *Link) {
  (VOID)Rom;
- if(Link->phy!=0)return EFI_UNSUPPORTED;
+ if(Link->phy>1){DEBUG((DEBUG_ERROR,"PS5 DP video: PHY %u is not a PS5 display PHY, stop\n",Link->phy));return EFI_UNSUPPORTED;}
+ mPs5DigInst=Link->phy;   /* r6.2.5: DIG/DP instance = the sink's PHY */
+ DEBUG((DEBUG_ERROR,"PS5 DP video: sink on PHY %u - DIG/DP instance %u, OTG 0\n",Link->phy,mPs5DigInst));
  PS5_HDMI_VIDEO_PROTOCOL *Video=NULL;
  EFI_STATUS Status=gBS->LocateProtocol(&mPs5HdmiVideoGuid,NULL,(VOID **)&Video);
  if(EFI_ERROR(Status) || !Video || !Video->Stage)return EFI_NOT_READY;
@@ -494,7 +522,8 @@ STATIC VOID Ps5HdmiRelink(VOID) {
 #endif
 STATIC EFI_STATUS Ps5NativeDpVideo(EFI_PCI_IO_PROTOCOL *Pci,CONST UINT8 *Rom,unsigned Phy) {
  (VOID)Rom;
- if(Phy!=0)return EFI_UNSUPPORTED; /* fixed DP0/DIGA/OTG0 routing */
+ if(Phy>1)return EFI_UNSUPPORTED;
+ mPs5DigInst=Phy;   /* r6.2.5: the DIG/DP block of the sink's PHY, OTG 0 */
  PS5_HDMI_VIDEO_PROTOCOL *Video=NULL;
  EFI_STATUS Status=gBS->LocateProtocol(&mPs5HdmiVideoGuid,NULL,(VOID **)&Video);
  if(EFI_ERROR(Status) || !Video || !Video->Stage)return EFI_NOT_READY;
@@ -504,12 +533,14 @@ STATIC EFI_STATUS Ps5NativeDpVideo(EFI_PCI_IO_PROTOCOL *Pci,CONST UINT8 *Rom,uns
  }
  CONST struct ps5_mode_entry *M=&ps5_display_modes[mPs5ModeId];
  struct ps5_flava3_mode F;BOOLEAN Geometry=FALSE;
- if(mPs5ModeId!=PS5_MODE_1080P60) {
+ if(mPs5ModeId!=PS5_MODE_1080P60 || mPs5SinkScdc) {
   struct ps5_flava3_mode_x X;
   if(!Video->SetMode || ps5_flava3_modex_for(mPs5ModeId,&X))return EFI_UNSUPPORTED;
   F=X.m;
-  /* r5.13: the manual-timing extension only for PS5_BRIDGE_MANUAL; every other mode keeps the 30-byte SetMode. */
-  Status=X.manual?Video->SetMode(&X,sizeof(X)):Video->SetMode(&F,sizeof(F));if(EFI_ERROR(Status))return Status;
+  if(!X.m.high_tmds && mPs5SinkScdc)X.clear_scdc=1;   /* r6.2.11: clear GameOS 4K60 SCDC scrambling on <=340 MHz modes */
+  /* r5.13/r6.2.11: pass the extended struct when manual timing or SCDC clear is needed; keep 30-byte SetMode otherwise. */
+  Status=(X.manual || X.clear_scdc)?Video->SetMode(&X,sizeof(X)):Video->SetMode(&F,sizeof(F));if(EFI_ERROR(Status))return Status;
+  if(X.clear_scdc)DEBUG((DEBUG_ERROR,"PS5 display: FLAVA3 SCDC clear armed for <=340 MHz on SCDC sink\n"));
   if(X.manual)DEBUG((DEBUG_ERROR,"PS5 display: manual FLAVA3 timing 7042=%02x%02x/%02x%02x/%02x%02x/%02x%02x 7063=%02x%02x.. 7078=%02x%02x\n",
     X.m7042[0],X.m7042[1],X.m7042[2],X.m7042[3],X.m7042[4],X.m7042[5],X.m7042[6],X.m7042[7],X.m7063[0],X.m7063[1],X.m7078[0],X.m7078[1]));
   Geometry=F.uw_geometry!=0;

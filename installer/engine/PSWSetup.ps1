@@ -1,6 +1,8 @@
-# PSWSetup.ps1 v0.7.1 - engine of "PSWloader Setup". Started by PSWSetup.exe (same folder layout:
+# PSWSetup.ps1 v0.7.2 - engine of "PSWloader Setup". Started by PSWSetup.exe (same folder layout:
 #   <dir>\PSWSetup.exe, <dir>\engine\PSWSetup.ps1, <dir>\payload\...). Offline: everything comes from <dir>\payload.
 # Changelog:
+#   v0.7.2: NetMsi kept the LowerFilters list nested (Get-RegValue returns it as one object), appended ps5nvmsi at every run and joined
+#           the list with a space after the second update ("ps5nvmsi ps5nvmsi" - MediaTek Wi-Fi CM_PROB_REGISTRY); flattened, deduplicated, repairs it.
 #   v0.7.1: PowerPlan no longer forces the maximum processor state to 100 % - it is the user's setting (Windows default 100 %),
 #     and every PSWSetup run (also from the updater) reset a lower value.
 #   v0.7.0: new component NetMsi - third-party network controllers behind the Sony proxy (MediaTek Wi-Fi) get ps5nvmsi as
@@ -474,6 +476,12 @@ $Comp.Gpu = @{ Default = $true; Phase = 2   # bc250kmd v10.14 (release set v1.0,
     # v0.6.6: DXVK reads DXVK_CONFIG from the environment; cachedDynamicResources speeds the per-draw dynamic
     # constant-buffer Map, the dominant CPU-submit cost on this driver. Machine-wide, so games inherit it after a reboot.
     if ($PSCmdlet.ShouldProcess('DXVK_CONFIG', 'set machine env')) { [Environment]::SetEnvironmentVariable('DXVK_CONFIG', 'd3d11.cachedDynamicResources=a', 'Machine'); Log '  set machine env DXVK_CONFIG=d3d11.cachedDynamicResources=a' }
+    # v1.3.2: clear any stale VKD3D_CONFIG=single_queue (breaks amdgpu_wddm_d3d12.dll inline queue mode: needs 3 VkQueues, gets 1)
+    if ([Environment]::GetEnvironmentVariable('VKD3D_CONFIG', 'Machine') -eq 'single_queue' -and $PSCmdlet.ShouldProcess('VKD3D_CONFIG', 'clear broken single_queue')) {
+      [Environment]::SetEnvironmentVariable('VKD3D_CONFIG', $null, 'Machine'); Log '  cleared stale VKD3D_CONFIG=single_queue' }
+    # v1.3.2: persistent HDMI audio defaults (DefaultsV2 + remove any stale kill switch)
+    foreach ($n in 'EnableDpAudio', 'EnableDpAudioContainerId', 'EnableDpAudioEndpoint', 'EnableDpAudioStream') {
+      Set-RegValue Gpu "$CS\Services\bc250kmd\Parameters\DefaultsV2" $n 1 DWord | Out-Null }
     Set-RegValue Gpu "$CS\Control\GraphicsDrivers" 'TdrDelay' 10 DWord | Out-Null; Set-RegValue Gpu "$CS\Control\GraphicsDrivers" 'TdrDdiDelay' 10 DWord | Out-Null
     foreach ($d in Get-PciDevice 'PCI\VEN_1002&DEV_13EA*') {   # HDMI audio: the inbox INF writes MSISupported=0 -> Code 12
       Set-RegValue Gpu "$CS\Enum\$($d.InstanceId)\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties" 'MSISupported' 1 DWord | Out-Null }
@@ -492,20 +500,28 @@ $Comp.SelfCheck = @{ Default = $true; Phase = 2   # v0.5.6: support tool - C:\PS
                          WatchTask = [bool](Get-ScheduledTask -TaskName 'PSWloader Watch' -ErrorAction SilentlyContinue) } }
   Install = { Install-PayloadFile SelfCheck 'tools/selfcheck/PSWSelfCheck.ps1' 'C:\PSWloader\selfcheck\PSWSelfCheck.ps1' | Out-Null
               Install-PayloadFile SelfCheck 'tools/selfcheck/PSWSelfCheck.cmd' 'C:\PSWloader\selfcheck\PSWSelfCheck.cmd' | Out-Null
-              Install-PayloadFile SelfCheck 'tools/selfcheck/PSWWatch.ps1' 'C:\PSWloader\selfcheck\PSWWatch.ps1' | Out-Null   # v0.5.7: background log, at startup and every minute
+              Install-PayloadFile SelfCheck 'tools/selfcheck/PSWWatch.ps1' 'C:\PSWloader\selfcheck\PSWWatch.ps1' | Out-Null   # v0.5.7: background log, at startup and every 10 minutes (v1.3.2: reduced from 1 min to eliminate periodic gameplay micro-stutters)
               # v0.6.3: the Start-menu entry "PSWloader Support" of v0.6.2 is part of the PSWloader Dashboard now (component Dashboard)
               Register-Task SelfCheck 'PSWloader Watch' (New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\PSWloader\selfcheck\PSWWatch.ps1"') `
-                @((New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1))) `
+                @((New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 10))) `
                 (New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable) }
 }
-$Comp.PowerButton = @{ Default = $true; Phase = 2   # listener for ps5pwr v1.10 power-button presses -> Windows power-button action
+$Comp.PowerButton = @{ Default = $true; Phase = 2   # listener for ps5pwr v1.10+ power-button presses (v1.1: long press = display rescue)
   Detect = { [ordered]@{ Exe = Test-FileHashIs 'C:\ps5-work\ps5-powerbutton.exe' (Get-PayloadEntry 'scripts/ps5-powerbutton.exe').sha256
                          Task = [bool](Get-ScheduledTask -TaskName 'PSW-PowerButton' -ErrorAction SilentlyContinue) } }
   Install = {
+    if ($PSCmdlet.ShouldProcess('PSW-PowerButton', 'stop running listener before updating')) {
+      Stop-ScheduledTask -TaskName 'PSW-PowerButton' -ErrorAction SilentlyContinue
+      Get-Process -Name 'ps5-powerbutton' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+      Start-Sleep -Milliseconds 300
+    }
     Install-PayloadFile PowerButton 'scripts/ps5-powerbutton.exe' 'C:\ps5-work\ps5-powerbutton.exe' | Out-Null
     Remove-LegacyTask 'PS5-PowerButton'
     Register-Task PowerButton 'PSW-PowerButton' (New-ScheduledTaskAction -Execute 'C:\ps5-work\ps5-powerbutton.exe') (New-ScheduledTaskTrigger -AtStartup) `
       (New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartInterval (New-TimeSpan -Minutes 1) -RestartCount 999)
+    if ($PSCmdlet.ShouldProcess('PSW-PowerButton', 'start listener')) {
+      Start-ScheduledTask -TaskName 'PSW-PowerButton' -ErrorAction SilentlyContinue
+    }
   }
 }
 $Comp.Network = @{ Default = $true; Phase = 2   # ps5gbe 1.0.10.0 (0382452a), DHCP (no static address for users)
@@ -540,7 +556,9 @@ function Get-ProxyNetInstanceKeys {
 $Comp.NetMsi = @{ Default = $true; Phase = 2
   Detect = {
     $inst = @(Get-ProxyNetInstanceKeys)
-    [ordered]@{ Filter = ($inst.Count -eq 0) -or (@($inst | Where-Object { ([string[]](Get-RegValue $_ 'LowerFilters')) -notcontains 'ps5nvmsi' }).Count -eq 0)
+    # 0.7.2: ps5nvmsi exactly once and no entry with a space (an update before 0.7.2 joined the list into one name)
+    [ordered]@{ Filter = ($inst.Count -eq 0) -or (@($inst | Where-Object { $v = [string[]](Get-RegValue $_ 'LowerFilters')
+                    @($v | Where-Object { $_ -ieq 'ps5nvmsi' }).Count -ne 1 -or @($v | Where-Object { $_ -match '\s' }).Count }).Count -eq 0)
                 MsiLimit1 = ($inst.Count -eq 0) -or (@($inst | Where-Object { (Get-RegValue "$_\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties" 'MessageNumberLimit') -ne 1 }).Count -eq 0)
                 DriverCurrent = ($inst.Count -eq 0) -or (Test-FileHashIs "$env:SystemRoot\System32\drivers\ps5nvmsi.sys" (Get-PayloadEntry 'drivers/ps5nvmsi/ps5nvmsi.sys').sha256) } }
   Install = {
@@ -554,8 +572,12 @@ $Comp.NetMsi = @{ Default = $true; Phase = 2
     foreach ($kv in @(@('MsiAddrTemplate', 0xFEE0000C, 'DWord'), @('MsiDataTemplate', 0x4900, 'DWord'), @('MsiDestKind', 2, 'DWord'))) {
       if ($null -eq (Get-RegValue "$sv\Parameters" $kv[0])) { Set-RegValue NetMsi "$sv\Parameters" $kv[0] $kv[1] $kv[2] | Out-Null } }
     foreach ($k in $inst) {
-      $lf = @(@(Get-RegValue $k 'LowerFilters') | Where-Object { $_ })
-      if ($lf -notcontains 'ps5nvmsi') { Set-RegValue NetMsi $k 'LowerFilters' ([string[]](@($lf) + 'ps5nvmsi')) MultiString | Out-Null; $script:RebootNeeded = $true }
+      # 0.7.2: Get-RegValue returns the list as ONE object - @(...) | Where-Object kept it nested, -notcontains never matched, the
+      # filter was appended at every run and the nested list was joined with a space ("ps5nvmsi ps5nvmsi" = no such service,
+      # Wi-Fi code 10/CM_PROB_REGISTRY after the second update). Now flattened, split, duplicates out, ps5nvmsi once at the end.
+      $lf = @(@(Get-RegValue $k 'LowerFilters') | ForEach-Object { $_ } | ForEach-Object { "$_" -split '\s+' } | Where-Object { $_ })
+      $want = @(@($lf | Where-Object { $_ -ine 'ps5nvmsi' } | Select-Object -Unique) + 'ps5nvmsi')
+      if (($lf -join '|') -ne ($want -join '|')) { Set-RegValue NetMsi $k 'LowerFilters' ([string[]]$want) MultiString | Out-Null; $script:RebootNeeded = $true }
       $msi = "$k\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties"
       if (Set-RegValue NetMsi $msi 'MSISupported' 1 DWord) { $script:RebootNeeded = $true }
       if (Set-RegValue NetMsi $msi 'MessageNumberLimit' 1 DWord) { $script:RebootNeeded = $true } }
@@ -567,7 +589,7 @@ $Comp.Storage = @{ Phase = 2
   Default = $false   # set below from the hardware
   Detect = {
     $r = [ordered]@{}
-    $uf = @(Get-RegValue $DiskClass 'UpperFilters'); $r.UpperFiltersFirst = ($uf.Count -gt 0 -and $uf[0] -ieq 'ps5m2flt')
+    $uf = @(@(Get-RegValue $DiskClass 'UpperFilters') | ForEach-Object { $_ }); $r.UpperFiltersFirst = ($uf.Count -gt 0 -and $uf[0] -ieq 'ps5m2flt')   # 0.7.2: flat (nested, [0] was the whole list)
     $r.m2fltBoot = ((Get-RegValue "$CS\Services\ps5m2flt" 'Start') -eq 0)
     $r.nvmsiBoot = ((Get-RegValue "$CS\Services\ps5nvmsi" 'Start') -eq 0)
     $r.Files = (Test-FileHashIs "$env:SystemRoot\System32\drivers\ps5m2flt.sys" (Get-PayloadEntry 'drivers/ps5m2flt/ps5m2flt.sys').sha256) -and
@@ -656,31 +678,79 @@ $Comp.Names = @{ Default = $true; Phase = 2   # "AMD Oberon (PS5 Custom GPU)" (s
       if ($LASTEXITCODE -eq 0) { Add-Journal ([ordered]@{ c = 'Names'; t = 'script'; file = 'C:\ps5-work\set-hw-names.ps1'; args = @('-Mode', 'revert') }) } }
   }
 }
-$Comp.System = @{ Default = $true; Phase = 2   # CrashControl (A1), PnP boot wait (R22), no driver replacement by Windows Update (R26)
-  Detect = { [ordered]@{ AutoReboot0 = (Get-RegValue "$CS\Control\CrashControl" 'AutoReboot') -eq 0
+$Comp.System = @{ Default = $true; Phase = 2   # CrashControl (A1), PnP boot wait (R22), no driver replacement by Windows Update (R26), generic RAM/MMCSS gaming headroom (v1.3.2)
+  Detect = { $mm = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile'
+             [ordered]@{ AutoReboot0 = (Get-RegValue "$CS\Control\CrashControl" 'AutoReboot') -eq 0
                          KernelDump = (Get-RegValue "$CS\Control\CrashControl" 'CrashDumpEnabled') -eq 2
                          BootPartitionWait = (Get-RegValue "$CS\Control\PnP" 'PollBootPartitionTimeout') -eq 0x1d4c0
-                         NoWuDrivers = (Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' 'ExcludeWUDriversInQualityUpdate') -eq 1 } }
+                         NoWuDrivers = (Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' 'ExcludeWUDriversInQualityUpdate') -eq 1
+                         SysMainOff = (Get-RegValue "$CS\Services\SysMain" 'Start') -eq 4
+                         EdgeBgOff = (Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' 'BackgroundModeEnabled') -eq 0
+                         GameMmcss = (Get-RegValue $mm 'SystemResponsiveness') -eq 0
+                         FgPrio = (Get-RegValue "$CS\Control\PriorityControl" 'Win32PrioritySeparation') -eq 0x26
+                         GlobalTimer = (Get-RegValue "$CS\Control\Session Manager\kernel" 'GlobalTimerResolutionRequests') -eq 1
+                         GameDvrOff = (Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR' 'AllowGameDVR') -eq 0 } }
   Install = {
     foreach ($kv in @(@('AutoReboot', 0), @('DisplayParameters', 1), @('CrashDumpEnabled', 2))) { Set-RegValue System "$CS\Control\CrashControl" $kv[0] $kv[1] DWord | Out-Null }
     Set-RegValue System "$CS\Control\PnP" 'PollBootPartitionTimeout' 0x1d4c0 DWord | Out-Null
     Set-RegValue System 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' 'ExcludeWUDriversInQualityUpdate' 1 DWord | Out-Null
     Set-RegValue System 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DriverSearching' 'SearchOrderConfig' 0 DWord | Out-Null
+    # v1.3.2: generic RAM headroom & foreground game scheduling for unified-memory SSD systems (10.9 GB RAM + 4 GB VRAM + shared GDDR6)
+    if (Test-Path "$CS\Services\SysMain") {
+      Set-RegValue System "$CS\Services\SysMain" 'Start' 4 DWord | Out-Null
+      if ($PSCmdlet.ShouldProcess('SysMain', 'stop service')) { try { Stop-Service -Name 'SysMain' -Force -ErrorAction SilentlyContinue } catch { } }
+    }
+    if ($PSCmdlet.ShouldProcess('MMAgent', 'keep MemoryCompression, disable PageCombining and ApplicationPreLaunch')) {
+      try { Disable-MMAgent -PageCombining -ApplicationPreLaunch -ErrorAction SilentlyContinue } catch { }
+      try { Enable-MMAgent -MemoryCompression -ErrorAction SilentlyContinue } catch { }
+    }
+    foreach ($kv in @(@('StartupBoostEnabled', 0), @('BackgroundModeEnabled', 0))) { Set-RegValue System 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' $kv[0] $kv[1] DWord | Out-Null }
+    $mm = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile'
+    Set-RegValue System $mm 'SystemResponsiveness' 0 DWord | Out-Null
+    Set-RegValue System $mm 'NetworkThrottlingIndex' (-1) DWord | Out-Null
+    $mmg = "$mm\Tasks\Games"
+    Set-RegValue System $mmg 'GPU Priority' 8 DWord | Out-Null
+    Set-RegValue System $mmg 'Priority' 6 DWord | Out-Null
+    Set-RegValue System $mmg 'Scheduling Category' 'High' String | Out-Null
+    Set-RegValue System $mmg 'SFIO Priority' 'High' String | Out-Null
+    # v1.3.2: maximize foreground game CPU responsiveness & eliminate Win11 24H2 timer/GameDVR/PowerThrottling/Telemetry/Defender shader-cache overhead
+    Set-RegValue System "$CS\Control\PriorityControl" 'Win32PrioritySeparation' 0x26 DWord | Out-Null
+    Set-RegValue System "$CS\Control\Session Manager\kernel" 'GlobalTimerResolutionRequests' 1 DWord | Out-Null
+    Set-RegValue System "$CS\Control\Power\PowerThrottling" 'PowerThrottlingOff' 1 DWord | Out-Null
+    Set-RegValue System 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR' 'AllowGameDVR' 0 DWord | Out-Null
+    if (Test-Path "$CS\Services\DiagTrack") {
+      Set-RegValue System "$CS\Services\DiagTrack" 'Start' 4 DWord | Out-Null
+      if ($PSCmdlet.ShouldProcess('DiagTrack', 'stop telemetry service')) { try { Stop-Service -Name 'DiagTrack' -Force -ErrorAction SilentlyContinue } catch { } }
+    }
+    if ($PSCmdlet.ShouldProcess('Defender', 'exclude shader cache dirs/extensions and cap background scan CPU')) {
+      try {
+        Add-MpPreference -ExclusionPath @('C:\ProgramData\amdgpu-wddm', 'C:\Program Files\PSWloader', 'C:\ps5-work') -ExclusionExtension @('dxvk-cache', 'vkd3d-cache', 'vkd3d-proton.cache') -ErrorAction SilentlyContinue
+        Set-MpPreference -EnableLowCpuPriority $true -ScanAvgCPULoadFactor 5 -ScanOnlyIfIdleEnabled $true -ErrorAction SilentlyContinue
+      } catch { }
+    }
   }
 }
 function Get-PowerValue([string]$Sub, [string]$Setting) {   # last two hex values of powercfg /q = AC, DC (language independent)
   $h = [regex]::Matches(((Invoke-Tool powercfg.exe @('/q', 'SCHEME_CURRENT', $Sub, $Setting))[1]), '0x[0-9a-fA-F]{8}') | Select-Object -Last 2 | ForEach-Object { [Convert]::ToInt32($_.Value, 16) }
   return , @($h) }
 $UsbSub = '2a737441-1930-4402-8d77-b2bebba308a3'; $UsbLpm = 'd4e98f31-5ffe-4ce1-be31-1b38b384c009'   # v0.5.4
+$PcieSub = '501a4d13-42af-4429-9fd1-a8218c268e20'; $PcieAspm = 'ee12f906-d277-404b-b6da-e5fa1a576df5'   # v1.3.2: PCIe ASPM off
+$PerfBoost = 'be337238-0d82-4146-a960-4f3749d470c7'; $PerfEpp = '36687f9e-e3a5-4dbf-b1dc-15eb381c6863'  # v1.3.2: Aggressive boost + EPP=0
+$PerfIncTh = '06cadf0e-64ed-448a-8927-ce7bf90eb35d'; $PerfIncTm = '4009efa7-e72d-4cba-9edf-91084ea8cbc3' # v1.3.2: Instant P-state ramp-up
 $PowerSettings = @(@('SUB_SLEEP', 'STANDBYIDLE', 0), @('SUB_VIDEO', 'VIDEOIDLE', 0), @('SUB_SLEEP', 'HIBERNATEIDLE', 0),
                    @('SUB_PROCESSOR', 'PROCTHROTTLEMIN', 5), @('SUB_PROCESSOR', 'CPMINCORES', 100),
-                   @($UsbSub, '48e6b7a6-50f5-4782-a5d4-53bb8f07e226', 0), @($UsbSub, $UsbLpm, 0))   # v0.5.4: USB suspend/LPM off; v1.2.1: CPU min 100% + core parking off for max game clocks
+                   @('SUB_PROCESSOR', $PerfBoost, 2), @('SUB_PROCESSOR', $PerfEpp, 0),
+                   @('SUB_PROCESSOR', $PerfIncTh, 10), @('SUB_PROCESSOR', $PerfIncTm, 1),
+                   @($PcieSub, $PcieAspm, 0),
+                   @($UsbSub, '48e6b7a6-50f5-4782-a5d4-53bb8f07e226', 0), @($UsbSub, $UsbLpm, 0))   # v0.5.4: USB suspend/LPM off; v1.3.2: aggressive Zen 2 boost + instant ramp + PCIe ASPM off + 0% core parking
 $Comp.PowerPlan = @{ Default = $true; Phase = 2   # never sleep / screen off, hibernate + fast startup off
   Detect = { $r = [ordered]@{}; foreach ($s in $PowerSettings) { $v = Get-PowerValue $s[0] $s[1]; $r[$s[1]] = ($v.Count -eq 2 -and $v[0] -eq $s[2] -and $v[1] -eq $s[2]) }
              $r.HibernateOff = -not (Test-Path "$env:SystemDrive\hiberfil.sys" -ErrorAction SilentlyContinue); $r }
   Install = {
     Invoke-Tool powercfg.exe @('-attributes', $UsbSub, $UsbLpm, '-ATTRIB_HIDE') | Out-Null   # v0.5.4: the LPM setting is hidden by default; powercfg /q lists it only when visible
-    Invoke-Tool powercfg.exe @('-attributes', 'SUB_PROCESSOR', 'CPMINCORES', '-ATTRIB_HIDE') | Out-Null   # v1.2.1: unhide Core Parking Min Cores so Detect/Install can verify 100%
+    foreach ($g in 'CPMINCORES', $PerfBoost, $PerfEpp, $PerfIncTh, $PerfIncTm) {
+      Invoke-Tool powercfg.exe @('-attributes', 'SUB_PROCESSOR', $g, '-ATTRIB_HIDE') | Out-Null }
+    Invoke-Tool powercfg.exe @('-attributes', $PcieSub, $PcieAspm, '-ATTRIB_HIDE') | Out-Null
     foreach ($s in $PowerSettings) { $v = Get-PowerValue $s[0] $s[1]
       if ($v.Count -eq 2 -and $v[0] -eq $s[2] -and $v[1] -eq $s[2]) { continue }
       if ($PSCmdlet.ShouldProcess("power $($s[1])", "AC/DC $($s[2])")) {
@@ -868,9 +938,11 @@ $Comp.BootMenu = @{ Default = $true; Phase = 2   # v0.5.5: Start-menu entry "PSW
 # SYSTEM task that every signed-in account may start but not change. Those tasks only run scripts from C:\Program Files\PSWloader
 # (writable for administrators only); their results go to C:\ProgramData\PSWloader\dashboard (users read only).
 $DashFiles = @(@('PSWDashboard.ps1', 'tools/dashboard/PSWDashboard.ps1'), @('PSWFix.ps1', 'tools/dashboard/PSWFix.ps1'),
-               @('PSWPowerApply.ps1', 'tools/dashboard/PSWPowerApply.ps1'),
-               @('PSWSelfCheck.ps1', 'tools/selfcheck/PSWSelfCheck.ps1'), @('psw-welcome.ps1', 'scripts/psw-welcome.ps1'))
-$DashTasks = 'PSWloader Check', 'PSWloader Support Zip', 'PSWloader Boot Manager', 'PSWloader Fix', 'PSWloader Power'
+               @('PSWPowerApply.ps1', 'tools/dashboard/PSWPowerApply.ps1'), @('PSWDisplay.ps1', 'tools/dashboard/PSWDisplay.ps1'),
+               @('PSWSelfCheck.ps1', 'tools/selfcheck/PSWSelfCheck.ps1'), @('psw-welcome.ps1', 'scripts/psw-welcome.ps1'),
+               @('psw-display.ps1', 'scripts/psw-display.ps1'),
+               @('PSWUpdateRun.ps1', 'tools/dashboard/PSWUpdateRun.ps1'), @('PSWUpdateScreen.ps1', 'tools/dashboard/PSWUpdateScreen.ps1'))   # PSWloader v1.3.2: updates + display rescue in the Dashboard
+$DashTasks = 'PSWloader Check', 'PSWloader Support Zip', 'PSWloader Boot Manager', 'PSWloader Fix', 'PSWloader Power', 'PSWloader Update'
 $DashLinks = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\PSWloader Dashboard.lnk", "$env:PUBLIC\Desktop\PSWloader Dashboard.lnk"
 $DashRun = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'   # v0.6.4: Dashboard at every sign-in
 $DashOld = 'PSWloader Support', 'PSWloader UEFI Boot Manager', 'PSWloader Display' | ForEach-Object { "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\$_.lnk" }
@@ -904,8 +976,19 @@ $Comp.Dashboard = @{ Default = $true; Phase = 2
       foreach ($d in $dd, 'C:\PSWloader') {
         $ic = Invoke-Tool icacls.exe @("`"$d`"", '/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-32-545:(OI)(CI)RX', '/Q')
         if ($ic[0] -eq 0) { $null = Invoke-Tool icacls.exe @("`"$d\*`"", '/reset', '/T', '/C', '/Q') } else { LogWarn "icacls $d exit $($ic[0])" } }
-      $prq = "$Data\power-req"; New-Item -ItemType Directory -Force $prq | Out-Null
-      $null = Invoke-Tool icacls.exe @("`"$prq`"", '/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-11:(OI)(CI)M', '/Q') }
+      # request folders of the SYSTEM tasks (PSWPowerApply, PSWUpdateRun): users create and change files there, but may not delete
+      # or replace the folder itself - a folder swapped for a junction would let the SYSTEM task read or delete other files
+      # (PSWloader v1.3.2; power-req had (OI)(CI)M with delete before)
+      $urq = "$Data\update-req"; $upd = "$Data\update"; $prq = "$Data\power-req"
+      New-Item -ItemType Directory -Force $prq, $urq, $upd, 'C:\PSWSetup' | Out-Null
+      foreach ($rq in $prq, $urq) {
+        $null = Invoke-Tool icacls.exe @("`"$rq`"", '/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-11:(RX,WD)', '/Q')
+        $null = Invoke-Tool icacls.exe @("`"$rq`"", '/grant', '*S-1-5-11:(OI)(IO)M', '/Q') }
+      # update (the prepared package, its status) and C:\PSWSetup (update logs, progress, reboot marker - written by SYSTEM since the
+      # Dashboard update): SYSTEM and administrators write, users read
+      foreach ($ro in $upd, 'C:\PSWSetup') {
+        $ic = Invoke-Tool icacls.exe @("`"$ro`"", '/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-32-545:(OI)(CI)RX', '/Q')
+        if ($ic[0] -eq 0) { $null = Invoke-Tool icacls.exe @("`"$ro\*`"", '/reset', '/T', '/C', '/Q') } else { LogWarn "icacls $ro exit $($ic[0])" } } }
     # tasks: SYSTEM, started on demand by the Dashboard; the check also at every start, every 6 hours and when Windows logs that a
     # driver or service did not start, a service stopped unexpectedly or the display driver was reset
     $set = { param($min) New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes $min) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable }
@@ -923,10 +1006,15 @@ $Comp.Dashboard = @{ Default = $true; Phase = 2
       # after 3 s; the exit code stays the task result, the Dashboard reports it instead of doing nothing
       @{ n = 'PSWloader Boot Manager'; a = (New-ScheduledTaskAction -Execute $ps -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -Command `"& '$env:SystemRoot\System32\shutdown.exe' /r /fw /t 2; if (`$LASTEXITCODE) { Start-Sleep -Seconds 3; & '$env:SystemRoot\System32\shutdown.exe' /r /fw /t 2 }; exit `$LASTEXITCODE`""); t = $null; m = 5 },
       @{ n = 'PSWloader Fix'; a = (New-ScheduledTaskAction -Execute $ps -Argument "$psArgs `"$pf\PSWFix.ps1`""); t = $null; m = 30 },
-      @{ n = 'PSWloader Power'; a = (New-ScheduledTaskAction -Execute $ps -Argument "$psArgs `"$pf\PSWPowerApply.ps1`""); t = $null; m = 5 })
+      @{ n = 'PSWloader Power'; a = (New-ScheduledTaskAction -Execute $ps -Argument "$psArgs `"$pf\PSWPowerApply.ps1`""); t = $null; m = 5 },
+      # PSWloader v1.3.2: download + check + install of an update (PSWUpdateRun.ps1 reads update-req\request.json)
+      @{ n = 'PSWloader Update'; a = (New-ScheduledTaskAction -Execute $ps -Argument "$psArgs `"$pf\PSWUpdateRun.ps1`""); t = $null; m = 90 })
     $svc = New-Object -ComObject Schedule.Service; $svc.Connect()
     foreach ($d in $defs) {
       if (-not $PSCmdlet.ShouldProcess($d.n, 'register task (SYSTEM, every user may start it)')) { continue }
+      # PSWloader v1.3.2: an update started from the Dashboard runs PSWSetup inside the task "PSWloader Update" - registering
+      # that task again while it runs could end it (and the install with it); the running definition stays
+      if ($d.n -eq 'PSWloader Update' -and (Get-ScheduledTask -TaskName $d.n -ErrorAction SilentlyContinue).State -eq 'Running') { Log "  task $($d.n) is running - kept as it is"; continue }
       $existed = [bool](Get-ScheduledTask -TaskName $d.n -ErrorAction SilentlyContinue)
       $reg = @{ TaskName = $d.n; Action = $d.a; Settings = (& $set $d.m); Principal = (New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest); Force = $true }
       if ($d.t) { $reg.Trigger = $d.t }

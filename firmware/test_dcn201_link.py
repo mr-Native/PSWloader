@@ -26,7 +26,7 @@ int main(void) {
   assert(p[0]==(0x04000100U|l.phy) && p[1]==54000 && p[2]==hpd && !p[3]);
   assert(!ps5_dcn201_link_plan(&l,4,w));
   assert(w[0].offset==(0x34c0+0x20af+0x100*l.phy)*4);
-  assert(w[0].mask==0x70077f00 && w[0].value==((hpd-1)<<28|0x100));
+  assert(w[0].mask==0x70077f00 && w[0].value==((hpd-1)<<28|(0x100u<<l.phy)));   /* r6.2.5: FE of the same instance */
   assert(w[1].offset==(0x34c0+0x210b+0x100*l.phy)*4 && w[1].value==3 && w[1].mask==0xffffffff);
   assert(w[2].offset==(0x34c0+0x211e + 0x100*l.phy)*4 && w[2].mask==16 && w[2].value==16);
   for(unsigned n=0;n<8;n++) {

@@ -1,4 +1,6 @@
-﻿# thermal-guard-v18.3.ps1 (v18.3 = stop only after 3 consecutive samples >= limit (1.5 s) or at once at limit+5 C;
+# thermal-guard-v18.4.ps1 (v18.4 = BelowNormal priority + zero-WMI idle polling via Process.GetProcesses() every 2 s when
+#   no 3DMark/Java process is running, eliminating continuous WmiPrvSE CPU load during games; full 500 ms WMI/Tctl tracking
+#   starts immediately once a candidate process appears; v18.3 = stop only after 3 consecutive samples >= limit (1.5 s) or at once at limit+5 C;
 #   single Tctl spikes are logged as thermal_spike - a single spike to 90-92 C can occur while the filtered Tctl is ~70 C)
 # v18.2 = single instance: named mutex Global\PS5ThermalGuard - a second guard logs guard_duplicate_exit and quits
 #   (two guards in parallel would fight over the log file).
@@ -24,6 +26,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = [System.Diagnostics.ProcessPriorityClass]::BelowNormal } catch { }
 $AppRoot = 'C:\Program Files (x86)\Steam\steamapps\common\3DMark Demo\'
 $TctlIoctl = [Convert]::ToUInt32('80026418', 16)
 
@@ -53,6 +56,9 @@ public static class Ps5ThermalGuardV17 {
 "@
 
 function Get-3DMarkProcesses {
+    # v18.4: fast Win32 pre-filter avoids calling Get-CimInstance Win32_Process (WmiPrvSE) twice per second while idle/gaming
+    $cand = @([System.Diagnostics.Process]::GetProcesses() | Where-Object { $_.ProcessName -match '^(3DMark|TimeSpyDemo|javaw?|Futuremark)' })
+    if ($cand.Count -eq 0) { return @() }
     $items = @(Get-CimInstance Win32_Process -ErrorAction Stop)
     @($items | Where-Object {
         ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($script:AppRoot, [StringComparison]::OrdinalIgnoreCase)) -or
@@ -164,8 +170,10 @@ while ($true) {
         if ($seenBenchmark) {
             if ($null -eq $idleSince) { $idleSince = Get-Date }
             elseif (((Get-Date) - $idleSince).TotalSeconds -ge $IdleExitSeconds) { break }
+            Start-Sleep -Milliseconds $PollMilliseconds
+        } else {
+            Start-Sleep -Milliseconds ([Math]::Max($PollMilliseconds, 2000))
         }
-        Start-Sleep -Milliseconds $PollMilliseconds
         continue
     }
     $seenBenchmark = $true

@@ -169,6 +169,7 @@ param([int]$FanTargetC = 60, [int]$TargetC = 83, [int]$MinMhz = 1000, [int]$MaxM
       [ValidateRange(-1, 4)][int]$CpuBoost = -1, [int]$GuardC = 0, [string]$GuardFile = 'C:\ps5-work\thermal-guard-limit.txt',
       [ValidateSet('', 'efficiency', 'standard', 'oc')][string]$SetPreset = '', [string[]]$SetSetting = @(), [double]$TempDeadbandC = 1.0)
 $ErrorActionPreference = 'Stop'
+try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = [System.Diagnostics.ProcessPriorityClass]::BelowNormal } catch { }
 foreach ($cand in @($Driver, 'C:\BC250\drivers\ps5pwr\v1.9\ps5pwr.ps1', 'C:\BC250\drivers\ps5pwr\v1.8.2\ps5pwr.ps1', 'C:\BC250\drivers\ps5pwr\v1.7\ps5pwr.ps1', 'C:\BC250\drivers\ps5pwr\v1.6\ps5pwr.ps1')) { if (Test-Path $cand) { $Driver = $cand; break } }
 # v1.3.8: capability of the LOADED ps5pwr: SHA256 of the image named in the service ImagePath, and the file must not be
 # newer than the last boot (swap scripts stage the new image in place; it only loads at the next boot).
@@ -724,9 +725,9 @@ while ($true) {
   if ($g -and $null -ne $g.gfx_busy_permille) {
     $bp = [int]$g.gfx_busy_permille
     $cpuPct = if ($cpuCtr) { try { [double]$cpuCtr.NextValue() } catch { -1 } } else { -1 }
-    if ($IdleMhz -gt 0 -and $gpu) {   # v1.10.0: GPU clock follows the load (a fixed request keeps the GPU at that clock even idle)
-      if ($bp -ge 250 -and $gpuIdle) { $gpuIdle = $false; $gpuQuiet = 0; W ([ordered]@{ event = 'gpu_dpm'; state = 'active'; gfx_busy_permille = $bp; to = $MaxMhz }) }
-      elseif ($bp -lt 100) { $gpuQuiet++; if (-not $gpuIdle -and $gpuQuiet -ge 10) { $gpuIdle = $true; W ([ordered]@{ event = 'gpu_dpm'; state = 'idle'; gfx_busy_permille = $bp; to = $IdleMhz }) } }
+    if ($IdleMhz -gt 0 -and $gpu) {   # v1.10.0 / v1.13.1: GPU clock follows load; wake at 8% busy so CPU-bound games never stall at IdleMhz
+      if ($bp -ge 80 -and $gpuIdle) { $gpuIdle = $false; $gpuQuiet = 0; W ([ordered]@{ event = 'gpu_dpm'; state = 'active'; gfx_busy_permille = $bp; to = $MaxMhz }) }
+      elseif ($bp -lt 40) { $gpuQuiet++; if (-not $gpuIdle -and $gpuQuiet -ge 10) { $gpuIdle = $true; W ([ordered]@{ event = 'gpu_dpm'; state = 'idle'; gfx_busy_permille = $bp; to = $IdleMhz }) } }
       else { $gpuQuiet = 0 }
     }
     if ($autoWin) {   # v1.9.0 / v1.10.0: boost window follows the load

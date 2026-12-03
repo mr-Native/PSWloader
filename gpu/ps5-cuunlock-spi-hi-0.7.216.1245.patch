@@ -1,0 +1,43 @@
+--- a/driver/shim/bc250_cu_mode.c
++++ b/driver/shim/bc250_cu_mode.c
+@@ -161,14 +161,26 @@
+ 	/* What the reference measured on its boards and fact M5 on unit A: the SPI dispatches to exactly
+ 	 * the WGPs the harvest mask leaves active, and to none past the SA's last WGP. Anything else is
+ 	 * a firmware state nobody has measured, and no place to start unlocking from. */
+-	if ((spi_field & ~wgps) != 0 || active_cc == 0 || (spi_field & wgps) != active_cc)
+-		return BC250_CU_REASON_STOCK_UNEXPECTED;
++	/* 0.7.216.1236/1245 PS5 (Oberon): the console leaves the upper unused SPI_WGP_MASK bits (15:5) at their
++	 * reset value (1s, 0xFFE0): full SAs read 0xFFFF, harvested SAs clear only the harvested WGP bit (e.g. 0xFFEF
++	 * with WGP 4 off, so spi_field & wgps == active_cc). BC-250 leaves those upper bits 0. Accept both generically
++	 * as long as the lower WGP bits match active_cc (or 0xFFFF full reset). */
++	{
++		const unsigned int spi_all = SPI_WGP_MASK >> SPI_WGP_SHIFT;
++		const unsigned int hi_mask = spi_all & ~wgps;
++		const int hi_ok = (spi_field & hi_mask) == 0 || (spi_field & hi_mask) == hi_mask;
++		const int lo_ok = (spi_field & wgps) == active_cc || spi_field == spi_all;
++		if (!hi_ok || active_cc == 0 || !lo_ok)
++			return BC250_CU_REASON_STOCK_UNEXPECTED;
++	}
+ 	/* Only a WGP the firmware left inactive may stay masked: 40 never ends below stock. */
+ 	if ((disable_sa & ~wgps) != 0 || (disable_sa & active_cc) != 0)
+ 		return BC250_CU_REASON_INVALID_DISABLE;
+ 	active = wgps & ~disable_sa;
+ 	*cc = (stock_cc & ~(wgps << CC_INACTIVE_SHIFT)) | ((disable_sa << CC_INACTIVE_SHIFT) & CC_INACTIVE_MASK);
+-	*spi = (stock_spi & ~(wgps << SPI_WGP_SHIFT)) | ((active << SPI_WGP_SHIFT) & SPI_WGP_MASK);
++	/* 0.7.216.1236: the whole WGP field is the active set (PS5 Linux writes 0x1f over the PS5's 0xFFFF); on the
++	 * BC-250 the bits past the SA's WGPs are 0 in stock (checked above), so its value is the same as before. */
++	*spi = (stock_spi & ~SPI_WGP_MASK) | ((active << SPI_WGP_SHIFT) & SPI_WGP_MASK);
+ 	return BC250_CU_REASON_NONE;
+ }
+ 
+@@ -270,6 +282,10 @@
+ 		unsigned int by_cc = bc250_cu_active_wgps_cc(hw->cc[k], hw->user[k], hw->wgps_per_sa);
+ 		unsigned int by_spi = bc250_cu_active_wgps_spi(hw->spi[k], hw->wgps_per_sa);
+ 
++		/* 0.7.216.1236 PS5: an SPI mask at its reset value (0xFFFF) does not limit anything - the harvest mask does,
++		 * which is what amdgpu counts (36 CUs on a stock PS5, not 40). */
++		if (((hw->spi[k] & SPI_WGP_MASK) >> SPI_WGP_SHIFT) == (SPI_WGP_MASK >> SPI_WGP_SHIFT))
++			by_spi = by_cc;
+ 		hw->active_wgps[k] = by_cc | by_spi;
+ 		if (by_cc != by_spi)
+ 			hw->consistent = 0;

@@ -62,6 +62,15 @@ int main(int argc, char **argv) {
                 for (unsigned i = 0; i < n; i++) if (c[i].preferred) CHECK(c[i].t.h == 3440 && c[i].refresh_hz == 100);
         } else { printf("FAIL parse %s\n", argv[a]); failures++; }
     }
+    /* #42: a 2560x1440@60 timing at 241.5 MHz with non-CVT-RB horizontal sync must use manual timing (exact hstart)
+     * rather than FLAVA3's hardcoded CVT-RB stock profile (0x7227=04, hstart=110), preventing horizontal shift on TVs */
+    {
+        struct ps5_timing cvt = { 241500, 2560, 2608, 2640, 2720, 1440, 1443, 1448, 1481, 1, 0 };
+        struct ps5_timing alt = { 241500, 2560, 2624, 2656, 2720, 1440, 1443, 1448, 1481, 1, 0 };
+        struct ps5_flava3_mode_x fc, fa;
+        CHECK(ps5_flava3_modex_for_timing(&cvt, &fc) == 0 && fc.manual == 0 && fc.m.reg7227[0] == 0x04);
+        CHECK(ps5_flava3_modex_for_timing(&alt, &fa) == 0 && fa.manual == 1 && fa.m7042[0] == (2720 - 2624 - 2));
+    }
     printf("%s (%d failures)\n", failures ? "FAIL" : "PASS", failures);
     return failures != 0;
 }

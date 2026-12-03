@@ -1,0 +1,161 @@
+# PSWloader GPU driver 0.7.216.1236 (on 0.7.216.1235): all 40 compute units of the base PS5, opt-in.
+# The BC-250 CU mode (cumode.c / shim bc250_cu_mode.c: CC_GC_SHADER_ARRAY_CONFIG + SPI_PG_ENABLE_STATIC_WGP_MASK per
+# shader array, boot guard with a durable pending mark) now also runs on the PS5 (Oberon 13FC/13DB/13F9/13FA/13FB,
+# not the Pro) at every start: as shipped it only reads the registers and the caps report the real 36 CUs (before:
+# the BC-250 template's 24); CuMode 40 (Dashboard switch) turns on all 40. An SPI mask at its reset value counts as
+# not limiting (36, not 40).
+# The PS5 leaves the SPI mask at 0xFFFF (PS5 Linux register dump), accepted as stock; the target SPI is exactly the
+# active WGPs (0x1f, as PS5 Linux amdgpu.ps5_cu_unlock writes). The PS5 has no user-mode start-health confirmer: the
+# clock sampler thread confirms a 40 start after 3 minutes without a GPU reset. Host test cu_mode_test.c: 500 checks.
+--- a/driver/kmd/cumode.c
++++ b/driver/kmd/cumode.c
+@@ -233,6 +233,22 @@
+     status = Device->Dxgk.DxgkCbReadDeviceSpace(Device->Dxgk.DeviceHandle, DXGK_WHICHSPACE_CONFIG, &pci, 0,
+                                                 sizeof(pci), &bytes);
+     s->PciId = NT_SUCCESS(status) && bytes == sizeof(pci) ? pci : 0;
++#if defined(BC250_PS5)
++    {
++        // 0.7.216.1236 (PSWloader v1.3.2-beta): the PS5 (Oberon) has the BC-250's topology (2 SE x 2 SH x 10 CU), 36 of
++        // its 40 CUs on, and PS5 Linux unlocks them the same way (amdgpu.ps5_cu_unlock, off by default). The CU mode runs
++        // at every start: as shipped (CuMode 24, the package default) it only reads the registers - nothing is written,
++        // their values already are the targets - and the caps report the real 36 CUs instead of the BC-250 template's 24;
++        // CuMode 40 (Dashboard switch) turns on all 40 with the boot guard. Not the PS5 Pro (Viola: 8 WGPs per SA).
++        const USHORT dev = (USHORT)(s->PciId >> 16);
++        const BOOLEAN oberon = (USHORT)s->PciId == 0x1002 && !Device->Ps5ViolaFw &&
++            (dev == 0x13FC || dev == 0x13DB || dev == 0x13F9 || dev == 0x13FA || dev == 0x13FB);
++        if (oberon) {
++            GuardLog("cumode: PS5 GPU %04X, CuMode %lu: CU mode runs (caps from the registers)", dev, requested);
++            goto Ps5Oberon;
++        }
++    }
++#endif
+     if (s->PciId != BC250_PCI_ID) {
+         // Not the part the register values were measured on: no hook, the static caps, nothing written.
+         d->mode = BC250_CU_MODE_STOCK;
+@@ -240,6 +256,9 @@
+         GuardLog("cumode: PCI id 0x%08X is not 1002:13FE, CU mode left alone", s->PciId);
+         goto Out;
+     }
++#if defined(BC250_PS5)
++Ps5Oberon:
++#endif
+ 
+     r->disable_present = QueryPresent(CU_SETTING_DISABLE, &r->disable);
+     (void)QueryPresent(CU_SETTING_PENDING, &r->pending);
+--- a/driver/kmd/wddm.c
++++ b/driver/kmd/wddm.c
+@@ -5946,6 +5946,18 @@
+         if ((n++ % 30u) == 0u)                      // the guard log once a minute
+             GuardLog("ps5 gfxclk: measured %lu MHz busy %lu.%lu %% (sampler)",
+                      v[0], v[1] / 10ul, v[1] % 10ul);
++        if (n == 90u) {                             // 0.7.216.1236: ~3 min after the start, once
++            /* The PS5 has no user-mode start-health confirmer (the BC-250's control application): a 40 CU start
++             * that ran 3 minutes without a GPU reset is confirmed here, so the next start keeps 40. A start that
++             * needed a reset leaves the request pending, and the next start falls back to stock by itself. */
++            KIRQL irql;
++            BOOLEAN recovered;
++            KeAcquireSpinLock(&device->StartHealth.Lock, &irql);
++            recovered = device->StartHealth.Recovered;
++            KeReleaseSpinLock(&device->StartHealth.Lock, irql);
++            if (!recovered) (void)CuModeConfirm(device, "ps5-uptime");
++            else GuardLog("cumode: this start needed a GPU reset, a 40 CU request stays pending");
++        }
+     }
+     PsTerminateSystemThread(STATUS_SUCCESS);
+ }
+--- a/driver/shim/bc250_cu_mode.c
++++ b/driver/shim/bc250_cu_mode.c
+@@ -161,14 +161,20 @@
+ 	/* What the reference measured on its boards and fact M5 on unit A: the SPI dispatches to exactly
+ 	 * the WGPs the harvest mask leaves active, and to none past the SA's last WGP. Anything else is
+ 	 * a firmware state nobody has measured, and no place to start unlocking from. */
+-	if ((spi_field & ~wgps) != 0 || active_cc == 0 || (spi_field & wgps) != active_cc)
++	/* 0.7.216.1236 PS5 (Oberon): the console leaves the SPI mask at its reset value 0xFFFF (PS5 Linux register dump
++	 * under amdgpu: SPI_PG_ENABLE_STATIC_WGP_MASK 0x0000ffff, CC 0xffe00000 on SE0/SH0) - only the harvest mask limits
++	 * the WGPs there. PS5 Linux (amdgpu.ps5_cu_unlock=3) writes CC 0 and SPI 0x1f from exactly that state. */
++	if (!(spi_field == (SPI_WGP_MASK >> SPI_WGP_SHIFT) && active_cc != 0) &&
++	    ((spi_field & ~wgps) != 0 || active_cc == 0 || (spi_field & wgps) != active_cc))
+ 		return BC250_CU_REASON_STOCK_UNEXPECTED;
+ 	/* Only a WGP the firmware left inactive may stay masked: 40 never ends below stock. */
+ 	if ((disable_sa & ~wgps) != 0 || (disable_sa & active_cc) != 0)
+ 		return BC250_CU_REASON_INVALID_DISABLE;
+ 	active = wgps & ~disable_sa;
+ 	*cc = (stock_cc & ~(wgps << CC_INACTIVE_SHIFT)) | ((disable_sa << CC_INACTIVE_SHIFT) & CC_INACTIVE_MASK);
+-	*spi = (stock_spi & ~(wgps << SPI_WGP_SHIFT)) | ((active << SPI_WGP_SHIFT) & SPI_WGP_MASK);
++	/* 0.7.216.1236: the whole WGP field is the active set (PS5 Linux writes 0x1f over the PS5's 0xFFFF); on the
++	 * BC-250 the bits past the SA's WGPs are 0 in stock (checked above), so its value is the same as before. */
++	*spi = (stock_spi & ~SPI_WGP_MASK) | ((active << SPI_WGP_SHIFT) & SPI_WGP_MASK);
+ 	return BC250_CU_REASON_NONE;
+ }
+ 
+@@ -270,6 +276,10 @@
+ 		unsigned int by_cc = bc250_cu_active_wgps_cc(hw->cc[k], hw->user[k], hw->wgps_per_sa);
+ 		unsigned int by_spi = bc250_cu_active_wgps_spi(hw->spi[k], hw->wgps_per_sa);
+ 
++		/* 0.7.216.1236 PS5: an SPI mask at its reset value (0xFFFF) does not limit anything - the harvest mask does,
++		 * which is what amdgpu counts (36 CUs on a stock PS5, not 40). */
++		if (((hw->spi[k] & SPI_WGP_MASK) >> SPI_WGP_SHIFT) == (SPI_WGP_MASK >> SPI_WGP_SHIFT))
++			by_spi = by_cc;
+ 		hw->active_wgps[k] = by_cc | by_spi;
+ 		if (by_cc != by_spi)
+ 			hw->consistent = 0;
+--- a/driver/shim/test/cu_mode_test.c
++++ b/driver/shim/test/cu_mode_test.c
+@@ -402,6 +402,15 @@
+ 	CHECK_EQ(bc250_cu_targets(40, 0, 5, STOCK_CC, 0x27, &cc, &spi), BC250_CU_REASON_STOCK_UNEXPECTED);
+ 	CHECK_EQ(bc250_cu_targets(40, 0, 5, 0xffff0000u, 0x0, &cc, &spi), BC250_CU_REASON_STOCK_UNEXPECTED);
+ 	CHECK_EQ(bc250_cu_targets(33, 0, 5, STOCK_CC, STOCK_SPI, &cc, &spi), BC250_CU_REASON_INVALID_SETTING);
++	/* 0.7.216.1236 PS5 (Oberon): SPI left at its reset value 0xFFFF; the harvested SA (WGP 4 off) and a full SA
++	 * (0xffe00000, PS5 Linux dump of SE0/SH0) both go to CC with WGPs 0-4 on and SPI 0x1f, as PS5 Linux writes. */
++	CHECK_EQ(bc250_cu_targets(40, 0, 5, 0xfff00000u, 0xFFFFu, &cc, &spi), BC250_CU_REASON_NONE);
++	CHECK_EQ(cc, FULL_CC); CHECK_EQ(spi, 0x1Fu);
++	CHECK_EQ(bc250_cu_targets(40, 0, 5, 0xffe00000u, 0xFFFFu, &cc, &spi), BC250_CU_REASON_NONE);
++	CHECK_EQ(cc, FULL_CC); CHECK_EQ(spi, 0x1Fu);
++	CHECK_EQ(bc250_cu_targets(24, 0, 5, 0xfff00000u, 0xFFFFu, &cc, &spi), BC250_CU_REASON_NONE);
++	CHECK_EQ(cc, 0xfff00000u); CHECK_EQ(spi, 0xFFFFu);			/* stock stays stock */
++	CHECK_EQ(bc250_cu_targets(40, 0, 5, 0xffff0000u, 0xFFFFu, &cc, &spi), BC250_CU_REASON_STOCK_UNEXPECTED); /* no WGP on */
+ }
+ 
+ static void test_info(void)
+@@ -616,6 +625,33 @@
+ 	CHECK(!hw.ran); CHECK_EQ(hw.reason, BC250_CU_REASON_TOPOLOGY); CHECK_EQ(m.banked_writes, 0);
+ }
+ 
++/* 0.7.216.1236 PS5 (Oberon): 36 of 40 CUs on (two SAs with WGP 4 harvested), SPI at its reset value 0xFFFF. */
++static void test_ps5_sequence(void)
++{
++	struct bc250_cu_mode_hw hw;
++	struct bc250_cu_info info;
++	unsigned int k;
++
++	/* Stock: nothing written, and the caps count 36 (the harvest mask), not 40 (the SPI reset value). */
++	model_reset(FULL_CC, 0xFFFFu); m.cc[1] = m.cc[2] = 0xfff00000u;
++	run(&hw, 24, 0, NULL, NULL);
++	CHECK(hw.ran); CHECK_EQ(hw.applied, 24); CHECK_EQ(hw.reason, BC250_CU_REASON_NONE);
++	CHECK_EQ(m.banked_writes, 0); CHECK(!hw.wrote);
++	CHECK_EQ(hw.active_wgps[0], 0x1F); CHECK_EQ(hw.active_wgps[1], 0xF); CHECK_EQ(hw.active_wgps[2], 0xF); CHECK_EQ(hw.active_wgps[3], 0x1F);
++	bc250_cu_info_from_wgps(hw.active_wgps, 2, 2, 10, &info);
++	CHECK_EQ(info.active, 36);
++
++	/* All units: CC with WGPs 0-4 on and SPI 0x1f on every SA, as PS5 Linux writes; 40 in the caps. */
++	model_reset(FULL_CC, 0xFFFFu); m.cc[1] = m.cc[2] = 0xfff00000u;
++	run(&hw, 40, 0, NULL, NULL);
++	CHECK_EQ(hw.applied, 40); CHECK_EQ(hw.reason, BC250_CU_REASON_NONE); CHECK(hw.wrote); CHECK(hw.consistent);
++	for (k = 0; k < SA; k++) CHECK_EQ(hw.active_wgps[k], 0x1F);
++	check_registers(FULL_CC, 0x1Fu);
++	bc250_cu_info_from_wgps(hw.active_wgps, 2, 2, 10, &info);
++	CHECK_EQ(info.active, 40);
++	check_broadcast_left();
++}
++
+ int main(void)
+ {
+ 	g_adev = (struct amdgpu_device *)calloc(1, sizeof(*g_adev));
+@@ -646,6 +682,7 @@
+ 	test_targets();
+ 	test_info();
+ 	test_apply();
++	test_ps5_sequence();
+ 	free(g_adev);
+ 	if (g_failures == 0) {
+ 		printf("cu_mode_test: all %d checks passed\n", g_checks);

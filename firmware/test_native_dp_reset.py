@@ -21,7 +21,7 @@ class ResetTests(unittest.TestCase):
 typedef unsigned EFI_STATUS;typedef unsigned UINTN;typedef uint8_t UINT8;typedef uint32_t UINT32;typedef void EFI_PCI_IO_PROTOCOL;
 enum{EFI_SUCCESS,EFI_UNSUPPORTED,EFI_NOT_READY,EFI_INVALID_PARAMETER,EFI_DEVICE_ERROR,EFI_TIMEOUT};
 typedef struct{EFI_STATUS(*Stage)(UINTN);}PS5_HDMI_VIDEO_PROTOCOL;
-static unsigned stagecalls,reads,mode,mPs5HdmiVideoGuid;
+static unsigned stagecalls,reads,mode,mPs5HdmiVideoGuid,mPs5DigInst;
 static EFI_STATUS Stage(UINTN n){const unsigned expected[]={6,7,8};assert(n==expected[stagecalls++]);return mode==1?EFI_DEVICE_ERROR:0;}
 static PS5_HDMI_VIDEO_PROTOCOL Video={Stage};
 static EFI_STATUS Locate(void*g,void*k,void**out){(void)g;(void)k;*out=&Video;return 0;}
@@ -38,7 +38,8 @@ int main(void){
   assert(stagecalls==(mode==1?1:3));
   assert(reads==(mode==1?0:1));
  }
- l.phy=1;assert(Ps5NativeDpReset(0,0,&l)==EFI_UNSUPPORTED);return 0;
+ mode=0;stagecalls=reads=0;l.phy=1;l.hpd=2;assert(Ps5NativeDpReset(0,0,&l)==0 && mPs5DigInst==1);   /* r6.2.5: PHY 1 works */
+ l.phy=2;assert(Ps5NativeDpReset(0,0,&l)==EFI_UNSUPPORTED);return 0;
 }''')
    subprocess.run(['gcc','-Wall','-Wextra','-Werror','-I',str(r),str(p/'test.c'),str(r/'dcn201-link.c'),'-o',str(p/'test')],check=True)
    subprocess.run([str(p/'test')],check=True)

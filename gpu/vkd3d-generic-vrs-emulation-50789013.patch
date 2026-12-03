@@ -1,0 +1,36 @@
+diff --git a/libs/vkd3d/device.c b/libs/vkd3d/device.c
+index 039f368..e964f10 100644
+--- a/libs/vkd3d/device.c
++++ b/libs/vkd3d/device.c
+@@ -1017,7 +1017,10 @@ UINT d3d12_determine_shading_rate_image_tile_size(struct d3d12_device *device)
+             return tile_size;
+     }
+ 
+-    /* No valid D3D12 tile size. */
++    /* No valid D3D12 tile size. If using emulated 1x1 VRS Tier 2, report 8 (valid spec value). */
++    if (!d3d12_device_supports_variable_shading_rate_tier_1(device) &&
++            d3d12_device_allow_emulated_vrs_tier_2(device))
++        return 8;
+     return 0;
+ }
+ 
+diff --git a/libs/vkd3d/device_workarounds.c b/libs/vkd3d/device_workarounds.c
+index 36519e6..4e42bc0 100644
+--- a/libs/vkd3d/device_workarounds.c
++++ b/libs/vkd3d/device_workarounds.c
+@@ -1239,9 +1239,12 @@ bool vkd3d_driver_id_wraps_ssbo_32bit_before_robustness(VkDriverId driver_id)
+ 
+ bool d3d12_device_allow_emulated_vrs_tier_2(struct d3d12_device *device)
+ {
+-    return (vkd3d_application_feature_override & VKD3D_APPLICATION_FEATURE_RDNA1_COMPATIBILITY) &&
+-            device->device_info.properties2.properties.vendorID == VKD3D_VENDOR_ID_AMD &&
+-            device->device_info.vulkan_1_3_properties.minSubgroupSize == 32;
++    /* Generic fallback for GPUs without hardware VK_KHR_fragment_shading_rate:
++     * VRS is a coarsening hint where 1x1 full-rate shading is always valid, and
++     * VKD3D_SHADER_QUIRK_IGNORE_PRIMITIVE_SHADING_RATE handles SV_ShadingRate cleanly.
++     * GPUs with hardware VRS never reach this path. */
++    (void)device;
++    return true;
+ }
+ 
+ bool d3d12_device_allow_emulated_barycentrics(struct d3d12_device* device)

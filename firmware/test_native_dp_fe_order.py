@@ -141,13 +141,14 @@ static PS5_HDMI_VIDEO_PROTOCOL VideoProto;
 enum {EV_ATOM=1, EV_W580=2, EV_W154=3, EV_W178=4, EV_W155=5, EV_W177=6, EV_W17C=7};
 static struct {int kind; unsigned table, action; uint32_t value;} Ev[256];
 static unsigned Nev, Nstages, Rn;
-static UINTN Stages[16];
+static UINTN Stages[32];
+static int HpdGate, BridgeUp;   /* r6.2.7: VERDE - HPD only after the bridge init (stage 7) */
 static UINT64 Roff[1024];
 static UINT32 Rval[1024];
 static void Rec(int k, unsigned t, unsigned a, uint32_t v){assert(Nev<256); Ev[Nev].kind=k; Ev[Nev].table=t; Ev[Nev].action=a; Ev[Nev].value=v; Nev++;}
 static int Find(UINT64 O){for(unsigned i=0;i<Rn;i++) if(Roff[i]==O) return (int)i; return -1;}
 static void Store(UINT64 O, UINT32 V){int i=Find(O); if(i<0){assert(Rn<1024); i=(int)Rn++; Roff[i]=O;} Rval[i]=V;}
-static UINT32 Load(UINT64 O){int i=Find(O); if(i>=0) return Rval[i]; if(O==0x14004||O==0x14204) return 0x80000110; if(O==0x14f50) return 0x010ff012; if(O==0x6c9fc) return 6000; if(O==0x155c0) return 0x101; return 0;}
+static UINT32 Load(UINT64 O){int i=Find(O); if(i>=0) return Rval[i]; if(O==0x14004||O==0x14204) return 0x80000110; if(O==0x14f50) return (!HpdGate || BridgeUp) ? 0x010ff012 : 0; if(O==0x6c9fc) return 6000; if(O==0x155c0) return 0x101; return 0;}
 VOID *EFIAPI ZeroMem(VOID *P, UINTN N){for(UINTN I=0;I<N;I++)((UINT8*)P)[I]=0; return P;}
 VOID *EFIAPI AllocateZeroPool(UINTN N){return calloc(1,N);}
 VOID EFIAPI FreePool(VOID *P){free(P);}
@@ -156,7 +157,7 @@ static EFI_STATUS EFIAPI Locate(EFI_LOCATE_SEARCH_TYPE T, EFI_GUID *G, VOID *K, 
 static EFI_STATUS EFIAPI Handle(EFI_HANDLE H, EFI_GUID *G, VOID **P){(void)H;(void)G; *P=&Pci; return EFI_SUCCESS;}
 static EFI_STATUS EFIAPI LocateProtocol(EFI_GUID *G, VOID *R, VOID **I){(void)G;(void)R; *I=&VideoProto; return EFI_SUCCESS;}
 static EFI_STATUS EFIAPI Stall(UINTN Us){(void)Us; return EFI_SUCCESS;}
-static EFI_STATUS EFIAPI Stage(UINTN N){assert(Nstages<16); Stages[Nstages++]=N; return EFI_SUCCESS;}
+static EFI_STATUS EFIAPI Stage(UINTN N){assert(Nstages<32); Stages[Nstages++]=N; if(N==7)BridgeUp=1; return EFI_SUCCESS;}
 static EFI_STATUS EFIAPI ConfigRead(EFI_PCI_IO_PROTOCOL *P, EFI_PCI_IO_PROTOCOL_WIDTH W, UINT32 O, UINTN N, VOID *V){
  (void)P;(void)W; assert(N==1); if(O==0)*(UINT32*)V=0x13fc1002; else {assert(O==4); *(UINT16*)V=2;} return EFI_SUCCESS;
 }
@@ -218,6 +219,14 @@ int main(void){
  assert((Load(0x15724)&0x07000007)==0x01000000);
  assert((Load(0x155bc)&0x100)==0x100);
  assert(count_kind(EV_W178)==0 && count_kind(EV_W17C)==0 && count_kind(EV_W155)==0 && count_kind(EV_W580)==0 && count_kind(EV_W177)==0);
+ /* r6.2.7 (issue #33, VERDE): no HPD until the bridge is up - stage 6 + 7 first (Linux: sceHdmiInitVideoConfig before
+  * detection), then the normal sequence with its own 6/7/8 */
+ Nev=Nstages=Rn=0; HpdGate=1; BridgeUp=0;
+ Status=Ps5NativeDpSource();
+ const UINTN expect2[]={6,7,6,7,8,9,10,0,1,2,3,4,5,11};
+ if(Status!=EFI_SUCCESS || Nstages!=16){fprintf(stderr,"verde: status=%lx stages=%u\n",(unsigned long)Status,Nstages);for(unsigned i=0;i<Nstages;i++)fprintf(stderr,"stage %u\n",(unsigned)Stages[i]);}
+ assert(Status==EFI_SUCCESS && Nstages==16);
+ for(unsigned i=0;i<14;i++) assert(Stages[i]==expect2[i]);
  munmap(Rom,65536); return 0;
 }
 ''')
