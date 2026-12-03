@@ -221,7 +221,7 @@ function Get-NewsItems([string]$Ver) {
   $items = $NewsByVer[$Ver]; if (-not $items) { $items = $NewsByVer[($Ver -replace '-.*$', '')] }   # v1.12: a pre-release shows its release's news
   if (-not $items) {   # v1.11: hotfix or pre-release without own news
     $base = if ($Ver -match '^(v\d+\.\d+)') { $Matches[1] } else { $Ver }
-    $items = @(, @([char]0xE946, "Hotfixes for $base", 'See Release Notes.'))
+    $items = @(, @([char]0xE946, "Updates for $base", 'Includes the latest fixes and improvements.'))
   }
   if ($items.Count -and $items[0] -isnot [array]) { $items = @(, $items) }   # @(@(a,b,c)) is flattened by PowerShell: one card
   , $items
@@ -244,7 +244,7 @@ function Build-NewsXaml([string]$Ver, [string]$NextVer = '') {
   $items = $NewsByVer[$Ver]; if (-not $items) { $items = $NewsByVer[($Ver -replace '-.*$', '')] }   # v1.12: a pre-release shows its release's news
   if (-not $items) {   # v1.11: hotfix or pre-release without own news
     $base = if ($Ver -match '^(v\d+\.\d+)') { $Matches[1] } else { $Ver }
-    $items = @(, @([char]0xE946, "Hotfixes for $base", 'See Release Notes.'))
+    $items = @(, @([char]0xE946, "Updates for $base", 'Includes the latest fixes and improvements.'))
   }
   $cols = if ($items.Count -eq 1) { 1 } else { 2 }
   $cards = ($items | ForEach-Object {   # v1.5: no icons - a thin PSWloader-blue bar on the left of each card

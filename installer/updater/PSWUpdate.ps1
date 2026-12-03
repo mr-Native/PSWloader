@@ -982,6 +982,7 @@ $meta = [ordered]@{
 if ($MinFirmware) { $meta.minFirmware = $MinFirmware }
 try {
     $meta | ConvertTo-Json -Depth 3 | Set-Content -Path $InstalledVersionPath -Encoding UTF8
+    Remove-Item -LiteralPath (Join-Path $DataDir 'dashboard\checks.json') -Force -ErrorAction SilentlyContinue
 } catch {
     LogWarn "Could not write $InstalledVersionPath : $_"
 }

@@ -24,7 +24,7 @@ through *Boot once from ...* in the Boot Manager, usually after the restart an N
 ## Common issues
 
 ### Black screen / No Signal in Windows
-Press the console power button **3× within 5 seconds** to trigger **Blind Display Rescue**. It resets the display output to safe defaults and reboots automatically. Afterwards, you can restore normal display settings under **PSWloader Dashboard → Tools → Display mode**.
+Press the console power button **3× within 5 seconds** to trigger **Blind Display Rescue**. It resets the display output to safe defaults and reboots automatically.
 
 ### The console crashes back to GameOS after starting PSWloader.elf, or does not enter rest mode
 kstuff and etaHEN change the system kernel. They are not compatible with PSWloader (as with PS5 Linux): after the

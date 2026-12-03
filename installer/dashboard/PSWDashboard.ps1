@@ -497,7 +497,6 @@ $xaml = @"
           <StackPanel Orientation="Horizontal">
             <Button x:Name="UpdCheck" Style="{StaticResource Primary}" Content="Check for updates"/>
             <Button x:Name="UpdInstall" Style="{StaticResource Btn}" Content="Download update" Margin="10,0,0,0" IsEnabled="False"/>
-            <Button x:Name="UpdNotes" Style="{StaticResource Btn}" Content="Release notes" Margin="10,0,0,0"/>
           </StackPanel>
           <TextBlock FontSize="12" Foreground="#7A7A75" Margin="0,14,0,0" TextWrapping="Wrap" Text="Updates install without an administrator prompt. The package comes straight from the PSWloader releases on GitHub and is checked before it is installed."/>
         </StackPanel>
@@ -559,7 +558,6 @@ $xaml = @"
       <Border Style="{StaticResource Card}" Padding="22,20">
         <StackPanel>
           <StackPanel x:Name="NewsCards"/>
-          <Button x:Name="NewsNotes" Style="{StaticResource Btn}" HorizontalAlignment="Left" Content="Release notes" Margin="0,6,0,0"/>
         </StackPanel>
       </Border>
     </StackPanel>
@@ -613,8 +611,8 @@ $u = @{}; foreach ($n in 'ModalOverlay','ModalHost','LedMixIcon','LedMixRing','L
                       'Facts','StatusBanner','StatusDot','StatusHead','StatusText','Tiles','Specs','Disks','DiskScroll','DiskLive',
                       'FanLiveReadout','FanHint','PwrEff','PwrOc','CuLine','CuRow','CuUnlock','CuNote','PageCu','CuHead','CuIntro','CuRisk','CuFoot','CuRestart','CuCancel','FanSilent','FanBalanced','FanPerf','FanCustom','FanCanvas','FanReset','FanApply','PwrStatus',
                       'FixNow','CheckNow','HealthSub','HealthList','ToolsHelp',
-                      'UpdInstalled','UpdFirmware','UpdLatest','UpdLatestDate','UpdLatestCap','UpdState','UpdCheck','UpdInstall','UpdNotes','UpdBeta','UpdAuto','ToolAutostart',
-                      'UpdProg','UpdTrack','UpdBar','UpdPct','UpdProgText','UpdAsk','UpdAskHead','UpdAskText','UpdResult','UpdResultHead','UpdResultText','UpdNews','PageWhatsNew','NewsVer','NewsCards','NewsNotes') { $u[$n] = $root.FindName($n) }
+                      'UpdInstalled','UpdFirmware','UpdLatest','UpdLatestDate','UpdLatestCap','UpdState','UpdCheck','UpdInstall','UpdBeta','UpdAuto','ToolAutostart',
+                      'UpdProg','UpdTrack','UpdBar','UpdPct','UpdProgText','UpdAsk','UpdAskHead','UpdAskText','UpdResult','UpdResultHead','UpdResultText','UpdNews','PageWhatsNew','NewsVer','NewsCards') { $u[$n] = $root.FindName($n) }
 $bc = New-Object System.Windows.Media.BrushConverter
 function Br([string]$c) { $bc.ConvertFromString($c) }
 function T([string]$Text, [double]$Size = 13, [string]$Color = '#B4B4AE', [string]$Font = 'Segoe UI') {
@@ -1148,57 +1146,6 @@ function Fill-Tools {
     if (-not (Start-UserTask 'PSWloader Support Zip')) { $t.Status.Text = 'The support task is missing - run the PSWloader updater once.'; $t.Status.Visibility = 'Visible'; return }
     $t.Button.IsEnabled = $false; $t.Status.Text = 'Starting ...'; $t.Status.Visibility = 'Visible'; $script:zip = ''; $script:SupportTimer.Start() } $false $true
   [void]$u.ToolsHelp.Children.Add($script:SupportRow)
-  # v1.9.4 (PSWloader v1.3.2 r5): display mode & recovery (PSWDisplay.ps1 via PSWloader Power task)
-  $dmInfo = & {
-    $kmd = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters' -ErrorAction SilentlyContinue
-    $pwr = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters' -ErrorAction SilentlyContinue
-    $hms = if ($kmd) { $kmd.EnableHotplugModeSet } else { $null }
-    $hm  = if ($pwr) { $pwr.HotplugMode } else { $null }
-    $conv = if ($pwr) { $pwr.HdmiConverter } else { $null }
-    $kept = if ($pwr) { $pwr.HotplugKept } else { $null }
-    $gpuOff = $false
-    try { $g = @(Get-PnpDevice -ErrorAction Stop | Where-Object { $_.InstanceId -match '^PCI\\VEN_1002&DEV_13[0-9A-F]{2}' -and $_.Class -eq 'Display' -and $_.Present }) | Select-Object -First 1
-          if ($g -and ($g.ConfigManagerErrorCode -eq 'CM_PROB_DISABLED' -or $g.Problem -eq 'CM_PROB_DISABLED')) { $gpuOff = $true } } catch { }
-    $st = if ($gpuOff) { 'basic' } elseif ($hms -eq 0 -and $hm -eq 0) { 'keep' } elseif ($null -ne $hms -and ([int]$hms -band 8) -and $hm -eq 4) { 'test' } else { 'normal' }
-    $desc = switch ($st) {
-      'basic'  { 'Basic display (GPU driver off after rescue; Windows Settings locked to boot resolution). Click Restore normal or press power button 3x within 5 s.' }
-      'keep'   { 'Safe display (after rescue: Windows Settings is locked to the boot resolution; click Restore normal to unlock or change resolution in UEFI Boot Manager -> Display).' }
-      'test'   { 'Runtime display modes (test). Press the console power button 3x within 5 s if the screen goes black.' }
-      default  { if ($conv -eq 3 -or $kept -eq 1) { 'Normal (firmware picture kept for stability; change resolution in UEFI Boot Manager -> Display). Press power button 3x within 5 s for rescue.' }
-                 else { 'Normal (automatic resolutions & hotplug). Power button: 1x = Reboot, hold 2 s = Shutdown, 3x/5 s = Display Rescue, 5x/5 s = Boot Manager.' } }
-    }
-    $btn = switch ($st) {
-      'basic'  { 'Restore normal' }
-      'keep'   { 'Restore normal' }
-      'test'   { 'Back to normal' }
-      default  { if ($conv -eq 3 -or $kept -eq 1) { 'Test runtime modes' } else { 'Safe display' } }
-    }
-    $next = switch ($st) {
-      'basic'  { 'normal' }
-      'keep'   { 'normal' }
-      'test'   { 'normal' }
-      default  { if ($conv -eq 3 -or $kept -eq 1) { 'test' } else { 'keep' } }
-    }
-    @{ State = $st; Desc = $desc; Btn = $btn; Next = $next }
-  }
-  $script:DisplayRow = Row 'Display mode' $dmInfo.Desc $dmInfo.Btn ({
-    $target = $dmInfo.Next
-    $msg = switch ($target) {
-      'normal' { "Switch display mode back to Normal and restart Windows now?`n`nOpen programs are closed - save your work first." }
-      'keep'   { "Switch to Safe display (keep the firmware's picture, do not reprogram the HDMI chip) and restart Windows now?`n`nOpen programs are closed - save your work first." }
-      'test'   { "Enable runtime display modes (test) and restart Windows now?`n`nIf the screen goes black or flickers, press the console power button 3x within 5 seconds to return to a working picture.`n`nSave your work first." }
-    }
-    if (Ask 'Display mode' $msg 'Restart') {
-      $reqDir = "$Data\power-req"; $reqFile = "$reqDir\request.json"
-      $req = [ordered]@{ displayState = $target; displayRestart = $true; displayOnly = $true }
-      try { if (-not (Test-Path -LiteralPath $reqDir)) { New-Item -ItemType Directory -Force $reqDir | Out-Null }
-            Set-Content -LiteralPath $reqFile -Value ($req | ConvertTo-Json -Compress) -Encoding UTF8 } catch { Say 'Display mode' 'Could not save the request.'; return }
-      if (-not (Start-UserTask 'PSWloader Power')) { Say 'Display mode' 'The PSWloader Power task is missing - run the PSWloader updater once.'; return }
-      $script:DisplayRow.Tag.Status.Text = 'Restarting in 5 s ...'; $script:DisplayRow.Tag.Status.Visibility = 'Visible'
-      $script:DisplayRow.Tag.Button.IsEnabled = $false
-    }
-  }.GetNewClosure()) $false ($dmInfo.State -in 'keep', 'basic')
-  [void]$u.ToolsHelp.Children.Add($script:DisplayRow)
   # v1.9.2: a page of the Dashboard; a pre-release has no "What's new" (its release notes say what changed)
   if (-not (Test-PswPreRelease)) { [void]$u.ToolsHelp.Children.Add((Row "What's new" 'The new features of this PSWloader release.' "Show" { Show-Page 'WhatsNew' })) }
   [void]$u.ToolsHelp.Children.Add((Row 'Report a problem' 'Open an issue on GitHub - attach the support zip.' 'Open GitHub' { Start-Process "https://github.com/$Repo/issues/new" }))
@@ -1530,7 +1477,7 @@ function Show-UpdResult {
   $ok = $r.status -eq 'OK' -or $r.status -eq 'WARN'
   $u.UpdResultHead.Text = if ($ok) { "PSWloader $($r.version) is installed" } else { "The update to PSWloader $($r.version) did not finish" }
   $rel = $ok -and [string]$r.version -notmatch '-'   # v1.9.2: a release shows its news here, a pre-release points to its release notes
-  $txt = if ($rel) { "Updated from $($r.previous) to $($r.version)." } elseif ($ok) { "Updated from $($r.previous) to $($r.version). What changed: Release notes." } else { 'Nothing was restarted. The log is in C:\PSWSetup\Update.' }
+  $txt = if ($ok) { "Updated from $($r.previous) to $($r.version)." } else { 'Nothing was restarted. The log is in C:\PSWSetup\Update.' }
   $u.UpdNews.Visibility = if ($rel) { 'Visible' } else { 'Collapsed' }
   $w = @($r.warnings | Where-Object { $_ }); if ($w.Count) { $txt += "`nNotes: " + ($w -join '; ') }
   if ($ok -and $r.payloadChanged) { $txt += "`n`nImportant: This release also updates PSWloader.elf - please replace PSWloader.elf in your PS5 Payload Manager." }
@@ -1599,19 +1546,17 @@ function Restore-UpdState {   # at the start: a running/prepared update, or the 
   if ($st -and @('downloading', 'verifying', 'installing') -contains [string]$st.phase -and ((Get-Date) - [datetime]$st.at).TotalMinutes -lt 10) { $script:UpdSince = $null; $script:UpdTimer.Start(); return 'busy' }
   ''
 }
-$u.UpdNotes.Add_Click({ Start-Process "https://github.com/$Repo/releases" })
 # v1.9.2: "What's new" page. psw-welcome.ps1 -NewsJson keeps the news (one place for them): the releases after the previous
 # installed version, newest first. A pre-release has none.
 function Test-PswPreRelease { [string](Read-JsonFile "$Data\version.json").version -match '-' }
 function Fill-News {
-  $u.NewsCards.Children.Clear(); $script:NewsUrl = "https://github.com/$Repo/releases"
+  $u.NewsCards.Children.Clear()
   $s = @("$PSScriptRoot\psw-welcome.ps1", "$Data\psw-welcome.ps1") | Where-Object { Test-Path $_ } | Select-Object -First 1
   $n = $null
   if ($s) { try { $n = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s -NewsJson | Out-String) | ConvertFrom-Json } catch { } }
   $u.NewsVer.Text = if ($n) { [string]$n.version } else { [string](Read-JsonFile "$Data\version.json").version }
-  if ($n -and $n.notes) { $script:NewsUrl = [string]$n.notes }
   $secs = @($(if ($n) { $n.sections }))
-  if (-not $secs.Count) { $t = T 'See the release notes for what changed.' 13 '#B4B4AE'; $t.Margin = '0,0,0,12'; [void]$u.NewsCards.Children.Add($t); return }
+  if (-not $secs.Count) { $t = T 'PSWloader is up to date.' 13 '#B4B4AE'; $t.Margin = '0,0,0,12'; [void]$u.NewsCards.Children.Add($t); return }
   foreach ($sec in $secs) {
     if ($secs.Count -gt 1) { $c = T ([string]$sec.version) 12 '#8FB8EA' 'Segoe UI Semibold'; $c.Margin = '0,0,0,8'; [void]$u.NewsCards.Children.Add($c) }
     $g = New-Object System.Windows.Controls.Primitives.UniformGrid; $g.Columns = $(if (@($sec.items).Count -eq 1) { 1 } else { 2 }); $g.Margin = '0,0,-10,6'
@@ -1628,7 +1573,6 @@ function Fill-News {
     [void]$u.NewsCards.Children.Add($g)
   }
 }
-$u.NewsNotes.Add_Click({ Start-Process $script:NewsUrl })
 $u.UpdNews.Add_Click({ Show-Page 'WhatsNew' })
 
 # ---------------------------------------------------------------- power & fan (v1.6: interactive gaming curve editor + live apply)
