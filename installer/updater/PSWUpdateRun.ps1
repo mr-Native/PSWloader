@@ -196,12 +196,14 @@ try {
     $prev = [string](Read-Json "$Data\version.json").version
     Set-Status 'installing' "Installing PSWloader $tag ..." 0 @{ version = $tag }
     New-Item -ItemType Directory -Force "$SetupDir\Update" | Out-Null
+    Remove-Item -LiteralPath "$SetupDir\Update\last-result.txt", "$SetupDir\Update\last-warnings.txt" -Force -ErrorAction SilentlyContinue
     Set-Content -LiteralPath $ProgressFile -Value "1`tStarting the update to PSWloader $tag" -Encoding UTF8
     $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
     $p = Start-Process -FilePath $ps -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "`"$PkgDir\engine\PSWUpdate.ps1`"", '-Root', "`"$PkgDir`"", '-Quiet') -WindowStyle Hidden -Wait -PassThru
     $code = $p.ExitCode
     $lr = try { [string](Get-Content -LiteralPath "$SetupDir\Update\last-result.txt" -Raw -ErrorAction Stop).Trim() } catch { '' }
-    $status = ($lr -split '\|')[0]; if (-not $status) { $status = @{ 0 = 'OK'; 1 = 'WARN'; 3 = 'BLOCKED' }[$code]; if (-not $status) { $status = 'FAIL' } }
+    $status = ($lr -split '\|')[0]
+    if (-not $status) { $status = if ($code -eq 0) { 'OK' } elseif ($code -eq 3) { 'BLOCKED' } else { 'FAIL' } }
     $warn = @(try { Get-Content -LiteralPath "$SetupDir\Update\last-warnings.txt" -Encoding UTF8 -ErrorAction Stop | Where-Object { $_ } } catch { })
     $res = [ordered]@{ version = $tag; previous = $prev; status = $status; exit = $code; payloadChanged = [bool]$pv.payloadChanged; warnings = $warn; log = ($lr -split '\|')[2]; at = (Get-Date).ToString('o') }
     ($res | ConvertTo-Json -Depth 3) | Set-Content -LiteralPath $ResultFile -Encoding UTF8

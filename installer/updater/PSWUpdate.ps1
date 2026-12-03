@@ -615,11 +615,7 @@ try {
         & powercfg.exe /setdcvalueindex SCHEME_CURRENT $psOpt[0] $psOpt[1] "$($psOpt[2])" 2>&1 | Out-Null
     }
     & powercfg.exe /setactive SCHEME_CURRENT 2>&1 | Out-Null
-    try {
-        Add-MpPreference -ExclusionPath @('C:\ProgramData\amdgpu-wddm', 'C:\Program Files\PSWloader', 'C:\ps5-work') -ExclusionExtension @('dxvk-cache', 'vkd3d-cache', 'vkd3d-proton.cache') -ErrorAction SilentlyContinue
-        Set-MpPreference -EnableLowCpuPriority $true -ScanAvgCPULoadFactor 5 -ScanOnlyIfIdleEnabled $true -ErrorAction SilentlyContinue
-    } catch { }
-    LogOk "CPU/GPU: applied low-latency scheduling, aggressive Zen 2 boost, PCIe ASPM off, and shader-cache Defender exclusions"
+    LogOk "CPU/GPU: applied low-latency scheduling, aggressive Zen 2 boost, and PCIe ASPM off"
     $netCls = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}'
     foreach ($sub in @(Get-ChildItem -Path $netCls -ErrorAction SilentlyContinue)) {
         $mid = [string](Get-ItemProperty -Path $sub.PSPath -Name MatchingDeviceId -ErrorAction SilentlyContinue).MatchingDeviceId

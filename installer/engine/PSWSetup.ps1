@@ -722,12 +722,6 @@ $Comp.System = @{ Default = $true; Phase = 2   # CrashControl (A1), PnP boot wai
       Set-RegValue System "$CS\Services\DiagTrack" 'Start' 4 DWord | Out-Null
       if ($PSCmdlet.ShouldProcess('DiagTrack', 'stop telemetry service')) { try { Stop-Service -Name 'DiagTrack' -Force -ErrorAction SilentlyContinue } catch { } }
     }
-    if ($PSCmdlet.ShouldProcess('Defender', 'exclude shader cache dirs/extensions and cap background scan CPU')) {
-      try {
-        Add-MpPreference -ExclusionPath @('C:\ProgramData\amdgpu-wddm', 'C:\Program Files\PSWloader', 'C:\ps5-work') -ExclusionExtension @('dxvk-cache', 'vkd3d-cache', 'vkd3d-proton.cache') -ErrorAction SilentlyContinue
-        Set-MpPreference -EnableLowCpuPriority $true -ScanAvgCPULoadFactor 5 -ScanOnlyIfIdleEnabled $true -ErrorAction SilentlyContinue
-      } catch { }
-    }
   }
 }
 function Get-PowerValue([string]$Sub, [string]$Setting) {   # last two hex values of powercfg /q = AC, DC (language independent)

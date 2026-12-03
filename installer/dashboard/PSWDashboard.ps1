@@ -1146,8 +1146,6 @@ function Fill-Tools {
     if (-not (Start-UserTask 'PSWloader Support Zip')) { $t.Status.Text = 'The support task is missing - run the PSWloader updater once.'; $t.Status.Visibility = 'Visible'; return }
     $t.Button.IsEnabled = $false; $t.Status.Text = 'Starting ...'; $t.Status.Visibility = 'Visible'; $script:zip = ''; $script:SupportTimer.Start() } $false $true
   [void]$u.ToolsHelp.Children.Add($script:SupportRow)
-  # v1.9.2: a page of the Dashboard; a pre-release has no "What's new" (its release notes say what changed)
-  if (-not (Test-PswPreRelease)) { [void]$u.ToolsHelp.Children.Add((Row "What's new" 'The new features of this PSWloader release.' "Show" { Show-Page 'WhatsNew' })) }
   [void]$u.ToolsHelp.Children.Add((Row 'Report a problem' 'Open an issue on GitHub - attach the support zip.' 'Open GitHub' { Start-Process "https://github.com/$Repo/issues/new" }))
   [void]$u.ToolsHelp.Children.Add((Row 'Support the project' 'PSWloader is a personal project without commercial purpose. A coffee keeps it going.' 'Buy me a coffee' { Start-Process 'https://buymeacoffee.com/mrnative' } $true))
 }
@@ -1476,9 +1474,8 @@ function Show-UpdResult {
   if ($seen -eq [string]$r.at) { return $false }
   $ok = $r.status -eq 'OK' -or $r.status -eq 'WARN'
   $u.UpdResultHead.Text = if ($ok) { "PSWloader $($r.version) is installed" } else { "The update to PSWloader $($r.version) did not finish" }
-  $rel = $ok -and [string]$r.version -notmatch '-'   # v1.9.2: a release shows its news here, a pre-release points to its release notes
   $txt = if ($ok) { "Updated from $($r.previous) to $($r.version)." } else { 'Nothing was restarted. The log is in C:\PSWSetup\Update.' }
-  $u.UpdNews.Visibility = if ($rel) { 'Visible' } else { 'Collapsed' }
+  $u.UpdNews.Visibility = 'Collapsed'
   $w = @($r.warnings | Where-Object { $_ }); if ($w.Count) { $txt += "`nNotes: " + ($w -join '; ') }
   if ($ok -and $r.payloadChanged) { $txt += "`n`nImportant: This release also updates PSWloader.elf - please replace PSWloader.elf in your PS5 Payload Manager." }
   $u.UpdResultText.Text = $txt
