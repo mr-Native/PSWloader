@@ -12,8 +12,8 @@ The Windows kernel is used as Microsoft ships it, PatchGuard stays on, and Windo
 
 - Latest stock Windows 11 from the official Microsoft ISO
 - Secure Boot and TPM 2.0 on, test mode off: the PS5 drivers are signed with PSWloader's own key (Custom Kernel Signers)
-- GPU driver (AMD Oberon, AMD Viola on PS5 Pro): DirectX 11, DirectX 12 Ultimate (Feature Level 12_2), Vulkan and OpenGL 4.6, with optional all 40 GPU compute units on PS5 Fat/Slim
-- HDMI output with HDMI audio
+- GPU driver (AMD Oberon, AMD Viola on PS5 Pro): 6 GB default dedicated VRAM (10.33 GB GPU pool), DirectX 11, DirectX 12 Ultimate (Feature Level 12_2), Vulkan, OpenGL 4.6, PCVR / VR support (Vulkan ICD, H.264 hardware encoder, ADL) and optional all 40 GPU compute units on PS5 Fat/Slim
+- HDMI output with HDMI audio, high-refresh TMDS (up to 600 MHz), DisplayID 1.3/2.0 and native HDMI 2.1 FRL (4K@100 / 4K@120 on FLAVA3)
 - All 8 CPU cores / 16 threads; Windows power plans set the CPU clock, boost up to about 3.5 GHz
 - Install to an internal M.2 SSD or a USB drive
 - Wired Ethernet, on-board Wi-Fi (2.4 GHz / 5 GHz), Bluetooth, USB devices
@@ -21,7 +21,7 @@ The Windows kernel is used as Microsoft ships it, PatchGuard stays on, and Windo
 - Automatic fan control, power profiles *Performance* and *Efficiency*
 - Firmware setup with boot order, display and power settings and a system check
 - Restart from Windows boots straight back into Windows, without GameOS
-- **PSWloader Dashboard** in Windows: hardware overview, power profiles, fan curve, 40 GPU compute units switch, console light colour, health check with automatic repair, support zip and in-app updates
+- **PSWloader Dashboard** in Windows (English, Deutsch, Español, Français, 简体中文): hardware overview with live DXGI VRAM readout, power profiles, fan curve, 40 GPU compute units switch, console light colour, health check with integrated troubleshooting & crash clearing, support zip and in-app updates
 
 PSWloader is tested and built on a PS5 Fat with system software 13.60.
 
@@ -76,7 +76,7 @@ If you enjoy this project and want to support my work, I'd be really happy if yo
 
 If you're a content creator showcasing PSWloader, it would be great if you could link this GitHub repository as well as my [Buy Me a Coffee](https://buymeacoffee.com/mrnative) page and give it a quick mention.
 
-**Thanks to our Supporters!:** melongasoil, nolla58, OMEGA-ALMIGHTY
+**Thanks to our Supporters!:** melongasoil, nolla58, OMEGA-ALMIGHTY, blackie chan, Raiyan Hussain & all other supporters
 
 ## Building from source
 

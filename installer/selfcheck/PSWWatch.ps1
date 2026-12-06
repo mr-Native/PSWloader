@@ -244,7 +244,93 @@ try {
     } catch { }
   }
 
-  $o = [ordered]@{ boot = $bootKey; seen = (T $now); rec = $rec; devs = $cur; fwlogs = $fwlogs; hdmiHealed = $hdmiHealed }
+  # v1.7.1 (PSWloader v1.3.3, GitHub #42): Salina Bluetooth Code 10 (CM_PROB_FAILED_START) self-healing.
+  # When BthMini drops the local adapter with Event 17 / Code 10, restarting the ps5btx USB controller brings
+  # Bluetooth back without a reboot (rate-limited to at most once per 15 minutes).
+  $btHealedAt = if ($st -and -not $newBoot -and $st.btHealedAt) { [string]$st.btHealedAt } else { '' }
+  $btCanHeal = $true
+  if ($btHealedAt) { try { if (((Get-Date) - [datetime]$btHealedAt).TotalMinutes -lt 15) { $btCanHeal = $false } } catch { } }
+  if ($btCanHeal) {
+    try {
+      $btBad = @(Get-CimInstance Win32_PnPEntity -Filter 'ConfigManagerErrorCode=10' -ErrorAction SilentlyContinue |
+        Where-Object { $_.Service -eq 'ps5btx' -or $_.PNPDeviceID -match 'VEN_104D&DEV_9102' }) | Select-Object -First 1
+      if ($btBad) {
+        & pnputil.exe /restart-device "$($btBad.PNPDeviceID)" 2>&1 | Out-Null
+        $btHealedAt = (Get-Date).ToString('o')
+        W "$(T $now) BT    self-heal: Code 10 on $($btBad.Name) -> restarted $($btBad.PNPDeviceID) (exit $LASTEXITCODE)"
+      }
+    } catch { }
+  }
+
+  # v1.7.2 (PSWloader v1.3.3, PCVR / VR): keep Khronos Vulkan ICD (x64 + WoW64) and ADL/MFT in sync with the active DriverStore
+  try {
+    $gpuCls = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0000'
+    $gProps = Get-ItemProperty $gpuCls -ErrorAction SilentlyContinue
+    $vk64 = if ($gProps -and $gProps.VulkanDriverName) { @($gProps.VulkanDriverName)[0] } else { '' }
+    $vk32 = if ($gProps -and $gProps.VulkanDriverNameWow) { @($gProps.VulkanDriverNameWow)[0] } else { '' }
+    if ($vk64 -and (Test-Path $vk64)) {
+      $k64 = 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers'
+      if (-not (Test-Path $k64)) { New-Item -Path $k64 -Force | Out-Null }
+      if ($null -eq (Get-ItemProperty $k64 -Name $vk64 -ErrorAction SilentlyContinue).$vk64) {
+        New-ItemProperty -Path $k64 -Name $vk64 -Value 0 -PropertyType DWord -Force | Out-Null
+        W "$(T $now) PCVR  registered Vulkan ICD x64: $vk64"
+      }
+      $dsRoot = Split-Path (Split-Path $vk64 -Parent) -Parent
+      $adl64 = Join-Path $dsRoot 'adl\atiadlxx.dll'; $adl32 = Join-Path $dsRoot 'wow64\adl\atiadlxy.dll'
+      if ((Test-Path $adl64) -and -not (Test-Path "$env:SystemRoot\System32\atiadlxx.dll")) { Copy-Item $adl64 "$env:SystemRoot\System32\atiadlxx.dll" -Force -ErrorAction SilentlyContinue }
+      if ((Test-Path $adl32) -and -not (Test-Path "$env:SystemRoot\SysWOW64\atiadlxy.dll")) { Copy-Item $adl32 "$env:SystemRoot\SysWOW64\atiadlxy.dll" -Force -ErrorAction SilentlyContinue }
+    }
+    if ($vk32 -and (Test-Path $vk32)) {
+      $k32 = 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers'
+      if (-not (Test-Path $k32)) { New-Item -Path $k32 -Force | Out-Null }
+      if ($null -eq (Get-ItemProperty $k32 -Name $vk32 -ErrorAction SilentlyContinue).$vk32) {
+        New-ItemProperty -Path $k32 -Name $vk32 -Value 0 -PropertyType DWord -Force | Out-Null
+        W "$(T $now) PCVR  registered Vulkan ICD WoW64: $vk32"
+      }
+    }
+  } catch { }
+
+  # v1.7.5 (PSWloader v1.3.3): clean up any stale reboot-pending.txt left over from a previous boot so "Restart pending" never sticks after reboot
+  try {
+    $rpm = 'C:\PSWSetup\Update\reboot-pending.txt'
+    if (Test-Path -LiteralPath $rpm) {
+      $bootT = (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime
+      if ((Get-Item -LiteralPath $rpm -ErrorAction Stop).LastWriteTime -lt $bootT) {
+        Remove-Item -LiteralPath $rpm -Force -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskName 'PSWloader Reboot Cover' -Confirm:$false -ErrorAction SilentlyContinue
+      }
+    }
+  } catch { }
+
+  # v1.7.8 (PSWloader v1.3.3): stop dormant CrossDeviceResume (~18 MB VRAM) and gently trim bloated Windows shell,
+  # background web helpers, TextInputHost (~298 MB -> ~15 MB; trimming avoids Windows respawning it fresh), & PSWloader PowerShell processes
+  try {
+    Get-Process -Name 'CrossDeviceResume' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  } catch { }
+  try {
+    $thresholds = @{ explorer = 110MB; TextInputHost = 30MB; sihost = 30MB; RuntimeBroker = 25MB; ApplicationFrameHost = 25MB; StartMenuExperienceHost = 50MB; ShellHost = 40MB; ShellExperienceHost = 40MB; SearchHost = 50MB; CrossDeviceResume = 30MB; OneDrive = 30MB; msedgewebview2 = 30MB; powershell = 40MB; steamwebhelper = 100MB; WmiPrvSE = 35MB; ctfmon = 25MB }
+    $targets = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $thresholds.ContainsKey($_.ProcessName) -and $_.WorkingSet64 -gt $thresholds[$_.ProcessName] })
+    if ($targets.Count) {
+      if (-not ('PswWatchTrim.Native' -as [type])) {
+        Add-Type -Namespace PswWatchTrim -Name Native -MemberDefinition @'
+[DllImport("kernel32.dll")] public static extern System.IntPtr OpenProcess(uint a, bool i, int pid);
+[DllImport("kernel32.dll")] public static extern bool SetProcessWorkingSetSize(System.IntPtr h, System.IntPtr min, System.IntPtr max);
+[DllImport("kernel32.dll")] public static extern bool CloseHandle(System.IntPtr h);
+[DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr hWnd, out uint lpdwProcessId);
+'@
+      }
+      [uint32]$fgPid = 0
+      try { $fgHwnd = [PswWatchTrim.Native]::GetForegroundWindow(); if ($fgHwnd -ne [IntPtr]::Zero) { [void][PswWatchTrim.Native]::GetWindowThreadProcessId($fgHwnd, [ref]$fgPid) } } catch { }
+      foreach ($tp in $targets) {
+        if ($fgPid -ne 0 -and $tp.Id -eq $fgPid) { continue }
+        $h = [PswWatchTrim.Native]::OpenProcess(0x0500, $false, $tp.Id)
+        if ($h -ne [IntPtr]::Zero) { [void][PswWatchTrim.Native]::SetProcessWorkingSetSize($h, [IntPtr](-1), [IntPtr](-1)); [void][PswWatchTrim.Native]::CloseHandle($h) }
+      }
+    }
+  } catch { }
+
+  $o = [ordered]@{ boot = $bootKey; seen = (T $now); rec = $rec; devs = $cur; fwlogs = $fwlogs; hdmiHealed = $hdmiHealed; btHealedAt = $btHealedAt }
   $tmp = "$StateFile.tmp"
   $o | ConvertTo-Json -Depth 4 | Set-Content -Path $tmp -Encoding UTF8
   Move-Item $tmp $StateFile -Force

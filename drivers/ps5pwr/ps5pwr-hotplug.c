@@ -7,6 +7,7 @@
 #include "ps5pwr-hotplug.h"
 #include "../../firmware/flava3-prepare.h"
 #include "../../firmware/flava3-video.h"
+#include "../../firmware/flava3-frl.h"
 #include "../../firmware/verde-video.h"
 #include "../../firmware/ps5-display-mode.h"
 #include "../../firmware/ps5-hdmi-mode-var.h"
@@ -195,6 +196,7 @@ static void edid_event(struct ps5_hp *hp, const struct ps5_hp_event *ev, uint64_
 {
     unsigned size = ev->size, keep = size < PS5_HP_EDID_MAX ? size : PS5_HP_EDID_MAX;
     uint8_t raw0 = hp->edid[0];
+    hp->frl_rate = (uint8_t)((raw0 >> 1) & 0x07u);
     copy(hp->pub_edid, hp->edid, keep);
     ps5_hp_edid_fix(hp->pub_edid);
     int same = hp->boot_edid_bytes && size == hp->boot_edid_bytes && size <= PS5_HP_EDID_MAX &&
@@ -351,6 +353,18 @@ int ps5_hp_replay(struct ps5_hp *hp, const struct ps5_icc_io *io, struct ps5_hdm
     const struct ps5_flava3_mode_x *flx = 0;
     const struct ps5_flava3_mode *vdesc;
     if (hp->source == PS5_HP_SRC_NONE) return PS5_HP_NO_MODE;
+    if (!verde(hp) && hp->generic && ps5_hdmi_frl_selector(&hp->gen_t)) {
+        unsigned step = 0;
+        hp->c.replays++; hp->last_stage = 0;
+        ps5_hp_log(hp->log_ctx, "hotplug: replay %u (attempt %u/%u, FLAVA3 FRL %ux%u %u kHz)",
+                   hp->c.replays, hp->attempt + 1, PS5_HP_MAX_ATTEMPTS, hp->gen_t.h, hp->gen_t.v, hp->gen_t.clock_khz);
+        if (gate && gate(ctx, 0, 0, 0)) return PS5_HP_ABORT_STOP;
+        result = ps5_flava3_frl_program(&hp->cfg, io, packet, &hp->gen_t, ps5_hp_note, hp, hp->sleep_ms, hp->sleep_ctx, &step);
+        if (gate) gate(ctx, 0, 0, 1);
+        hp->frl_active = (result == 0);
+        if (result) hp->last_stage = step;
+        return result;
+    }
     /* v1.18: a FLAVA3 manual-timing mode comes back with the firmware's manual bytes (stage 2), not the base recipe */
     if (!verde(hp) && !hp->bridge_null && hp->mode_id < PS5_MODE_COUNT && !ps5_flava3_modex_for((enum ps5_mode_id)hp->mode_id, &mx) && mx.manual)
         flx = &mx;
@@ -457,6 +471,13 @@ int ps5_hp_program_mode(struct ps5_hp *hp, const struct ps5_icc_io *io, struct p
      * put the old recipe back under the new DCN timing */
     if (hp->pending) ps5_hp_log(hp->log_ctx, "hotplug: program: scheduled replay cancelled");
     hp->pending = 0;
+    if (!verde(hp) && hp->frl_active) {
+        if (!gate || !gate(ctx, 0, 7, 0)) {
+            (void)ps5_flava3_frl_cleanup(&hp->cfg, io, packet, ps5_hp_note, hp);
+            if (gate) gate(ctx, 0, 7, 1);
+        }
+        hp->frl_active = 0;
+    }
     count = stages_for(hp, 1, mx.m.uw_geometry, stages);
     ps5_hp_log(hp->log_ctx, "hotplug: program %s bridge for mode %u (%s, %u stages%s)", verde(hp) ? "VERDE" : "FLAVA3", mode_id,
                ps5_display_modes[mode_id].name, count, mx.manual && !verde(hp) ? ", manual timing" : "");
@@ -500,6 +521,27 @@ int ps5_hp_program_timing(struct ps5_hp *hp, const struct ps5_icc_io *io, struct
         ps5_hp_log(hp->log_ctx, "hotplug: program refused: %ux%u %u kHz is above the VERDE TMDS limit", t->h, t->v, t->clock_khz);
         return PS5_HP_NO_MODE;
     }
+    if (!verde(hp) && ps5_hdmi_frl_selector(t)) {
+        unsigned step = 0;
+        if (hp->pending) ps5_hp_log(hp->log_ctx, "hotplug: program: scheduled replay cancelled");
+        hp->pending = 0;
+        ps5_hp_log(hp->log_ctx, "hotplug: program FLAVA3 FRL for %ux%u %u kHz (VIC %u, sel %u)",
+                   t->h, t->v, t->clock_khz, ps5_cea_vic_of(t), ps5_hdmi_frl_selector(t));
+        if (gate && gate(ctx, 0, 0, 0)) return PS5_HP_ABORT_STOP;
+        result = ps5_flava3_frl_program(&hp->cfg, io, packet, t, ps5_hp_note, hp, hp->sleep_ms, hp->sleep_ctx, &step);
+        if (gate) gate(ctx, 0, 0, 1);
+        stages[0] = step; results[0] = result; *n = 1;
+        if (!result) {
+            hp->frl_active = 1; hp->generic = 1; hp->gen_t = *t; zero(&hp->gen_x, sizeof(hp->gen_x));
+            hp->mode_id = PS5_MODE_COUNT; hp->bridge_null = 0; zero(&hp->bridge, sizeof(hp->bridge));
+            hp->source = PS5_HP_SRC_PROGRAM;
+            ps5_hp_log(hp->log_ctx, "hotplug: FLAVA3 FRL %ux%u %u kHz active", t->h, t->v, t->clock_khz);
+        } else {
+            hp->frl_active = 0; hp->last_stage = step;
+            ps5_hp_log(hp->log_ctx, "hotplug: FLAVA3 FRL failed at step %u (%d)", step, result);
+        }
+        return result;
+    }
     if (ps5_flava3_modex_for_timing(t, &mx)) {
         if (!verde(hp)) return PS5_HP_NO_MODE;                   /* FLAVA3 needs a recipe; VERDE takes any DCN mode */
         zero(&mx, sizeof(mx));
@@ -507,6 +549,13 @@ int ps5_hp_program_timing(struct ps5_hp *hp, const struct ps5_icc_io *io, struct
     vic16 = ps5_cea_vic_of(t) == 16 && t->clock_khz == 148500u;
     if (hp->pending) ps5_hp_log(hp->log_ctx, "hotplug: program: scheduled replay cancelled");
     hp->pending = 0;
+    if (!verde(hp) && hp->frl_active) {
+        if (!gate || !gate(ctx, 0, 7, 0)) {
+            (void)ps5_flava3_frl_cleanup(&hp->cfg, io, packet, ps5_hp_note, hp);
+            if (gate) gate(ctx, 0, 7, 1);
+        }
+        hp->frl_active = 0;
+    }
     vdesc = verde_desc_timing(t, &vd);
     count = stages_for(hp, 1, mx.m.uw_geometry, stages);
     ps5_hp_log(hp->log_ctx, "hotplug: program %s bridge for %ux%u %u kHz (7227=%02x%s%s, %u stages)", verde(hp) ? "VERDE" : "FLAVA3",

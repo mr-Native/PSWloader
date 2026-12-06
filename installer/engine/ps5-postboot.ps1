@@ -51,6 +51,25 @@ try {
   $desk = @(Get-Process explorer -ErrorAction SilentlyContinue).Count -gt 0
   $old = (Get-ItemProperty $d -ErrorAction SilentlyContinue).UnconfirmedStarts
   if ($desk -or ($gpu.Count -and $gpu[0].Status -eq 'OK')) { New-ItemProperty $d -Name UnconfirmedStarts -PropertyType DWord -Value 0 -Force | Out-Null }
+  # v1.3.3 (GitHub #58): if bc250kmd was stopped by BootLoopGuard (Code 43 / CM_PROB_FAILED_POST_START after quick reboots
+  # before boot-confirm ran), clear UnconfirmedStarts=0 and restart the GPU ONCE per boot (kernel-volatile guard prevents loops).
+  elseif ($gpu.Count -and $gpu[0].Status -ne 'OK') {
+    $srStep = [string](Get-ItemProperty "$d\StartRecord" -Name Step -ErrorAction SilentlyContinue).Step
+    if ($srStep -eq 'BootLoopGuard' -or $old -ge 2) {
+      $vPath = 'SOFTWARE\PSWloader\VolatileBootGuardRecovery'
+      $already = $false
+      try { $rk = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($vPath); if ($rk) { $already = $true; $rk.Close() } } catch { }
+      if (-not $already) {
+        try {
+          $bk = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey('SOFTWARE\PSWloader')
+          if ($bk) { $vk = $bk.CreateSubKey('VolatileBootGuardRecovery', $true, [Microsoft.Win32.RegistryOptions]::Volatile); if ($vk) { $vk.Close() }; $bk.Close() }
+          New-ItemProperty $d -Name UnconfirmedStarts -PropertyType DWord -Value 0 -Force | Out-Null
+          & pnputil.exe /restart-device "$($gpu[0].InstanceId)" 2>&1 | Out-Null
+          L "gpu-bootguard: cleared BootLoopGuard (unconfirmed $old->0, step=$srStep) and restarted $($gpu[0].InstanceId) (exit $LASTEXITCODE)"
+        } catch { L "gpu-bootguard: ERROR $($_.Exception.Message)" }
+      }
+    }
+  }
   $changed = @()
   if ($gens.Count -eq 1 -and $gens[0].PSChildName -eq $a) {
     foreach ($kv in @(@('EnableGpuPresentBlit', 1), @('EnableCddDwmInterop', 0), @('EnableDisplayModes', 0))) {
@@ -104,7 +123,7 @@ try {
       Set-Content $marker "phase=applying`r`nstage=2`r`nstep=Finishing driver setup and restarting once more" -Encoding UTF8
       L "reboot-cover: restart needed ($($reasons -join ', ')) -> one automatic restart (stage $stage->2), loop-guarded"
       Start-Process -FilePath "$env:SystemRoot\System32\shutdown.exe" -ArgumentList '/r', '/t', '6', '/c', 'PSWloader finishes driver updates' -WindowStyle Hidden
-    } elseif ($deskNow -or $stage -ge 2) {
+    } elseif ($reasons.Count -eq 0 -or $deskNow -or $stage -ge 2) {
       try {
         [ordered]@{
           verifiedAt  = (Get-Date).ToString('o')
@@ -115,13 +134,14 @@ try {
           ok          = (@($drvReport | Where-Object { $_.code -ne 0 }).Count -eq 0)
         } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath 'C:\PSWSetup\Update\verify-result.json' -Encoding UTF8
       } catch { }
+      # v1.2.3: always remove reboot-pending.txt BEFORE running PSWSelfCheck so "Restart pending" clears immediately on reboot
+      Remove-Item $marker -Force -ErrorAction SilentlyContinue
+      Unregister-ScheduledTask -TaskName 'PSWloader Reboot Cover' -Confirm:$false -ErrorAction SilentlyContinue
       try {
         $sc = "$env:ProgramFiles\PSWloader\PSWSelfCheck.ps1"
         if (Test-Path -LiteralPath $sc) { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $sc -ChecksOnly 2>&1 | Out-Null }
       } catch { }
-      Remove-Item $marker -Force -ErrorAction SilentlyContinue
-      Unregister-ScheduledTask -TaskName 'PSWloader Reboot Cover' -Confirm:$false -ErrorAction SilentlyContinue
-      L "reboot-cover: verification complete (stage=$stage) -> marker removed + cover task unregistered (desktop shown)"
+      L "reboot-cover: verification complete (stage=$stage desktop=$deskNow) -> marker removed + cover task unregistered + checks refreshed"
     } else {
       L "reboot-cover: waiting for desktop (stage=$stage reasons=$($reasons -join ','))"
     }

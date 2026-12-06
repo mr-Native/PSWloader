@@ -3,10 +3,15 @@
 # its line appears when the step starts). PSWUpdate.ps1 appends "<percent><TAB><text>" lines to the progress file;
 # PSWUpdater.exe appends "END" when the update process has ended, the window then closes by itself.
 # -Preview <png> renders a sample state into a picture.
-param([string]$Path = 'C:\PSWSetup\Update\progress.txt', [string]$Version = '', [string]$Preview = '')
+param([string]$Path = 'C:\PSWSetup\Update\progress.txt', [string]$Version = '', [string]$Preview = '', [string]$Lang = '')
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
 try { [System.Windows.Media.RenderOptions]::ProcessRenderMode = [System.Windows.Interop.RenderMode]::SoftwareOnly } catch { }   # v1.2: software rendering, independent of the GPU driver
+foreach ($lp in @((Join-Path $PSScriptRoot 'PSWLang.ps1'), "$env:ProgramFiles\PSWloader\PSWLang.ps1", 'C:\PSWSetup\Update\PSWLang.ps1', (Join-Path (Split-Path -Parent $PSScriptRoot) 'dashboard\PSWLang.ps1'))) {
+  if ($lp -and (Test-Path -LiteralPath $lp)) { try { . $lp; Initialize-PswLang $Lang; break } catch { } }
+}
+if (-not (Get-Command L -ErrorAction SilentlyContinue)) { function L([string]$s) { $s } }
+if (-not (Get-Command Translate-PswTree -ErrorAction SilentlyContinue)) { function Translate-PswTree($e) { } }
 function Set-PswDarkTitle($Window) {   # v1.2: PSWloader windows have no Windows title bar (PowerShell icon,
   # title text) - a frameless window with its own minimize/close buttons at the top right, moved by dragging any free area;
   # the PSWloader logo with an own identity in the taskbar; in front when it appears (Windows' foreground lock kept windows
@@ -54,7 +59,7 @@ function Set-PswDarkTitle($Window) {   # v1.2: PSWloader windows have no Windows
           [void][PswDwm.Native]::ShowWindow($h, 9); [void][PswDwm.Native]::SetForegroundWindow($h); [void][PswDwm.Native]::BringWindowToTop($h) } catch { }
     $this.Activate() | Out-Null })
 }
-$head = if ($Version) { "Updating PSWloader to $Version" } else { 'Updating PSWloader' }
+$head = if ($Version) { L "Updating PSWloader to $Version" } else { L 'Updating PSWloader' }
 $root = [Windows.Markup.XamlReader]::Parse(@"
 <Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Background="#1B1B1B" Width="800" TextOptions.TextFormattingMode="Display" UseLayoutRounding="True" SnapsToDevicePixels="True">
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -84,6 +89,7 @@ $root = [Windows.Markup.XamlReader]::Parse(@"
 "@)
 $steps = $root.FindName('Steps'); $bar = $root.FindName('Bar'); $track = $root.FindName('Track'); $pctText = $root.FindName('Pct')
 $scroll = $root.FindName('Scroll'); $sub = $root.FindName('Sub')
+Translate-PswTree $root
 $script:shown = 0; $script:pct = 0; $script:ended = $false
 
 function New-Line([string]$Text, [bool]$Current) {
@@ -91,7 +97,7 @@ function New-Line([string]$Text, [bool]$Current) {
   $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = '28'; $g.ColumnDefinitions.Add($c1)
   $g.ColumnDefinitions.Add((New-Object System.Windows.Controls.ColumnDefinition))
   $icon = New-Object System.Windows.Controls.TextBlock; $icon.FontFamily = 'Segoe MDL2 Assets'; $icon.FontSize = 13; $icon.VerticalAlignment = 'Center'
-  $t = New-Object System.Windows.Controls.TextBlock; $t.Text = $Text; $t.FontSize = 14; $t.VerticalAlignment = 'Center'
+  $t = New-Object System.Windows.Controls.TextBlock; $t.Text = (L $Text); $t.FontSize = 14; $t.VerticalAlignment = 'Center'
   [System.Windows.Controls.Grid]::SetColumn($t, 1)
   $g.Children.Add($icon) | Out-Null; $g.Children.Add($t) | Out-Null
   Set-Line $g $Current $Text
@@ -118,7 +124,7 @@ function Update-FromLines([string[]]$Lines) {
     $last = [int]$parts[0] -ge 100
     $steps.Children.Add((New-Line $parts[1] (-not $last))) | Out-Null
     Set-Pct ([int]$parts[0])
-    if ($last) { $sub.Text = $parts[1] + '.' }
+    if ($last) { $sub.Text = (L $parts[1]) + '.' }
   }
   $scroll.ScrollToEnd()
 }

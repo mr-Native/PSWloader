@@ -63,12 +63,12 @@ if ($null -ne $req.displayState -and [string]$req.displayState -in 'normal', 'ke
 # v1.5: Efficiency runs the 36 base units - a stored CuMode 40 goes back to 24 (from the next start), whoever asks for Efficiency
 if ([string]$req.powerPreset -eq 'efficiency' -and (Get-GpuCuMode) -eq 40) { Set-GpuCuMode 24 }
 
-# 1. Custom fan curve (16 bytes: 8x temp_C [40..89], 8x duty_pct [10..100], last point always 100%)
+# 1. Custom fan curve (16 bytes: 8x temp_C [40..95], 8x duty_pct [10..100], last point always 100%)
 if ($null -ne $req.customCurve -and @($req.customCurve).Count -eq 16) {
   $bytes = New-Object byte[] 16
   $prevT = 40; $prevD = 10
   for ($i = 0; $i -lt 8; $i++) {
-    $tc = [Math]::Max($prevT, [Math]::Min(89, [int]$req.customCurve[$i])); $prevT = $tc
+    $tc = [Math]::Max($prevT, [Math]::Min(95, [int]$req.customCurve[$i])); $prevT = $tc
     $dc = [Math]::Max($prevD, [Math]::Min(100, [int]$req.customCurve[$i + 8])); $prevD = $dc
     $bytes[$i] = [byte]$tc; $bytes[$i + 8] = [byte]$dc
   }

@@ -111,7 +111,8 @@ class PciHandoffTests(unittest.TestCase):
     def test_profile_changes_fail_closed(self):
         # r5.25.24: memory window bytes 0x20..0x23 are range-checked (test_memory_window_inside_measured)
         # r5.26.7: bus numbers 0x19/0x1a follow rules (test_bus_numbers); flipping bit 0 of the secondary bus breaks secondary<=subordinate
-        offsets=[0,1,2,3,0xe,0x18,0x19,0x1c,0x1d]+[0x24,0x26]+list(range(0x30,0x34))
+        # r6.2.14: device IDs (0x02..0x03) accept any valid non-zero/non-0xFFFF AMD root port (Oberon + PS5 Pro Viola)
+        offsets=[0,1,0xe,0x18,0x19,0x1c,0x1d]+[0x24,0x26]+list(range(0x30,0x34))
         for bridge in ('sony','amd'):
             for offset in offsets:
                 with self.subTest(bridge=bridge,offset=offset):
@@ -126,6 +127,17 @@ class PciHandoffTests(unittest.TestCase):
                         (1,(0 if bridge=='sony' else 1,offset,config[offset],
                             getattr(self,bridge)[offset] & (0x7f if offset==0xe else 0x0f if offset in (0x1c,0x1d,0x24,0x26) else 0xff),
                             0x7f if offset==0xe else 0x0f if offset in (0x1c,0x1d,0x24,0x26) else 0xff)))
+
+    def test_ps5_pro_root_port_device_ids(self):
+        raw,result=self.prepared()
+        sony=bytearray(self.sony);amd=bytearray(self.amd)
+        sony[2:4]=b'\xa0\x14';amd[2:4]=b'\xa1\x14'
+        self.assertEqual(self.augment(raw,result,sony=sony,amd=amd)[0],0)
+        for bad in (b'\x00\x00',b'\xff\xff'):
+            for bridge in ('sony','amd'):
+                raw2,res2=self.prepared()
+                cfg=bytearray(getattr(self,bridge));cfg[2:4]=bad
+                self.assertEqual(self.augment(raw2,res2,**{bridge:cfg})[0],-2)
 
     def test_sony_bounded_io_windows(self):
         for base,limit in ((0xf1,0x01),(0x11,0x01),(0x11,0x11),(0x21,0x11)):

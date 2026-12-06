@@ -52,7 +52,8 @@ static int available(void) {
     /* PCD=1,PWT=1,PAT=0 in bootstrap's 2 MiB MMIO leaves -> PAT entry 3. */
     unsigned type=(unsigned)(pat()>>24)&255;
     if(type!=0)return 0;
-    if(raw_read(ECAM+0x9000,4)!=0x13df1022 || raw_read(ECAM+0x9019,1)!=0x40)return 0;
+    uint32_t id=raw_read(ECAM+0x9000,4);
+    if((id&0xffffu)!=0x1022u || (id>>16)==0u || (id>>16)==0xffffu || raw_read(ECAM+0x9019,1)!=0x40)return 0;
     ari=0;
     if(raw_read(ECAM+0x9006,2)&16) {
         unsigned cap=raw_read(ECAM+0x9034,1)&0xfc,count=0;

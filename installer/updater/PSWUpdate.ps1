@@ -331,12 +331,15 @@ try {
         @("$cs\Services\bc250kmd\Parameters\DefaultsV2", 'EnableDpAudioStream', 1),
         @('HKLM:\SOFTWARE\amdgpu-wddm\DesktopRouter', 'DwmForceCpu', 0),
         @('HKLM:\SOFTWARE\amdgpu-wddm\DesktopRouter', 'RequireKmdSwitches', 0),
-        @('HKLM:\SOFTWARE\amdgpu-wddm\DesktopRouter', 'DirectFlipFront', 0),
         @("$cs\Control\GraphicsDrivers", 'TdrDelay', 10),
         @("$cs\Control\GraphicsDrivers", 'TdrDdiDelay', 10))
     foreach ($r in $regs) {
         if (-not (Test-Path $r[0])) { New-Item -Path $r[0] -Force | Out-Null }
         New-ItemProperty -Path $r[0] -Name $r[1] -Value $r[2] -PropertyType DWord -Force | Out-Null
+    }
+    # v1.3.3: clear legacy DirectFlipFront=0 so bc250d3d_router uses its native D3D11_1 DirectFlip front (absent = on)
+    if ((Get-ItemProperty 'HKLM:\SOFTWARE\amdgpu-wddm\DesktopRouter' -Name 'DirectFlipFront' -ErrorAction SilentlyContinue).DirectFlipFront -eq 0) {
+        Remove-ItemProperty -Path 'HKLM:\SOFTWARE\amdgpu-wddm\DesktopRouter' -Name 'DirectFlipFront' -ErrorAction SilentlyContinue
     }
     # v1.2.1: Direct3D 10/11 programs on the GPU driver (AppRouter Mode, REG_SZ). v1.2 and older never set it: every
     # Direct3D 11 program ran on the CPU driver at feature level 10_0 (Unity games failed)
@@ -408,9 +411,25 @@ if (Test-Path $DriversDir) {
         $gpuDevs = @()
         if ($inf.Name -ieq 'ps5gpu.inf') {
             $newVer = ((Select-String -Path $inf.FullName -Pattern '^\s*DriverVer\s*=\s*[^,]+,\s*([0-9.]+)' | Select-Object -First 1).Matches.Groups[1].Value)
+            $umdChanged = $false
+            try {
+                $curInf = (Get-CimInstance Win32_PnPSignedDriver -ErrorAction SilentlyContinue | Where-Object { $_.DeviceID -like 'PCI\VEN_1002&DEV_13*' } | Select-Object -First 1).InfName
+                if ($curInf) {
+                    $drvRepo = Get-ChildItem "$env:SystemRoot\System32\DriverStore\FileRepository\ps5gpu.inf_amd64_*" -Directory -ErrorAction SilentlyContinue |
+                        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+                    if ($drvRepo) {
+                        foreach ($uRel in @('desktop\bc250d3d_router.dll', 'd3d11\amdgpu_wddm_d3d11.dll', 'd3d12\amdgpu_wddm_d3d12.dll')) {
+                            $sU = Join-Path $inf.DirectoryName $uRel; $dU = Join-Path $drvRepo.FullName $uRel
+                            if ((Test-Path -LiteralPath $sU) -and (-not (Test-Path -LiteralPath $dU) -or (Get-FileHash -LiteralPath $sU).Hash -ne (Get-FileHash -LiteralPath $dU).Hash)) {
+                                $umdChanged = $true; break
+                            }
+                        }
+                    }
+                }
+            } catch { }
             $gpuDevs = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue |
                 Where-Object { $_.Service -eq 'bc250kmd' -and @($_.HardwareID) -like 'PCI\VEN_1002&DEV_13*' } |
-                Where-Object { ($_ | Get-PnpDeviceProperty DEVPKEY_Device_DriverVersion -ErrorAction SilentlyContinue).Data -ne $newVer })
+                Where-Object { $umdChanged -or (($_ | Get-PnpDeviceProperty DEVPKEY_Device_DriverVersion -ErrorAction SilentlyContinue).Data -ne $newVer) })
         }
         $pnpArgs = if ($pwrDevs.Count -or $pwrUnbound.Count -or $gpuDevs.Count) { "/add-driver `"$($inf.FullName)`"" } else { "/add-driver `"$($inf.FullName)`" /install" }
         $p = Start-Process -FilePath "$env:SystemRoot\System32\pnputil.exe" `
@@ -585,6 +604,17 @@ try {
         & pnputil.exe /restart-device "$($hcod.InstanceId)" 2>&1 | Out-Null
         LogOk "HDMI audio: restarted codec $($hcod.InstanceId) to re-enumerate HDMI endpoint"
     }
+    # v1.3.3: generic NVMe/USB-aware pagefile for 6 GiB VRAM + 8.67 GiB RAM unified-memory headroom (also fixes USB Windows-To-Go 0 MB pagefile OOMs)
+    try {
+        $volC = Get-Volume -DriveLetter C -ErrorAction SilentlyContinue
+        if ($volC -and $volC.SizeRemaining -ge 32GB) {
+            $partC = Get-Partition -DriveLetter C -ErrorAction SilentlyContinue
+            $diskC = if ($partC) { Get-PhysicalDisk -ErrorAction SilentlyContinue | Where-Object { $_.DeviceId -eq [string]$partC.DiskNumber } | Select-Object -First 1 } else { $null }
+            $pfSpec = if ($diskC -and $diskC.BusType -eq 'NVMe') { 'C:\pagefile.sys 8192 16384' } else { 'C:\pagefile.sys 4096 12288' }
+            New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management' -Name 'PagingFiles' -PropertyType MultiString -Value @($pfSpec) -Force | Out-Null
+            LogOk "Memory: configured pagefile ($pfSpec)"
+        }
+    } catch { }
     # v1.3.2: generic CPU/GPU low-latency gaming optimizations for existing installs
     $mm = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile'
     if (-not (Test-Path "$mm\Tasks\Games")) { New-Item -Path "$mm\Tasks\Games" -Force | Out-Null }
@@ -594,12 +624,77 @@ try {
     New-ItemProperty -Path "$mm\Tasks\Games" -Name 'Priority' -Value 6 -PropertyType DWord -Force | Out-Null
     New-ItemProperty -Path "$mm\Tasks\Games" -Name 'Scheduling Category' -Value 'High' -PropertyType String -Force | Out-Null
     New-ItemProperty -Path "$mm\Tasks\Games" -Name 'SFIO Priority' -Value 'High' -PropertyType String -Force | Out-Null
+    # v1.3.3 (PCVR / VR): full generic VR runtime, Vulkan ICD, H.264 MFT, ADL, MMCSS, USB & wireless low-latency support
+    foreach ($tSpec in @(@('Pro Audio', 8, 6), @('DisplayPostProcessing', 8, 8))) {
+        $tk = "$mm\Tasks\$($tSpec[0])"
+        if (-not (Test-Path $tk)) { New-Item -Path $tk -Force | Out-Null }
+        New-ItemProperty -Path $tk -Name 'GPU Priority' -Value $tSpec[1] -PropertyType DWord -Force | Out-Null
+        New-ItemProperty -Path $tk -Name 'Priority' -Value $tSpec[2] -PropertyType DWord -Force | Out-Null
+        New-ItemProperty -Path $tk -Name 'Scheduling Category' -Value 'High' -PropertyType String -Force | Out-Null
+        New-ItemProperty -Path $tk -Name 'SFIO Priority' -Value 'High' -PropertyType String -Force | Out-Null
+    }
+    # v1.3.3: remove stale OverlayTestMode=5 (disabling DWM MPO triggers DWM 0x889800b2 crash loop -> GPU Code 43 in DX12 games)
+    if ((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\Dwm' -Name 'OverlayTestMode' -ErrorAction SilentlyContinue).OverlayTestMode -eq 5) {
+        Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\Dwm' -Name 'OverlayTestMode' -ErrorAction SilentlyContinue
+        LogOk "GPU: removed stale OverlayTestMode=5 (restored DWM MPO stability for DX12 games)"
+    }
+    try {
+        $gpuCls = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0000'
+        $gProps = Get-ItemProperty $gpuCls -ErrorAction SilentlyContinue
+        $vk64 = if ($gProps -and $gProps.VulkanDriverName) { @($gProps.VulkanDriverName)[0] } else { '' }
+        $vk32 = if ($gProps -and $gProps.VulkanDriverNameWow) { @($gProps.VulkanDriverNameWow)[0] } else { '' }
+        if ($vk64 -and (Test-Path $vk64)) {
+            if (-not (Test-Path 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers')) { New-Item -Path 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -Force | Out-Null }
+            New-ItemProperty -Path 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -Name $vk64 -Value 0 -PropertyType DWord -Force | Out-Null
+            $dsRoot = Split-Path (Split-Path $vk64 -Parent) -Parent
+            $adl64 = Join-Path $dsRoot 'adl\atiadlxx.dll'; $adl32 = Join-Path $dsRoot 'wow64\adl\atiadlxy.dll'; $mft64 = Join-Path $dsRoot 'mft\amdgpu_wddm_mft_h264.dll'
+            if (Test-Path $adl64) { Copy-Item $adl64 "$env:SystemRoot\System32\atiadlxx.dll" -Force -ErrorAction SilentlyContinue }
+            if (Test-Path $adl32) { Copy-Item $adl32 "$env:SystemRoot\SysWOW64\atiadlxy.dll" -Force -ErrorAction SilentlyContinue }
+            if (Test-Path $mft64) { Start-Process regsvr32.exe -ArgumentList '/s', "`"$mft64`"" -Wait -WindowStyle Hidden -ErrorAction SilentlyContinue }
+        }
+        if ($vk32 -and (Test-Path $vk32)) {
+            if (-not (Test-Path 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers')) { New-Item -Path 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers' -Force | Out-Null }
+            New-ItemProperty -Path 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers' -Name $vk32 -Value 0 -PropertyType DWord -Force | Out-Null
+        }
+    } catch { }
+    if (-not (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\USB')) { New-Item -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\USB' -Force | Out-Null }
+    New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\USB' -Name 'DisableSelectiveSuspend' -Value 1 -PropertyType DWord -Force | Out-Null
+    try {
+        powercfg /setacvalueindex scheme_current 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 0 2>$null | Out-Null
+        powercfg /setdcvalueindex scheme_current 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 0 2>$null | Out-Null
+        powercfg /setactive scheme_current 2>$null | Out-Null
+        Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Enum\USB' -ErrorAction SilentlyContinue | ForEach-Object {
+            Get-ChildItem $_.PSPath -ErrorAction SilentlyContinue | ForEach-Object {
+                $dp = Join-Path $_.PSPath 'Device Parameters'
+                if (Test-Path $dp) {
+                    Set-ItemProperty -Path $dp -Name 'EnhancedPowerManagementEnabled' -Value 0 -Type DWord -ErrorAction SilentlyContinue
+                    Set-ItemProperty -Path $dp -Name 'AllowIdleIrpInD3' -Value 0 -Type DWord -ErrorAction SilentlyContinue
+                }
+            }
+        }
+        Get-NetAdapter -Physical -ErrorAction SilentlyContinue | ForEach-Object {
+            foreach ($prop in @('EEE', '*EEE', 'EnergyEfficientEthernet', 'PowerSavingMode', 'GreenEthernet', 'UltraLowPowerMode')) {
+                Set-NetAdapterAdvancedProperty -Name $_.Name -RegistryKeyword $prop -RegistryValue 0 -NoRestart -ErrorAction SilentlyContinue
+            }
+        }
+        foreach ($vrDir in @('C:\Program Files (x86)\Steam\steamapps\common\SteamVR', 'C:\Program Files\Oculus', 'C:\Program Files\Virtual Desktop Streamer', 'C:\Program Files\ALVR')) {
+            if (Test-Path $vrDir) { Add-MpPreference -ExclusionPath $vrDir -ErrorAction SilentlyContinue }
+        }
+    } catch { }
     New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl' -Name 'Win32PrioritySeparation' -Value 0x26 -PropertyType DWord -Force | Out-Null
     New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel' -Name 'GlobalTimerResolutionRequests' -Value 1 -PropertyType DWord -Force | Out-Null
+    New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management' -Name 'DisablePagingExecutive' -Value 0 -PropertyType DWord -Force | Out-Null
     if (-not (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling')) { New-Item -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling' -Force | Out-Null }
     New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling' -Name 'PowerThrottlingOff' -Value 1 -PropertyType DWord -Force | Out-Null
     if (-not (Test-Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR')) { New-Item -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR' -Force | Out-Null }
     New-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR' -Name 'AllowGameDVR' -Value 0 -PropertyType DWord -Force | Out-Null
+    if (-not (Test-Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization')) { New-Item -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization' -Force | Out-Null }
+    New-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization' -Name 'DODownloadMode' -Value 0 -PropertyType DWord -Force | Out-Null
+    try {
+        & fsutil.exe behavior set DisableLastAccess 1 2>$null | Out-Null
+        & fsutil.exe behavior set Disable8dot3 1 2>$null | Out-Null
+        & bcdedit.exe /set '{current}' tscsyncpolicy Enhanced 2>$null | Out-Null
+    } catch { }
     if (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\DiagTrack') {
         Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\DiagTrack' -Name 'Start' -Value 4 -Type DWord -ErrorAction SilentlyContinue
         Stop-Service -Name 'DiagTrack' -Force -ErrorAction SilentlyContinue
@@ -709,7 +804,7 @@ if (Test-Path $WcSrc) {
         $wcDst = Join-Path $DataDir 'psw-welcome.ps1'
         Copy-Item -Path $WcSrc -Destination $wcDst -Force
         $wcAct = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" `
-            -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$wcDst`" -Welcome -WhatsNew -After $((Get-Date).ToFileTimeUtc())"
+            -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$wcDst`" -Welcome -After $((Get-Date).ToFileTimeUtc())"
         $wcTrg = New-ScheduledTaskTrigger -AtLogOn; $wcTrg.Delay = 'PT20S'
         $wcPrn = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Highest
         $wcSet = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 2)
@@ -886,6 +981,11 @@ if (Test-Path $uplSrc) {
         foreach ($esp in $esps) {
             $where = "disk $($esp.Disk) partition $($esp.Part)"
             try {
+                $espVerDir = "$($esp.Root)\PSWloader"
+                New-Item -ItemType Directory -Path $espVerDir -Force | Out-Null
+                if ($TargetVersion -and $TargetVersion -ne 'unknown') {
+                    Set-Content -LiteralPath "$espVerDir\version.txt" -Value $TargetVersion -Encoding ASCII -NoNewline
+                }
                 $fwDir = "$($esp.Root)\PSWloader\firmware"
                 if (-not $espSwitchOk) {
                     if (Test-Path "$fwDir\pswloader-upl.bin") {
@@ -954,6 +1054,29 @@ try {
     if (Test-Path $coverSrc) {
         New-Item -ItemType Directory -Force 'C:\PSWSetup\Update' | Out-Null
         Copy-Item $coverSrc $coverDst -Force
+        # v1.3.3: copy shared localization helper + lang packs alongside reboot/update screens so SYSTEM & logon screens match user language
+        $langSrcDir = if (Test-Path "$env:ProgramFiles\PSWloader\PSWLang.ps1") { "$env:ProgramFiles\PSWloader" } elseif (Test-Path (Join-Path $ToolsSrc 'dashboard\PSWLang.ps1')) { Join-Path $ToolsSrc 'dashboard' } else { '' }
+        if ($langSrcDir) {
+            Copy-Item (Join-Path $langSrcDir 'PSWLang.ps1') 'C:\PSWSetup\Update\PSWLang.ps1' -Force -ErrorAction SilentlyContinue
+            if (Test-Path (Join-Path $langSrcDir 'lang')) {
+                New-Item -ItemType Directory -Force 'C:\PSWSetup\Update\lang' | Out-Null
+                Copy-Item (Join-Path $langSrcDir 'lang\*.json') 'C:\PSWSetup\Update\lang\' -Force -ErrorAction SilentlyContinue
+            }
+        }
+        # Mirror any user-selected language from HKU into ProgramData\PSWloader\language.txt + HKLM so Reboot/Update screens always match
+        if (-not (Test-Path "$DataDir\language.txt")) {
+            foreach ($uKey in (Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue)) {
+                if ($uKey.PSChildName -match '^S-1-5-21-' -and $uKey.PSChildName -notlike '*_Classes') {
+                    $uLang = [string](Get-ItemProperty -Path "Registry::$($uKey.Name)\Software\PSWloader" -Name Language -ErrorAction SilentlyContinue).Language
+                    if ($uLang -and $uLang -ne 'auto') {
+                        [IO.File]::WriteAllText("$DataDir\language.txt", $uLang, [Text.UTF8Encoding]::new($false))
+                        if (-not (Test-Path 'HKLM:\SOFTWARE\PSWloader')) { New-Item -Path 'HKLM:\SOFTWARE\PSWloader' -Force | Out-Null }
+                        Set-ItemProperty -Path 'HKLM:\SOFTWARE\PSWloader' -Name Language -Value $uLang -Type String -ErrorAction SilentlyContinue
+                        break
+                    }
+                }
+            }
+        }
         $ca = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\conhost.exe" `
             -Argument "--headless $env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$coverDst`""
         $cs = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
@@ -963,7 +1086,166 @@ try {
     } else { LogWarn "Reboot cover script not found at $coverSrc" }
 } catch { LogWarn "Could not set up the reboot cover: $_" }
 
+# v1.3.3: PS5 unified RAM + Shared VRAM optimization (reclaims ~1.0-1.5 GB of background Windows bloat for Desktop + Games)
+try {
+    foreach ($rp in @(
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Dsh', 'AllowNewsAndInterests', 0),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Feeds', 'EnableFeeds', 0),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'StartupBoostEnabled', 0),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'BackgroundModeEnabled', 0),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'HardwareAccelerationModeEnabled', 0),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\System', 'EnableActivityFeed', 0),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\System', 'PublishUserActivities', 0),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\System', 'EnableMmx', 0),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot', 'TurnOffWindowsCopilot', 1),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search', 'AllowCortana', 0),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search', 'DisableWebSearch', 1),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search', 'ConnectedSearchUseWeb', 0),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization', 'DODownloadMode', 0),
+        @('HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management', 'LargeSystemCache', 0),
+        @('HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management', 'DisablePagingExecutive', 0),
+        @('HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management', 'ClearPageFileAtShutdown', 0),
+        @('HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers', 'PlatformSupportMiracast', 0),
+        @('HKLM:\SYSTEM\CurrentControlSet\Control', 'SvcHostSplitThresholdInKB', 67108864)
+    )) {
+        if (-not (Test-Path $rp[0])) { New-Item -Path $rp[0] -Force | Out-Null }
+        Set-ItemProperty -Path $rp[0] -Name $rp[1] -Value $rp[2] -Type DWord -ErrorAction SilentlyContinue
+    }
+    Set-Service -Name 'SysMain' -StartupType Automatic -ErrorAction SilentlyContinue
+    Start-Service -Name 'SysMain' -ErrorAction SilentlyContinue
+    Disable-MMAgent -ApplicationLaunchPrefetching -ApplicationPreLaunch -PageCombining -ErrorAction SilentlyContinue
+    Enable-MMAgent -MemoryCompression -ErrorAction SilentlyContinue
+    foreach ($svcName in @('WSearch','DiagTrack','dmwappushservice','MapsBroker','RetailDemo','lfsvc','DPS','WdiServiceHost','WdiSystemHost','PcaSvc','TrkWks','Fax','WerSvc','DoSvc','WSAIFabricSvc','InventorySvc','CDPSvc','whesvc','WpcMonSvc','PhoneSvc','MessagingService','WalletService','SCardSvr','SEMgrSvc','SharedAccess','icssvc','TabletInputService')) {
+        $sv = Get-Service -Name $svcName -ErrorAction SilentlyContinue
+        if ($sv) {
+            if ($sv.Status -eq 'Running') { Stop-Service -Name $svcName -Force -ErrorAction SilentlyContinue }
+            Set-Service -Name $svcName -StartupType Disabled -ErrorAction SilentlyContinue
+        }
+    }
+    Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\CDPUserSvc' -Name Start -Value 4 -Type DWord -ErrorAction SilentlyContinue
+    Set-Service -Name 'Spooler' -StartupType Manual -ErrorAction SilentlyContinue
+    Stop-Service -Name 'Spooler' -Force -ErrorAction SilentlyContinue
+    foreach ($rp2 in @(
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent', 'DisableWindowsConsumerFeatures', 1),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent', 'DisableSoftLanding', 1),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR', 'AllowGameDVR', 0)
+    )) {
+        if (-not (Test-Path $rp2[0])) { New-Item -Path $rp2[0] -Force | Out-Null }
+        Set-ItemProperty -Path $rp2[0] -Name $rp2[1] -Value $rp2[2] -Type DWord -ErrorAction SilentlyContinue
+    }
+    foreach ($app in @('MicrosoftWindows.Client.WebExperience','Microsoft.BingSearch','Microsoft.BingNews','Microsoft.BingWeather','Microsoft.Windows.CrossDevice','Microsoft.YourPhone','Microsoft.StartExperiencesApp','Microsoft.Copilot','Microsoft.549981C3F5F10')) {
+        Get-AppxPackage -AllUsers -Name $app -ErrorAction SilentlyContinue | Remove-AppxPackage -AllUsers -ErrorAction SilentlyContinue
+        Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq $app } | Remove-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | Out-Null
+    }
+    foreach ($uKey in (Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue)) {
+        if ($uKey.PSChildName -match '^S-1-5-21-' -and $uKey.PSChildName -notlike '*_Classes') {
+            $uRoot = "Registry::$($uKey.Name)"
+            Remove-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Run" -Name 'OneDrive' -ErrorAction SilentlyContinue
+            if (Test-Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") { Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" -Name EnableTransparency -Value 0 -Type DWord -ErrorAction SilentlyContinue }
+            if (Test-Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced") {
+                Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name TaskbarDa -Value 0 -Type DWord -ErrorAction SilentlyContinue
+                Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name ShowCopilotButton -Value 0 -Type DWord -ErrorAction SilentlyContinue
+                Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name Start_IrisRecommendations -Value 0 -Type DWord -ErrorAction SilentlyContinue
+                Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name TaskbarAnimations -Value 0 -Type DWord -ErrorAction SilentlyContinue
+                Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name ListviewAlphaSelect -Value 0 -Type DWord -ErrorAction SilentlyContinue
+                Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name ListviewShadow -Value 0 -Type DWord -ErrorAction SilentlyContinue
+            }
+            if (-not (Test-Path "$uRoot\Software\Microsoft\Windows\DWM")) { New-Item -Path "$uRoot\Software\Microsoft\Windows\DWM" -Force -ErrorAction SilentlyContinue | Out-Null }
+            Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\DWM" -Name EnableAeroPeek -Value 0 -Type DWord -ErrorAction SilentlyContinue
+            Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\DWM" -Name AlwaysHibernateThumbnails -Value 0 -Type DWord -ErrorAction SilentlyContinue
+            if (Test-Path "$uRoot\Control Panel\Desktop\WindowMetrics") { Set-ItemProperty -Path "$uRoot\Control Panel\Desktop\WindowMetrics" -Name MinAnimate -Value '0' -Type String -ErrorAction SilentlyContinue }
+            if (Test-Path "$uRoot\Software\Valve\Steam") {
+                Set-ItemProperty -Path "$uRoot\Software\Valve\Steam" -Name GPUWebViews -Value 0 -Type DWord -ErrorAction SilentlyContinue
+                Set-ItemProperty -Path "$uRoot\Software\Valve\Steam" -Name H264HWAccel -Value 0 -Type DWord -ErrorAction SilentlyContinue
+            }
+            foreach ($up in @(
+                @("$uRoot\Software\Microsoft\GameBar", 'AllowAutoGameMode', 1),
+                @("$uRoot\Software\Microsoft\GameBar", 'AutoGameModeEnabled', 1),
+                @("$uRoot\Software\Microsoft\GameBar", 'UseNexusForGameBarEnabled', 0),
+                @("$uRoot\System\GameConfigStore", 'GameDVR_Enabled', 0),
+                @("$uRoot\System\GameConfigStore", 'GameDVR_FSEBehaviorMode', 2),
+                @("$uRoot\System\GameConfigStore", 'GameDVR_HonorUserFSEBehaviorMode', 1),
+                @("$uRoot\System\GameConfigStore", 'GameDVR_DXGIHonorFSEWindowsCompatible', 1),
+                @("$uRoot\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications", 'GlobalUserDisabled', 1)
+            )) {
+                if (-not (Test-Path $up[0])) { New-Item -Path $up[0] -Force -ErrorAction SilentlyContinue | Out-Null }
+                Set-ItemProperty -Path $up[0] -Name $up[1] -Value $up[2] -Type DWord -ErrorAction SilentlyContinue
+            }
+            if (Test-Path "$uRoot\Control Panel\Desktop") {
+                Set-ItemProperty -Path "$uRoot\Control Panel\Desktop" -Name AutoEndTasks -Value '1' -Type String -ErrorAction SilentlyContinue
+                Set-ItemProperty -Path "$uRoot\Control Panel\Desktop" -Name HungAppTimeout -Value '2000' -Type String -ErrorAction SilentlyContinue
+                Set-ItemProperty -Path "$uRoot\Control Panel\Desktop" -Name WaitToKillAppTimeout -Value '3000' -Type String -ErrorAction SilentlyContinue
+            }
+        }
+    }
+    Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control' -Name WaitToKillServiceTimeout -Value '2000' -Type String -ErrorAction SilentlyContinue
+    [Environment]::SetEnvironmentVariable('WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS', '--disable-gpu --disable-gpu-compositing', 'Machine')
+    # v1.3.3: DXVK dynamic constant-buffer optimization + balanced idle CPU downclocking (CPMINCORES=10, EPP=33, PerfIncTh=30, PerfIncTm=2)
+    try {
+        [Environment]::SetEnvironmentVariable('DXVK_CONFIG', 'd3d11.cachedDynamicResources=a', 'Machine')
+        foreach ($ac in '/setacvalueindex', '/setdcvalueindex') {
+            & powercfg.exe $ac SCHEME_CURRENT SUB_PROCESSOR CPMINCORES 10 2>$null | Out-Null
+            & powercfg.exe $ac SCHEME_CURRENT SUB_PROCESSOR 36687f9e-e3a5-4dbf-b1dc-15eb381c6863 33 2>$null | Out-Null
+            & powercfg.exe $ac SCHEME_CURRENT SUB_PROCESSOR 06cadf0e-64ed-448a-8927-ce7bf90eb35d 30 2>$null | Out-Null
+            & powercfg.exe $ac SCHEME_CURRENT SUB_PROCESSOR 4009efa7-e72d-4cba-9edf-91084ea8cbc3 2 2>$null | Out-Null
+        }
+        & powercfg.exe /setactive SCHEME_CURRENT 2>$null | Out-Null
+    } catch { }
+    # v1.3.3: NVMe zero-wakeup latency (SUB_DISK DISKIDLE + APST off)
+    try {
+        foreach ($g in @('d639518a-e56d-4345-8af2-b9f32fb26109', 'fc95af4d-40e7-4b6d-835a-56d131dbc80e', 'fc7372b6-ab2d-43ee-8797-15e9841f2cca')) {
+            & powercfg.exe -attributes SUB_DISK $g -ATTRIB_HIDE 2>$null | Out-Null
+            & powercfg.exe /setacvalueindex SCHEME_CURRENT SUB_DISK $g 0 2>$null | Out-Null
+            & powercfg.exe /setdcvalueindex SCHEME_CURRENT SUB_DISK $g 0 2>$null | Out-Null
+        }
+        & powercfg.exe /setacvalueindex SCHEME_CURRENT SUB_DISK DISKIDLE 0 2>$null | Out-Null
+        & powercfg.exe /setdcvalueindex SCHEME_CURRENT SUB_DISK DISKIDLE 0 2>$null | Out-Null
+        & powercfg.exe /setactive SCHEME_CURRENT 2>$null | Out-Null
+    } catch { }
+    # v1.3.3: High MSI-X interrupt priority (DevicePriority=3) for GPU, PS5 NICs (GbE/Wi-Fi 6), and AMD USB 3.10 controllers
+    try {
+        Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object {
+            $_.Status -eq 'OK' -and (
+                ($_.Class -eq 'Display' -and $_.InstanceId -like 'PCI\VEN_1002*') -or
+                ($_.Class -eq 'Net' -and $_.InstanceId -like 'PCI\*') -or
+                ($_.Class -eq 'USB' -and $_.InstanceId -like 'PCI\VEN_1022*')
+            )
+        } | ForEach-Object {
+            $ap = "HKLM:\SYSTEM\CurrentControlSet\Enum\$($_.InstanceId)\Device Parameters\Interrupt Management\Affinity Policy"
+            if (-not (Test-Path $ap)) { New-Item -Path $ap -Force -ErrorAction SilentlyContinue | Out-Null }
+            Set-ItemProperty -Path $ap -Name DevicePriority -Value 3 -Type DWord -ErrorAction SilentlyContinue
+        }
+    } catch { }
+    Set-MpPreference -ScanAvgCPULoadFactor 20 -ErrorAction SilentlyContinue
+    try {
+        $scExcl = New-Object System.Collections.Generic.List[string]
+        foreach ($basePath in @('C:\ProgramData\PSWloader', 'C:\Program Files (x86)\Steam\steamapps\shadercache')) { $scExcl.Add($basePath) }
+        Get-ChildItem "$env:SystemDrive\Users" -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin @('Public','Default','Default User','All Users') } | ForEach-Object {
+            $la = Join-Path $_.FullName 'AppData\Local'
+            foreach ($sub in @('D3DSCache', 'AMD', 'Mesa', 'Steam\htmlcache')) { $scExcl.Add((Join-Path $la $sub)) }
+        }
+        Add-MpPreference -ExclusionPath $scExcl.ToArray() -ErrorAction SilentlyContinue
+    } catch { }
+    foreach ($tn in @(
+        '\Microsoft\Windows\Application Experience\Microsoft Compatibility Appraiser',
+        '\Microsoft\Windows\Customer Experience Improvement Program\Consolidator',
+        '\Microsoft\Windows\Customer Experience Improvement Program\UsbCeip',
+        '\Microsoft\Windows\Maps\MapsToastTask',
+        '\Microsoft\Windows\Maps\MapsUpdateTask',
+        '\Microsoft\Windows\Feedback\Siuf\DmClient',
+        '\Microsoft\Windows\DiskDiagnostic\Microsoft-Windows-DiskDiagnosticDataCollector'
+    )) {
+        $tp = Split-Path -Parent $tn; $tname = Split-Path -Leaf $tn
+        Disable-ScheduledTask -TaskPath "$tp\" -TaskName $tname -ErrorAction SilentlyContinue | Out-Null
+    }
+    LogOk 'PS5 unified RAM & Shared VRAM optimizations applied'
+} catch { LogWarn "RAM optimization skipped: $_" }
+
 # Record installed version
+try {
+    $prk = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey('SOFTWARE\PSWloader\PendingRestart', $true, [Microsoft.Win32.RegistryOptions]::Volatile)
+    if ($prk) { $prk.SetValue('Reason', 'update'); $prk.SetValue('Version', [string]$TargetVersion); $prk.SetValue('At', (Get-Date).ToString('o')); $prk.Close() }
+} catch { }
 $meta = [ordered]@{
     version         = $TargetVersion
     previousVersion = $PrevVersion

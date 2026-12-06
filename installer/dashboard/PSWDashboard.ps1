@@ -1,4 +1,4 @@
-# PSWDashboard.ps1 v1.9.6 (PSWloader v1.3.2: pause 1 s live graph/PerformanceCounter polling and 5 s WMI background polling while hidden in the tray or minimized, running only a 5 min background health check at BelowNormal priority so gameplay never stutters; v1.9.3 (PSWloader v1.3.2 r4): the 40-unit switch reads the GPU driver's settings store (StateV2) instead of Parameters; v1.9.2 (PSWloader v1.3.2): one "Start update" button (the card after the download only informs); "What's new" is a page of the Dashboard (Tools and the update result open it; a release opens it after its update, a pre-release has none); Power & Fan - with all 40 GPU units on, Efficiency (36 units) asks for a restart, the switch only works in Performance; v1.9 (PSWloader v1.3.2): updates in the window - "Check for updates", "Download update" with the download progress, "Start the update now?", the full-screen update screen and the result after the restart, no administrator prompt (SYSTEM task "PSWloader Update"); the update check and PSWUpdater.exe open this page; system events through a C# bridge (they crashed the Dashboard at random), tray errors logged; v1.8.8: Power & Fan - compact switch "All 40 GPU units" (experimental) in the Performance preset, off by default, base PS5 only; it opens a confirmation page in the window (risks, restart needed: Restart now or Close) (GPU driver 0.7.216.1236 CuMode 40, applied at the next start, the driver turns it off by itself after a start that did not finish); v1.7: Troubleshoot finds the cause, repairs, verifies and shows a report (no longer experimental); "Support project" in the sidebar opens the Support page (Buy Me a Coffee button, QR code); the status square and the heart pulse gently; profile texts name the real CPU/GPU limits; loading screen with real progress; v1.8.7: Health shows the PS5 Pro GPU check; v1.8.6: the GPU driver switches to a display connected after the start by itself, the restart offer only when that has not happened after 60 s; v1.8.5: a display connected after the start (resolution set at boot) - the Dashboard offers a restart for its native resolution; v1.8.4: Mix is the sphere as an icon, apart from the presets; v1.8.3: preset Purple (a fixed mix), tidier two-row console light tile; v1.8.2: the sphere is a colour wheel and shows what the LED really mixes (blue + orange = purple/pink); v1.8.1: the sphere really mixes (shares were cut to 0 or 100 %); v1.8: console light "Mix" - a colour sphere mixes blue, white and amber freely (kept like the other colours, also by the firmware), default ice blue 50 %; v1.7.3: console light colour + brightness on Power & Fan; v1.7.2: Power & Fan crash fixed (dash pattern of the live crosshair: [DoubleCollection]@(...) is an invalid cast in PowerShell), errors in handlers are logged instead of ending the Dashboard, no redraw while it is dragged; data is read at once (the window hidden at sign-in stayed black and at "Reading ..."); Overview "Graphics card" with the clock and the video memory in use incl. shared; v1.6: runs on in the notification area when closed (one instance, Exit in the tray menu), live health checks every 30 s merged with the periodic check, Windows notifications for new problems/notes, tidier Health page, English number formats; v1.5: Network shows Wi-Fi/Ethernet by medium (not the localized adapter name), Storage shows the read/write speed of the last drive check; v1.4: dynamic live refresh for Display/Monitor/Resolution, Network Wi-Fi/Ethernet, Memory, Storage/USB drives and Health via DisplaySettingsChanged + NetworkChange events + 5 s background poll; v1.3: starts at every sign-in (-Autostart from PSWSetup's Run entry; switch "Start with Windows" under Tools, per user); software rendering (psw-ui v1.1); v1.2: the window appears first, the data is read in the background) - PSWloader Dashboard: one window for everything PSWloader puts on a PC.
+﻿# PSWDashboard.ps1 v1.9.6 (PSWloader v1.3.2: pause 1 s live graph/PerformanceCounter polling and 5 s WMI background polling while hidden in the tray or minimized, running only a 5 min background health check at BelowNormal priority so gameplay never stutters; v1.9.3 (PSWloader v1.3.2 r4): the 40-unit switch reads the GPU driver's settings store (StateV2) instead of Parameters; v1.9.2 (PSWloader v1.3.2): one "Start update" button (the card after the download only informs); "What's new" is a page of the Dashboard (Tools and the update result open it; a release opens it after its update, a pre-release has none); Power & Fan - with all 40 GPU units on, Efficiency (36 units) asks for a restart, the switch only works in Performance; v1.9 (PSWloader v1.3.2): updates in the window - "Check for updates", "Download update" with the download progress, "Start the update now?", the full-screen update screen and the result after the restart, no administrator prompt (SYSTEM task "PSWloader Update"); the update check and PSWUpdater.exe open this page; system events through a C# bridge (they crashed the Dashboard at random), tray errors logged; v1.8.8: Power & Fan - compact switch "All 40 GPU units" (experimental) in the Performance preset, off by default, base PS5 only; it opens a confirmation page in the window (risks, restart needed: Restart now or Close) (GPU driver 0.7.216.1236 CuMode 40, applied at the next start, the driver turns it off by itself after a start that did not finish); v1.7: Troubleshoot finds the cause, repairs, verifies and shows a report (no longer experimental); "Support project" in the sidebar opens the Support page (Buy Me a Coffee button, QR code); the status square and the heart pulse gently; profile texts name the real CPU/GPU limits; loading screen with real progress; v1.8.7: Health shows the PS5 Pro GPU check; v1.8.6: the GPU driver switches to a display connected after the start by itself, the restart offer only when that has not happened after 60 s; v1.8.5: a display connected after the start (resolution set at boot) - the Dashboard offers a restart for its native resolution; v1.8.4: Mix is the sphere as an icon, apart from the presets; v1.8.3: preset Purple (a fixed mix), tidier two-row console light tile; v1.8.2: the sphere is a colour wheel and shows what the LED really mixes (blue + orange = purple/pink); v1.8.1: the sphere really mixes (shares were cut to 0 or 100 %); v1.8: console light "Mix" - a colour sphere mixes blue, white and amber freely (kept like the other colours, also by the firmware), default ice blue 50 %; v1.7.3: console light colour + brightness on Power & Fan; v1.7.2: Power & Fan crash fixed (dash pattern of the live crosshair: [DoubleCollection]@(...) is an invalid cast in PowerShell), errors in handlers are logged instead of ending the Dashboard, no redraw while it is dragged; data is read at once (the window hidden at sign-in stayed black and at "Reading ..."); Overview "Graphics card" with the clock and the video memory in use incl. shared; v1.6: runs on in the notification area when closed (one instance, Exit in the tray menu), live health checks every 30 s merged with the periodic check, Windows notifications for new problems/notes, tidier Health page, English number formats; v1.5: Network shows Wi-Fi/Ethernet by medium (not the localized adapter name), Storage shows the read/write speed of the last drive check; v1.4: dynamic live refresh for Display/Monitor/Resolution, Network Wi-Fi/Ethernet, Memory, Storage/USB drives and Health via DisplaySettingsChanged + NetworkChange events + 5 s background poll; v1.3: starts at every sign-in (-Autostart from PSWSetup's Run entry; switch "Start with Windows" under Tools, per user); software rendering (psw-ui v1.1); v1.2: the window appears first, the data is read in the background) - PSWloader Dashboard: one window for everything PSWloader puts on a PC.
 #   Overview  console, PSWloader/firmware/Windows, live graphs (processor, graphics, memory, temperature + fan), hardware,
 #             storage - everything read on the PC (performance counters, CIM, PS5 thermal log, the last check)
 #   Health    the PSWloader check (PSWSelfCheck -ChecksOnly): problems and notes; checked at every start and every 6 hours,
@@ -10,7 +10,7 @@
 # ("PSWloader Check", "PSWloader Support Zip", "PSWloader Boot Manager", "PSWloader Fix", set up by PSWSetup component Dashboard).
 # Open source, part of PSWloader (https://github.com/mr-Native/PSWloader). -Preview <png> [-Page ...] renders a page with sample
 # graphs; -SelfTest <png> opens the real window, lets it read live values for 8 s, saves a picture of it and closes (test).
-param([string]$Preview = '', [ValidateSet('Overview', 'Power', 'Health', 'Tools', 'Updates', 'Support', 'WhatsNew')][string]$Page = 'Overview', [string]$SelfTest = '', [switch]$Autostart, [string]$ReportJson = '')   # -Preview <png> -ReportJson <fix-result.json>: the troubleshooting report
+param([string]$Preview = '', [ValidateSet('Overview', 'Power', 'Health', 'Tools', 'Updates', 'Support', 'WhatsNew')][string]$Page = 'Overview', [string]$SelfTest = '', [switch]$Autostart, [string]$ReportJson = '', [string]$Lang = '')   # -Preview <png> -ReportJson <fix-result.json>: the troubleshooting report
 $ErrorActionPreference = 'SilentlyContinue'
 [Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::GetCultureInfo('en-GB')   # v1.6: 1.2 Gbps and 56.9 degrees - not a localized decimal comma
 if ($Autostart) {   # v1.3: at sign-in, unless it is turned off under Tools for this account; never on top of the welcome window
@@ -102,8 +102,9 @@ function New-PswUiRoot([string]$Head, [string]$Text, [string[]]$Buttons, [string
     if ($i -eq $Buttons.Count - 1 -and $Buttons.Count -gt 1) { $style += ' IsCancel="True"' }
     $b += "<Button x:Name=""B$($i + 1)"" Style=""{StaticResource Btn}"" Content=""$(& $e $Buttons[$i])"" BorderThickness=""1"" $style/>"
   }
+  $wAttr = if ($u -and $u.ModalOverlay -and $u.ModalHost) { 'Width="600"' } else { 'Width="760"' }
   [Windows.Markup.XamlReader]::Parse(@"
-<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Background="#1B1B1B" Width="800" TextOptions.TextFormattingMode="Display" UseLayoutRounding="True" SnapsToDevicePixels="True">
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Background="#1B1B1B" $wAttr TextOptions.TextFormattingMode="Display" UseLayoutRounding="True" SnapsToDevicePixels="True">
   <Grid.Resources>
     <Style x:Key="Btn" TargetType="Button">
       <Setter Property="FontFamily" Value="Segoe UI Semibold"/><Setter Property="FontSize" Value="14"/>
@@ -181,6 +182,11 @@ function Show-PswUiRoot($Root, [string]$Bar, [string]$Preview) {
   Set-PswDarkTitle $w; [void]$w.ShowDialog()
 }
 function Show-PswDialog([string]$Bar, [string]$Head, [string]$Text, [string]$One, [string]$Two = '', [string]$Three = '', [string]$Preview = '', [hashtable]$Stay = @{}) {
+  $lFn = Get-Command L -ErrorAction SilentlyContinue
+  if ($lFn) {
+    $Bar = L $Bar; $Head = L $Head; $Text = L $Text
+    $One = L $One; if ($Two) { $Two = L $Two }; if ($Three) { $Three = L $Three }
+  }
   $btns = @($One) + @(@($Two, $Three) | Where-Object { $_ })
   $script:PswUiResult = $btns.Count; $script:PswUiStay = $Stay
   $r = New-PswUiRoot $Head $Text $btns
@@ -200,6 +206,54 @@ function Show-PswChoice([string]$Bar, [string]$Head, [string]$Text, [string[]]$I
   -1
 }
 # <<< psw-ui
+
+# v1.9.11: live DXGI dedicated VRAM query (compiled once into AppDomain; used by InfoScript & DynScript without nested here-strings)
+try {
+  if (-not ('PswDxgi' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class PswDxgi {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  struct DXGI_ADAPTER_DESC1 {
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Description;
+    public uint VendorId, DeviceId, SubSysId, Revision;
+    public UIntPtr DedicatedVideoMemory, DedicatedSystemMemory, SharedSystemMemory;
+    public long AdapterLuid;
+    public uint Flags;
+  }
+  [DllImport("dxgi.dll")] static extern int CreateDXGIFactory1(ref Guid riid, out IntPtr ppFactory);
+  [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int EnumAdapters1Del(IntPtr fac, uint idx, out IntPtr adapter);
+  [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int GetDesc1Del(IntPtr adp, out DXGI_ADAPTER_DESC1 desc);
+  [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate uint ReleaseDel(IntPtr unk);
+  static void Rel(IntPtr p) { if (p == IntPtr.Zero) return; var vt = Marshal.ReadIntPtr(p); Marshal.GetDelegateForFunctionPointer<ReleaseDel>(Marshal.ReadIntPtr(vt, 2 * IntPtr.Size))(p); }
+  public static ulong GetDedicatedVram() {
+    Guid g = new Guid("770aae78-f26f-4dba-a829-253c83d1b387"); IntPtr fac;
+    if (CreateDXGIFactory1(ref g, out fac) != 0 || fac == IntPtr.Zero) return 0;
+    ulong fallback = 0;
+    try {
+      var fvt = Marshal.ReadIntPtr(fac);
+      var enumFn = Marshal.GetDelegateForFunctionPointer<EnumAdapters1Del>(Marshal.ReadIntPtr(fvt, 12 * IntPtr.Size));
+      for (uint idx = 0; idx < 16; idx++) {
+        IntPtr adp; if (enumFn(fac, idx, out adp) != 0 || adp == IntPtr.Zero) break;
+        try {
+          var avt = Marshal.ReadIntPtr(adp);
+          var descFn = Marshal.GetDelegateForFunctionPointer<GetDesc1Del>(Marshal.ReadIntPtr(avt, 10 * IntPtr.Size));
+          DXGI_ADAPTER_DESC1 d;
+          if (descFn(adp, out d) == 0 && (d.Flags & 2u) == 0) {
+            ulong v = (ulong)d.DedicatedVideoMemory;
+            if (d.VendorId == 0x1002 && v > 0) return v;
+            if (fallback == 0 && v > 0) fallback = v;
+          }
+        } finally { Rel(adp); }
+      }
+    } finally { Rel(fac); }
+    return fallback;
+  }
+}
+'@ -ErrorAction Stop
+  }
+} catch { }
 
 # ---------------------------------------------------------------- window
 $xaml = @"
@@ -544,7 +598,7 @@ $xaml = @"
         </Grid>
       </Border>
       <TextBlock FontSize="11.5" Foreground="#8C8C87" TextWrapping="Wrap" Margin="4,12,4,0">
-        <Run Text="Thanks to our Supporters!: " Foreground="#B4B4AE" FontWeight="SemiBold"/><Run Text="melongasoil, nolla58, OMEGA-ALMIGHTY"/>
+        <Run Text="Thanks to our Supporters!: " Foreground="#B4B4AE" FontWeight="SemiBold"/><Run Text="melongasoil, nolla58, OMEGA-ALMIGHTY, blackie chan, Raiyan Hussain"/><Run Text=" &amp; all other supporters"/>
       </TextBlock>
     </StackPanel>
     <!-- v1.9.2: "What's new" - a page of the Dashboard (no window); the cards come from psw-welcome.ps1 -NewsJson -->
@@ -581,6 +635,22 @@ $xaml = @"
         </StackPanel>
       </Border>
     </StackPanel>
+    <!-- v1.9.11: troubleshooting report integrated directly as a Dashboard page (no floating popup, full width, no clipped text) -->
+    <Grid x:Name="PageFixReport" Visibility="Collapsed">
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <StackPanel Grid.Row="0" Margin="0,0,0,14">
+        <TextBlock x:Name="FixRepHead" Style="{StaticResource Head}" Margin="0,0,0,6" TextWrapping="Wrap"/>
+        <TextBlock x:Name="FixRepSub" FontSize="13.5" LineHeight="20" Foreground="#9A9A95" TextWrapping="Wrap"/>
+      </StackPanel>
+      <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0,0,6,0">
+        <StackPanel x:Name="FixRepCards"/>
+      </ScrollViewer>
+      <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,16,0,0">
+        <Button x:Name="FixRepRestart" Style="{StaticResource Btn}" Background="$Blue" BorderBrush="$Blue" Foreground="#FFFFFF" Content="Restart now" Margin="0,0,12,0" Visibility="Collapsed"/>
+        <Button x:Name="FixRepOpen" Style="{StaticResource Btn}" Content="Open report" Margin="0,0,12,0"/>
+        <Button x:Name="FixRepClose" Style="{StaticResource Btn}" Content="Close"/>
+      </StackPanel>
+    </Grid>
   </Grid>
   <!-- loading screen (v1.7): over the whole window until the data is there; the bar follows the real steps -->
   <Grid x:Name="LoadOverlay" Grid.ColumnSpan="2" Background="#1B1B1B">
@@ -601,7 +671,7 @@ $xaml = @"
   </Grid>
   <!-- in-window modal overlay: all Dashboard confirmations & reports stay inside the main window (no separate popups) -->
   <Grid x:Name="ModalOverlay" Grid.ColumnSpan="2" Background="#B8000000" Visibility="Collapsed">
-    <Border x:Name="ModalHost" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="620" MaxHeight="680"
+    <Border x:Name="ModalHost" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="660" MaxHeight="680" Margin="24"
             Background="#1B1B1B" BorderBrush="#3A3A3A" BorderThickness="1" CornerRadius="12" ClipToBounds="True"/>
   </Grid>
 </Grid>
@@ -612,11 +682,21 @@ $u = @{}; foreach ($n in 'ModalOverlay','ModalHost','LedMixIcon','LedMixRing','L
                       'FanLiveReadout','FanHint','PwrEff','PwrOc','CuLine','CuRow','CuUnlock','CuNote','PageCu','CuHead','CuIntro','CuRisk','CuFoot','CuRestart','CuCancel','FanSilent','FanBalanced','FanPerf','FanCustom','FanCanvas','FanReset','FanApply','PwrStatus',
                       'FixNow','CheckNow','HealthSub','HealthList','ToolsHelp',
                       'UpdInstalled','UpdFirmware','UpdLatest','UpdLatestDate','UpdLatestCap','UpdState','UpdCheck','UpdInstall','UpdBeta','UpdAuto','ToolAutostart',
-                      'UpdProg','UpdTrack','UpdBar','UpdPct','UpdProgText','UpdAsk','UpdAskHead','UpdAskText','UpdResult','UpdResultHead','UpdResultText','UpdNews','PageWhatsNew','NewsVer','NewsCards') { $u[$n] = $root.FindName($n) }
+                      'UpdProg','UpdTrack','UpdBar','UpdPct','UpdProgText','UpdAsk','UpdAskHead','UpdAskText','UpdResult','UpdResultHead','UpdResultText','UpdNews','PageWhatsNew','NewsVer','NewsCards',
+                      'PageFixReport','FixRepHead','FixRepSub','FixRepCards','FixRepRestart','FixRepOpen','FixRepClose') { $u[$n] = $root.FindName($n) }
 $bc = New-Object System.Windows.Media.BrushConverter
 function Br([string]$c) { $bc.ConvertFromString($c) }
+# v1.9.8: unified JSON i18n via PSWLang.ps1 (en default + de, es, fr, zh-CN; persisted in HKCU + ProgramData\PSWloader\language.txt + HKLM)
+foreach ($lp in @((Join-Path $PSScriptRoot 'PSWLang.ps1'), "$env:ProgramFiles\PSWloader\PSWLang.ps1", "$Data\PSWLang.ps1")) {
+  if ($lp -and (Test-Path -LiteralPath $lp)) { try { . $lp; Initialize-PswLang $Lang; break } catch { } }
+}
+if (-not (Get-Command L -ErrorAction SilentlyContinue)) { function L([string]$s) { $s } }
+if (-not (Get-Command Translate-PswTree -ErrorAction SilentlyContinue)) { function Translate-PswTree($e) { } }
+$script:LangId = if ($script:PswLangId) { $script:PswLangId } else { 'en' }
+$script:LangMap = if ($script:PswLangMap) { $script:PswLangMap } else { @{} }
+if ($script:LangMap.Count) { Translate-PswTree $root }
 function T([string]$Text, [double]$Size = 13, [string]$Color = '#B4B4AE', [string]$Font = 'Segoe UI') {
-  $t = New-Object System.Windows.Controls.TextBlock; $t.Text = $Text; $t.FontSize = $Size; $t.Foreground = (Br $Color); $t.FontFamily = $Font; $t.TextWrapping = 'Wrap'; $t }
+  $t = New-Object System.Windows.Controls.TextBlock; $t.Text = (L $Text); $t.FontSize = $Size; $t.Foreground = (Br $Color); $t.FontFamily = $Font; $t.TextWrapping = 'Wrap'; $t }
 function Size([double]$Bytes) { if ($Bytes -ge 1TB) { '{0:0.0} TB' -f ($Bytes / 1TB) } elseif ($Bytes -ge 1GB) { '{0:0} GB' -f ($Bytes / 1GB) } else { '{0:0} MB' -f ($Bytes / 1MB) } }
 function Rate([double]$B) { if ($B -ge 1MB) { '{0:0.0} MB/s' -f ($B / 1MB) } elseif ($B -ge 1KB) { '{0:0} KB/s' -f ($B / 1KB) } else { '{0:0} B/s' -f $B } }
 
@@ -649,8 +729,22 @@ Step 4 'Reading the graphics card'
 $vc = Get-CimInstance Win32_VideoController | Where-Object { $_.PNPDeviceID -match 'VEN_1002' } | Select-Object -First 1
 if (-not $vc) { $vc = Get-CimInstance Win32_VideoController | Select-Object -First 1 }
 $i.Gpu = $vc.Name; $i.GpuDriver = $vc.DriverVersion; $i.Vram = $null
-foreach ($k in Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue) {
-  $q = (Get-ItemProperty $k.PSPath -Name 'HardwareInformation.qwMemorySize' -ErrorAction SilentlyContinue).'HardwareInformation.qwMemorySize'; if ($q) { $i.Vram = [uint64]$q; break } }
+try {
+  if ('PswDxgi' -as [type]) { $dv = [PswDxgi]::GetDedicatedVram(); if ($dv -gt 0) { $i.Vram = [uint64]$dv } }
+} catch { }
+if (-not $i.Vram -and $vc -and $vc.PNPDeviceID) {
+  try {
+    $drvKey = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Enum\$($vc.PNPDeviceID)" -Name Driver -ErrorAction Stop).Driver
+    if ($drvKey) {
+      $q = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Class\$drvKey" -Name 'HardwareInformation.qwMemorySize' -ErrorAction SilentlyContinue).'HardwareInformation.qwMemorySize'
+      if ($q) { $i.Vram = [uint64]$q }
+    }
+  } catch { }
+}
+if (-not $i.Vram) {
+  foreach ($k in Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue) {
+    $q = (Get-ItemProperty $k.PSPath -Name 'HardwareInformation.qwMemorySize' -ErrorAction SilentlyContinue).'HardwareInformation.qwMemorySize'; if ($q) { $i.Vram = [uint64]$q; break } }
+}
 Step 5 'Reading the display'
 $i.Display = if ($vc.CurrentHorizontalResolution) { "$($vc.CurrentHorizontalResolution) x $($vc.CurrentVerticalResolution), $($vc.CurrentRefreshRate) Hz" } else { 'no display' }
 $mon = Get-CimInstance -Namespace root\wmi WmiMonitorID -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -683,6 +777,7 @@ $vc = Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Wher
 if (-not $vc) { $vc = Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Select-Object -First 1 }
 if ($vc) {
   $d.Gpu = $vc.Name; $d.GpuDriver = $vc.DriverVersion
+  try { if ('PswDxgi' -as [type]) { $dv = [PswDxgi]::GetDedicatedVram(); if ($dv -gt 0) { $d.Vram = [uint64]$dv } } } catch { }
   $d.Display = if ($vc.CurrentHorizontalResolution) { "$($vc.CurrentHorizontalResolution) x $($vc.CurrentVerticalResolution), $($vc.CurrentRefreshRate) Hz" } else { 'no display' }
 }
 $mon = Get-CimInstance -Namespace root\wmi WmiMonitorID -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -820,7 +915,7 @@ $script:T = @{ cpu = (New-Tile 'cpu' 'Processor'); gpu = (New-Tile 'gpu' 'Graphi
 foreach ($k in 'cpu', 'gpu', 'ram', 'temp') { [void]$u.Tiles.Children.Add($script:T[$k]) }
 
 function Show-Page([string]$Name) {
-  foreach ($p in 'Overview', 'Power', 'Health', 'Tools', 'Updates', 'Support', 'WhatsNew') { $u["Page$p"].Visibility = if ($p -eq $Name) { 'Visible' } else { 'Collapsed' } }
+  foreach ($p in 'Overview', 'Power', 'Health', 'Tools', 'Updates', 'Support', 'WhatsNew', 'FixReport') { $u["Page$p"].Visibility = if ($p -eq $Name) { 'Visible' } else { 'Collapsed' } }
   if ($u.PageCu -and $u.PageCu.Visibility -eq 'Visible') { $u.PageCu.Visibility = 'Collapsed'; Update-CuUi }   # v1.8.8: leaving the confirmation = Cancel
   if ($u["Nav$Name"]) { $u["Nav$Name"].IsChecked = $true }
   else { foreach ($p in 'Overview', 'Power', 'Health', 'Tools', 'Updates') { $u["Nav$p"].IsChecked = $false } }   # Support has no nav entry
@@ -837,7 +932,7 @@ function Fill-Disks($DiskList) {
     $sz = T (Size $d.Size) 12.5 '#8A8A85'; [System.Windows.Controls.DockPanel]::SetDock($sz, 'Right'); [void]$top.Children.Add($sz)
     $nm = T $d.Name 12.5 '#E6E6E2'; $nm.TextWrapping = 'NoWrap'; $nm.TextTrimming = 'CharacterEllipsis'; [void]$top.Children.Add($nm)
     [void]$sp.Children.Add($top)
-    $bus = switch ($d.Bus) { 'NVMe' { 'Internal M.2' } 'USB' { 'USB' } default { $d.Bus } }
+    $bus = switch ($d.Bus) { 'NVMe' { L 'Internal M.2' } 'USB' { 'USB' } default { $d.Bus } }
     $v = @($d.Vols | Where-Object { $_.Size -gt 0 })
     if ($v.Count) {
       $tot = ($v | Measure-Object -Property Size -Sum).Sum; $used = $tot - ($v | Measure-Object -Property SizeRemaining -Sum).Sum
@@ -861,13 +956,13 @@ function Fill-Disks($DiskList) {
         if ($dc.verified) {
           [void]$tiles.Children.Add((Tile ([string][char]0x2193) (Speed $dc.readMBs) '#3A86E0'))
           [void]$tiles.Children.Add((Tile ([string][char]0x2191) (Speed $dc.writeMBs) '#7BC67E'))
-          $tiles.ToolTip = [string]::Format($inv, 'Drive test: read {0:N0} MB/s, write {1:N0} MB/s - written and read back without errors.', $dc.readMBs, $dc.writeMBs)
-        } elseif ($dc.result -match 'mismatch|failed') { [void]$tiles.Children.Add((Tile '!' 'test failed' '#E5534B')); $tiles.ToolTip = "Drive test: $($dc.result)" }
+          $tiles.ToolTip = [string]::Format($inv, (L 'Drive test: read {0:N0} MB/s, write {1:N0} MB/s - written and read back without errors.'), $dc.readMBs, $dc.writeMBs)
+        } elseif ($dc.result -match 'mismatch|failed') { [void]$tiles.Children.Add((Tile '!' (L 'test failed') '#E5534B')); $tiles.ToolTip = (L 'Drive test') + ": $($dc.result)" }
       }
       if ($tiles.Children.Count) { [System.Windows.Controls.DockPanel]::SetDock($tiles, 'Right'); [void]$ln.Children.Add($tiles) }
-      $fr = T ((@($bus) + @($v | ForEach-Object { "$($_.DriveLetter): $(Size $_.SizeRemaining) free" }) | Where-Object { $_ }) -join ', ') 11.5 '#8A8A85'; $fr.TextWrapping = 'NoWrap'; $fr.TextTrimming = 'CharacterEllipsis'; $fr.VerticalAlignment = 'Center'
+      $fr = T ((@($bus) + @($v | ForEach-Object { "$($_.DriveLetter): $(Size $_.SizeRemaining) $(L 'free')" }) | Where-Object { $_ }) -join ', ') 11.5 '#8A8A85'; $fr.TextWrapping = 'NoWrap'; $fr.TextTrimming = 'CharacterEllipsis'; $fr.VerticalAlignment = 'Center'
       [void]$ln.Children.Add($fr); [void]$sp.Children.Add($ln)
-    } else { [void]$sp.Children.Add((T ((@($bus, 'no drive letter') | Where-Object { $_ }) -join ', ') 11.5 '#8A8A85')) }
+    } else { [void]$sp.Children.Add((T ((@($bus, (L 'no drive letter')) | Where-Object { $_ }) -join ', ') 11.5 '#8A8A85')) }
     $row.Child = $sp; [void]$u.Disks.Children.Add($row)
   }
   # the visible height is that of the first three drives; more drives scroll (a little room on the right for the scrollbar)
@@ -888,10 +983,10 @@ function Fill-Overview($i) {
   [void]$u.Facts.Children.Add((Fact 'Windows' "$($i.Windows -replace '^Windows ', '') $($i.WinVer)" "Build $($i.WinBuild)"))
   $script:UpFact = Fact 'Running for' (Get-Uptime $i.Boot) ("since " + $i.Boot.ToString('dd.MM. HH:mm')); [void]$u.Facts.Children.Add($script:UpFact)
   $u.Specs.Children.Clear()
-  $script:CpuSpec = Spec 'Processor' "$($i.Cpu), $(if ($i.Cores) { "$($i.Cores) cores, " })$($i.Threads) threads"; [void]$u.Specs.Children.Add($script:CpuSpec)
+  $script:CpuSpec = Spec 'Processor' "$($i.Cpu), $(if ($i.Cores) { "$($i.Cores) $(L 'cores'), " })$($i.Threads) $(L 'threads')"; [void]$u.Specs.Children.Add($script:CpuSpec)
   $script:GpuSpec = Spec 'Graphics card' $i.Gpu; [void]$u.Specs.Children.Add($script:GpuSpec)
-  $script:GpuDrvSpec = Spec 'GPU driver' ((@("$($i.GpuDriver)", $(if ($i.Vram) { "$(Size $i.Vram) video memory" })) | Where-Object { $_ }) -join ', '); [void]$u.Specs.Children.Add($script:GpuDrvSpec)
-  $script:MemSpec = Spec 'Memory' "$(Size $i.RamTotal) usable by Windows"; [void]$u.Specs.Children.Add($script:MemSpec)
+  $script:GpuDrvSpec = Spec 'GPU driver' ((@("$($i.GpuDriver)", $(if ($i.Vram) { LF '{0} video memory' @((Size $i.Vram)) })) | Where-Object { $_ }) -join ', '); [void]$u.Specs.Children.Add($script:GpuDrvSpec)
+  $script:MemSpec = Spec 'Memory' (L "$(Size $i.RamTotal) usable by Windows"); [void]$u.Specs.Children.Add($script:MemSpec)
   $script:DispSpec = Spec 'Display' ((@($i.Display, $i.Monitor) | Where-Object { $_ }) -join ', '); [void]$u.Specs.Children.Add($script:DispSpec)
   $script:NetSpec = Spec 'Network' $i.Net $true; [void]$u.Specs.Children.Add($script:NetSpec)
   Fill-Disks $i.Disks
@@ -914,11 +1009,11 @@ function Update-Live([switch]$Sample) {
     if ($null -ne $temp) { Push $script:Hist.temp $temp }
   } else { $avail = $script:Info.RamTotal * (1 - $script:Hist.ram[$script:Hist.ram.Count - 1] / 100); $dsk = 2; $rx = 14336; $tx = 3072; $vd = 791MB; $vs = 272MB }
   # one number like the other tiles: dedicated + shared in use; the split is in the tooltip
-  $vram = if ($null -ne $vd) { '{0:0.0} GB VRAM in use' -f (($vd + $vs) / 1GB) } else { '' }
-  $vtip = if ($null -ne $vd) { "Video memory in use: {0:0.0} GB dedicated$(if ($script:Info.Vram) { ' of {1:0.0} GB' }) + {2:0.0} GB shared (system memory)" -f ($vd / 1GB), ([double]$script:Info.Vram / 1GB), ($vs / 1GB) } else { $null }
-  if ($null -ne $dsk) { $u.DiskLive.Text = "activity $([int]$dsk) %" }
+  $vram = if ($null -ne $vd) { (L '{0:0.0} GB VRAM in use') -f (($vd + $vs) / 1GB) } else { '' }
+  $vtip = if ($null -ne $vd) { (L 'Video memory in use: {0:0.0} GB dedicated + {1:0.0} GB shared (system memory)') -f ($vd / 1GB), ($vs / 1GB) } else { $null }
+  if ($null -ne $dsk) { $u.DiskLive.Text = (L 'activity {0} %') -f [int]$dsk }
   if ($script:MemSpec -and $script:Info.RamTotal -gt 0 -and $avail -gt 0) {
-    $script:MemSpec.Tag.Text = "$(Size ($script:Info.RamTotal - $avail)) / $(Size $script:Info.RamTotal) used ($(Size $avail) free)"
+    $script:MemSpec.Tag.Text = (L '{0} / {1} used ({2} free)') -f (Size ($script:Info.RamTotal - $avail)), (Size $script:Info.RamTotal), (Size $avail)
   }
   if ($script:NetSpec) { $script:NetSpec.Tag.Text = "$($script:Info.Net)  $([char]0x2193) $(Rate $rx)  $([char]0x2191) $(Rate $tx)"; $script:NetSpec.Tag.ToolTip = $script:NetSpec.Tag.Text }
   if ($script:UpFact) { $script:UpFact.Tag.Text = Get-Uptime $script:Info.Boot }
@@ -934,12 +1029,12 @@ function Update-Live([switch]$Sample) {
   if ($th.fan -or $Sample) {
     $duty = if ($th.fan) { [int]$th.fan.duty_percent } else { 32 }
     $soc = $script:Hist.temp[$script:Hist.temp.Count - 1]
-    $t.temp.Tag.Value.Text = "{0:0} $([char]0xB0)C" -f $soc; $t.temp.Tag.Sub.Text = "SoC, fan at $duty %"
+    $t.temp.Tag.Value.Text = "{0:0} $([char]0xB0)C" -f $soc; $t.temp.Tag.Sub.Text = (L 'SoC, fan at {0} %') -f $duty
     Draw-Spark $t.temp $script:Hist.temp 30 100 "$([char]0xB0)C"
     $script:LiveSoC = $soc; $script:LiveFan = $duty
-    $u.FanLiveReadout.Text = "SoC {0:0.0} $([char]0xB0)C  $([char]0xB7)  Fan {1} %" -f $soc, $duty
+    $u.FanLiveReadout.Text = (L "SoC {0:0.0} $([char]0xB0)C  $([char]0xB7)  Fan {1} %") -f $soc, $duty
     if ($u.PagePower.Visibility -eq 'Visible') { Draw-FanCurve }
-  } else { $t.temp.Tag.Value.Text = '-'; $t.temp.Tag.Sub.Text = 'no values from the console yet'; $t.temp.Tag.Canvas.Children.Clear() }
+  } else { $t.temp.Tag.Value.Text = '-'; $t.temp.Tag.Sub.Text = (L 'no values from the console yet'); $t.temp.Tag.Canvas.Children.Clear() }
 }
 
 # ---------------------------------------------------------------- health
@@ -960,6 +1055,7 @@ $script:HealthList = @(   # check name, category, title, text when it passed - i
   @('TPM 2.0',              'Security',         'TPM 2.0',             'The TPM 2.0 device is running.'),
   @('CKS 2026 policy',      'Security',         'Signing policy',      'The PSWloader driver signing policy is active.'),
   @('Signed drivers',       'Security',         'Driver signatures',   'All PSWloader drivers carry a valid signature.'),
+  @('Windows Edition',      'Security',         'Windows edition',     'Windows edition is supported.'),
   @('Graphics driver',      'Drivers',          'Graphics driver',     'The PS5 graphics driver is running.'),
   @('Graphics',             'Drivers',          'Graphics driver',     'The PS5 graphics driver is running.'),
   @('Graphics settings',    'Drivers',          'Graphics settings',   'The graphics driver settings are in place.'),
@@ -968,6 +1064,7 @@ $script:HealthList = @(   # check name, category, title, text when it passed - i
   @('Bluetooth driver',     'Drivers',          'Bluetooth driver',    'The Bluetooth driver is running.'),
   @('Power and fan driver', 'Drivers',          'Power & fan driver',  'The power and fan driver is running.'),
   @('HDMI audio',           'Drivers',          'HDMI sound',          'HDMI sound works.'),
+  @('PCVR / VR readiness',  'Drivers',          'PCVR / VR',           'PCVR and VR settings are ready.'),
   @('PS5 Pro GPU',          'Drivers',          'PS5 Pro GPU',         'All 60 compute units are active.'),
   @('Other devices',        'Drivers',          'Other devices',       'No other device reports a problem.'),
   @('Temperature',          'Cooling & power',  'Temperature',         'The console runs at a normal temperature.'),
@@ -980,6 +1077,7 @@ $script:HealthList = @(   # check name, category, title, text when it passed - i
   @('Drive check',          'Storage',          'Drive test',          'The drive test ran.'),
   @('Network',              'Network & system', 'Network',             'Connected to a network.'),
   @('Wi-Fi',                'Network & system', 'Wi-Fi chip',          'The Wi-Fi chip is answering.'),
+  @('Wi-Fi (IW620)',        'Network & system', 'Wi-Fi chip',          'The Wi-Fi chip is answering.'),
   @('Services',             'Network & system', 'Windows services',    'No service stopped unexpectedly in the last 24 hours.'),
   @('Crashes',              'Network & system', 'Crashes',             'No crash in the last 7 days.'),
   @('Start history',        'Network & system', 'Recent starts',       'The recent starts went normally.'))
@@ -996,13 +1094,20 @@ function Get-HealthView($c) {   # -> category, title, text shown for this check
 # applied everything): the new drivers are not loaded yet, so checks may fail - they show orange (not red), the status says a
 # restart is pending, and no Windows notification comes. Normally the full-screen update view covers this time anyway.
 $script:BootTime = try { (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime } catch { Get-Date }
-function Test-UpdRestartPending {   # the worker's state counts only in the Windows session it was written in; 'update' / 'repair' / $null
+function Test-UpdRestartPending {   # v1.9.9: PSWloader-only pending restart (volatile key auto-cleared by kernel on every reboot; immune to Windows Updates & NTP clock jumps)
+  try {
+    $prk = Get-ItemProperty 'HKLM:\SOFTWARE\PSWloader\PendingRestart' -ErrorAction SilentlyContinue
+    if ($prk) { if ([string]$prk.Reason -eq 'repair') { return 'repair' } else { return 'update' } }
+  } catch { }
+  $nowBound = (Get-Date).AddMinutes(2)
   try { $st = Get-Content "$env:ProgramData\PSWloader\update\status.json" -Raw -ErrorAction Stop | ConvertFrom-Json
-        if (@('installing', 'restarting') -contains [string]$st.phase -and [datetime]$st.at -gt $script:BootTime) { return 'update' } } catch { }
-  if (Test-Path -LiteralPath 'C:\PSWSetup\Update\reboot-pending.txt') { return 'update' }
+        $stAt = [datetime]$st.at
+        if (@('installing', 'restarting') -contains [string]$st.phase -and $stAt -gt $script:BootTime -and $stAt -le $nowBound) { return 'update' } } catch { }
+  try { $mf = Get-Item -LiteralPath 'C:\PSWSetup\Update\reboot-pending.txt' -ErrorAction Stop
+        if ($mf.LastWriteTime -gt $script:BootTime -and $mf.LastWriteTime -le $nowBound) { return 'update' } } catch { }
   # v1.9.2: a troubleshooting repair of this Windows session that needs a restart (the sign-in check shows no window for it)
   try { $f = Get-Item -LiteralPath $FixResult -ErrorAction Stop
-        if ($f.LastWriteTime -gt $script:BootTime -and (Get-Content -LiteralPath $FixResult -Raw | ConvertFrom-Json).restart) { return 'repair' } } catch { }
+        if ($f.LastWriteTime -gt $script:BootTime -and $f.LastWriteTime -le $nowBound -and (Get-Content -LiteralPath $FixResult -Raw | ConvertFrom-Json).restart) { return 'repair' } } catch { }
   $null
 }
 function Fill-Health($i) {
@@ -1017,28 +1122,28 @@ function Fill-Health($i) {
   $updPend = Test-UpdRestartPending
   if ($updPend) { for ($k = 0; $k -lt $list.Count; $k++) { if ([int]$list[$k].state -ge 2) { $o = $list[$k].PSObject.Copy(); $o.state = 1; $list[$k] = $o } } }
   if (-not $list.Count) {
-    $u.StatusDot.Fill = (Br '#7A7A75'); $u.StatusHead.Text = 'Not checked yet'; $u.StatusText.Text = ''
-    $u.SideDot.Fill = (Br '#7A7A75'); $u.SideState.Text = 'Not checked yet'
-    $u.HealthSub.Text = 'Last check: -'; $u.FixNow.IsEnabled = $false; return }
+    $u.StatusDot.Fill = (Br '#7A7A75'); $u.StatusHead.Text = (L 'Not checked yet'); $u.StatusText.Text = ''
+    $u.SideDot.Fill = (Br '#7A7A75'); $u.SideState.Text = (L 'Not checked yet')
+    $u.HealthSub.Text = (L 'Last check: -'); $u.FixNow.IsEnabled = $false; return }
   $np = @($list | Where-Object { $_.state -eq 2 }).Count; $nn = @($list | Where-Object { $_.state -eq 1 }).Count
   $when = if ($ch) { try { ([datetime]$ch.time).ToString('dd.MM.yyyy HH:mm') } catch { $ch.time } } else { 'not yet' }
-  if ($np) { $col = '#E5534B'; $u.StatusHead.Text = "$np problem$(if ($np -gt 1) { 's' })" }
-  elseif ($nn) { $col = '#E8A33D'; $u.StatusHead.Text = "$nn note$(if ($nn -gt 1) { 's' })" }
-  else { $col = '#7BC67E'; $u.StatusHead.Text = 'No problems' }
-  if ($updPend) { $col = '#E8A33D'; $u.StatusHead.Text = 'Restart pending' }
+  if ($np) { $col = '#E5534B'; $u.StatusHead.Text = (L "$np problem$(if ($np -gt 1) { 's' })") }
+  elseif ($nn) { $col = '#E8A33D'; $u.StatusHead.Text = (L "$nn note$(if ($nn -gt 1) { 's' })") }
+  else { $col = '#7BC67E'; $u.StatusHead.Text = (L 'No problems') }
+  if ($updPend) { $col = '#E8A33D'; $u.StatusHead.Text = (L 'Restart pending') }
   $u.StatusDot.Fill = (Br $col); $u.SideDot.Fill = (Br $col); $u.SideState.Text = $u.StatusHead.Text
-  $u.StatusText.Text = if ($updPend -eq 'repair') { 'A repair is done - restart Windows to finish it.' } elseif ($updPend) { 'An update is installed - the restart finishes it.' } else { "checked $when" }
+  $u.StatusText.Text = if ($updPend -eq 'repair') { L 'A repair is done - restart Windows to finish it.' } elseif ($updPend) { L 'An update is installed - the restart finishes it.' } else { L "checked $when" }
   $lt = if ($script:LiveTime) { $script:LiveTime.ToString('HH:mm:ss') } else { '-' }
-  $u.HealthSub.Text = "Last check: $(if ($script:LiveTime) { $script:LiveTime.ToString('dd.MM.yyyy HH:mm:ss') } else { $when })"   # only this line
+  $u.HealthSub.Text = (L "Last check: $(if ($script:LiveTime) { $script:LiveTime.ToString('dd.MM.yyyy HH:mm:ss') } else { $when })")   # only this line
   # v1.6.2: during "Check now" every dot of the full check turns grey and gets its colour back as soon as that
   # check is done (check-progress.txt); live checks keep theirs
   $dotState = { param($c) if ($pend -and $periodic.ContainsKey([string]$c.name)) { if ($script:ProgressDone.ContainsKey([string]$c.name)) { [int]$script:ProgressDone[[string]$c.name] } else { -1 } } else { [int]$c.state } }
-  if ($pend) { $u.HealthSub.Text = "Checking ... $($script:ProgressDone.Count) of $(@($periodic.Keys).Count) done" }
+  if ($pend) { $u.HealthSub.Text = (LF 'Checking ... {0} of {1} done' @($script:ProgressDone.Count, @($periodic.Keys).Count)) }
   $fx = @(Get-Troubleshootable $ch); $u.FixNow.IsEnabled = ($fx.Count -gt 0)
   $bad = @($list | Where-Object { $_.state -ge 1 } | Sort-Object { - $_.state }, { $script:HealthCats.IndexOf((Get-HealthView $_)[0]) }); 
   if ($pend) { $bad = @() }   # the attention list comes back with the new results
   if ($bad.Count) {
-    $cap = T 'NEEDS ATTENTION' 11 '#8A8A85' 'Segoe UI Semibold'; $cap.Margin = '0,10,0,4'; [void]$u.HealthList.Children.Add($cap)
+    $cap = T (L 'NEEDS ATTENTION') 11 '#8A8A85' 'Segoe UI Semibold'; $cap.Margin = '0,10,0,4'; [void]$u.HealthList.Children.Add($cap)
     foreach ($c in $bad) {
       $row = New-Object System.Windows.Controls.Border; $row.Padding = '0,8'; $row.BorderBrush = (Br '#2A2A2A'); $row.BorderThickness = '0,0,0,1'
       $g = New-Object System.Windows.Controls.Grid
@@ -1071,7 +1176,7 @@ function Fill-Health($i) {
     foreach ($c in $items) {
       $hv = Get-HealthView $c
       $row = New-Object System.Windows.Controls.StackPanel; $row.Orientation = 'Horizontal'; $row.Margin = '0,3,0,3'; $row.Background = [System.Windows.Media.Brushes]::Transparent
-      $row.ToolTip = "$($hv[1]): $($hv[2])"
+      $row.ToolTip = "$(L $hv[1]): $(L $hv[2])"
       $dot = New-Object System.Windows.Shapes.Ellipse; $dot.Width = 8; $dot.Height = 8; $dot.Margin = '1,1,10,0'; $dot.VerticalAlignment = 'Center'
       $ds = & $dotState $c
       $dot.Fill = (Br $(if ($ds -lt 0) { '#4A4A47' } else { @('#7BC67E', '#E8A33D', '#E5534B')[$ds] }))
@@ -1084,12 +1189,13 @@ function Fill-Health($i) {
   if (-not $pend -and -not $updPend) { Send-HealthNotes $list }   # v1.9: no notifications while an update waits for its restart
 }
 
-# v1.6: live checks of this window - temperature comes from the PS5 thermal log already read for the graph
+# v1.9.10: live temperature thresholds aligned with PS5 APU TjMax (105 C), Performance TargetC (91 C) and GuardC (95 C)
+# so normal 80-92 C 3D gaming never triggers false overheat warnings
 function Get-LiveTempCheck {
   $soc = if ($script:Hist -and $script:Hist.temp.Count) { [double]$script:Hist.temp[$script:Hist.temp.Count - 1] } else { 0 }
   if ($soc -le 0) { return $null }
-  if ($soc -ge 88) { [pscustomobject]@{ state = 2; name = 'Temperature'; detail = (('SoC at {0:0} ' + [char]0xB0 + 'C - the console is close to its limit. Check that the vents are free.') -f $soc) } }
-  elseif ($soc -ge 82) { [pscustomobject]@{ state = 1; name = 'Temperature'; detail = (('SoC at {0:0} ' + [char]0xB0 + 'C - running hot.') -f $soc) } }
+  if ($soc -ge 97) { [pscustomobject]@{ state = 2; name = 'Temperature'; detail = (('SoC at {0:0} ' + [char]0xB0 + 'C - the console is close to its limit. Check that the vents are free.') -f $soc) } }
+  elseif ($soc -ge 93) { [pscustomobject]@{ state = 1; name = 'Temperature'; detail = (('SoC at {0:0} ' + [char]0xB0 + 'C - running hot.') -f $soc) } }
   else { [pscustomobject]@{ state = 0; name = 'Temperature'; detail = (('SoC at {0:0} ' + [char]0xB0 + 'C.') -f $soc) } }
 }
 
@@ -1120,7 +1226,7 @@ function Row([string]$Title, [string]$Text, [string]$Button, [scriptblock]$Do, [
   $sp = New-Object System.Windows.Controls.StackPanel; $sp.VerticalAlignment = 'Center'
   [void]$sp.Children.Add((T $Title 14 '#F2F2F0' 'Segoe UI Semibold')); [void]$sp.Children.Add((T $Text 12.5 '#9A9A95'))
   $st = T '' 12 '#8FB8EC'; $st.Margin = '0,4,0,0'; $st.Visibility = 'Collapsed'; [void]$sp.Children.Add($st)
-  $btn = New-Object System.Windows.Controls.Button; $btn.Content = $Button; $btn.Style = $root.Resources[$(if ($Primary) { 'Primary' } else { 'Btn' })]; $btn.MinWidth = 150
+  $btn = New-Object System.Windows.Controls.Button; $btn.Content = (L $Button); $btn.Style = $root.Resources[$(if ($Primary) { 'Primary' } else { 'Btn' })]; $btn.MinWidth = 150
   $btn.VerticalAlignment = 'Center'; $btn.Margin = '16,0,0,0'; $btn.Add_Click($Do); [System.Windows.Controls.Grid]::SetColumn($btn, 1)
   [void]$g.Children.Add($sp); [void]$g.Children.Add($btn); $b.Child = $g
   $b.Tag = @{ Button = $btn; Status = $st }; $b
@@ -1129,7 +1235,7 @@ $script:zip = ''
 function Fill-Tools {
   $u.ToolsHelp.Children.Clear()
   [void]$u.ToolsHelp.Children.Add((Row 'UEFI Boot Manager' 'Restart straight into it: start another disk, boot order, PSWloader settings.' 'Restart' {
-    if (Ask 'UEFI Boot Manager' "Windows restarts now and opens the PSWloader UEFI Boot Manager.`n`nOpen programs are closed - save your work first." 'Restart') {
+    if (Ask 'UEFI Boot Manager' ((L 'Windows restarts now and opens the PSWloader UEFI Boot Manager.') + "`n`n" + (L 'Open programs are closed - save your work first.')) 'Restart') {
       $t0 = Get-Date
       if (-not (Start-UserTask 'PSWloader Boot Manager')) { Say 'Restart not available' 'The restart task is missing - run the PSWloader updater once.'; return }
       # v1.3 (a click must never fail silently): the task's result decides - Windows restarts within
@@ -1143,9 +1249,48 @@ function Fill-Tools {
   $script:SupportRow = Row 'Support zip' 'Check PSWloader and collect the logs into one zip for a GitHub issue. Personal details are removed.' 'Create zip' {
     $t = $script:SupportRow.Tag
     $script:SupportStart = Get-Date
-    if (-not (Start-UserTask 'PSWloader Support Zip')) { $t.Status.Text = 'The support task is missing - run the PSWloader updater once.'; $t.Status.Visibility = 'Visible'; return }
-    $t.Button.IsEnabled = $false; $t.Status.Text = 'Starting ...'; $t.Status.Visibility = 'Visible'; $script:zip = ''; $script:SupportTimer.Start() } $false $true
+    if (-not (Start-UserTask 'PSWloader Support Zip')) { $t.Status.Text = (L 'The support task is missing - run the PSWloader updater once.'); $t.Status.Visibility = 'Visible'; return }
+    $t.Button.IsEnabled = $false; $t.Status.Text = (L 'Starting ...'); $t.Status.Visibility = 'Visible'; $script:zip = ''; $script:SupportTimer.Start() } $false $true
   [void]$u.ToolsHelp.Children.Add($script:SupportRow)
+  # v1.9.8: clickable crisp vector flag language picker (EN, DE, ES, FR, ZH-CN) -> persists across HKCU + ProgramData + HKLM & reloads on start screen
+  $langRow = New-Object System.Windows.Controls.Border; $langRow.Padding = '18,12'; $langRow.BorderBrush = (Br '#2A2A2A'); $langRow.BorderThickness = '0,0,0,1'
+  $lg = New-Object System.Windows.Controls.Grid
+  foreach ($wd in '*', 'Auto') { $cd = New-Object System.Windows.Controls.ColumnDefinition; $cd.Width = $wd; $lg.ColumnDefinitions.Add($cd) }
+  $lsp = New-Object System.Windows.Controls.StackPanel; $lsp.VerticalAlignment = 'Center'
+  [void]$lsp.Children.Add((T 'Language' 14 '#F2F2F0' 'Segoe UI Semibold'))
+  [void]$lsp.Children.Add((T 'Choose the Dashboard language. PSWloader reloads in the selected language.' 12.5 '#9A9A95'))
+  $flags = New-Object System.Windows.Controls.StackPanel; $flags.Orientation = 'Horizontal'; $flags.VerticalAlignment = 'Center'; $flags.Margin = '16,0,0,0'
+  [System.Windows.Controls.Grid]::SetColumn($flags, 1)
+  $flagBtnTpl = [Windows.Markup.XamlReader]::Parse('<ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="Button"><Border x:Name="B" CornerRadius="7" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border><ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="#2D3B4D"/><Setter TargetName="B" Property="BorderBrush" Value="#5A9EE8"/></Trigger><Trigger Property="IsPressed" Value="True"><Setter TargetName="B" Property="Opacity" Value="0.82"/></Trigger></ControlTemplate.Triggers></ControlTemplate>')
+  foreach ($item in @(@('en', 'EN', 'English'), @('de', 'DE', 'Deutsch'), @('es', 'ES', 'Español'), @('fr', 'FR', 'Français'), @('zh-CN', '中文', '简体中文'))) {
+    $code = $item[0]; $short = $item[1]; $tip = $item[2]; $active = ($script:LangId -eq $code)
+    $fb = New-Object System.Windows.Controls.Button; $fb.ToolTip = $tip; $fb.Margin = '6,0,0,0'; $fb.Padding = '10,6'; $fb.Cursor = [System.Windows.Input.Cursors]::Hand
+    $fb.Template = $flagBtnTpl
+    $fb.Background = (Br $(if ($active) { '#243447' } else { '#222222' }))
+    $fb.BorderBrush = (Br $(if ($active) { '#3A86E0' } else { '#383838' }))
+    $fb.BorderThickness = $(if ($active) { '1.5' } else { '1' })
+    $fsp = New-Object System.Windows.Controls.StackPanel; $fsp.Orientation = 'Horizontal'; $fsp.VerticalAlignment = 'Center'
+    $flagEl = New-PswFlagElement $code 28 18
+    $flagEl.Margin = '0,0,7,0'
+    $lbl = New-Object System.Windows.Controls.TextBlock; $lbl.Text = $short; $lbl.FontSize = 12; $lbl.FontFamily = 'Segoe UI Semibold'
+    $lbl.Foreground = (Br $(if ($active) { '#FFFFFF' } else { '#D4D4D0' })); $lbl.VerticalAlignment = 'Center'
+    [void]$fsp.Children.Add($flagEl); [void]$fsp.Children.Add($lbl)
+    $fb.Content = $fsp; $fb.Tag = $code
+    $fb.Add_Click({
+      param($sender, $e)
+      $chosen = [string]$sender.Tag
+      if ($chosen -eq $script:LangId) { return }
+      Set-PswLangCode $chosen
+      try { if ($script:Tray) { $script:Tray.Visible = $false; $script:Tray.Dispose() } } catch { }
+      try { if ($script:Mutex) { $script:Mutex.ReleaseMutex(); $script:Mutex.Dispose(); $script:Mutex = $null } } catch { }
+      Start-Process -FilePath "$env:SystemRoot\System32\conhost.exe" -ArgumentList @('--headless', "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe", '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$PSCommandPath`"") -WindowStyle Hidden
+      try { $win.Close() } catch { }
+      [Environment]::Exit(0)
+    })
+    [void]$flags.Children.Add($fb)
+  }
+  [void]$lg.Children.Add($lsp); [void]$lg.Children.Add($flags); $langRow.Child = $lg
+  [void]$u.ToolsHelp.Children.Add($langRow)
   [void]$u.ToolsHelp.Children.Add((Row 'Report a problem' 'Open an issue on GitHub - attach the support zip.' 'Open GitHub' { Start-Process "https://github.com/$Repo/issues/new" }))
   [void]$u.ToolsHelp.Children.Add((Row 'Support the project' 'PSWloader is a personal project without commercial purpose. A coffee keeps it going.' 'Buy me a coffee' { Start-Process 'https://buymeacoffee.com/mrnative' } $true))
 }
@@ -1167,7 +1312,7 @@ $script:SupportTimer.Add_Tick({
     $t.Status.Text = "Done: $($script:zip)"; $t.Button.IsEnabled = $true
     # "Open folder" and "Open an issue" only open something - the window stays until Close
     [void](Show-PswDialog -Bar 'PSWloader Dashboard' -Head 'Support zip ready' -One 'Open folder' -Two 'Open an issue on GitHub' -Three 'Close' `
-           -Text "Attach this file to an issue on GitHub:`n$($script:zip)`n`nPersonal details (user and computer names, Wi-Fi names, MAC addresses, serial numbers) were removed from the files." `
+           -Text ((L 'Attach this file to an issue on GitHub:') + "`n$($script:zip)`n`n" + (L 'Personal details (user and computer names, Wi-Fi names, MAC addresses, serial numbers) were removed from the files.')) `
            -Stay @{ 1 = { Start-Process explorer.exe "/select,`"$($script:zip)`"" }; 2 = { Start-Process "https://github.com/$Repo/issues/new" } })
     $script:Info = Get-Info; $script:Info.Cores = $script:Cores; Fill-Health $script:Info
   }
@@ -1185,69 +1330,107 @@ $script:CheckTimer.Add_Tick({
   if ($script:ProgressDone.Count -ne $n0 -and -not $fresh -and $script:Info) { Fill-Health $script:Info }
   if ($fresh -or $secs -gt 90) {
     $script:HealthPending = $false
-    $script:CheckTimer.Stop(); $u.CheckNow.IsEnabled = $true; $u.CheckNow.Content = 'Check now'
+    $script:CheckTimer.Stop(); $u.CheckNow.IsEnabled = $true; $u.CheckNow.Content = (L 'Check now')
     $script:Info = Get-Info; $script:Info.Cores = $script:Cores; Fill-Health $script:Info; Fill-Overview $script:Info
-    if (-not $fresh) { $u.HealthSub.Text = 'The check did not finish within 90 seconds - the results shown are from the last finished check. Create a support zip if this repeats.' }
+    if (-not $fresh) { $u.HealthSub.Text = (L 'The check did not finish within 90 seconds - the results shown are from the last finished check. Create a support zip if this repeats.') }
     if ($script:AfterCheck) { $a = $script:AfterCheck; $script:AfterCheck = $null; & $a } }
-  else { $u.CheckNow.Content = "Checking ... $secs s" }
+  else { $u.CheckNow.Content = (LF 'Checking ... {0} s' @($secs)) }
 })
 # v1.3 (after "Check now" the old results must not look current): while a check runs, every result of the last check is
 # marked pending and greyed out, and the status says the check is running; the new results replace them when it is done
 function Set-HealthPending {
-  $u.StatusDot.Fill = (Br '#7A7A75'); $u.StatusHead.Text = 'Checking ...'; $u.StatusText.Text = 'started ' + (Get-Date).ToString('HH:mm:ss')
-  $u.SideDot.Fill = (Br '#7A7A75'); $u.SideState.Text = 'Checking ...'
+  $u.StatusDot.Fill = (Br '#7A7A75'); $u.StatusHead.Text = (L 'Checking ...'); $u.StatusText.Text = (L 'started ') + (Get-Date).ToString('HH:mm:ss')
+  $u.SideDot.Fill = (Br '#7A7A75'); $u.SideState.Text = (L 'Checking ...')
   $script:HealthPending = $true; $script:ProgressDone = @{}
   if ($script:Info) { Fill-Health $script:Info }
 }
 function Start-Check {
   $script:CheckStart = Get-Date
-  if (-not (Start-UserTask 'PSWloader Check')) { $u.HealthSub.Text = 'The check task is missing - run the PSWloader updater once.'; $script:AfterCheck = $null; return }
-  $u.CheckNow.IsEnabled = $false; $u.FixNow.IsEnabled = $false; $u.CheckNow.Content = 'Checking ...'; Set-HealthPending; $script:CheckTimer.Start()
+  if (-not (Start-UserTask 'PSWloader Check')) { $u.HealthSub.Text = (L 'The check task is missing - run the PSWloader updater once.'); $script:AfterCheck = $null; return }
+  $u.CheckNow.IsEnabled = $false; $u.FixNow.IsEnabled = $false; $u.CheckNow.Content = (L 'Checking ...'); Set-HealthPending; $script:CheckTimer.Start()
 }
 $u.CheckNow.Add_Click({ Start-Check })
 
 # troubleshooting: fresh check -> the findings it can work on -> confirm -> SYSTEM task "PSWloader Fix" (PSWFix.ps1: cause, repair,
 # verify) -> report window. v1.6.3: real repairs and a report; no longer experimental
 $FixReport = Join-Path $Data 'logs\fix-report.txt'
+$u.FixRepRestart.Add_Click({ & shutdown.exe /r /t 5 /c 'PSWloader troubleshooting' })
+$u.FixRepOpen.Add_Click({ if (Test-Path -LiteralPath $FixReport) { Start-Process notepad.exe -ArgumentList "`"$FixReport`"" } })
+$u.FixRepClose.Add_Click({ Show-Page 'Health' })
+function Format-FixSentence([string]$s) {
+  if (-not $s) { return '' }
+  $t = L $s
+  if ($t.Length -gt 0) { $t = $t.Substring(0, 1).ToUpper() + $t.Substring(1) }
+  $t
+}
 function Show-FixReport($res) {
-  $e = { param($s) $s = [string]$s; if ($s) { $s = $s.Substring(0, 1).ToUpper() + $s.Substring(1) }; [Security.SecurityElement]::Escape($s) }   # sentences start with a capital
   $items = @(); if ($res) { if ($res.items) { $items = @($res.items) } else { $items = @(@($res.actions) | ForEach-Object { [pscustomobject]@{ check = $_.name; result = $(if ($_.ok) { 'fixed' } else { 'failed' }); cause = ''; action = $_.detail; next = '' } }) } }
-  $look = @{ fixed = @('#7BC67E', 'Repaired'); restart = @('#3A86E0', 'Restart needed'); failed = @('#E5534B', 'Not repaired'); manual = @('#E8A33D', 'Needs you') }
-  $cards = ''
+  $look = @{ fixed = @('#7BC67E', (L 'Repaired')); restart = @('#3A86E0', (L 'Restart needed')); failed = @('#E5534B', (L 'Not repaired')); manual = @('#E8A33D', (L 'Needs you')) }
+  $u.FixRepCards.Children.Clear()
   foreach ($it in $items) {
-    $lk = $look[[string]$it.result]; if (-not $lk) { $lk = @('#7A7A75', [string]$it.result) }
-    $title = (Get-HealthView ([pscustomobject]@{ name = $it.check; state = 1; detail = '' }))[1]
-    $rows = ''; $r = 0
-    foreach ($f in @(@('Cause', $it.cause), @('Done', $it.action), @('Next', $it.next))) {
+    $lk = $look[[string]$it.result]; if (-not $lk) { $lk = @('#7A7A75', (L ([string]$it.result))) }
+    $title = L ((Get-HealthView ([pscustomobject]@{ name = $it.check; state = 1; detail = '' }))[1])
+    $card = New-Object System.Windows.Controls.Border
+    $card.Background = (Br '#242424'); $card.BorderBrush = (Br '#333333'); $card.BorderThickness = '1'
+    $card.CornerRadius = '8'; $card.Padding = '16,12,16,13'; $card.Margin = '0,0,0,10'
+    $sp = New-Object System.Windows.Controls.StackPanel
+    $hdr = New-Object System.Windows.Controls.Grid
+    foreach ($wd in 'Auto', '*', 'Auto') { $cd = New-Object System.Windows.Controls.ColumnDefinition; $cd.Width = $wd; $hdr.ColumnDefinitions.Add($cd) }
+    $dot = New-Object System.Windows.Shapes.Ellipse; $dot.Width = 9; $dot.Height = 9; $dot.Fill = (Br $lk[0]); $dot.VerticalAlignment = 'Center'; $dot.Margin = '0,0,10,0'
+    $tbTitle = New-Object System.Windows.Controls.TextBlock; $tbTitle.Text = $title; $tbTitle.FontFamily = 'Segoe UI Semibold'; $tbTitle.FontSize = 14; $tbTitle.Foreground = (Br '#F2F2F0'); $tbTitle.VerticalAlignment = 'Center'; $tbTitle.TextWrapping = 'Wrap'; [System.Windows.Controls.Grid]::SetColumn($tbTitle, 1)
+    $badge = New-Object System.Windows.Controls.Border; $badge.Background = (Br '#1B1B1B'); $badge.CornerRadius = '4'; $badge.Padding = '8,3'; $badge.Margin = '12,0,0,0'; $badge.VerticalAlignment = 'Center'; [System.Windows.Controls.Grid]::SetColumn($badge, 2)
+    $tbBadge = New-Object System.Windows.Controls.TextBlock; $tbBadge.Text = $lk[1]; $tbBadge.FontSize = 11.5; $tbBadge.FontFamily = 'Segoe UI Semibold'; $tbBadge.Foreground = (Br $lk[0])
+    $badge.Child = $tbBadge
+    [void]$hdr.Children.Add($dot); [void]$hdr.Children.Add($tbTitle); [void]$hdr.Children.Add($badge)
+    [void]$sp.Children.Add($hdr)
+    $det = New-Object System.Windows.Controls.Grid; $det.Margin = '19,6,0,0'
+    $c0 = New-Object System.Windows.Controls.ColumnDefinition; $c0.Width = 'Auto'; $c0.MinWidth = 96
+    $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = '*'
+    $det.ColumnDefinitions.Add($c0); $det.ColumnDefinitions.Add($c1)
+    $r = 0
+    foreach ($f in @(@((L 'Cause'), $it.cause), @((L 'Done'), $it.action), @((L 'Next'), $it.next))) {
       if (-not $f[1]) { continue }
-      $rows += "<TextBlock Grid.Row=""$r"" Text=""$($f[0])"" FontSize=""12.5"" Foreground=""#8A8A85"" Margin=""0,3,0,0""/><TextBlock Grid.Row=""$r"" Grid.Column=""1"" Text=""$(& $e $f[1])"" FontSize=""12.5"" Foreground=""#DADAD5"" TextWrapping=""Wrap"" Margin=""0,3,0,0""/>"; $r++ }
-    $rd = '<RowDefinition Height="Auto"/>' * [Math]::Max(1, $r)
-    $cards += @"
-<Border Background="#242424" BorderBrush="#333333" BorderThickness="1" CornerRadius="8" Padding="14,10,14,11" Margin="0,0,0,8"><StackPanel>
-  <DockPanel><Border DockPanel.Dock="Right" Background="#1B1B1B" CornerRadius="4" Padding="7,2" VerticalAlignment="Center"><TextBlock Text="$($lk[1])" FontSize="11" FontFamily="Segoe UI Semibold" Foreground="$($lk[0])"/></Border>
-    <Ellipse Width="9" Height="9" Fill="$($lk[0])" VerticalAlignment="Center" Margin="0,0,9,0"/><TextBlock Text="$(& $e $title)" FontFamily="Segoe UI Semibold" FontSize="14" Foreground="#F2F2F0" VerticalAlignment="Center"/></DockPanel>
-  <Grid Margin="18,4,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="52"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><Grid.RowDefinitions>$rd</Grid.RowDefinitions>$rows</Grid>
-</StackPanel></Border>
-"@ }
-  $bar = '<ScrollViewer.Resources><Style TargetType="ScrollBar"><Setter Property="Width" Value="8"/><Setter Property="MinWidth" Value="8"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar"><Track x:Name="PART_Track" IsDirectionReversed="True"><Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType="Thumb"><Border Background="#3C3C3C" CornerRadius="4" Margin="0,4"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb></Track></ControlTemplate></Setter.Value></Setter></Style></ScrollViewer.Resources>'
-  $mid = if ($cards) { "<ScrollViewer MaxHeight=""390"" VerticalScrollBarVisibility=""Auto"" Margin=""0,18,0,0"">$bar<StackPanel Margin=""0,0,12,0"">$cards</StackPanel></ScrollViewer>" } else { '' }
+      $rd = New-Object System.Windows.Controls.RowDefinition; $rd.Height = 'Auto'; $det.RowDefinitions.Add($rd)
+      $lb = New-Object System.Windows.Controls.TextBlock; $lb.Text = $f[0]; $lb.FontSize = 12.5; $lb.Foreground = (Br '#8A8A85'); $lb.Margin = '0,4,14,0'; $lb.VerticalAlignment = 'Top'
+      [System.Windows.Controls.Grid]::SetRow($lb, $r); [System.Windows.Controls.Grid]::SetColumn($lb, 0)
+      $vl = New-Object System.Windows.Controls.TextBlock; $vl.Text = (Format-FixSentence ([string]$f[1])); $vl.FontSize = 12.5; $vl.Foreground = (Br '#DADAD5'); $vl.TextWrapping = 'Wrap'; $vl.Margin = '0,4,0,0'
+      [System.Windows.Controls.Grid]::SetRow($vl, $r); [System.Windows.Controls.Grid]::SetColumn($vl, 1)
+      [void]$det.Children.Add($lb); [void]$det.Children.Add($vl); $r++
+    }
+    if ($r -gt 0) { [void]$sp.Children.Add($det) }
+    $card.Child = $sp
+    [void]$u.FixRepCards.Children.Add($card)
+  }
   $cnt = @{}; foreach ($it in $items) { $cnt[[string]$it.result] = 1 + [int]$cnt[[string]$it.result] }
-  $sum = @(foreach ($k in 'fixed', 'restart', 'manual', 'failed') { if ($cnt[$k]) { "$($cnt[$k]) $(@{ fixed = 'repaired'; restart = 'need a restart'; manual = 'need you'; failed = 'not repaired' }[$k])" } }) -join "  $([char]0xB7)  "
-  $head = if (-not $items.Count) { 'No problem found' } elseif ($cnt['failed'] -or $cnt['manual']) { 'Troubleshooting finished - some findings need you' } elseif ($res.restart) { 'Troubleshooting finished - restart to complete' } else { 'Troubleshooting finished - all repaired' }
-  $text = if (-not $res) { 'No result - see C:\ProgramData\PSWloader\logs\fix.log.' } elseif (-not $items.Count) { 'The check found nothing that troubleshooting has to work on.' } else { "$sum.  The report is also in the support zip." }
-  $btn = if ($res -and $res.restart) { @('Restart now', 'Open report', 'Later') } else { @('Close', 'Open report') }
-  $script:PswUiResult = $btn.Count; $script:PswUiStay = @{ 2 = { if (Test-Path -LiteralPath $FixReport) { Start-Process notepad.exe -ArgumentList "`"$FixReport`"" } } }
-  $root2 = New-PswUiRoot $head $text $btn $mid
-  Show-PswUiRoot $root2 'PSWloader Dashboard' $script:FixPreview
-  $script:PswUiStay = @{}
-  if ($res -and $res.restart -and $script:PswUiResult -eq 1) { & shutdown.exe /r /t 5 /c 'PSWloader troubleshooting' }
+  $sumTpl = @{ fixed = '{0} repaired'; restart = '{0} need a restart'; manual = '{0} need you'; failed = '{0} not repaired' }
+  $sum = @(foreach ($k in 'fixed', 'restart', 'manual', 'failed') { if ($cnt[$k]) { LF $sumTpl[$k] @($cnt[$k]) } }) -join "  $([char]0xB7)  "
+  $head = if (-not $items.Count) { L 'No problem found' } elseif ($cnt['failed'] -or $cnt['manual']) { L 'Troubleshooting finished - some findings need you' } elseif ($res.restart) { L 'Troubleshooting finished - restart to complete' } else { L 'Troubleshooting finished - all repaired' }
+  $text = if (-not $res) { L 'No result - see C:\ProgramData\PSWloader\logs\fix.log.' } elseif (-not $items.Count) { L 'The check found nothing that troubleshooting has to work on.' } else { LF '{0}.  The report is also in the support zip.' @($sum) }
+  $u.FixRepHead.Text = $head
+  $u.FixRepSub.Text = $text
+  $u.FixRepOpen.Content = (L 'Open report')
+  $u.FixRepOpen.Visibility = if (Test-Path -LiteralPath $FixReport) { 'Visible' } else { 'Collapsed' }
+  if ($res -and $res.restart) {
+    $u.FixRepRestart.Content = (L 'Restart now'); $u.FixRepRestart.Visibility = 'Visible'
+    $u.FixRepClose.Content = (L 'Later'); $u.FixRepClose.Background = (Br '#262626'); $u.FixRepClose.BorderBrush = (Br '#454545'); $u.FixRepClose.Foreground = (Br '#F2F2F0')
+  } else {
+    $u.FixRepRestart.Visibility = 'Collapsed'
+    $u.FixRepClose.Content = (L 'Close'); $u.FixRepClose.Background = (Br $Blue); $u.FixRepClose.BorderBrush = (Br $Blue); $u.FixRepClose.Foreground = (Br '#FFFFFF')
+  }
+  Show-Page 'FixReport'
+  if ($script:FixPreview) {
+    $root.Measure([System.Windows.Size]::new(980, 680)); $root.Arrange([System.Windows.Rect]::new(0, 0, 980, 680)); $root.UpdateLayout()
+    $bmp = [System.Windows.Media.Imaging.RenderTargetBitmap]::new(1960, 1360, 192, 192, [System.Windows.Media.PixelFormats]::Pbgra32)
+    $bmp.Render($root); $enc = New-Object System.Windows.Media.Imaging.PngBitmapEncoder; $enc.Frames.Add([System.Windows.Media.Imaging.BitmapFrame]::Create($bmp))
+    $fs = [IO.File]::Create($script:FixPreview); $enc.Save($fs); $fs.Close()
+  }
 }
 function Get-Troubleshootable($ch) { @(@($ch.checks) | Where-Object { [int]$_.state -ge 2 -or ($_.fix -and $_.fix -ne 'restart' -and [int]$_.state -ge 1) -or ([string]$_.name -eq 'Crashes' -and [int]$_.state -ge 1) }) }
 $script:FixTimer = New-Object System.Windows.Threading.DispatcherTimer; $script:FixTimer.Interval = [TimeSpan]::FromMilliseconds(600)
 $script:FixTimer.Add_Tick({
   $lines = Read-Progress $FixProgress $script:FixStart
   $last = @($lines | Where-Object { $_ -match '^\d+\t' } | Select-Object -Last 1)
-  if ($last.Count) { $p = $last[0] -split "`t", 2; $u.HealthSub.Text = "Troubleshooting: $($p[0]) %  $($p[1])" }
+  if ($last.Count) { $p = $last[0] -split "`t", 2; $u.HealthSub.Text = (LF 'Troubleshooting: {0} %  {1}' @($p[0], (L $p[1]))) }
   if ($lines -contains 'DONE' -or ((Get-Date) - $script:FixStart).TotalMinutes -gt 12) {
     $script:FixTimer.Stop(); $u.CheckNow.IsEnabled = $true
     $res = $null; try { $f = Get-Item -LiteralPath $FixResult -ErrorAction Stop; if ($f.LastWriteTime -ge $script:FixStart.AddSeconds(-2)) { $res = Get-Content $FixResult -Raw | ConvertFrom-Json } } catch { }
@@ -1268,12 +1451,12 @@ $u.FixNow.Add_Click({
   $script:AfterCheck = {
     $fx = @(Get-Troubleshootable $script:Info.Checks)
     if (-not $fx.Count) { Say 'Nothing to troubleshoot' 'The fresh check found no problem.'; return }
-    $plan = ($fx | Select-Object -First 6 | ForEach-Object { "-  $((Get-HealthView $_)[1]): $($_.detail)" }) -join "`n"
-    if ($fx.Count -gt 6) { $plan += "`n-  and $($fx.Count - 6) more" }
-    if (-not (Ask 'Troubleshoot' "PSWloader looks for the cause of each finding, repairs what it can, checks again and shows a report:`n`n$plan`n`nDrivers may be installed again, and some repairs need a restart." 'Start')) { return }
+    $plan = ($fx | Select-Object -First 6 | ForEach-Object { $hv = Get-HealthView $_; "-  $(L $hv[1]): $(L $hv[2])" }) -join "`n"
+    if ($fx.Count -gt 6) { $plan += "`n" + (LF '-  and {0} more' @($fx.Count - 6)) }
+    if (-not (Ask 'Troubleshoot' ((L 'PSWloader looks for the cause of each finding, repairs what it can, checks again and shows a report:') + "`n`n$plan`n`n" + (L 'Drivers may be installed again, and some repairs need a restart.')) 'Start')) { return }
     $script:FixStart = Get-Date
     if (-not (Start-UserTask 'PSWloader Fix')) { Say 'Troubleshooting not available' 'The task is missing - run the PSWloader updater once.'; return }
-    $u.CheckNow.IsEnabled = $false; $u.FixNow.IsEnabled = $false; $u.HealthSub.Text = 'Troubleshooting: starting ...'; $script:FixTimer.Start()
+    $u.CheckNow.IsEnabled = $false; $u.FixNow.IsEnabled = $false; $u.HealthSub.Text = (L 'Troubleshooting: starting ...'); $script:FixTimer.Start()
   }
   Start-Check
 })
@@ -1298,16 +1481,17 @@ $BetaKey = 'HKCU:\Software\PSWloader'
 $u.UpdBeta.IsChecked = ((Get-ItemProperty -Path $BetaKey -Name BetaUpdates -ErrorAction SilentlyContinue).BetaUpdates -eq 1)
 function Find-Update {
   if ($script:UpdBusy) { return }   # v1.9: a download or install is running - its state stays on the page
-  if ((Restore-UpdState) -eq 'busy') { $u.UpdInstall.IsEnabled = $false; return }   # v1.9.5 (#47): attach to an already-running background download/install
+  $rs = Restore-UpdState
+  if ($rs -eq 'busy' -or $rs -eq 'ready') { if ($rs -eq 'busy') { $u.UpdInstall.IsEnabled = $false }; return }   # v1.9.7: keep already-staged local/GitHub package ready
   $beta = [bool]$u.UpdBeta.IsChecked
-  $u.UpdState.Text = 'Looking for updates ...'; $u.UpdInstall.IsEnabled = $false; $u.UpdInstall.Style = $root.Resources['Btn']
-  $u.UpdLatestCap.Text = 'NEWEST VERSION'
+  $u.UpdState.Text = (L 'Looking for updates ...'); $u.UpdInstall.IsEnabled = $false; $u.UpdInstall.Style = $root.Resources['Btn']
+  $u.UpdLatestCap.Text = (L 'NEWEST VERSION')
   # v1.9: PSWUpdater.exe started by hand hands its version over (HKCU UpdLocalVersion/UpdLocalExe): that release is offered
   $loc = [string](Get-ItemProperty -Path $BetaKey -Name UpdLocalVersion -ErrorAction SilentlyContinue).UpdLocalVersion
-  if ($loc -notmatch '^v\d+(\.\d+){1,3}(-[A-Za-z0-9._]+)?$') { $loc = '' }
+  if ($loc -notmatch '^v\d+(\.\d+){1,3}(-[A-Za-z0-9._-]+)?$') { $loc = '' }
   if ($loc) { try { Remove-ItemProperty -Path $BetaKey -Name UpdLocalVersion -ErrorAction Stop } catch { }
               $script:UpdLocalExe = [string](Get-ItemProperty -Path $BetaKey -Name UpdLocalExe -ErrorAction SilentlyContinue).UpdLocalExe
-              $u.UpdLatestCap.Text = 'VERSION OF THE STARTED UPDATER' }
+              $u.UpdLatestCap.Text = (L 'VERSION OF THE STARTED UPDATER') }
   $script:UpdLegacy = $false
   try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -1322,21 +1506,29 @@ function Find-Update {
       $all = @($resp | Where-Object { $_.tag_name -and -not $_.draft -and ($beta -or -not $_.prerelease) })
       $rel = $null; foreach ($r in $all) { if (-not $rel -or (Compare-PswVersion ([string]$r.tag_name) ([string]$rel.tag_name)) -gt 0) { $rel = $r } }
     }
-    if (-not $rel) { $u.UpdLatest.Text = '-'; $u.UpdLatestDate.Text = ''; $u.UpdState.Text = 'No release found.'; return }
+    if (-not $rel) { $u.UpdLatest.Text = '-'; $u.UpdLatestDate.Text = ''; $u.UpdState.Text = (L 'No release found.'); return }
     if ($script:UpdReady -and $script:UpdReadyTag -ne [string]$rel.tag_name) { $script:UpdReady = $false }   # another release than the prepared one
     $script:UpdRel = $rel
     $u.UpdLatest.Text = "$($rel.tag_name)$(if ($rel.prerelease) { '  (pre-release)' })"; $u.UpdLatestDate.Text = try { 'published ' + ([datetime]$rel.published_at).ToString('dd.MM.yyyy') } catch { '' }
     $cmp = Compare-PswVersion ([string]$rel.tag_name) ([string]$script:Info.Version)
-    if ($null -ne $cmp -and $cmp -gt 0) {   # only a newer version can be installed
-      $u.UpdState.Text = "PSWloader $($rel.tag_name) is available$(if ($rel.prerelease) { ' - a pre-release, experimental, at your own risk' })."; $u.UpdInstall.IsEnabled = $true; $u.UpdInstall.Style = $root.Resources['Primary']
-      $u.UpdInstall.Content = 'Download update' }
+    if ($null -ne $cmp -and ($cmp -gt 0 -or ($loc -and $cmp -ge 0))) {   # v1.9.11: allow upgrade or manual local reinstall of same version (still blocks downgrades)
+      $isReinstall = ($cmp -eq 0)
+      if ($isReinstall -and $script:UpdLocalExe -and (Test-Path -LiteralPath $script:UpdLocalExe)) {
+        $script:UpdLegacy = $true
+        $u.UpdState.Text = "PSWloader $($rel.tag_name) is already installed. Click to reinstall it via the Dashboard."
+        $u.UpdInstall.Content = (L 'Reinstall update')
+      } else {
+        $u.UpdState.Text = "PSWloader $($rel.tag_name) is available$(if ($rel.prerelease) { ' - a pre-release, experimental, at your own risk' })."
+        $u.UpdInstall.Content = (L 'Download update')
+      }
+      $u.UpdInstall.IsEnabled = $true; $u.UpdInstall.Style = $root.Resources['Primary'] }
     elseif ($null -eq $cmp) { $u.UpdState.Text = "The installed version ($($script:Info.Version)) could not be compared with $($rel.tag_name)." }
-    else { $u.UpdState.Text = 'PSWloader is up to date.' }
+    else { $u.UpdState.Text = (L 'PSWloader is up to date.') }
   } catch {
-    $u.UpdState.Text = 'GitHub could not be reached - check the network connection.'
-    if ($loc -and $script:UpdLocalExe -and (Test-Path -LiteralPath $script:UpdLocalExe)) {   # offline: the started updater itself, with a prompt
-      $script:UpdLegacy = $true; $u.UpdInstall.Content = 'Install from the file'; $u.UpdInstall.IsEnabled = $true; $u.UpdInstall.Style = $root.Resources['Primary']
-      $u.UpdState.Text = "GitHub could not be reached. You can install PSWloader $loc from the updater you started - Windows asks for administrator rights then." }
+    $u.UpdState.Text = (L 'GitHub could not be reached - check the network connection.')
+    if ($loc -and $script:UpdLocalExe -and (Test-Path -LiteralPath $script:UpdLocalExe)) {   # v1.9.7: unpublished/offline local updater -> stage into Dashboard native flow
+      $script:UpdLegacy = $true; $u.UpdLatest.Text = $loc; $u.UpdInstall.Content = (L 'Prepare local update'); $u.UpdInstall.IsEnabled = $true; $u.UpdInstall.Style = $root.Resources['Primary']
+      $u.UpdState.Text = "PSWloader $loc is not published on GitHub yet. Click 'Prepare local update' to stage it into the Dashboard." }
   }
 }
 $u.UpdCheck.Add_Click({ Find-Update })
@@ -1391,25 +1583,25 @@ Update-CuUi
 $u.CuUnlock.Add_Click({   # the switch only asks; the confirmation page decides
   $script:CuWant = [bool]$this.IsChecked; $script:CuToEff = $false
   if ($script:CuWant) {
-    $u.CuHead.Text = 'Unlock all 40 GPU units?'
-    $u.CuIntro.Text = 'The PS5 GPU has 40 compute units; 4 of them are switched off at the factory. Turning them on gives up to about 10 % more GPU power in demanding games.'
+    $u.CuHead.Text = (L 'Unlock all 40 GPU units?')
+    $u.CuIntro.Text = (L 'The PS5 GPU has 40 compute units; 4 of them are switched off at the factory. Turning them on gives up to about 10 % more GPU power in demanding games.')
     $u.CuRisk.Visibility = 'Visible'
-    $u.CuFoot.Text = 'Windows has to restart to turn them on.'
+    $u.CuFoot.Text = (L 'Windows has to restart to turn them on.')
   } else {
-    $u.CuHead.Text = 'Turn the extra GPU units off?'
-    $u.CuIntro.Text = 'Are you sure you want to go back to the 36 GPU units the PS5 ships with?'
+    $u.CuHead.Text = (L 'Turn the extra GPU units off?')
+    $u.CuIntro.Text = (L 'Are you sure you want to go back to the 36 GPU units the PS5 ships with?')
     $u.CuRisk.Visibility = 'Collapsed'
-    $u.CuFoot.Text = 'Windows has to restart to turn them off. If you had picture errors or crashes, switch the console off completely once after that.'
+    $u.CuFoot.Text = (L 'Windows has to restart to turn them off. If you had picture errors or crashes, switch the console off completely once after that.')
   }
   $u.PagePower.Visibility = 'Collapsed'; $u.PageCu.Visibility = 'Visible'
 })
 # v1.9.2: with all 40 units on, Efficiency (36 base units) needs a restart: the same confirmation page asks; Close keeps Performance
 function Open-CuEffPage {
   $script:CuWant = $false; $script:CuToEff = $true
-  $u.CuHead.Text = 'Switch to Efficiency?'
-  $u.CuIntro.Text = 'Efficiency uses the 36 GPU units the PS5 ships with. Switching turns all 40 GPU units off; you can turn them on again in Performance.'
+  $u.CuHead.Text = (L 'Switch to Efficiency?')
+  $u.CuIntro.Text = (L 'Efficiency uses the 36 GPU units the PS5 ships with. Switching turns all 40 GPU units off; you can turn them on again in Performance.')
   $u.CuRisk.Visibility = 'Collapsed'
-  $u.CuFoot.Text = 'Windows has to restart to turn the extra units off. Without a restart the preset stays on Performance.'
+  $u.CuFoot.Text = (L 'Windows has to restart to turn the extra units off. Without a restart the preset stays on Performance.')
   $u.PagePower.Visibility = 'Collapsed'; $u.PageCu.Visibility = 'Visible'
 }
 function Close-CuPage { $u.PageCu.Visibility = 'Collapsed'; Show-Page 'Power' }
@@ -1421,7 +1613,7 @@ function Confirm-Cu {   # only together with the restart; Close leaves everythin
                          customTemps = @($script:FanTemps.ToArray()); customDuties = @($script:FanDuties.ToArray()) }
   }
   $t0 = (Get-Date).ToUniversalTime()
-  if (-not (Set-CuMode $on $extra)) { Close-CuPage; $u.PwrStatus.Text = 'The setting could not be saved - run the PSWloader updater once.'; return }
+  if (-not (Set-CuMode $on $extra)) { Close-CuPage; $u.PwrStatus.Text = (L 'The setting could not be saved - run the PSWloader updater once.'); return }
   if ($script:CuToEff) {
     # r4: Set-CuMode returns when CuMode is written (the first step of the request); the preset is saved after it (ThermalManager
     # -SetPreset -> PS5UEFI.CFG, then power-state.json). The restart came before that, so Windows started in Performance (36 units).
@@ -1431,7 +1623,7 @@ function Confirm-Cu {   # only together with the restart; Close leaves everythin
                $ok = [string]$ps.powerPreset -eq 'efficiency' -and ([datetime]$ps.appliedAt).ToUniversalTime() -gt $t0 } catch { } }
     while (-not $ok -and (Get-Date) -lt $deadline)
     $script:PwrPreset = 'efficiency'; $script:CuToEff = $false; Update-PowerFanButtons; Draw-FanCurve
-    if (-not $ok) { Close-CuPage; Update-CuUi; $u.PwrStatus.Text = 'Efficiency is still being saved - restart Windows in a minute to finish.'; return }
+    if (-not $ok) { Close-CuPage; Update-CuUi; $u.PwrStatus.Text = (L 'Efficiency is still being saved - restart Windows in a minute to finish.'); return }
   }
   Close-CuPage; Update-CuUi
   $u.PwrStatus.Text = "Restarting - all 40 GPU units $(if ($on) { 'on' } else { 'off' }) ..."
@@ -1473,11 +1665,11 @@ function Show-UpdResult {
   $seen = [string](Get-ItemProperty -Path $k -Name UpdResultShown -ErrorAction SilentlyContinue).UpdResultShown
   if ($seen -eq [string]$r.at) { return $false }
   $ok = $r.status -eq 'OK' -or $r.status -eq 'WARN'
-  $u.UpdResultHead.Text = if ($ok) { "PSWloader $($r.version) is installed" } else { "The update to PSWloader $($r.version) did not finish" }
-  $txt = if ($ok) { "Updated from $($r.previous) to $($r.version)." } else { 'Nothing was restarted. The log is in C:\PSWSetup\Update.' }
+  $u.UpdResultHead.Text = if ($ok) { (L "PSWloader $($r.version) is installed") } else { (L "The update to PSWloader $($r.version) did not finish") }
+  $txt = if ($ok) { (L "Updated from $($r.previous) to $($r.version).") } else { (L 'Nothing was restarted. The log is in C:\PSWSetup\Update.') }
   $u.UpdNews.Visibility = 'Collapsed'
-  $w = @($r.warnings | Where-Object { $_ }); if ($w.Count) { $txt += "`nNotes: " + ($w -join '; ') }
-  if ($ok -and $r.payloadChanged) { $txt += "`n`nImportant: This release also updates PSWloader.elf - please replace PSWloader.elf in your PS5 Payload Manager." }
+  $w = @($r.warnings | Where-Object { $_ }); if ($w.Count) { $txt += "`n" + (L 'Notes') + ': ' + ($w -join '; ') }
+  if ($ok -and $r.payloadChanged) { $txt += "`n`n" + (L 'Important: This release also updates PSWloader.elf - please replace PSWloader.elf in your PS5 Payload Manager.') }
   $u.UpdResultText.Text = $txt
   $u.UpdResult.Background = (Br $(if ($ok) { '#1E2A20' } else { '#2E2020' })); $u.UpdResult.BorderBrush = (Br $(if ($ok) { '#4E9A58' } else { '#C0504D' }))
   Set-UpdView 'result'
@@ -1494,16 +1686,16 @@ $script:UpdTimer.Add_Tick({
     if (-not $st) { return }
     if ($script:UpdSince -and [datetime]$st.at -lt $script:UpdSince) { return }   # the status before our request
     switch ([string]$st.phase) {
-      'downloading' { $script:UpdBusy = $true; Set-UpdView 'prog'; Set-UpdBar ([int]$st.percent) ([string]$st.text); $u.UpdState.Text = "Downloading PSWloader $($st.version) ..." }
-      'verifying'   { $script:UpdBusy = $true; Set-UpdView 'prog'; Set-UpdBar 100 ([string]$st.text); $u.UpdState.Text = 'Checking the package ...' }
-      'ready'       { $script:UpdBusy = $false; $script:UpdTimer.Stop(); Set-UpdView 'ask'; $u.UpdAskHead.Text = "PSWloader $($st.version) is downloaded"
-                      $askMsg = 'Start update: the screen switches to the update view, keyboard and mouse pause, and the console restarts by itself when the update is installed. Save your work first.'
-                      if ($st.payloadChanged) { $askMsg += "`n`nImportant: This release also updates PSWloader.elf - please replace PSWloader.elf in your PS5 Payload Manager after the restart." }
+      'downloading' { $script:UpdBusy = $true; Set-UpdView 'prog'; Set-UpdBar ([int]$st.percent) (L ([string]$st.text)); $u.UpdState.Text = (L "Downloading PSWloader $($st.version) ...") }
+      'verifying'   { $script:UpdBusy = $true; Set-UpdView 'prog'; Set-UpdBar 100 (L ([string]$st.text)); $u.UpdState.Text = (L 'Checking the package ...') }
+      'ready'       { $script:UpdBusy = $false; $script:UpdTimer.Stop(); Set-UpdView 'ask'; $u.UpdAskHead.Text = (L "PSWloader $($st.version) is downloaded")
+                      $askMsg = L 'Start update: the screen switches to the update view, keyboard and mouse pause, and the console restarts by itself when the update is installed. Save your work first.'
+                      if ($st.payloadChanged) { $askMsg += "`n`n" + (L 'Important: This release also updates PSWloader.elf - please replace PSWloader.elf in your PS5 Payload Manager after the restart.') }
                       $u.UpdAskText.Text = $askMsg
-                      $u.UpdState.Text = "PSWloader $($st.version) is ready to install."; $u.UpdInstall.Content = 'Start update'; $u.UpdInstall.IsEnabled = $true; $u.UpdInstall.Style = $root.Resources['Primary']; $script:UpdReady = $true; $script:UpdReadyTag = [string]$st.version }
-      'installing'  { $script:UpdBusy = $true; Set-UpdView 'prog'; Set-UpdBar ([int]$st.percent) ([string]$st.text); $u.UpdState.Text = "Installing PSWloader $($st.version) ..." }
-      'restarting'  { $script:UpdBusy = $true; Set-UpdView 'prog'; Set-UpdBar 100 'The console restarts now.'; $u.UpdState.Text = 'The update is installed - restarting ...' }
-      'failed'      { $script:UpdBusy = $false; $script:UpdTimer.Stop(); Set-UpdView ''; $u.UpdState.Text = [string]$st.text; $u.UpdInstall.Content = 'Try again'; $u.UpdInstall.IsEnabled = [bool]$script:UpdRel }
+                      $u.UpdState.Text = (L "PSWloader $($st.version) is ready to install."); $u.UpdInstall.Content = (L 'Start update'); $u.UpdInstall.IsEnabled = $true; $u.UpdInstall.Style = $root.Resources['Primary']; $script:UpdReady = $true; $script:UpdReadyTag = [string]$st.version }
+      'installing'  { $script:UpdBusy = $true; Set-UpdView 'prog'; Set-UpdBar ([int]$st.percent) (L ([string]$st.text)); $u.UpdState.Text = (L "Installing PSWloader $($st.version) ...") }
+      'restarting'  { $script:UpdBusy = $true; Set-UpdView 'prog'; Set-UpdBar 100 (L 'The console restarts now.'); $u.UpdState.Text = (L 'The update is installed - restarting ...') }
+      'failed'      { $script:UpdBusy = $false; $script:UpdTimer.Stop(); Set-UpdView ''; $u.UpdState.Text = (L ([string]$st.text)); $u.UpdInstall.Content = (L 'Try again'); $u.UpdInstall.IsEnabled = [bool]$script:UpdRel }
     }
   } catch { }
 })
@@ -1521,26 +1713,26 @@ function Start-UpdDownload {
 }
 function Start-UpdInstall {
   $script:UpdSince = (Get-Date).AddSeconds(-2)
-  if (-not (Request-Update @{ action = 'start' })) { $u.UpdState.Text = 'The update task did not start - run the PSWloader updater once.'; return }
+  if (-not (Request-Update @{ action = 'start' })) { $u.UpdState.Text = (L 'The update task did not start - run the PSWloader updater once.'); return }
   $script:UpdBusy = $true; $script:UpdReady = $false; $u.UpdInstall.IsEnabled = $false; Set-UpdView 'prog'; Set-UpdBar 0 'Starting the install ...'
   $scr = "$env:ProgramFiles\PSWloader\PSWUpdateScreen.ps1"
   if (Test-Path $scr) { Start-Process "$env:SystemRoot\System32\conhost.exe" -ArgumentList "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$scr`"" -WindowStyle Hidden }
   $script:UpdTimer.Start()
 }
 $u.UpdInstall.Add_Click({
-  if ($script:UpdLegacy -and $script:UpdLocalExe -and (Test-Path -LiteralPath $script:UpdLocalExe)) { Start-Process -FilePath $script:UpdLocalExe -ArgumentList '/legacy' -WorkingDirectory (Split-Path $script:UpdLocalExe); return }
+  if ($script:UpdLegacy -and $script:UpdLocalExe -and (Test-Path -LiteralPath $script:UpdLocalExe)) { Start-Process -FilePath $script:UpdLocalExe -ArgumentList '/stage-dashboard' -WorkingDirectory (Split-Path $script:UpdLocalExe); return }
   if ($script:UpdReady) { Set-UpdView ''; Start-UpdInstall } else { Start-UpdDownload } })   # v1.9.2: one button - "Start update" starts it
 function Take-OpenPage {   # v1.9: HKCU OpenPage = a page another program asked for (PSWUpdateCheck, PSWUpdater.exe)
   $k = 'HKCU:\Software\PSWloader'; $v = [string](Get-ItemProperty -Path $k -Name OpenPage -ErrorAction SilentlyContinue).OpenPage
   if ($v) { try { Remove-ItemProperty -Path $k -Name OpenPage -ErrorAction Stop } catch { } }
   if (@('Overview', 'Power', 'Health', 'Tools', 'Updates', 'Support', 'WhatsNew') -contains $v) { $v } else { '' }
 }
-function Restore-UpdState {   # at the start: a running/prepared update, or the result after the update restart
-  if (Show-UpdResult) { return 'result' }
+function Restore-UpdState {   # v1.9.11: check active/staged package BEFORE Show-UpdResult, and allow >= 0 (upgrade + same-version reinstall)
   $st = Read-JsonFile $UpdStatusFile
   $inst = [string](Read-JsonFile "$Data\version.json").version
-  if ($st -and $st.phase -eq 'ready' -and (Test-Path "$Data\update\pkg") -and (Compare-PswVersion ([string]$st.version) $inst) -gt 0) { $script:UpdSince = $null; $script:UpdTimer.Start(); return 'ready' }
+  if ($st -and $st.phase -eq 'ready' -and (Test-Path "$Data\update\pkg") -and (Compare-PswVersion ([string]$st.version) $inst) -ge 0) { $script:UpdSince = $null; $script:UpdTimer.Start(); return 'ready' }
   if ($st -and @('downloading', 'verifying', 'installing') -contains [string]$st.phase -and ((Get-Date) - [datetime]$st.at).TotalMinutes -lt 10) { $script:UpdSince = $null; $script:UpdTimer.Start(); return 'busy' }
+  if (Show-UpdResult) { return 'result' }
   ''
 }
 # v1.9.2: "What's new" page. psw-welcome.ps1 -NewsJson keeps the news (one place for them): the releases after the previous
@@ -1577,12 +1769,12 @@ $script:PwrPreset = 'oc'   # v1.3: Performance is the default, Balanced/Standard
 $script:FanPreset = 0
 $script:LiveSoC = $null; $script:LiveFan = $null
 $script:FanCurvePresets = @{
-  0 = @{ t = @(55,68,72,76,80,84,87,89); d = @(10,10,10,15,24,42,68,100) }   # Silent (Efficiency)
-  1 = @{ t = @(55,68,72,76,80,84,87,89); d = @(10,10,14,22,34,46,68,100) }   # Balanced (Standard)
-  2 = @{ t = @(55,68,72,76,80,84,87,89); d = @(10,10,16,26,38,50,72,100) }   # Performance (OC)
+  0 = @{ t = @(55,70,76,81,85,89,92,95); d = @(10,10,16,24,34,46,64,100) }   # Silent (Efficiency) - v1.34.0 smooth
+  1 = @{ t = @(55,68,74,79,84,88,91,94); d = @(10,12,20,28,40,54,72,100) }   # Balanced (Standard) - v1.34.0 smooth
+  2 = @{ t = @(55,66,72,78,83,87,91,94); d = @(12,16,24,34,46,58,76,100) }   # Performance (OC) - v1.34.0 smooth
 }
-$script:FanTemps  = [System.Collections.Generic.List[int]]::new([int[]]@(55,68,72,76,80,84,87,89))
-$script:FanDuties = [System.Collections.Generic.List[int]]::new([int[]]@(10,10,14,22,34,46,68,100))
+$script:FanTemps  = [System.Collections.Generic.List[int]]::new([int[]]@(55,68,74,79,84,88,91,94))
+$script:FanDuties = [System.Collections.Generic.List[int]]::new([int[]]@(10,12,20,28,40,54,72,100))
 $script:FanDragIdx = -1
 $script:FanHoverIdx = -1
 $script:FanDirty = $false
@@ -1728,7 +1920,7 @@ function Move-FanPoint([int]$Idx, [double]$X, [double]$Y) {
   $tc = [int][Math]::Round($m.tMin + (($X - $m.ml) / $m.pw) * ($m.tMax - $m.tMin))
   $dp = [int][Math]::Round((1.0 - (($Y - $m.mt) / $m.ph)) * 100.0)
   $tLo = if ($Idx -eq 0) { 35 } else { $script:FanTemps[$Idx - 1] + 1 }
-  $tHi = if ($Idx -eq $last) { 89 } else { $script:FanTemps[$Idx + 1] - 1 }
+  $tHi = if ($Idx -eq $last) { 95 } else { $script:FanTemps[$Idx + 1] - 1 }
   $script:FanTemps[$Idx] = [Math]::Max($tLo, [Math]::Min($tHi, $tc))
   if ($Idx -eq $last) { $script:FanDuties[$last] = 100 }
   else {
@@ -1745,10 +1937,10 @@ function Move-FanPoint([int]$Idx, [double]$X, [double]$Y) {
 function Add-FanPointAt([double]$X, [double]$Y) {
   if ([double]::IsNaN($X) -or [double]::IsNaN($Y) -or [double]::IsInfinity($X) -or [double]::IsInfinity($Y)) { return -1 }   # v1.7.2
   $cnt = $script:FanTemps.Count
-  if ($cnt -ge 8) { $u.PwrStatus.Text = 'Maximum 8 points reached - right-click any point to remove one first.'; return -1 }
+  if ($cnt -ge 8) { $u.PwrStatus.Text = (L 'Maximum 8 points reached - right-click any point to remove one first.'); return -1 }
   $m = Get-FanPlotMetrics
   if ($X -lt $m.ml -or $X -gt ($m.ml + $m.pw) -or $Y -lt $m.mt -or $Y -gt ($m.mt + $m.ph)) { return -1 }
-  $tc = [int][Math]::Max(35, [Math]::Min(88, [Math]::Round($m.tMin + (($X - $m.ml) / $m.pw) * ($m.tMax - $m.tMin))))
+  $tc = [int][Math]::Max(35, [Math]::Min(94, [Math]::Round($m.tMin + (($X - $m.ml) / $m.pw) * ($m.tMax - $m.tMin))))
   $dp = [int][Math]::Max(10, [Math]::Min(100, [Math]::Round((1.0 - (($Y - $m.mt) / $m.ph)) * 100.0)))
   # Avoid exact duplicate temperature
   if ($script:FanTemps.Contains($tc)) {
@@ -1769,8 +1961,8 @@ function Add-FanPointAt([double]$X, [double]$Y) {
 }
 function Remove-FanPointAt([int]$Idx) {
   $cnt = $script:FanTemps.Count
-  if ($cnt -le 2) { $u.PwrStatus.Text = 'At least 2 points are required.'; return }
-  if ($Idx -lt 0 -or $Idx -ge ($cnt - 1)) { $u.PwrStatus.Text = 'The 100 % thermal safety point cannot be removed.'; return }
+  if ($cnt -le 2) { $u.PwrStatus.Text = (L 'At least 2 points are required.'); return }
+  if ($Idx -lt 0 -or $Idx -ge ($cnt - 1)) { $u.PwrStatus.Text = (L 'The 100 % thermal safety point cannot be removed.'); return }
   $script:FanTemps.RemoveAt($Idx); $script:FanDuties.RemoveAt($Idx)
   $script:FanHoverIdx = -1; $script:FanPreset = 3; $script:FanDirty = $true
   Update-PowerFanButtons; Draw-FanCurve
@@ -1781,7 +1973,7 @@ function Export-FanCurve8 {
   $cnt = $script:FanTemps.Count
   $tOut = New-Object int[] 8; $dOut = New-Object int[] 8
   if ($cnt -eq 8) {
-    for ($i = 0; $i -lt 8; $i++) { $tOut[$i] = [Math]::Max(40, [Math]::Min(89, $script:FanTemps[$i])); $dOut[$i] = $script:FanDuties[$i] }
+    for ($i = 0; $i -lt 8; $i++) { $tOut[$i] = [Math]::Max(40, [Math]::Min(95, $script:FanTemps[$i])); $dOut[$i] = $script:FanDuties[$i] }
   } else {
     $t0 = [double]$script:FanTemps[0]; $tN = [double]$script:FanTemps[$cnt - 1]
     for ($i = 0; $i -lt 8; $i++) {
@@ -1883,8 +2075,8 @@ function Update-LedKnob {
   $u.LedMixB.Text = '{0} %' -f $script:LedMix[0]; $u.LedMixW.Text = '{0} %' -f $script:LedMix[1]; $u.LedMixA.Text = '{0} %' -f $script:LedMix[2] }
 function Update-LedUi {
   $u.LedMixRing.Visibility = $(if ($script:LedColor -eq 'mix') { 'Visible' } else { 'Collapsed' })   # v1.8.4: the sphere icon is not a preset button
-  $u.LedName.Text = @{ blue = 'Blue'; white = 'White'; amber = 'Amber'; ice = 'Ice blue'; purple = 'Purple'; mix = 'Own mix' }[$script:LedColor]
-  $u.LedPct.Text = $(if ($script:LedLevel -le 0) { 'Off' } else { '{0} %' -f [int]$script:LedLevel })
+  $u.LedName.Text = (L (@{ blue = 'Blue'; white = 'White'; amber = 'Amber'; ice = 'Ice blue'; purple = 'Purple'; mix = 'Own mix' }[$script:LedColor]))
+  $u.LedPct.Text = $(if ($script:LedLevel -le 0) { L 'Off' } else { '{0} %' -f [int]$script:LedLevel })
   foreach ($k in @(@('blue', $u.LedBlue), @('white', $u.LedWhite), @('amber', $u.LedAmber), @('ice', $u.LedIce), @('purple', $u.LedPurple))) { $k[1].Style = $root.Resources[$(if ($script:LedColor -eq $k[0]) { 'Primary' } else { 'Btn' })] }
 }
 function Write-Led {
@@ -1957,7 +2149,7 @@ $ledSphereImg.BeginInit(); $ledSphereImg.StreamSource = New-Object IO.MemoryStre
 $u.LedSphere.Fill = New-Object System.Windows.Media.ImageBrush $ledSphereImg
 $u.LedMixIcon.Fill = New-Object System.Windows.Media.ImageBrush $ledSphereImg   # v1.8.4: the Mix button is the sphere itself
 function Apply-PowerFan {
-  $u.PwrStatus.Text = 'Applying ...'
+  $u.PwrStatus.Text = (L 'Applying ...')
   $reqDir = "$Data\power-req"; $reqFile = "$reqDir\request.json"
   try { if (-not (Test-Path -LiteralPath $reqDir)) { New-Item -ItemType Directory -Force $reqDir | Out-Null } } catch { }
   $payload = [ordered]@{
@@ -1981,8 +2173,8 @@ function Apply-PowerFan {
         Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$helper`" -RequestFile `"$reqFile`""
         $script:FanDirty = $false
         $u.PwrStatus.Text = "Active: $pLabel  $([char]0xB7)  Fan: $fLabel (applied live)."
-      } catch { $u.PwrStatus.Text = 'Cancelled or administrator rights required.' }
-    } else { $u.PwrStatus.Text = 'PSWloader Power task missing - run the PSWloader updater once.' }
+      } catch { $u.PwrStatus.Text = (L 'Cancelled or administrator rights required.') }
+    } else { $u.PwrStatus.Text = (L 'PSWloader Power task missing - run the PSWloader updater once.') }
   }
 }
 $u.FanCanvas.Add_SizeChanged({ if ($u.PagePower.Visibility -eq 'Visible') { Draw-FanCurve } })
@@ -2037,7 +2229,7 @@ $u.PwrOc.Add_MouseLeftButtonDown({ $_.Handled = $true; $script:PwrPreset = 'oc';
 $u.FanSilent.Add_Click({ $script:FanPreset = 0; Set-FanPoints $script:FanCurvePresets[0].t $script:FanCurvePresets[0].d; Update-PowerFanButtons; Draw-FanCurve; Apply-PowerFan })
 $u.FanBalanced.Add_Click({ $script:FanPreset = 1; Set-FanPoints $script:FanCurvePresets[1].t $script:FanCurvePresets[1].d; Update-PowerFanButtons; Draw-FanCurve; Apply-PowerFan })
 $u.FanPerf.Add_Click({ $script:FanPreset = 2; Set-FanPoints $script:FanCurvePresets[2].t $script:FanCurvePresets[2].d; Update-PowerFanButtons; Draw-FanCurve; Apply-PowerFan })
-$u.FanCustom.Add_Click({ $script:FanPreset = 3; Update-PowerFanButtons; Draw-FanCurve; $u.PwrStatus.Text = 'Drag points, click to add (max 8), right-click to remove, then Apply.' })
+$u.FanCustom.Add_Click({ $script:FanPreset = 3; Update-PowerFanButtons; Draw-FanCurve; $u.PwrStatus.Text = (L 'Drag points, click to add (max 8), right-click to remove, then Apply.') })
 $u.FanReset.Add_Click({ $p = 0;   # v1.3: both profiles default to the silent curve
   $script:FanPreset = $p; Set-FanPoints $script:FanCurvePresets[$p].t $script:FanCurvePresets[$p].d; Update-PowerFanButtons; Draw-FanCurve; Apply-PowerFan })
 $u.FanApply.Add_Click({ Apply-PowerFan })
@@ -2141,14 +2333,27 @@ $script:DispTimer.Add_Tick({
   if ($script:DispSeen -ne $h.Id) { $script:DispSeen = $h.Id; $script:DispSince = Get-Date; return }
   if (((Get-Date) - $script:DispSince).TotalSeconds -lt 60 -or $script:DispAsked -eq $h.Id) { return }
   $script:DispAsked = $h.Id
-  $mon = if ($h.Name) { $h.Name } else { 'A display' }
-  $text = "$mon was connected after the console started, so Windows is running at $($h.CurW) x $($h.CurH). PSWloader sets the resolution when the console starts - restart now to use $($h.W) x $($h.H)?"
+  $mon = if ($h.Name) { $h.Name } else { L 'A display' }
+  $text = (L '{0} was connected after the console started, so Windows is running at {1} x {2}. PSWloader sets the resolution when the console starts - restart now to use {3} x {4}?') -f $mon, $h.CurW, $h.CurH, $h.W, $h.H
   if (-not $w.IsVisible -or $w.WindowState -eq 'Minimized') { Show-Dash 'Overview' }
   if (Ask 'New display detected' $text 'Restart now') { Start-Process shutdown.exe -ArgumentList '/r /t 0' -WindowStyle Hidden } })
 $script:DispTimer.Start()
 function Test-DashActive { return ($w.IsVisible -and $w.WindowState -ne 'Minimized') }
 function Set-DashPriority([bool]$Active) {
-  try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = if ($Active) { [System.Diagnostics.ProcessPriorityClass]::Normal } else { [System.Diagnostics.ProcessPriorityClass]::BelowNormal } } catch { }
+  try {
+    $proc = [System.Diagnostics.Process]::GetCurrentProcess()
+    $proc.PriorityClass = if ($Active) { [System.Diagnostics.ProcessPriorityClass]::Normal } else { [System.Diagnostics.ProcessPriorityClass]::BelowNormal }
+    if (-not $Active) {
+      # v1.9.8: release managed + WPF working set when hidden in tray or minimized so games & Shared VRAM get maximum RAM
+      [System.GC]::Collect()
+      [System.GC]::WaitForPendingFinalizers()
+      [System.GC]::Collect()
+      if (-not ('PswMemTrim.Native' -as [type])) {
+        Add-Type -Namespace PswMemTrim -Name Native -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool SetProcessWorkingSetSize(System.IntPtr h, System.IntPtr min, System.IntPtr max);'
+      }
+      [void][PswMemTrim.Native]::SetProcessWorkingSetSize($proc.Handle, [IntPtr](-1), [IntPtr](-1))
+    }
+  } catch { }
 }
 $script:LiveTimer = New-Object System.Windows.Threading.DispatcherTimer; $script:LiveTimer.Interval = [TimeSpan]::FromSeconds(1)
 $script:LiveTimer.Add_Tick({
@@ -2157,7 +2362,7 @@ $script:LiveTimer.Add_Tick({
 })   # v1.7.2: no redraw while dragging (it stuttered)
 # the window comes first; three background runspaces read the data (info, performance counters, number of cores) and a
 # timer puts each result on the pages when it is there
-$u.HealthSub.Text = 'Reading ...'; $u.StatusHead.Text = 'Reading ...'; $u.SideState.Text = 'Reading ...'
+$u.HealthSub.Text = (L 'Reading ...'); $u.StatusHead.Text = (L 'Reading ...'); $u.SideState.Text = (L 'Reading ...')
 $script:Bg = @{}; $script:LastChecksTicks = [int64]0; $script:DynPending = $false; $script:LastBgHealth = Get-Date
 function Start-Bg([string]$Name, [string]$Script, [object[]]$BgArgs = @()) {
   if ($script:Bg.ContainsKey($Name)) { return }
@@ -2194,7 +2399,7 @@ $script:BgTimer.Add_Tick({
       # a fresh check in the background when the last one is older than an hour
       if (-not $cf0 -or $cf0.LastWriteTime -lt (Get-Date).AddHours(-1)) { Start-Check }
     } elseif ($n -eq 'counters') { $script:Pc = if ($res) { $res } else { New-Counters } }
-    elseif ($n -eq 'cores') { $script:Cores = [int]$res; if ($script:Info -and $script:Cores) { $script:Info.Cores = $script:Cores; if ($script:CpuSpec) { $script:CpuSpec.Tag.Text = "$($script:Info.Cpu), $($script:Cores) cores, $($script:Info.Threads) threads" } } }
+    elseif ($n -eq 'cores') { $script:Cores = [int]$res; if ($script:Info -and $script:Cores) { $script:Info.Cores = $script:Cores; if ($script:CpuSpec) { $script:CpuSpec.Tag.Text = "$($script:Info.Cpu), $($script:Cores) $(L 'cores'), $($script:Info.Threads) $(L 'threads')" } } }
     elseif ($n -eq 'dyn' -and $res -and $script:Info) {
       # v1.4: apply live hardware updates (Display/Monitor, Network, GPU, Storage, Health) without rebuilding the whole page
       if ($res.Display) {
@@ -2202,9 +2407,10 @@ $script:BgTimer.Add_Tick({
         if ($script:DispSpec) { $script:DispSpec.Tag.Text = ((@($res.Display, $res.Monitor) | Where-Object { $_ }) -join ', ') }
       }
       if ($res.Gpu) { $script:Info.Gpu = $res.Gpu; if ($script:GpuSpec) { $script:GpuSpec.Tag.Text = $res.Gpu } }
-      if ($res.GpuDriver) {
-        $script:Info.GpuDriver = $res.GpuDriver
-        if ($script:GpuDrvSpec) { $script:GpuDrvSpec.Tag.Text = ((@("$($res.GpuDriver)", $(if ($script:Info.Vram) { "$(Size $script:Info.Vram) video memory" })) | Where-Object { $_ }) -join ', ') }
+      if ($res.Vram) { $script:Info.Vram = $res.Vram }
+      if ($res.GpuDriver -or $res.Vram) {
+        if ($res.GpuDriver) { $script:Info.GpuDriver = $res.GpuDriver }
+        if ($script:GpuDrvSpec) { $script:GpuDrvSpec.Tag.Text = ((@("$($script:Info.GpuDriver)", $(if ($script:Info.Vram) { LF '{0} video memory' @((Size $script:Info.Vram)) })) | Where-Object { $_ }) -join ', ') }
       }
       if ($res.Net) {
         $netChanged = ($res.Net -ne $script:Info.Net)
@@ -2300,10 +2506,10 @@ if (-not $SelfTest) {
   $ti = "$Data\icons\psw-dashboard.ico"; $script:Tray.Icon = if (Test-Path $ti) { New-Object System.Drawing.Icon($ti) } else { [System.Drawing.SystemIcons]::Information }
   $script:Tray.Text = 'PSWloader Dashboard'
   $cm = New-Object System.Windows.Forms.ContextMenuStrip
-  [void]$cm.Items.Add('Open Dashboard', $null, [EventHandler]{ Show-Dash })
-  [void]$cm.Items.Add('Health', $null, [EventHandler]{ Show-Dash 'Health' })
+  [void]$cm.Items.Add((L 'Open Dashboard'), $null, [EventHandler]{ Show-Dash })
+  [void]$cm.Items.Add((L 'Health'), $null, [EventHandler]{ Show-Dash 'Health' })
   [void]$cm.Items.Add('-')
-  [void]$cm.Items.Add('Exit', $null, [EventHandler]{ Exit-Dash })
+  [void]$cm.Items.Add((L 'Exit'), $null, [EventHandler]{ Exit-Dash })
   $script:Tray.ContextMenuStrip = $cm
   $script:Tray.Add_MouseClick([System.Windows.Forms.MouseEventHandler]{ param($s, $e) if ($e.Button -eq 'Left') { Show-Dash } })
   $script:Tray.Add_BalloonTipClicked([EventHandler]{ Show-Dash 'Health' })
@@ -2318,7 +2524,7 @@ $w.Add_Closing({ param($s, $e)
     $e.Cancel = $true; $w.Hide(); Set-DashPriority $false
     $k = 'HKCU:\Software\PSWloader'
     if (-not (Get-ItemProperty -Path $k -Name DashboardTrayHint -ErrorAction SilentlyContinue)) {
-      $script:Tray.ShowBalloonTip(6000, 'PSWloader keeps running', 'The Dashboard checks PSWloader in the background and tells you about problems. Open or exit it here.', 'Info')
+      $script:Tray.ShowBalloonTip(6000, (L 'PSWloader keeps running'), (L 'The Dashboard checks PSWloader in the background and tells you about problems. Open or exit it here.'), 'Info')
       try { if (-not (Test-Path $k)) { New-Item -Path $k -Force | Out-Null }; Set-ItemProperty -Path $k -Name DashboardTrayHint -Value 1 -Type DWord } catch { } } } })
 $w.Add_Closed({
   $script:LiveTimer.Stop(); $script:DynTimer.Stop(); $script:BgTimer.Stop(); $script:ShowTimer.Stop()

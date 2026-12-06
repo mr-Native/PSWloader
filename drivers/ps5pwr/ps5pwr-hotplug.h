@@ -154,6 +154,11 @@ struct ps5_hp {
     /* v1.33 re-detection: end of the window after our own start (0 = closed); the one unplug / EDID already taken */
     uint64_t redetect_until_ms;
     int redetect_unplug, redetect_edid;
+    /* v1.35: native HDMI 2.1 FRL on FLAVA3 (4K100 VIC 117 / 4K120 VIC 118) */
+    uint8_t frl_rate;                      /* trained FRL rate from EDID byte 0 bits 3:1 (0..6) */
+    int frl_active;                        /* 1 while FLAVA3 is driving native FRL (needs SCDC 0x31=0 on TMDS exit) */
+    void (*sleep_ms)(void *ctx, unsigned ms);
+    void *sleep_ctx;
 };
 
 /* supplied by the caller (driver: DbgPrintEx + ring; host test: buffer) */

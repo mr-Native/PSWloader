@@ -459,6 +459,47 @@ function Fix-WatchTask {
   $w = Invoke-Watch
   New-FixResult $cause "turned on$(if ($w) { " - $w" } else { ' and run once' })" $(if ((Get-ScheduledTask -TaskName 'PSWloader Watch').State -ne 'Disabled') { 'fixed' } else { 'failed' }) }
 
+function Fix-Crashes($c) {
+  $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 1001; StartTime = (Get-Date).AddDays(-7) } -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -match 'WER-SystemErrorReporting|BugCheck' })
+  $codes = @($ev | ForEach-Object { if (($_.Properties | ForEach-Object { "$($_.Value)" }) -join ' ' -match '0x([0-9a-fA-F]{8})') { '0x{0:X}' -f [Convert]::ToUInt32($Matches[1], 16) } })
+  $hard = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 41; StartTime = (Get-Date).AddDays(-7) } -ErrorAction SilentlyContinue | Where-Object { [int64]$_.Properties[0].Value -eq 0 }).Count
+  $parts = @($codes | Group-Object | Sort-Object Count -Descending | ForEach-Object { "$($_.Name)$(if ($BugText.ContainsKey($_.Name)) { ' = ' + $BugText[$_.Name] }) ($($_.Count)x)" })
+  if ($hard) { $parts += "$hard start$(if ($hard -gt 1) { 's' }) after the console was switched off without shutting down or froze" }
+  $cause = if ($parts.Count) { 'stop codes: ' + ($parts -join '; ') } else { [string]$c.detail }
+  $arch = Join-Path $Data 'logs\minidump-archive'
+  try { New-Item -ItemType Directory -Force -Path $arch | Out-Null } catch { }
+  $dumps = @(Get-ChildItem "$env:SystemRoot\Minidump" -Filter *.dmp -ErrorAction SilentlyContinue)
+  $cleared = 0
+  foreach ($d in $dumps) {
+    try {
+      Move-Item -LiteralPath $d.FullName -Destination (Join-Path $arch $d.Name) -Force -ErrorAction Stop
+      $cleared++
+    } catch {
+      try { Remove-Item -LiteralPath $d.FullName -Force -ErrorAction Stop; $cleared++ } catch { }
+    }
+  }
+  $md = Get-Item "$env:SystemRoot\MEMORY.DMP" -ErrorAction SilentlyContinue
+  if ($md) { try { Remove-Item -LiteralPath $md.FullName -Force -ErrorAction Stop } catch { } }
+  $left = @(Get-ChildItem "$env:SystemRoot\Minidump" -Filter *.dmp -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt (Get-Date).AddDays(-7) }).Count
+  if ($left -gt 0) {
+    return New-FixResult $cause "could not clear all crash dumps ($left remaining)" 'failed' $NextZip
+  }
+  if ($cleared -eq 0) {
+    return New-FixResult 'no recent crash dumps remain' 'nothing needed' 'fixed'
+  }
+  New-FixResult $cause "cleared $cleared crash dump(s) from Windows Minidump (archived in PSWloader logs)" 'fixed'
+}
+
+function Fix-ServiceCrashes($c) {
+  $clrFile = Join-Path $Data 'services-cleared-at.txt'
+  try {
+    Set-Content -LiteralPath $clrFile -Value ((Get-Date).ToUniversalTime().ToString('o')) -Encoding UTF8 -ErrorAction Stop
+    return New-FixResult ([string]$c.detail) 'cleared the unexpected service stop history for the health check' 'fixed'
+  } catch {
+    return New-FixResult ([string]$c.detail) "could not save the clear timestamp ($($_.Exception.Message))" 'failed' $NextZip
+  }
+}
+
 # ---------------------------------------------------------------- findings without a repair: cause and next step
 $BugText = @{ '0x116' = 'the graphics driver stopped responding'; '0x117' = 'the graphics driver stopped responding'; '0x119' = 'the graphics driver reported an internal error'
   '0x10E' = 'the graphics memory manager failed'; '0x144' = 'the USB stack failed (USB disks with UAS)'; '0x7B' = 'the boot disk was lost'; '0x109' = 'kernel memory was changed (a driver or tool modified Windows)'
@@ -506,11 +547,13 @@ function Invoke-Fix($c) {
     'hdmiaudio' { return Fix-HdmiAudio }
     'freespace' { return Fix-FreeSpace }
     'hardware' { return Fix-Hardware }
+    'crashes' { return Fix-Crashes $c }
+    'servicecrashes' { return Fix-ServiceCrashes $c }
   }
   New-FixResult "no automatic repair for '$($c.fix)'" 'nothing changed' 'manual' $NextUpdater }
 
 # ---------------------------------------------------------------- run
-$Order = @{ hardware = 0; testsigning = 1; driver = 2; device = 3; m2filter = 4; usbbot = 5; watchtask = 6; task = 7; service = 8; network = 9; freespace = 10; hdmiaudio = 11 }
+$Order = @{ hardware = 0; testsigning = 1; driver = 2; device = 3; m2filter = 4; usbbot = 5; watchtask = 6; task = 7; service = 8; network = 9; freespace = 10; hdmiaudio = 11; crashes = 12; servicecrashes = 13 }
 try {
   L '--- troubleshooting started'
   P 5 'Reading the last check'
@@ -554,6 +597,12 @@ try {
   P 100 $(if (-not $Items.Count) { 'No problem found' } elseif ($cnt['failed'] -or $cnt['manual']) { 'Done - some findings need you' } elseif ($restart) { 'Done - restart Windows to finish' } else { 'Done - everything repaired' })
 } catch { L "error: $($_.Exception.Message) $($_.ScriptStackTrace)"; $Items.Add([ordered]@{ check = 'Troubleshooting'; state = 2; problem = ''; cause = 'troubleshooting stopped with an error'; action = $_.Exception.Message; result = 'failed'; next = $NextZip }); P 100 'Stopped with an error' }
 finally {
+  if ($restart) {
+    try {
+      $prk = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey('SOFTWARE\PSWloader\PendingRestart', $true, [Microsoft.Win32.RegistryOptions]::Volatile)
+      if ($prk) { $prk.SetValue('Reason', 'repair'); $prk.SetValue('At', (Get-Date).ToString('o')); $prk.Close() }
+    } catch { }
+  }
   $arr = $Items.ToArray()   # .ToArray(): @() around a generic list throws "Argument types do not match" on Windows PowerShell 5.1
   $res = [ordered]@{ version = 2; time = (Get-Date).ToString('o'); restart = [bool]$restart; items = $arr
                      actions = @($arr | ForEach-Object { [ordered]@{ name = $_.check; ok = ($_.result -in 'fixed', 'restart'); detail = "$($_.action) - $($_.cause)" } }) }

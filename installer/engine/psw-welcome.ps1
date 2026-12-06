@@ -7,9 +7,16 @@
 #     (or ProgramData\PSWloader\welcome-shown.txt); never again, also not after later updates;
 #   - What's new in this version once per version - mark WhatsNewShown=<version>; after the welcome if both are due.
 # When nothing is due any more the task removes itself. -Preview <png> [-Page Welcome|WhatsNew] renders a page into a picture.
-param([long]$After = 0, [switch]$Welcome, [switch]$WhatsNew, [string]$Preview = '', [ValidateSet('Welcome', 'WhatsNew')][string]$Page = 'Welcome', [switch]$Show, [switch]$NewsJson)   # -Show: the -Page once, no marks (Dashboard); -NewsJson: the news as JSON for the Dashboard
+param([long]$After = 0, [switch]$Welcome, [switch]$WhatsNew, [string]$Preview = '', [ValidateSet('Welcome', 'WhatsNew', 'LangPicker')][string]$Page = 'Welcome', [switch]$Show, [switch]$NewsJson, [string]$Lang = '')   # -Show: the -Page once, no marks (Dashboard); -NewsJson: the news as JSON for the Dashboard
 $ErrorActionPreference = 'Stop'
-$Version = 'v1.3.3-beta-r1'   # v1.10: fallback only - the installed version (version.json, written by the installer and the updater) wins
+foreach ($lp in @((Join-Path $PSScriptRoot 'PSWLang.ps1'), "$env:ProgramFiles\PSWloader\PSWLang.ps1", "$env:ProgramData\PSWloader\PSWLang.ps1", (Join-Path (Split-Path -Parent $PSScriptRoot) 'dashboard\PSWLang.ps1'))) {
+  if ($lp -and (Test-Path -LiteralPath $lp)) { try { . $lp; Initialize-PswLang $Lang; break } catch { } }
+}
+if (-not (Get-Command L -ErrorAction SilentlyContinue)) { function L([string]$s) { $s } }
+if (-not (Get-Command Translate-PswTree -ErrorAction SilentlyContinue)) { function Translate-PswTree($e) { } }
+if (-not (Get-Command Test-PswLangChosen -ErrorAction SilentlyContinue)) { function Test-PswLangChosen { $true } }
+if (-not (Get-Command Set-PswLangCode -ErrorAction SilentlyContinue)) { function Set-PswLangCode([string]$c) { } }
+$Version = 'v1.3.3'   # v1.10: fallback only - the installed version (version.json, written by the installer and the updater) wins
 try { $vjNow = Get-Content "$env:ProgramData\PSWloader\version.json" -Raw -ErrorAction Stop | ConvertFrom-Json; if ($vjNow.version) { $Version = [string]$vjNow.version } } catch { }
 $PreRelease = $Version -match '-'                   # v1.10: v1.3.1-beta and the like
 $Url = 'https://buymeacoffee.com/mrnative'
@@ -29,7 +36,7 @@ if ($Preview -or $Show -or $NewsJson) { $showWelcome = $Page -eq 'Welcome'; $sho
 else {
   $welcomeDone = (Get-Mark 'WelcomeShown') -eq 1 -or (Test-Path -LiteralPath $mark)
   $showWelcome = $Welcome -and -not $welcomeDone
-  $showNews = $WhatsNew -and (Get-Mark 'WhatsNewShown') -ne $Version
+  $showNews = $false   # v1.17: What's new window/page permanently disabled
   if (-not $showWelcome -and -not $showNews) { Remove-WelcomeTask; exit 0 }
   $boot = (Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue).LastBootUpTime
   if ($After -gt 0 -and $boot -and $boot.ToFileTimeUtc() -le $After) { exit 0 }   # same boot as the installation/update: wait
@@ -196,7 +203,13 @@ $NewsByVer['v1.3.2'] = @(
   @([char]0xE7F4, 'Picture Fixes & Power Button Gestures', 'Fixes 4K TV / PS5 Slim black screens. Power button: 1x = Reboot, hold 2 s = Shutdown, 3x/5 s = Display Rescue, 5x/5 s = UEFI Boot Manager.'),
   @([char]0xE895, 'Updates in the Dashboard', 'Check, download and install updates right in the Dashboard with live speed/ETA progress, without an administrator prompt.')
 )
-$NewsOrder = @('v1.3.2') + $NewsOrder
+$NewsByVer['v1.3.3'] = @(
+  @([char]0xE7FC, '6 GB Default VRAM & DWM DX12 Stability', 'Default VRAM carve-out raised to 6 GB (10.33 GB GPU pool) with DWM MPO/DirectFlip fixes for flicker-free DirectX 12 & 11 gaming.'),
+  @([char]0xE950, 'Memory Compression & Smart Swap', 'Real Windows Memory Compression, dynamic NVMe/USB pagefile sizing, and true CPU idle downclocking for lower temperatures and more free RAM.'),
+  @([char]0xEC7A, 'Full Generic PCVR / VR Support', 'Registered x64/WoW64 Vulkan ICDs, ADL & H.264 hardware encoder, real-time VR MMCSS scheduling, and VR-aware thermal management.'),
+  @([char]0xE775, 'Multi-Language UI & USB Boot Fixes', 'Full English, German, Spanish, French, and Simplified Chinese localization, plus USB SSD 0x7B first-boot and Salina Bluetooth recovery fixes.')
+)
+$NewsOrder = @('v1.3.3', 'v1.3.2') + $NewsOrder
 function Parse-PswVer([string]$V) {
   if ($V -match '(\d+)\.(\d+)(?:\.(\d+))?') {
     return [int]$Matches[1] * 10000 + [int]$Matches[2] * 100 + $(if ($Matches[3]) { [int]$Matches[3] } else { 0 })
@@ -236,7 +249,7 @@ if ($NewsJson) {
     if ($pn -gt 0) { $vers = @($NewsOrder | Where-Object { $n = Parse-PswVer $_; $n -gt $pn -and $n -le $cn }) }
     if ($vers -notcontains $Version) { $vers = @($Version) + $vers }   # the installed release first (its hotfix card without own news)
   }
-  $sections = @($vers | ForEach-Object { [ordered]@{ version = $_; items = @((Get-NewsItems $_) | ForEach-Object { [ordered]@{ title = $_[1]; text = $_[2] } }) } })
+  $sections = @($vers | ForEach-Object { [ordered]@{ version = $_; items = @((Get-NewsItems $_) | ForEach-Object { [ordered]@{ title = (L $_[1]); text = (L $_[2]) } }) } })
   [ordered]@{ version = $Version; prerelease = $PreRelease; notes = $NotesUrl; sections = $sections } | ConvertTo-Json -Depth 5 -Compress
   exit 0
 }
@@ -283,7 +296,155 @@ $cards
 }
 $newsXaml = Build-NewsXaml $Version ''
 
-function New-Root([string]$Xaml) { [Windows.Markup.XamlReader]::Parse($Xaml) }
+function New-Root([string]$Xaml) {
+  $r = [Windows.Markup.XamlReader]::Parse($Xaml)
+  Translate-PswTree $r
+  $r
+}
+
+# v1.16: Fullscreen First-Boot Language Picker (shown before Welcome when no language has been selected yet)
+function Show-PswLangPicker([string]$PreviewPath = '') {
+  $bc = New-Object System.Windows.Media.BrushConverter
+  $win = New-Object System.Windows.Window
+  $win.Title = 'PSWloader'
+  $win.WindowStyle = 'None'; $win.ResizeMode = 'NoResize'
+  $win.WindowState = $(if ($PreviewPath) { 'Normal' } else { 'Maximized' })
+  if ($PreviewPath) { $win.Width = 1280; $win.Height = 720 }
+  $win.Topmost = $true; $win.ShowInTaskbar = $false
+  $win.Background = $bc.ConvertFromString('#14161A')
+
+  $xaml = @'
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType" UseLayoutRounding="True" SnapsToDevicePixels="True">
+  <Grid.Background>
+    <RadialGradientBrush Center="0.5,0.32" GradientOrigin="0.5,0.28" RadiusX="0.75" RadiusY="0.75">
+      <GradientStop Color="#1E2530" Offset="0"/>
+      <GradientStop Color="#14161A" Offset="0.65"/>
+      <GradientStop Color="#0E1013" Offset="1"/>
+    </RadialGradientBrush>
+  </Grid.Background>
+  <Grid.Resources>
+    <Style x:Key="ContinueBtn" TargetType="Button">
+      <Setter Property="FontFamily" Value="Segoe UI Semibold"/><Setter Property="FontSize" Value="16"/>
+      <Setter Property="Height" Value="48"/><Setter Property="MinWidth" Value="220"/><Setter Property="Cursor" Value="Hand"/><Setter Property="Padding" Value="34,0"/>
+      <Setter Property="Background" Value="#3A86E0"/><Setter Property="Foreground" Value="#FFFFFF"/><Setter Property="BorderBrush" Value="#5A9EE8"/><Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="B" CornerRadius="10" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="#4A94EA"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="B" Property="Background" Value="#2D72C4"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Grid.Resources>
+  <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Width="920">
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,28">
+      <Grid Width="48" Height="48">
+        <Ellipse Fill="#3A86E0"/>
+        <Path Data="M16,14.5 L24.5,24 L16,33.5 M25.5,14.5 L34,24 L25.5,33.5" Stroke="#14161A" StrokeThickness="4.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+      </Grid>
+      <TextBlock Margin="14,0,0,0" VerticalAlignment="Center" FontFamily="Segoe UI" FontWeight="Bold" FontSize="34">
+        <Run Text="PSW" Foreground="#F5F5F2"/><Run Text="loader" Foreground="#3A86E0"/>
+      </TextBlock>
+    </StackPanel>
+    <TextBlock x:Name="TitleTxt" Text="Choose your language" HorizontalAlignment="Center" FontFamily="Segoe UI Semibold" FontSize="30" Foreground="#F5F5F2" Margin="0,0,0,8"/>
+    <TextBlock Text="Select language  &#x00B7;  Sprache w&#x00E4;hlen  &#x00B7;  Elige tu idioma  &#x00B7;  Choisissez votre langue  &#x00B7;  &#x9009;&#x62E9;&#x8BED;&#x8A00;" HorizontalAlignment="Center" FontFamily="Segoe UI" FontSize="14.5" Foreground="#9EA3AD" Margin="0,0,0,38"/>
+    <UniformGrid x:Name="CardGrid" Columns="5" HorizontalAlignment="Center" Width="900"/>
+    <StackPanel HorizontalAlignment="Center" Margin="0,40,0,0">
+      <Button x:Name="ContinueBtn" Style="{StaticResource ContinueBtn}" Content="Continue"/>
+      <TextBlock x:Name="HintTxt" Text="You can change the language anytime in PSWloader Dashboard &#x203A; Tools." HorizontalAlignment="Center" FontFamily="Segoe UI" FontSize="12.5" Foreground="#7A808B" Margin="0,14,0,0"/>
+    </StackPanel>
+  </StackPanel>
+</Grid>
+'@
+  $root = [Windows.Markup.XamlReader]::Parse($xaml)
+  $grid = $root.FindName('CardGrid')
+  $titleTxt = $root.FindName('TitleTxt')
+  $hintTxt = $root.FindName('HintTxt')
+  $contBtn = $root.FindName('ContinueBtn')
+
+  $script:PickedLang = if ($Lang) { $Lang } else { Get-PswLangCode }
+  $script:PickerDone = $false
+  $cards = @{}
+  $cardTpl = [Windows.Markup.XamlReader]::Parse('<ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="Button"><Border x:Name="B" CornerRadius="14" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Padding="14,22,14,18"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border><ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="#253244"/><Setter TargetName="B" Property="BorderBrush" Value="#5A9EE8"/></Trigger></ControlTemplate.Triggers></ControlTemplate>')
+
+  $langs = @(
+    @('en',    'English', 'EN'),
+    @('de',    'Deutsch', 'DE'),
+    @('es',    ('Espa' + [char]0x00F1 + 'ol'), 'ES'),
+    @('fr',    ('Fran' + [char]0x00E7 + 'ais'), 'FR'),
+    @('zh-CN', ([string][char]0x7B80 + [char]0x4F53 + [char]0x4E2D + [char]0x6587), 'ZH')
+  )
+
+  $updateSelection = {
+    param([string]$Sel)
+    $script:PickedLang = $Sel
+    Initialize-PswLang $Sel
+    $titleTxt.Text = L 'Choose your language'
+    $contBtn.Content = L 'Continue'
+    $hintTxt.Text = L 'You can change the language anytime in PSWloader Dashboard > Tools.'
+    foreach ($k in $cards.Keys) {
+      $b = $cards[$k]
+      $isSel = ($k -eq $Sel)
+      $b.Background = $bc.ConvertFromString($(if ($isSel) { '#223349' } else { '#1D2026' }))
+      $b.BorderBrush = $bc.ConvertFromString($(if ($isSel) { '#3A86E0' } else { '#2E333D' }))
+      $b.BorderThickness = $(if ($isSel) { '2' } else { '1' })
+    }
+  }
+
+  foreach ($item in $langs) {
+    $code = $item[0]; $native = $item[1]; $badge = $item[2]
+    $btn = New-Object System.Windows.Controls.Button
+    $btn.Template = $cardTpl; $btn.Margin = '8,0,8,0'; $btn.Cursor = [System.Windows.Input.Cursors]::Hand; $btn.Tag = $code
+    $sp = New-Object System.Windows.Controls.StackPanel; $sp.HorizontalAlignment = 'Center'
+    $fl = New-PswFlagElement $code 84 54
+    $fl.HorizontalAlignment = 'Center'; $fl.Margin = '0,0,0,14'
+    $t1 = New-Object System.Windows.Controls.TextBlock; $t1.Text = $native; $t1.FontFamily = 'Segoe UI Semibold'; $t1.FontSize = 15.5
+    $t1.Foreground = $bc.ConvertFromString('#F5F5F2'); $t1.HorizontalAlignment = 'Center'
+    $t2 = New-Object System.Windows.Controls.TextBlock; $t2.Text = $badge; $t2.FontFamily = 'Segoe UI'; $t2.FontSize = 11.5
+    $t2.Foreground = $bc.ConvertFromString('#8B929E'); $t2.HorizontalAlignment = 'Center'; $t2.Margin = '0,4,0,0'
+    [void]$sp.Children.Add($fl); [void]$sp.Children.Add($t1); [void]$sp.Children.Add($t2)
+    $btn.Content = $sp
+    $btn.Add_Click({ param($s, $e) & $updateSelection ([string]$s.Tag) })
+    $btn.Add_MouseDoubleClick({ param($s, $e) & $updateSelection ([string]$s.Tag); $script:PickerDone = $true; $win.Close() })
+    $cards[$code] = $btn
+    [void]$grid.Children.Add($btn)
+  }
+
+  & $updateSelection $script:PickedLang
+  $contBtn.Add_Click({ $script:PickerDone = $true; $win.Close() })
+  $win.Content = $root
+
+  if ($PreviewPath) {
+    $root.Width = 1280; $root.Height = 720
+    $root.Measure([System.Windows.Size]::new(1280, 720))
+    $root.Arrange([System.Windows.Rect]::new(0, 0, 1280, 720))
+    $root.UpdateLayout()
+    $rtb = New-Object System.Windows.Media.Imaging.RenderTargetBitmap 1280, 720, 96, 96, ([System.Windows.Media.PixelFormats]::Pbgra32)
+    $rtb.Render($root)
+    $enc = New-Object System.Windows.Media.Imaging.PngBitmapEncoder
+    $enc.Frames.Add([System.Windows.Media.Imaging.BitmapFrame]::Create($rtb))
+    $fs = [IO.File]::Open($PreviewPath, 'Create'); $enc.Save($fs); $fs.Close()
+    return $script:PickedLang
+  }
+
+  $win.Add_Closing({ param($s, $e) if (-not $script:PickerDone) { $e.Cancel = $true } })
+  $win.Add_PreviewKeyDown({
+    if ([System.Windows.Input.Keyboard]::IsKeyDown('Escape') -or [System.Windows.Input.Keyboard]::IsKeyDown('F4')) { $_.Handled = $true }
+  })
+  $win.Add_Deactivated({ if (-not $script:PickerDone) { try { $this.Topmost = $true; $this.Activate() | Out-Null } catch { } } })
+  $win.Add_ContentRendered({ [void]$this.Activate() })
+  [void]$win.ShowDialog()
+  Set-PswLangCode $script:PickedLang
+  Initialize-PswLang $script:PickedLang
+  return $script:PickedLang
+}
 function Show-Root($Root) {
   $script:PswNextRequested = $false
   $w = New-Object System.Windows.Window
@@ -314,6 +475,7 @@ function Get-WelcomeRoot {
 }
 
 if ($Preview) {   # layout check only: render the page into a PNG (2x for a sharp check)
+  if ($Page -eq 'LangPicker') { [void](Show-PswLangPicker $Preview); "preview LangPicker $Preview 1280x720"; exit 0 }
   $root = if ($Page -eq 'Welcome') { Get-WelcomeRoot } else { New-Root $newsXaml }
   $root.Measure([System.Windows.Size]::new([double]::PositiveInfinity, [double]::PositiveInfinity))
   $root.Arrange([System.Windows.Rect]::new($root.DesiredSize)); $root.UpdateLayout()
@@ -511,9 +673,19 @@ function Open-Dashboard([string]$PageName) {   # v1.15: a page of the Dashboard 
   $true
 }
 # each page: mark first (also if it is closed some other way), then show; the task goes when nothing is left
-if ($Show) { if ($showWelcome) { [void](Show-Root (Get-WelcomeRoot)) } else { Show-NewsSequence }; exit 0 }   # Dashboard: no marks, no task changes
+if ($Show) {
+  if ($Page -eq 'LangPicker') { [void](Show-PswLangPicker) }
+  elseif ($showWelcome) { [void](Show-Root (Get-WelcomeRoot)) }
+  else { Show-NewsSequence }
+  exit 0
+}   # Dashboard: no marks, no task changes
 Invoke-SilentRepair   # v1.8
 if ($showWelcome) {
+  # v1.16: on first boot (no saved language yet), show fullscreen Language Picker first so Welcome + Dashboard + future updates run in the chosen language
+  if (-not (Test-PswLangChosen)) {
+    [void](Show-PswLangPicker)
+    $newsXaml = Build-NewsXaml $Version ''
+  }
   Set-Mark 'WelcomeShown' 1
   try { New-Item -ItemType Directory -Force -Path (Split-Path -Parent $mark) -ErrorAction SilentlyContinue | Out-Null; Set-Content -LiteralPath $mark -Value (Get-Date -Format s) -ErrorAction SilentlyContinue } catch { }
   if (-not $showNews) { Remove-WelcomeTask }
@@ -522,9 +694,6 @@ if ($showWelcome) {
 if ($showNews) {
   Set-Mark 'WhatsNewShown' $Version
   Remove-WelcomeTask
-  # v1.15: no window - a pre-release shows nothing, a release opens the Dashboard on "What's new" (the old window only without
-  # it); Health first when the silent repair left something (What's new stays under Tools and on the update result)
   if ($script:OpenHealth) { [void](Open-Dashboard 'Health'); $script:OpenHealth = $false }
-  elseif (-not $PreRelease -and -not (Open-Dashboard 'WhatsNew')) { Show-NewsSequence }
 }
 if ($script:OpenHealth) { [void](Open-Dashboard 'Health') }

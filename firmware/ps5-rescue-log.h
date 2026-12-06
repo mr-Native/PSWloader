@@ -17,7 +17,7 @@ STATIC BOOLEAN mPs5RescueFullDumped = FALSE;
 
 STATIC EFI_GUID mPs5RescueFileInfoGuid = EFI_FILE_INFO_ID;
 STATIC EFI_GUID mPs5RescueFsInfoGuid   = EFI_FILE_SYSTEM_INFO_ID;
-STATIC EFI_GUID mPs5RescueEdidGuid     = {0x9d7f0c41,0x6e41,0x4c9e,{0x91,0x2a,0x7f,0x3d,0x22,0x8b,0x10,0x45}};
+STATIC EFI_GUID mPs5RescueEdidGuid     = {0x5efc5ae0,0xb753,0x4f7a,{0xa6,0x62,0xe3,0x4d,0x15,0xa6,0xd8,0xe5}};
 
 STATIC VOID Ps5RescueAppendStr(EFI_FILE_PROTOCOL *File, CONST CHAR8 *Str) {
   if (File == NULL || Str == NULL) return;

@@ -70,6 +70,8 @@ int ps5_pci_profile_mismatch(const uint8_t *sony, const uint8_t *amd, size_t con
             && (p[0x20] & 0x0f) == 0 && (p[0x22] & 0x0f) == 0;
         int pf_inside = !b && !prefetch_disabled && (p[0x24] & 0x0f) == 1 && (p[0x26] & 0x0f) == 1
             && prefetch_base >= UINT64_C(0x100000000) && prefetch_limit < (UINT64_C(1) << 40);
+        uint16_t dev_id = r16(p + 0x02);
+        int dev_ok = (dev_id != 0x0000u && dev_id != 0xffffu);   /* r6.2.14: accept Oberon (13DF/13E5) and PS5 Pro Viola AMD root ports */
         int bus_ok = p[0x19] >= 1 && p[0x19] <= p[0x1a] && p[0x1a] <= 0x7f;
         for (unsigned i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
             uint8_t required = fields[i].expected[b], bits = fields[i].mask;
@@ -92,6 +94,7 @@ int ps5_pci_profile_mismatch(const uint8_t *sony, const uint8_t *amd, size_t con
                 } else if (prefetch_disabled) continue;
             }
             if (fields[i].offset >= 0x30 && io_disabled) continue;
+            if ((fields[i].offset == 0x02 || fields[i].offset == 0x03) && dev_ok) continue;
             if ((fields[i].offset == 0x19 || fields[i].offset == 0x1a) && bus_ok) continue;
             if (fields[i].offset >= 0x20 && fields[i].offset <= 0x23 && mem_inside) continue;
             if (fields[i].offset >= 0x24 && fields[i].offset <= 0x2f && pf_inside) continue;

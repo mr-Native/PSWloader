@@ -76,6 +76,9 @@ struct ps5_edid_info {
     unsigned hf_vsdb;              /* HDMI Forum VSDB present (C4-5D-D8)                            */
     uint32_t hf_max_tmds_khz;      /* HF-VSDB Max_TMDS_Character_Rate * 5 MHz                       */
     unsigned scdc;                 /* HF-VSDB SCDC_Present                                         */
+    uint8_t raw_byte0;             /* EDID byte 0 before PS5 fix (bits 3:1 = trained FRL rate)      */
+    uint8_t hf_max_frl;            /* HF-VSDB / HF-SCDB Max_FRL_Rate (0..6; 4 = 4 lanes x 8 Gbps)   */
+    uint8_t cta_ycbcr422;          /* 1 if any CTA extension block advertises YCbCr 4:2:2           */
 };
 
 /* Parse a raw EDID as delivered by ICC (byte 0 may be 0x01, PS5 quirk: Linux fix_edid sets it
@@ -160,4 +163,12 @@ unsigned ps5_edid_candidates(const struct ps5_edid_info *edid, struct ps5_mode_c
 /* r6.2.10: the same for a bridge; behind VERDE (PS5_BRIDGE_VERDE) without the FLAVA3 recipe rule - VERDE passes the DP timing
  * through, so every timing within the sink's TMDS limit up to 600 MHz is a candidate (e.g. 1080p240). */
 unsigned ps5_edid_candidates_for(const struct ps5_edid_info *edid, struct ps5_mode_candidate *out, unsigned max, unsigned bridge);
+/* v1.3.3: HDMI 2.1 FRL helpers (FLAVA3 native FRL for 4K100 VIC 117/119 -> selector 10, 4K120 VIC 118/120 -> selector 11).
+ * ps5_hdmi_frl_selector returns 10 or 11 for a supported FRL timing, 0 otherwise.
+ * ps5_hdmi_frl_supported returns 1 if the sink EDID advertises FRL >= 4 (4x8 Gbps) + YCbCr 4:2:2 and the converter
+ * reported trained FRL rate >= 4 (either in trained_frl_rate or in edid->raw_byte0 bits 3:1). */
+uint8_t ps5_hdmi_frl_selector(const struct ps5_timing *t);
+int ps5_hdmi_frl_supported(const struct ps5_edid_info *edid, uint8_t trained_frl_rate);
+unsigned ps5_edid_candidates_ex(const struct ps5_edid_info *edid, struct ps5_mode_candidate *out, unsigned max,
+                                unsigned bridge, uint8_t trained_frl_rate);
 #endif

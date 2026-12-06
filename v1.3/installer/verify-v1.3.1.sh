@@ -7,9 +7,9 @@ R="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 P="$S/sources/\$OEM\$/\$1/PSWSetup/payload"
 OLDID="$(printf '\107')LXPS5"   # the former lab identity of the stage-1 ACPI tables (must be gone)
 : "${KMD_SYS:?KMD_SYS = the GPU driver build to compare}" "${NVMSI_OUT:=${PSW_WORK:-/opt/pswloader-work}/nvme-msi-out}"; E="$S/sources/\$OEM\$/\$1/PSWSetup/engine"
-VER="${RELEASE_VERSION:-v1.3.3-beta-r1}"
-FW="${RELEASE_FWREV:-r6.2.12}"; FWRE="${FW//./\\.}"                    # v1.3.3-beta-r1: firmware + ps5pwr from the release env
-PWRV="${PS5PWR_DRIVERVER:-1.33.1.0}"; PWRS="${PS5PWR_SYS:-$R/drivers/ps5pwr/out/ps5pwr.sys}"
+VER="${RELEASE_VERSION:-v1.3.3}"
+FW="${RELEASE_FWREV:-r6.2.13}"; FWRE="${FW//./\\.}"                    # v1.3.3: firmware + ps5pwr from the release env
+PWRV="${PS5PWR_DRIVERVER:-1.34.1.0}"; PWRS="${PS5PWR_SYS:-$R/drivers/ps5pwr/out/ps5pwr.sys}"
 fail=0; ok(){ echo "OK    $1"; }; bad(){ echo "MISSING $1"; fail=1; }
 chk(){ if eval "$2" >/dev/null 2>&1; then ok "$1"; else bad "$1"; fi; }
 nosig(){ rm -f "$2"; osslsigncode remove-signature -in "$1" -out "$2" >/dev/null 2>&1 || cp "$1" "$2"; }

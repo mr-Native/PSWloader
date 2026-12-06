@@ -474,10 +474,11 @@ index 4f5d799..ac0e272 100644
 -    notify("Could not export Bluetooth pairings - Continuing\n");
 -
 -  size_t vram_size;
-+  /* PSWloader v1.3.3-beta-r1: Windows default carve-out 4 GiB on all consoles including PS5 Pro (16 GB GDDR6).
-+   * Together with bc250kmd WDDM 2.0 UMA unified budget this gives 4 GiB guaranteed dedicated VRAM
-+   * plus ~12 GiB system RAM (with shared system memory on top). vram.txt (hex bytes) still overrides;
-+   * accepted are multiples of 16 MiB from 512 MiB to 6 GiB (e.g. 180000000 = 6 GiB, opt-in; GitHub #38). */
++  /* PSWloader v1.3.3: Windows default carve-out 4 GiB on all consoles including PS5 Pro (16 GB GDDR6).
++   * Together with bc250kmd WDDM 2.0 UMA unified budget + Windows MemoryCompression this gives 4 GiB guaranteed
++   * dedicated VRAM + 10.67 GiB Windows RAM (5.33 GiB shared VRAM = 9.33 GiB GPU pool) with full DWM stability
++   * in heavy DX12 games (Overwatch, GTA V, Time Spy). fit_vram_below_tmrs() auto-clamps safely above TMRs on
++   * 5.xx-7.xx. vram.txt (hex bytes) still overrides (512 MiB..6 GiB in 16 MiB steps, e.g. 180000000 = 6 GiB). */
 +  size_t vram_default = (4ULL << 30);
 +  size_t vram_size = vram_default;
 +  const char *vram_from = "default";

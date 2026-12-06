@@ -37,11 +37,11 @@ STATIC CONST struct ps5_pci_io Io = {NULL, AlreadyLocked, StayLocked, RawRead, R
 STATIC BOOLEAN AriForwarding (UINTN Address) {
   UINTN Bus = Address >> 20;
   UINTN Bridge;
-  UINT32 Identity;
-  if (Bus == 0x40) { Bridge = 0x9000; Identity = 0x13DF1022; }
-  else if (Bus == 0x20) { Bridge = 0x41000; Identity = 0x13E51022; }
+  if (Bus == 0x40) { Bridge = 0x9000; }
+  else if (Bus == 0x20) { Bridge = 0x41000; }
   else return FALSE;
-  if (MmioRead32 (ECAM_BASE + Bridge) != Identity ||
+  UINT32 Id = MmioRead32 (ECAM_BASE + Bridge);
+  if ((Id & 0xFFFFu) != 0x1022u || (Id >> 16) == 0u || (Id >> 16) == 0xFFFFu ||
       MmioRead8 (ECAM_BASE + Bridge + 0x19) != Bus ||
       (MmioRead16 (ECAM_BASE + Bridge + 6) & BIT4) == 0) return FALSE;
   UINTN Cap = MmioRead8 (ECAM_BASE + Bridge + 0x34) & 0xFC;

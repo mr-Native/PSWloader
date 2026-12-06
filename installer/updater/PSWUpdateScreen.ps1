@@ -7,10 +7,15 @@
 # It never stays blocked: input comes back when the install has not begun after 75 s, when Windows has not restarted 150 s after
 # "restarting", and after -MaxMinutes (45) in any case. -Preview <png> renders a sample.
 param([string]$Progress = 'C:\PSWSetup\Update\progress.txt', [string]$Status = "$env:ProgramData\PSWloader\update\status.json",
-      [int]$MaxMinutes = 45, [string]$Preview = '')
+      [int]$MaxMinutes = 45, [string]$Preview = '', [string]$Lang = '')
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
 try { [System.Windows.Media.RenderOptions]::ProcessRenderMode = [System.Windows.Interop.RenderMode]::SoftwareOnly } catch { }   # independent of the GPU driver
+foreach ($lp in @((Join-Path $PSScriptRoot 'PSWLang.ps1'), "$env:ProgramFiles\PSWloader\PSWLang.ps1", 'C:\PSWSetup\Update\PSWLang.ps1', (Join-Path (Split-Path -Parent $PSScriptRoot) 'dashboard\PSWLang.ps1'))) {
+  if ($lp -and (Test-Path -LiteralPath $lp)) { try { . $lp; Initialize-PswLang $Lang; break } catch { } }
+}
+if (-not (Get-Command L -ErrorAction SilentlyContinue)) { function L([string]$s) { $s } }
+if (-not (Get-Command Translate-PswTree -ErrorAction SilentlyContinue)) { function Translate-PswTree($e) { } }
 $LOGO = 'iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAAMDklEQVR42t1af3BV5Zl+3vf7zr333B8JIRCw0NgEKoqLU5GlSMvGCkxr1e6Ukqwzu+7MTp11rJWxnaWuxhqoYmvtrFM73V233dmhnZ2xCWPX6Uor/QFUViIrLquCC0JQFDSQhCQ3995zz/m+790/zk1ASkJucDtbz8z95853znme93t/PO/7HUK1V0cHt165gbrayI7+tfyRtxeQ0CdF3LWA/JEIPkxwdQD8ypKSgE8T4S2AXiXi3UKy6/l75h4cfUZrp6iu/RsEGze6auBQNWtbO4VHgS976Ngc5am1gKwR55YoL5UGMcQZiDUQsYBI5U4CkQIpDWINiIONgiIxvwjQUzayW7rvbzw+RqSNHAB5/wh0CGMjOQBY8eAbTS6R+Arg/lIlc7ViQ7iwBCfWQSBEoPi5dM6zRQCICAQEYlLMCR+kErDl/BDAP+IwfOy5r3/k6LnvvCgCFYvYa/76Cc9vvvFrwrxeeelaGwzDiTUAEUH4dwFf6BIRkANEmJRWqRrYqDhEzj1a6nnm23v/6fZo9N1TJtDSsV3v3Pgps+wbRxapZOqHKpldaktDcGINAap60BORgWVSWvm1sOWRPbYc3Nb9wLxXRjFUTaClQ/TOjWSWbeppU57/z6x01gR5QyAFer+A/y4PgVidymlnzYiNSl/sbm/uHMUyaQKjNyzf1HOXSuUed1EAZyNLxAq/h0vEWVaeYi8FG+TXPd/e/L3xSNBE4HW67nETDFuII4AYv9dLHIhFp2qUKZ4elwSdL2Cv3XRkrU7VdtlywUIc/5+5zKTinJ1KZpQJhlp3t8/bcm5g85n6FOf4pZsOLWTP3+xM4ABHE4IXF/8mRlFZJ9UTICLAkTOBY8/fvHTToYVdbWQ7OoTPISB04MouuuaJFz1NyR+z8tLOhDK+2wggAvLSIC89muLPT5AUOJEFKW8SZM/Lgp0JhZWX1pT88TVPvOgduLKLAKExAq2d4K62Npvsq1/vZeoWmyBvxg9YAUiBvBTC3gMIew+AvBRA6r1WFgdKpCFRCaW39sAU+sCJ7JRIELEyQd54mbrFyb769V1tbba1M8ZO6BDGBsiKhw7PtTr1Ggg+nKHxczwBcDj1bAcKB38BAMgs+DQaPvMwBA5wsQogL43yiX04ufUemOET4GQO9dffi9yiL8AVBwDWVQcEWAsEJWWCK567f/7b2ADiFuxgEElE+h7t5zLijBsXvLPgZBb5V55Cft+TIC8J0knkX96CU9seAHv+GZIuQv/2byLqPwJOZODKIzi19V4UDv0SnJ4OOFP1PogzTvu5TET6HhBJC3YwAcDHNx2ZpVgfJlBGxGJCAunpOLX1bzH83z+B8msh1gCs4Yr9qF16G2as+jpcOAIXDOH4j9bChYVRVwZcBJDC7LU/gN+4FK40WOVOiBApCKRgnZn/Qvu8Xo4DQd+i/WlZJ9ZOKA8IgDPwGz8OsWEsABD/x+npGNrzQ5ze9Tg4kYPy65GYtTAGqTxALMAexEbo/be7UO49AE7VVLkTRE6s1f60LEPfciYLkWsVG8oFtQ0puPIIMld8FnWfuAuueBoYjXVnwX4dBp57DEMv/gvYr8WMlfcjcckiuGAotrRYkJeCC4bQ+9SXEA2+BUpkAWercyUbCsi1AoBa9vCx+QQ8CGc9QHgS9wMuQuajK+GCQQRv7o5BVLIL6SSKh38DnZuNzGWr4c9dgmLPTrhiP0inAGdAOglb7EPpzW5kF3wGnMzEOzGJekkAw1kSoGHuyq/+RDWu+vIanciusbbsaLLqUgCxZWTmr4IZehvl43vPkKg0L4XDv4ZX14R00wokL7kKxdd/CVceAakkIAbkpWGG30ZwYh+yl98Y1wlnJ0VC4JxOZDy40itqzvVfvVN5iaudDR1NVu8QVWqZReay1SifPIjw5H5QIlPxdQWIQ/Hwr5GcdSXSzSuQmLkAhYO/gNio0pUZkJdB1H8YYd8hZK+46Uzfc2ESjnWSbWT6VOOqu9uJ1Zw4mKrQPERxsSJG5qOrERzfi2igB+RlYnDsQUyA0pEdSM1djHTTn8CruxSFgz+PBRhzpdhlEPbuhxk6gezlN0KcqVT1iXMJsSI4E6m519/9IBGycA5VizYiwFmQTiIzfyWKR3fB5E+APD8moZNw5WGU3vgPpBqXIt20AjrbEJNgHUMRB0pkUT7+ElwwjMxlqyAmmtiWEuskcU6pD6+8+yEAusoG/70kbARO1SDd3ILi67+CKw6AdDLOOtqHHTmJ8vGXkG5uQbpxGTiVQ+Hgs/GaMdmRRemNXSCVRLrpkxBTGl+KjRpaRDMRUlMTWWddrCBhAbrmQ5i99gfQNR+C2LBSvAw4VYvyOy+jdPQ5iCmjdvGtqF95H8QEZ0CKBSdzGH65C7bYD7A38WBCHIiQep+bFImtOmHjFvv3mPUvYs4DACyC4KKbLWdBng9b6MM7XbchGjwGUok4rbKCC4aRnL0I6aYVIJ3C8Mud6Nu2Ma4Lo7tPCq6cR+6qtVDp+lh2TESHGCIIGMAgMeOMLphC56eTcFER7/70TkQDR8HJXCWdakhYhK6ZjYabHoWuuxT5Az9D37MPxMWr4so0qqWu/nNMu/YOuDAfy/MJOjViBoBBJsIxYg0QZCrgwRoigt6n16F8Yh84VVupqgpiyuBkFrM+912k5i5B4dA2nNr6tbhokRq73xYHkLn8s5jx6W9AomAy4zgh1iDCMXaCV4kVBFUSkLhhI5XAqWfWo9TzW7BfN6Y44QyIGA03/x3SzStQPLoLJ3/2lTjPV3QR2IMrnYbf9Ak03PQdiI3i/y8QCQIIsYITvMrMdnelk6JqghUQcCKLvm0dGHnt38Hp+orl4wIlNsLMG76JzIIbEBzfh96n18EF+YrfV8AHQ0hechVm/enjoErGmmQ8EkTAbHezE2+HCYsBk+Jq8HN6Ovp3fBvD//WvZzUosQ1cWMCM1R2o+difIeo7hN6n74LNvwtKpON1rCHlEXjTP4LZn/97cDIHMeVJT26YFJuwGDjxdnD3fY2HAdnLCV8EsJNxHfJ8DOx4FIPd/1hxGzuWGVxpCNNb/ga1f/xXKPcewLs/vRNh3xFQMlexsIZEJajMDMxe8w9QuVmQsHiB1Pse21lO+ALI3u77Gg/HlIW7SCXogrMPiVvKwv9sxcBvHwOnpp1Jg6zgSgOYtvwO1F17B1wwhL5fPYjg+EtQfu1YbIgtgz0fsz7/fSTq50PK+UmDH+vKVIIg3DXW0DiYJ01pcIRJqQlJCADWKB17AaQTID47DQ6gZvFfoL5lPVxYgC32I+w9AOXXxcFJqrJThIbPfRepOVfDjjY6VYBnUsqUBkcczJMAwC0d2/UL7fN6nXWblV9DF3QjcUjMvAwSFiHiAGKYkZPILrwZM1ZviHtgZ6D8OuiaS+CCIRBriA3hTAkNNz6C9Lzr4EqnK4KuqtRhlV9DzrrNL7TP623p2K55J65zECFPzCOmlC8Qax53FzhuKXOL1iD3sVsgURliy8gt+gJm3vCtWP+MuZSH+k/dC69+HlxUBCcyaLjhW8guvBmu2D+lsQqxZlPKFzwxj0CEduI6R2fPRJdvOnqfl63fFI70GRrXPJXBlvIQ9r4GAEjMuiJ2k7M7qspgy5WGEPa9Dl07F17tHLhyfkpzYhFnEtkZOhrpb3++venhUcyjb6PWzi7uOd3Myf6Z3SqZXmyCvJ1wOieIdT8AiUqVDErnrdSsU/EUY1ShTmHcrlM5ZcvFl8r1p5Y11/W4rrZWB9BoE0+ycH+r7L19SWSkfKuzUZF1gsafA8aDO4mKkKhYsTqdV3BBLFw4UglknpLYYp0gZ6OikfKte29fEi3c3yoAyQdrvA4AXW1kWzpE726ft8UGw+u0X6PA7HDRHc8UZS6z036NssHwut3t87a0dIg+99Dvg3fE9Id2yDduVO3cSKalY7vubm/utEFxuTPhHi9Tr4kVCcRM7chlImcXQ6zIy9RrZ8I9Niguj8FvHxc8AEzoEm/u3OxaO0Vt+9L0dxuaF2zWuUvLUOoanaxJi41IYnUmBKGLOOh2TEppfxqL2CFE5YeCnme++J/fWf1Oa6eorV9umvpB9wfiU4Oz1/7hfuzxnt34//W5zf8CYLHGjH9Kfw4AAAAASUVORK5CYII='
 
 # input block: WH_KEYBOARD_LL / WH_MOUSE_LL on this (UI) thread swallow everything while Block is set
@@ -68,6 +73,7 @@ $c = $win.Content
 try { $c.FindName('Logo').Source = [System.Windows.Media.Imaging.BitmapFrame]::Create((New-Object IO.MemoryStream(, [Convert]::FromBase64String($LOGO))), [System.Windows.Media.Imaging.BitmapCreateOptions]::None, [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad) } catch { }
 $steps = $c.FindName('Steps'); $bar = $c.FindName('Bar'); $track = $c.FindName('Track'); $pctText = $c.FindName('Pct')
 $scroll = $c.FindName('Scroll'); $head = $c.FindName('Head'); $sub = $c.FindName('Sub'); $closeBtn = $c.FindName('CloseBtn')
+Translate-PswTree $c
 
 function Set-Line($g, [bool]$Current, [string]$Text) {
   $icon = $g.Children[0]; $t = $g.Children[1]
@@ -80,7 +86,7 @@ function New-Line([string]$Text, [bool]$Current) {
   $g = New-Object System.Windows.Controls.Grid; $g.Margin = '0,4,0,4'
   $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = '30'; $g.ColumnDefinitions.Add($c1); $g.ColumnDefinitions.Add((New-Object System.Windows.Controls.ColumnDefinition))
   $icon = New-Object System.Windows.Controls.TextBlock; $icon.FontFamily = 'Segoe MDL2 Assets'; $icon.FontSize = 14; $icon.VerticalAlignment = 'Center'
-  $t = New-Object System.Windows.Controls.TextBlock; $t.Text = $Text; $t.FontSize = 15; $t.VerticalAlignment = 'Center'; $t.TextTrimming = 'CharacterEllipsis'
+  $t = New-Object System.Windows.Controls.TextBlock; $t.Text = (L $Text); $t.FontSize = 15; $t.VerticalAlignment = 'Center'; $t.TextTrimming = 'CharacterEllipsis'
   [System.Windows.Controls.Grid]::SetColumn($t, 1); [void]$g.Children.Add($icon); [void]$g.Children.Add($t)
   Set-Line $g $Current $Text; $g
 }
@@ -105,7 +111,7 @@ function Update-Steps {
 }
 function Release-Input([string]$Head, [string]$Text) {
   try { [PswUpdBlock.Hooks]::Off() } catch { }
-  $win.Cursor = $null; $head.Text = $Head; $sub.Text = $Text; $closeBtn.Visibility = 'Visible'; $script:released = $true
+  $win.Cursor = $null; $head.Text = (L $Head); $sub.Text = (L $Text); $closeBtn.Visibility = 'Visible'; $script:released = $true
 }
 
 if ($Preview) {
@@ -130,15 +136,15 @@ $timer.Add_Tick({
     Update-Steps
     if ($script:released) { return }
     $st = try { Get-Content -LiteralPath $Status -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json } catch { $null }
-    if ($st -and $st.version -and $head.Text -eq 'Updating PSWloader ...') { $head.Text = "Updating PSWloader $($st.version) ..." }
-    $fresh = $st -and ([datetime]$st.at) -ge $script:start.AddSeconds(-5)   # a status of this run, not the 'ready' before it
+    if ($st -and $st.version -and $head.Text -eq (L 'Updating PSWloader ...')) { $head.Text = (L "Updating PSWloader $($st.version) ...") }
+    $fresh = $st -and ([datetime]$st.at) -ge $script:start.AddSeconds(-60)   # wide window so fast failures while WPF starts still release input immediately
     if ($fresh -and @('installing', 'restarting', 'failed') -contains [string]$st.phase) { $script:begun = $true }
     if ($fresh -and $st.phase -eq 'restarting') {
-      $head.Text = 'Restarting ...'; $sub.Text = 'The update is installed. The console restarts now and finishes the update.'
+      $head.Text = L 'Restarting ...'; $sub.Text = L 'The update is installed. The console restarts now and finishes the update.'
       if (-not $script:restartAt) { $script:restartAt = Get-Date }
       elseif (((Get-Date) - $script:restartAt).TotalSeconds -ge 150) { Release-Input 'Windows did not restart' 'The update is installed. Keyboard and mouse work again - restart the console from the Start menu.' }
     }
-    elseif ($fresh -and $st.phase -eq 'failed') { Release-Input 'The update could not be installed' ([string]$st.text + ' The log is in C:\PSWSetup\Update.') }
+    elseif ($fresh -and $st.phase -eq 'failed') { Release-Input 'The update could not be installed' ((L ([string]$st.text)) + ' ' + (L 'The log is in C:\PSWSetup\Update.')) }
     elseif (-not $script:begun -and ((Get-Date) - $script:start).TotalSeconds -ge 75) { Release-Input 'The update did not start' 'Keyboard and mouse work again. Open the Updates page of the PSWloader Dashboard and try again.' }
     elseif (((Get-Date) - $script:start).TotalMinutes -ge $MaxMinutes) { Release-Input 'The update takes unusually long' 'Keyboard and mouse work again. Check the Updates page of the PSWloader Dashboard.' }
   } catch { }

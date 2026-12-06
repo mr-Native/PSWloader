@@ -12,6 +12,19 @@ $Title = 'PSWloader Display'
 $Choices = @('auto', '1920x1080@60', '1920x1080@120', '2560x1440@60', '2560x1440@120', '3440x1440@60', '3440x1440@100', '3840x2160@60', '1280x720@144')   # = ps5_set_res (ps5-settings.h v1.10)
 $Guid = '{5efc5ae0-b753-4f7a-a662-e34d15a6d8e5}'   # PS5_POWER_PRESET_GUID
 
+# Reading UEFI variables (SeSystemEnvironmentPrivilege) and mounting the ESP require elevation.
+# Auto-relaunch elevated when invoked interactively without Admin rights so users never see a false "firmware too old" error.
+if (-not $Preview) {
+  $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+  if (-not $isAdmin) {
+    if ($List -or $Set) { Write-Error 'Administrator privileges are required to read UEFI display info or write PS5UEFI.CFG.'; exit 5 }
+    try {
+      Start-Process powershell.exe -Verb RunAs -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"")
+      exit 0
+    } catch { exit 5 }
+  }
+}
+
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;

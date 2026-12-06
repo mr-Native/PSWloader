@@ -160,6 +160,15 @@ void ps5_bootstrap_main(const uint8_t *bp) {
         }
     }
 #endif
+    if (status == -2) {
+        unsigned bridge = 0, offset = 0; uint8_t actual = 0, expected = 0, mask = 0;
+        if (ps5_pci_profile_mismatch(sony, amd, sizeof(sony), &bridge, &offset, &actual, &expected, &mask) == 1) {
+            volatile uint64_t *p = (volatile uint64_t *)(uintptr_t)UINT64_C(0x111000000);
+            p[2] = ((uint64_t)bridge << 24) | ((uint64_t)offset << 16) | ((uint64_t)actual << 8) | (uint64_t)expected;
+            p[3] = ((uint64_t)read32(amd) << 32) | (uint64_t)read32(sony);
+            p[4] = (uint64_t)mask;
+        }
+    }
     if (status) stop(0x500U + (uint32_t)(-status));
     const uint8_t *final_hobs = pci_hobs;
 #ifdef PS5_EMBED_ACPI

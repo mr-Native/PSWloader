@@ -100,7 +100,7 @@ try {
 
   if ($action -eq 'prepare') {
     $tag = [string]$req.tag
-    if ($tag -notmatch '^v\d+(\.\d+){1,3}(-[A-Za-z0-9._]+)?$') { Fail "Not a release name: $tag" }
+    if ($tag -notmatch '^v\d+(\.\d+){1,3}(-[A-Za-z0-9._-]+)?$') { Fail "Not a release name: $tag" }
     $inst = [string](Read-Json "$Data\version.json").version
     $cmp = Compare-PswVersion $tag $inst
     if ($inst -and ($null -eq $cmp -or $cmp -le 0)) { Fail "PSWloader $tag is not newer than the installed $inst." }   # never a downgrade or a reinstall
@@ -192,7 +192,7 @@ try {
     $tag = [string]$pv.version
     $inst = [string](Read-Json "$Data\version.json").version
     $cmp = Compare-PswVersion $tag $inst
-    if ($inst -and ($null -eq $cmp -or $cmp -le 0)) { Remove-Item -LiteralPath $PkgDir -Recurse -Force -ErrorAction SilentlyContinue; Fail "PSWloader $tag is not newer than the installed $inst." }
+    if ($inst -and ($null -eq $cmp -or $cmp -lt 0)) { Remove-Item -LiteralPath $PkgDir -Recurse -Force -ErrorAction SilentlyContinue; Fail "PSWloader $tag is older than the installed $inst." }
     $prev = [string](Read-Json "$Data\version.json").version
     Set-Status 'installing' "Installing PSWloader $tag ..." 0 @{ version = $tag }
     New-Item -ItemType Directory -Force "$SetupDir\Update" | Out-Null
@@ -213,6 +213,10 @@ try {
       Fail $(if ($status -eq 'BLOCKED') { 'This update cannot be installed on this installation - see the update log.' } else { 'The update could not be installed - see the update log.' })
     }
     # the full-screen cover on the following start(s) (PSWloader Reboot Cover task, registered by PSWUpdate.ps1)
+    try {
+      $prk = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey('SOFTWARE\PSWloader\PendingRestart', $true, [Microsoft.Win32.RegistryOptions]::Volatile)
+      if ($prk) { $prk.SetValue('Reason', 'update'); $prk.SetValue('Version', [string]$tag); $prk.SetValue('At', (Get-Date).ToString('o')); $prk.Close() }
+    } catch { }
     Set-Content -LiteralPath "$SetupDir\Update\reboot-pending.txt" -Value @('phase=applying', "step=PSWloader $tag") -Encoding UTF8
     Add-Content -LiteralPath $ProgressFile -Value "100`tRestarting the console ..." -Encoding UTF8
     Remove-Item -LiteralPath $PkgDir -Recurse -Force -ErrorAction SilentlyContinue

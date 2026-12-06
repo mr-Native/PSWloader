@@ -713,10 +713,13 @@ static void test_program_timing(void)
         CHECK(ps5_hp_replay(&HP, &IO, &PKT, 0, 0) == 0 && M.submits == pn);
         for (unsigned i = 0; i < pn && i < 24; i++) CHECK(M.sub_len[i] == plen[i] && memcmp(M.sub[i], prog[i], plen[i]) == 0);
     }
-    {   /* a CEA timing PS5 Linux does not drive (720p60, VIC 4) is refused on FLAVA3 (no recipe); VERDE programs it (v1.32) */
+    {   /* v1.35: non-stock CEA timings <=600 MHz (e.g. 720p60 VIC 4, 1080p100 VIC 64, 4K50 VIC 96) program via FLAVA3 manual timing AND VERDE; unsupported >600 MHz non-FRL is refused */
         struct ps5_timing t = { 74250, 1280, 1390, 1430, 1650, 720, 725, 730, 750, 1, 1 };
+        struct ps5_timing over = { 1440000, 3840, 3888, 3920, 4000, 2160, 2163, 2168, 2500, 1, 0 };
         mock_reset(); hp_setup(PS5_HP_REPLAY_BOOT, 0);
-        CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &t, 0, 0, st, res, &n) == PS5_HP_NO_MODE && M.submits == 0);
+        CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &t, 0, 0, st, res, &n) == 0 && M.submits > 0 && HP.gen_x.manual == 1);
+        mock_reset(); hp_setup(PS5_HP_REPLAY_BOOT, 0);
+        CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &over, 0, 0, st, res, &n) == PS5_HP_NO_MODE && M.submits == 0);
         mock_reset(); verde_setup(PS5_HP_PICK);
         CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &t, 0, 0, st, res, &n) == 0 && M.submits > 0 && HP.generic == 1);
     }
