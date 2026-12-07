@@ -72,6 +72,8 @@ body:
     attributes:
       label: Checklist
       options:
+        - label: I have checked that no similar or duplicate issue already exists (duplicates can significantly delay processing — if a matching issue exists, please post your logs and problem description in that existing issue instead).
+          required: true
         - label: I have attached the required log file (Support zip or pswloader.txt) above.
           required: true
         - label: I confirmed kstuff and etaHEN are NOT running when starting PSWloader.elf.

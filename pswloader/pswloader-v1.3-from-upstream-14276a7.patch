@@ -302,10 +302,18 @@ index 611bd59..a2f9806 100644
 +    ASSERT(SIZEOF(.shell_code) <= 0x2000, "shellcode_hv exceeds cave_hv_code")
  }
 diff --git a/shellcode_kernel/boot_linux.c b/shellcode_kernel/boot_linux.c
-index 2355d34..ffbfaf5 100644
+index 2355d34..f4b371e 100644
 --- a/shellcode_kernel/boot_linux.c
 +++ b/shellcode_kernel/boot_linux.c
-@@ -60,11 +60,10 @@ struct dig_transmitter_control_parameters_v1_6 {
+@@ -14,6 +14,7 @@ int (*mp3_initialize)(int vmid) = NULL;
+ int (*mp3_invoke)(int cmd_id, void *req, void *rsp) = NULL;
+ 
+ uint64_t g_vbios;
++uint64_t g_args_dmap;
+ 
+ typedef struct {
+   uint64_t flags;
+@@ -60,11 +61,10 @@ struct dig_transmitter_control_parameters_v1_6 {
  
  static struct linux_info info;
  
@@ -320,7 +328,7 @@ index 2355d34..ffbfaf5 100644
  
  static inline void stac(void) { __asm__ volatile("stac" : : : "cc"); }
  
-@@ -200,10 +199,15 @@ void patch_hv(void) {
+@@ -200,10 +200,14 @@ void patch_hv(void) {
  }
  
  void boot_linux(void) {
@@ -328,13 +336,12 @@ index 2355d34..ffbfaf5 100644
 -  mp3_rsp = (int *)(args.linux_info_va + 0x1000);
 -  mp3_req = (int *)(args.linux_info_va + 0x2420);
 -#endif
-+  /* Place MP3 scratch buffers in the spare upper 12 KiB of the 16 KiB linux_info page,
-+   * addressed through the kernel direct map (DMAP) so mp3_invoke() always sees a genuine
-+   * kernel DMAP address (pmap_kextract/DMA-safe on FW 5.xx-7.61 as well as 11.xx-13.xx). */
-+  uint64_t li_pa = vtophys(args.dmap_base, args.linux_info_va);
-+  uint64_t mp3_base = li_pa ? PHYS_TO_DMAP(li_pa) : args.linux_info_va;
-+  mp3_rsp = (int *)(mp3_base + 0x1000);
-+  mp3_req = (int *)(mp3_base + 0x2420);
++  /* Place MP3 scratch buffers in the spare upper 12 KiB of the 16 KiB args page allocated
++   * in the FreeBSD kernel direct map (pa_to_dmap(args_pa) by prepare_sck_args()). This
++   * needs no vtophys() walk, no CR3 assumption, and no syscore alias while keeping
++   * shellcode_kernel.bin ~14 KiB (<= 0x5800 on FW 5.xx-7.61, GitHub #73). */
++  mp3_rsp = (int *)(g_args_dmap + 0x1000);
++  mp3_req = (int *)(g_args_dmap + 0x2420);
 +  for (int i = 0; i < 1282; i++) mp3_rsp[i] = 0;
 +  for (int i = 0; i < 1281; i++) mp3_req[i] = 0;
  
@@ -363,6 +370,39 @@ index 2355d34..ffbfaf5 100644
        }
      }
    }
+diff --git a/shellcode_kernel/utils.c b/shellcode_kernel/utils.c
+index 6f052e3..67c68af 100644
+--- a/shellcode_kernel/utils.c
++++ b/shellcode_kernel/utils.c
+@@ -26,7 +26,7 @@ uint64_t vtophys(uint64_t dmap, uint64_t va) {
+ }
+ 
+ uint64_t vtophys_custom(uint64_t dmap, uint64_t va, uint64_t cr3_custom) {
+-  uint64_t table_phys = cr3_custom & 0xFFFFFFFF;
++  uint64_t table_phys = PAGE_PA(cr3_custom);
+ 
+   for (int level = 0; level < 4; level++) {
+     int shift = 39 - (level * 9);
+@@ -99,6 +99,7 @@ void activate_uart(volatile shellcode_kernel_args *args_ptr) {
+ void halt(void) { __asm__ __volatile__("hlt"); }
+ 
+ void init_global_pointers(volatile shellcode_kernel_args *args_ptr) {
++  g_args_dmap = (uint64_t)args_ptr;
+   memcpy(&args, (void *)args_ptr, sizeof(args));
+ 
+   printf = (void (*)(const char *, ...))args.fun_printf;
+diff --git a/shellcode_kernel/utils.h b/shellcode_kernel/utils.h
+index a5480f1..7ed4f57 100644
+--- a/shellcode_kernel/utils.h
++++ b/shellcode_kernel/utils.h
+@@ -12,6 +12,7 @@ extern int (*transmitter_control)(int cmd, void *control);
+ extern int (*mp3_initialize)(int vmid);
+ extern int (*mp3_invoke)(int cmd_id, void *req, void *rsp);
+ extern uint64_t g_vbios;
++extern uint64_t g_args_dmap;
+ 
+ // Defines for Page management
+ enum page_bits {
 diff --git a/source/bluetooth.c b/source/bluetooth.c
 index 1d1677a..29adfbb 100644
 --- a/source/bluetooth.c
@@ -935,12 +975,12 @@ index 66d5d88..15e3e43 100644
             overwritten, first_overwritten,
             (unsigned long long)pages[first_overwritten].source_pa);
 diff --git a/source/main.c b/source/main.c
-index b6e1372..c605da5 100644
+index b6e1372..a69dd44 100644
 --- a/source/main.c
 +++ b/source/main.c
 @@ -1,7 +1,20 @@
 +#ifndef PSW_RELEASE_DATE
-+#define PSW_RELEASE_DATE "2026-12-07"
++#define PSW_RELEASE_DATE "2026-12-08"
 +#endif
 +#include <stdio.h>   /* v1.2: snprintf in report_previous_start */
 +#include <ctype.h>
@@ -1276,7 +1316,7 @@ index d57b823..f1b1ced 100644
  
    args.linux_info_va = linux_i.linux_info;
 diff --git a/source/utils.c b/source/utils.c
-index 5b8c02e..a906ffa 100644
+index 5b8c02e..3708837 100644
 --- a/source/utils.c
 +++ b/source/utils.c
 @@ -17,8 +17,8 @@ uint32_t fw;
@@ -1531,3 +1571,14 @@ index 5b8c02e..a906ffa 100644
  }
  
  void notify_internal(uint8_t *msg) {
+@@ -431,8 +648,8 @@ uint64_t alloc_page(void) {
+   void *page = mmap(NULL, PAGE_SIZE, PROT_READ | PROT_WRITE,
+                     MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+ 
+-  // Fault it to force physical allocation
+-  *(uint8_t *)page = 0;
++  // Fault and zero all 16 KiB so every subpage is backed and clean
++  memset(page, 0, PAGE_SIZE);
+ 
+   return vtophys_user((uintptr_t)page);
+ }
