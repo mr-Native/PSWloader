@@ -53,6 +53,23 @@ int main(void)
     CHECK(ps5_edid_strip_cta_hdr(edid, sizeof(edid)) == 0);
     CHECK(sum128(c) == 0);
 
+    /* Test #82: Dolby Vision VSVDB (0x01, OUI 46 D0 00) + HDR10+ VSVDB (0x01, OUI 8B 84 90) + HDR Dynamic (0x07) */
+    memset(c, 0, 128);
+    c[0] = 0x02; c[1] = 0x03;
+    /* Video DB (3B) + DV VSVDB (12B) + HDR10+ VSVDB (6B) + HDR Dynamic (4B) + Colorimetry (4B) */
+    c[2] = 4 + 3 + 12 + 6 + 4 + 4; c[3] = 0xF1;
+    c[4] = (2u << 5) | 2u; c[5] = 16; c[6] = 97;
+    c[7] = (7u << 5) | 11u; c[8] = 1; c[9] = 0x46; c[10] = 0xD0; c[11] = 0x00;
+    c[19] = (7u << 5) | 5u; c[20] = 1; c[21] = 0x8B; c[22] = 0x84; c[23] = 0x90; c[24] = 0x01;
+    c[25] = (7u << 5) | 3u; c[26] = 7; c[27] = 0x01; c[28] = 0x00;
+    c[29] = (7u << 5) | 3u; c[30] = 5; c[31] = 0xC0; c[32] = 0x00;
+    { uint8_t s = 0; for (int i = 0; i < 127; i++) s = (uint8_t)(s + c[i]); c[127] = (uint8_t)(0u - s); }
+    CHECK(sum128(c) == 0);
+    CHECK(ps5_edid_strip_cta_hdr(edid, sizeof(edid)) == 3);
+    CHECK(sum128(c) == 0);
+    CHECK(c[2] == 4 + 3 + 4);
+    CHECK(c[7] == ((7u << 5) | 3u) && c[8] == 5 && c[9] == 0xC0);
+
     if (fails) { fprintf(stderr, "edid_hdr_strip: %d FAIL\n", fails); return 1; }
     printf("edid_hdr_strip: ALL PASS\n");
     return 0;

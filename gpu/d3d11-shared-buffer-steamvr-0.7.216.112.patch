@@ -1,14 +1,33 @@
---- a/driver/umd/dxvk/ddi-resource.h
-+++ b/driver/umd/dxvk/ddi-resource.h
-@@ -21,6 +21,8 @@
-     // shared with the compositor or are primaries; only a blt-model swap chain presents a buffer like this.
-     bool blt_model_buffer=false;
-     RuntimeSurface *runtime_surface=nullptr; // DeviceOwner owns; COM object is borrowed.
-+    // Real KMD shared allocation backing shared D3D11 buffers (e.g. SteamVR SharedFrameInfoConstantBuffer, GitHub #70).
-+    RuntimeSurfaceAllocation shared_buffer_alloc{};
-     // BD-309: the kernel allocations of an engine-private resource from its offer until its reclaim. The engine
-     // names at most kEngineOfferCapacity memory objects; a resource with more stays an offer hint.
-     static constexpr UINT kEngineOfferCapacity=8;
+diff --git a/driver/contract/bc250_shared_surface.h b/driver/contract/bc250_shared_surface.h
+index 88c57a8b..0adc980d 100644
+--- a/driver/contract/bc250_shared_surface.h
++++ b/driver/contract/bc250_shared_surface.h
+@@ -127,14 +127,20 @@ static __inline int Bc250SharedSurfaceGeometry(const BC250_WDDM_ALLOCATION_PRIVA
+     return Surface->Size >= (unsigned long long)Surface->Pitch * Surface->Height;
+ }
+ 
+-/* The COMPOSED row of a storage format or of its sRGB view; 0 for a format no shared surface has. */
++/* The COMPOSED row of a storage format, its sRGB view, or its typeless/BGRX equivalent; 0 for a format no shared surface has. */
+ static __inline const AMDGPU_WDDM_SURFACE_FORMAT *Bc250SharedSurfaceFormat(unsigned long DxgiFormat)
+ {
+     unsigned int count = 0, i;
++    unsigned int fmt = (unsigned int)DxgiFormat;
+     const AMDGPU_WDDM_SURFACE_FORMAT *rows = amdgpu_wddm_surface_formats(&count);
++    if (fmt == 27u) fmt = AMDGPU_WDDM_DXGI_R8G8B8A8_UNORM;           /* DXGI_FORMAT_R8G8B8A8_TYPELESS */
++    else if (fmt == 90u || fmt == 88u || fmt == 92u || fmt == 93u)
++        fmt = AMDGPU_WDDM_DXGI_B8G8R8A8_UNORM;                       /* B8G8R8A8_TYPELESS / B8G8R8X8_* */
++    else if (fmt == 23u) fmt = AMDGPU_WDDM_DXGI_R10G10B10A2_UNORM;   /* DXGI_FORMAT_R10G10B10A2_TYPELESS */
++    else if (fmt == 9u)  fmt = AMDGPU_WDDM_DXGI_R16G16B16A16_FLOAT;  /* DXGI_FORMAT_R16G16B16A16_TYPELESS */
+     for (i = 0; i < count; ++i)
+-        if (rows[i].dxgi && ((unsigned int)DxgiFormat == rows[i].dxgi ||
+-                             (rows[i].dxgi_srgb && (unsigned int)DxgiFormat == rows[i].dxgi_srgb)))
++        if (rows[i].dxgi && (fmt == rows[i].dxgi ||
++                             (rows[i].dxgi_srgb && fmt == rows[i].dxgi_srgb)))
+             return amdgpu_wddm_surface_admit(&rows[i], AMDGPU_WDDM_SURFACE_COMPOSED);
+     return 0;
+ }
+diff --git a/driver/umd/dxvk/ddi-resource.cpp b/driver/umd/dxvk/ddi-resource.cpp
+index 6d2f98c3..ce5c8025 100644
 --- a/driver/umd/dxvk/ddi-resource.cpp
 +++ b/driver/umd/dxvk/ddi-resource.cpp
 @@ -1,6 +1,7 @@
@@ -19,7 +38,7 @@
  #include "runtime-surface-format.h"
  #include <algorithm>
  #include <utility>
-@@ -41,12 +42,72 @@
+@@ -41,12 +42,72 @@ void scanout_primary_note(const ScanoutPrimaryDecision &decision,const ScanoutSo
          left==1 ? " budget-spent" : "");
      OutputDebugStringA(text);
  }
@@ -91,11 +110,11 @@
 +    const bool isBuffer=s.ResourceDimension==D3D10DDIRESOURCE_BUFFER || s.ResourceDimension==D3D11DDIRESOURCE_BUFFEREX;
      if (s.pPrimaryDesc || (s.BindFlags & D3D10_DDI_BIND_PRESENT) ||
 -        (s.MiscFlags & (D3D10_DDI_RESOURCE_MISC_SHARED|D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE))) return E_NOTIMPL;
-+        (!isBuffer && (s.MiscFlags & (D3D10_DDI_RESOURCE_MISC_SHARED|D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE)))) return E_NOTIMPL;
++        (!isBuffer && (s.MiscFlags & (kSharedBufferMiscMask|D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE)))) return E_NOTIMPL;
      if (!s.pMipInfoList || !s.MipLevels || !s.ArraySize) return E_INVALIDARG;
      D3D11_USAGE usage;
      switch(s.Usage) {
-@@ -99,6 +160,13 @@
+@@ -99,6 +160,13 @@ HRESULT convert_resource(const D3D11DDIARG_CREATERESOURCE &s,ResourceDescription
      // Tiled resources (WDDM 1.3 flags, sent only once an FL12 adapter reports tiled tiers).
      MISC(D3DWDDM1_3DDI_RESOURCE_MISC_TILED,D3D11_RESOURCE_MISC_TILED);
      MISC(D3DWDDM1_3DDI_RESOURCE_MISC_TILE_POOL,D3D11_RESOURCE_MISC_TILE_POOL);
@@ -109,7 +128,26 @@
  #undef MISC
      if (remaining) return DXGI_DDI_ERR_UNSUPPORTED;
      ResourceDescription d; d.dimension=s.ResourceDimension;
-@@ -259,6 +327,13 @@
+@@ -158,7 +226,8 @@ HRESULT convert_runtime_resource(const D3D11DDIARG_CREATERESOURCE &input,HANDLE
+     // DISPLAYABLE is runtime allocation intent, not a COM texture misc flag.
+     // LB7A runtime surfaces already use linear, 256-byte-pitch scanout storage.
+     // A window buffer with no primary descriptor is not a VidPn primary.
+-    ordinary.MiscFlags&=~UINT(D3D10_DDI_RESOURCE_MISC_SHARED|D3D10_DDI_RESOURCE_MISC_DISCARD_ON_PRESENT|
++    ordinary.MiscFlags&=~UINT(kSharedBufferMiscMask|D3D10_DDI_RESOURCE_MISC_DISCARD_ON_PRESENT|
++        0x00000200u /* D3D11_RESOURCE_MISC_GDI_COMPATIBLE */ |
+         D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE);
+     ResourceDescription converted;
+     HRESULT hr=convert_resource(ordinary,converted);
+@@ -181,7 +250,7 @@ HRESULT convert_runtime_resource(const D3D11DDIARG_CREATERESOURCE &input,HANDLE
+     RuntimeSurfaceRequest r{};
+     r.runtime_resource=runtimeHandle; r.primary=input.pPrimaryDesc!=nullptr;
+     r.displayable=(input.MiscFlags&D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE)!=0;
+-    r.shared=(input.MiscFlags&D3D10_DDI_RESOURCE_MISC_SHARED)!=0;
++    r.shared=(input.MiscFlags&kSharedBufferMiscMask)!=0;
+     if (input.pPrimaryDesc) r.vidpn_source=input.pPrimaryDesc->VidPnSourceId;
+     const UINT pitch=runtime_surface_pitch(d.Width,row->bytes_per_pixel);
+     const UINT64 bytes=(UINT64(pitch)*((d.Height+3)&~3u)+4095)&~UINT64(4095);
+@@ -259,6 +328,13 @@ HRESULT decode_open_resource(const D3D10DDIARG_OPENRESOURCE &input,BC250_WDDM_AL
      const auto &a=input.pOpenAllocationInfo2[0];
      if (!a.hAllocation) return E_INVALIDARG;
      if (!input.PrivateDriverDataSize) return decode_bare_allocation(a,metadata,desc);
@@ -123,18 +161,18 @@
      BC250_SHARED_SURFACE_ADMIT admit{};
      admit.RequireShared=0;
      admit.AccessMask=BC250_SURFACE_RESOURCE_ACCESS_MASK;
-@@ -333,8 +408,9 @@
+@@ -333,8 +409,9 @@ void APIENTRY create(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATERESOURCE *desc,
      enter_context(h,[&](ID3D11DeviceContext4 &) {
          auto &owner=*static_cast<DdiDeviceHandle *>(h.pDrvPrivate)->owner;
          if (!s || !desc || !owner.device()) { report_ddi_error(owner,D3DDDIERR_DEVICEREMOVED,DdiErrorClass::unsupported); return; }
 +        const bool isBuffer=desc->ResourceDimension==D3D10DDIRESOURCE_BUFFER || desc->ResourceDimension==D3D11DDIRESOURCE_BUFFEREX;
          if (desc->pPrimaryDesc || (desc->BindFlags&D3D10_DDI_BIND_PRESENT) ||
 -            (desc->MiscFlags&(D3D10_DDI_RESOURCE_MISC_SHARED|D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE))) {
-+            (!isBuffer && (desc->MiscFlags&(D3D10_DDI_RESOURCE_MISC_SHARED|D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE)))) {
++            (!isBuffer && (desc->MiscFlags&(kSharedBufferMiscMask|D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE)))) {
              RuntimeSurfaceRequest request{}; D3D11_TEXTURE2D_DESC1 texture{};
              HRESULT hr=convert_runtime_resource(*desc,reinterpret_cast<HANDLE>(runtimeHandle.handle),request,texture,
                  &owner.scanout());
-@@ -392,7 +468,17 @@
+@@ -392,7 +469,17 @@ void APIENTRY create(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATERESOURCE *desc,
          const auto *initial=d.initial.empty() ? nullptr : d.initial.data();
          switch(d.dimension) {
          case D3D10DDIRESOURCE_BUFFER: case D3D11DDIRESOURCE_BUFFEREX: {
@@ -153,7 +191,7 @@
          }
          case D3D10DDIRESOURCE_TEXTURE1D: {
              ID3D11Texture1D *p=nullptr; hr=owner.device()->CreateTexture1D(&d.texture1d,initial,&p); s->object=p; break;
-@@ -420,6 +506,30 @@
+@@ -420,6 +507,30 @@ void APIENTRY open(D3D10DDI_HDEVICE h,const D3D10DDIARG_OPENRESOURCE *args,
      enter_context(h,[&](ID3D11DeviceContext4 &) {
          auto &owner=*static_cast<DdiDeviceHandle *>(h.pDrvPrivate)->owner;
          if (!s || !args || !runtimeHandle.handle) { report_ddi_error(owner,D3DDDIERR_DEVICEREMOVED,DdiErrorClass::out_of_memory); return; }
@@ -184,7 +222,7 @@
          BC250_WDDM_ALLOCATION_PRIVATE metadata{}; D3D11_TEXTURE2D_DESC1 desc{};
          HRESULT hr=decode_open_resource(*args,metadata,desc);
  #ifdef AMDGPU_WDDM_LAB_FLAVOUR
-@@ -479,7 +589,14 @@
+@@ -479,7 +590,14 @@ void APIENTRY destroy(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE handle) {
              // unfinished cleanup independently of this DDI handle.
              *s={};
              if (ddi_device_status(hr)==D3DDDIERR_DEVICEREMOVED) report_ddi_error(owner,hr);
@@ -200,3 +238,40 @@
      });
  }
  }
+diff --git a/driver/umd/dxvk/ddi-resource.h b/driver/umd/dxvk/ddi-resource.h
+index 7a568c04..c3f2e7a2 100644
+--- a/driver/umd/dxvk/ddi-resource.h
++++ b/driver/umd/dxvk/ddi-resource.h
+@@ -21,6 +21,8 @@ struct DdiResource {
+     // shared with the compositor or are primaries; only a blt-model swap chain presents a buffer like this.
+     bool blt_model_buffer=false;
+     RuntimeSurface *runtime_surface=nullptr; // DeviceOwner owns; COM object is borrowed.
++    // Real KMD shared allocation backing shared D3D11 buffers (e.g. SteamVR SharedFrameInfoConstantBuffer, GitHub #70).
++    RuntimeSurfaceAllocation shared_buffer_alloc{};
+     // BD-309: the kernel allocations of an engine-private resource from its offer until its reclaim. The engine
+     // names at most kEngineOfferCapacity memory objects; a resource with more stays an offer hint.
+     static constexpr UINT kEngineOfferCapacity=8;
+diff --git a/driver/umd/dxvk/runtime-surface-format.h b/driver/umd/dxvk/runtime-surface-format.h
+index 22260ff5..50d88c72 100644
+--- a/driver/umd/dxvk/runtime-surface-format.h
++++ b/driver/umd/dxvk/runtime-surface-format.h
+@@ -28,15 +28,11 @@ static_assert(AMDGPU_WDDM_D3DDDI_A8R8G8B8==D3DDDIFMT_A8R8G8B8 && AMDGPU_WDDM_D3D
+               AMDGPU_WDDM_D3DDDI_A8B8G8R8==D3DDDIFMT_A8B8G8R8 &&
+               AMDGPU_WDDM_D3DDDI_A16B16G16R16F==D3DDDIFMT_A16B16G16R16F);
+ // The storage formats of a runtime surface (a swap-chain buffer, a shared texture such as a
+-// DirectComposition atlas): the table's COMPOSED rows, the set the kernel driver creates and the
+-// compositor's UMD opens. A row's sRGB view shares its storage and its LB7A format.
++// DirectComposition atlas, SteamVR sync texture, or WGC/Lossless Scaling capture surface): the
++// table's COMPOSED rows, the set the kernel driver creates and the compositor's UMD opens.
++// sRGB, typeless, and BGRX views share the same storage and LB7A format.
+ inline const AMDGPU_WDDM_SURFACE_FORMAT *runtime_surface_format(DXGI_FORMAT format) {
+-    unsigned count=0;
+-    const auto *rows=amdgpu_wddm_surface_formats(&count);
+-    for (unsigned i=0;i<count;++i)
+-        if (rows[i].dxgi && (UINT(format)==rows[i].dxgi || (rows[i].dxgi_srgb && UINT(format)==rows[i].dxgi_srgb)))
+-            return amdgpu_wddm_surface_admit(&rows[i],AMDGPU_WDDM_SURFACE_COMPOSED);
+-    return nullptr;
++    return Bc250SharedSurfaceFormat(UINT(format));
+ }
+ // The same row, only when the LB7A description carries its D3DDDIFORMAT.
+ inline const AMDGPU_WDDM_SURFACE_FORMAT *runtime_surface_format(UINT d3dddi,DXGI_FORMAT format) {

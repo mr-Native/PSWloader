@@ -1,14 +1,15 @@
 diff --git a/include/bluetooth.h b/include/bluetooth.h
-index f6a71fc..15ba4d0 100644
+index f6a71fc..efcd796 100644
 --- a/include/bluetooth.h
 +++ b/include/bluetooth.h
-@@ -1,6 +1,9 @@
+@@ -1,6 +1,10 @@
  #ifndef BLUETOOTH_H
  #define BLUETOOTH_H
  
 +#include <stdint.h>
 +
  int dump_bluetooth_pairings(const char *boot_file_path);
++int build_bluetooth_handoff_page(unsigned char page[4096]);
 +int stage_bluetooth_pairings_ram(uint64_t dmap_base);
  
  #endif
@@ -210,7 +211,7 @@ index 31b8482..c0e251e 100644
  void enter_rest_mode(void);
  
 diff --git a/shellcode_hv/boot_linux.c b/shellcode_hv/boot_linux.c
-index 0f46d58..157a59e 100644
+index 0f46d58..681cfc1 100644
 --- a/shellcode_hv/boot_linux.c
 +++ b/shellcode_hv/boot_linux.c
 @@ -42,6 +42,53 @@ static void configure_vram(uint64_t fb_start, uint64_t vram_start,
@@ -224,7 +225,7 @@ index 0f46d58..157a59e 100644
 +#define VRAM_TOP 0x470000000ULL
 +#define VRAM_CELL 0x111000800ULL
 +static void fit_vram_below_tmrs(void) {
-+  const uint64_t step = 16ULL << 20, floor = 512ULL << 20, ceiling = 6ULL << 30;
++  const uint64_t step = 16ULL << 20, floor = 512ULL << 20, ceiling = 8ULL << 30;
 +  uint64_t asked = info.vram_size;
 +  if (asked < floor) asked = floor;
 +  if (asked > ceiling) asked = ceiling;
@@ -267,16 +268,41 @@ index 0f46d58..157a59e 100644
  static void append_e820_table(struct boot_params *bp, uint64_t start,
                                uint64_t end, uint32_t type) {
    uint8_t idx = bp->e820_entries;
-@@ -184,6 +231,7 @@ void entry(void) {
+@@ -184,8 +231,22 @@ void entry(void) {
  
    memcpy(&info, (void *)(cave_linux_info), sizeof(struct linux_info));
  
 +  fit_vram_below_tmrs();
    configure_vram(FB_BASE, VRAM_BASE, info.vram_size);
  
++  /* Copy optional Bluetooth handoff page ("PSWBT01\0") appended at the tail PAGE_SIZE
++   * of initrd into PS5_BT_HANDOFF_PHYS (0x111020000) only after HV escape, avoiding any
++   * raw physical RAM write while GameOS is still running. */
++  if (info.initrd_size >= PAGE_SIZE) {
++    volatile uint64_t *bt = (volatile uint64_t *)(info.initrd + info.initrd_size - PAGE_SIZE);
++    if (bt[0] == 0x0031305442575350ULL) {
++      memcpy((void *)0x111020000ULL, (void *)bt, 4096);
++      bt[0] = 0;
++    } else {
++      *(volatile uint64_t *)0x111020000ULL = 0;
++    }
++  }
++
    printf("[*] Booting Linux in bare metal...\n");
+   boot_linux();
+ }
+diff --git a/shellcode_hv/linker.ld b/shellcode_hv/linker.ld
+index 611bd59..a2f9806 100644
+--- a/shellcode_hv/linker.ld
++++ b/shellcode_hv/linker.ld
+@@ -15,4 +15,5 @@ SECTIONS
+         *(.bss)
+         *(.bss.*)
+     }
++    ASSERT(SIZEOF(.shell_code) <= 0x2000, "shellcode_hv exceeds cave_hv_code")
+ }
 diff --git a/shellcode_kernel/boot_linux.c b/shellcode_kernel/boot_linux.c
-index 2355d34..a5b1b23 100644
+index 2355d34..ffbfaf5 100644
 --- a/shellcode_kernel/boot_linux.c
 +++ b/shellcode_kernel/boot_linux.c
 @@ -60,11 +60,10 @@ struct dig_transmitter_control_parameters_v1_6 {
@@ -294,20 +320,27 @@ index 2355d34..a5b1b23 100644
  
  static inline void stac(void) { __asm__ volatile("stac" : : : "cc"); }
  
-@@ -200,10 +199,10 @@ void patch_hv(void) {
+@@ -200,10 +199,15 @@ void patch_hv(void) {
  }
  
  void boot_linux(void) {
 -#if defined(FW_13XX_PORT) || defined(FW_1160)
-   mp3_rsp = (int *)(args.linux_info_va + 0x1000);
-   mp3_req = (int *)(args.linux_info_va + 0x2420);
+-  mp3_rsp = (int *)(args.linux_info_va + 0x1000);
+-  mp3_req = (int *)(args.linux_info_va + 0x2420);
 -#endif
++  /* Place MP3 scratch buffers in the spare upper 12 KiB of the 16 KiB linux_info page,
++   * addressed through the kernel direct map (DMAP) so mp3_invoke() always sees a genuine
++   * kernel DMAP address (pmap_kextract/DMA-safe on FW 5.xx-7.61 as well as 11.xx-13.xx). */
++  uint64_t li_pa = vtophys(args.dmap_base, args.linux_info_va);
++  uint64_t mp3_base = li_pa ? PHYS_TO_DMAP(li_pa) : args.linux_info_va;
++  mp3_rsp = (int *)(mp3_base + 0x1000);
++  mp3_req = (int *)(mp3_base + 0x2420);
 +  for (int i = 0; i < 1282; i++) mp3_rsp[i] = 0;
 +  for (int i = 0; i < 1281; i++) mp3_req[i] = 0;
  
    patch_hv();
  
-@@ -239,12 +238,16 @@ void boot_linux(void) {
+@@ -239,12 +243,16 @@ void boot_linux(void) {
    if (args.fw_version >= 0x0500 && args.fw_version < 0x0800) {
      SceSblHvShm *shm = (SceSblHvShm *)PHYS_TO_DMAP(get_hv_shm());
  
@@ -331,7 +364,7 @@ index 2355d34..a5b1b23 100644
      }
    }
 diff --git a/source/bluetooth.c b/source/bluetooth.c
-index 1d1677a..e896a2a 100644
+index 1d1677a..29adfbb 100644
 --- a/source/bluetooth.c
 +++ b/source/bluetooth.c
 @@ -1,4 +1,5 @@
@@ -340,20 +373,20 @@ index 1d1677a..e896a2a 100644
  #include "utils.h"
  #include <errno.h>
  #include <fcntl.h>
-@@ -124,3 +125,48 @@ int dump_bluetooth_pairings(const char *boot_file_path) {
+@@ -124,3 +125,57 @@ int dump_bluetooth_pairings(const char *boot_file_path) {
      notify("Exported %u Bluetooth pairing(s)\n", count);
    return 0;
  }
 +
-+/* PSWloader v1.3.4: stage active GameOS Bluetooth BR/EDR pairings into the reserved loader arena
-+ * (PS5_BT_HANDOFF_PHYS = 0x111020000) so UEFI publishes volatile variable "PswBtPairings" and wipes
-+ * RAM, allowing Windows (PSWBluetoothSync.ps1) to auto-import DualSense/headset link keys with no
-+ * plaintext key files written to USB. Link key bytes are never logged. */
-+int stage_bluetooth_pairings_ram(uint64_t dmap_base) {
++/* PSWloader v1.3.4: build a 4 KiB GameOS Bluetooth BR/EDR pairing handoff page
++ * ("PSWBT01\0" + CRC32) in callers' buffer without touching raw physical RAM.
++ * Returns 1 if >= 1 pairing was staged, 0 otherwise. Link key bytes are never logged. */
++int build_bluetooth_handoff_page(unsigned char page[4096]) {
 +  uint8_t slot[BT_SLOT_SIZE];
 +  struct ps5_bt_handoff h;
 +  unsigned unreadable = 0;
 +
++  memset(page, 0, 4096);
 +  ps5_bt_handoff_init(&h);
 +  for (unsigned i = 0; i < BT_SLOT_COUNT; i++) {
 +    memset(slot, 0, sizeof(slot));
@@ -366,7 +399,6 @@ index 1d1677a..e896a2a 100644
 +  ps5_bt_memzero(slot, sizeof(slot));
 +
 +  if (unreadable == BT_SLOT_COUNT || h.count == 0) {
-+    kwrite64(dmap_base + PS5_BT_HANDOFF_PHYS, 0);
 +    psw_log("bt-handoff: 0 pairing(s) staged (%u skipped, %u unreadable)\n",
 +            h.skipped, unreadable);
 +    rescue_log("BT handoff: 0 pairing(s) staged (skipped=%u unreadable=%u)",
@@ -376,17 +408,27 @@ index 1d1677a..e896a2a 100644
 +  }
 +
 +  unsigned int valid_bytes = ps5_bt_handoff_finalize(&h);
-+  unsigned char page[4096];
-+  memset(page, 0, sizeof(page));
 +  memcpy(page, &h, valid_bytes);
-+  kwrite(dmap_base + PS5_BT_HANDOFF_PHYS, page, sizeof(page));
-+  psw_log("bt-handoff: staged %u Bluetooth pairing(s) (%u B, %u skipped, %u unreadable) at 0x%llx\n",
-+          h.count, valid_bytes, h.skipped, unreadable,
-+          (unsigned long long)PS5_BT_HANDOFF_PHYS);
-+  rescue_log("BT handoff: staged %u pairing(s) (%u B, skipped=%u unreadable=%u)",
++  psw_log("bt-handoff: prepared %u Bluetooth pairing(s) (%u B, %u skipped, %u unreadable)\n",
++          h.count, valid_bytes, h.skipped, unreadable);
++  rescue_log("BT handoff: prepared %u pairing(s) (%u B, skipped=%u unreadable=%u)",
 +             h.count, valid_bytes, h.skipped, unreadable);
-+  ps5_bt_memzero(page, sizeof(page));
 +  ps5_bt_memzero(&h, sizeof(h));
++  return 1;
++}
++
++/* Direct physical-RAM staging used only on FW 13.60 Fat/Slim (prebuilt stock shellcode_kernel_1360).
++ * All other firmwares stage the 4 KiB page inside initrd and copy to 0x111020000 after HV escape. */
++int stage_bluetooth_pairings_ram(uint64_t dmap_base) {
++  unsigned char page[4096];
++  if (!build_bluetooth_handoff_page(page)) {
++    kwrite64(dmap_base + PS5_BT_HANDOFF_PHYS, 0);
++    return 0;
++  }
++  kwrite(dmap_base + PS5_BT_HANDOFF_PHYS, page, sizeof(page));
++  psw_log("bt-handoff: staged at 0x%llx (13.60 stock shellcode path)\n",
++          (unsigned long long)PS5_BT_HANDOFF_PHYS);
++  ps5_bt_memzero(page, sizeof(page));
 +  return 0;
 +}
 diff --git a/source/firmware.c b/source/firmware.c
@@ -415,16 +457,10 @@ index f158a51..2b26c01 100644
    return 0;
  }
 diff --git a/source/loader.c b/source/loader.c
-index 4f5d799..ac896de 100644
+index 4f5d799..b658e6a 100644
 --- a/source/loader.c
 +++ b/source/loader.c
-@@ -1,5 +1,4 @@
- #include "loader.h"
--#include "bluetooth.h"
- #include "config.h"
- #include "firmware.h"
- #include "linux.h"
-@@ -13,54 +12,24 @@
+@@ -13,54 +13,24 @@
  #include <sys/stat.h>
  
  const char *file_paths[] = {
@@ -491,7 +527,7 @@ index 4f5d799..ac896de 100644
    return filename;
  }
  
-@@ -104,12 +73,18 @@ int find_and_read_file(const char *filename, void *buf, size_t bufsize) {
+@@ -104,12 +74,18 @@ int find_and_read_file(const char *filename, void *buf, size_t bufsize) {
  }
  
  int read_file(const char *path, void *buf, size_t bufsize) {
@@ -514,7 +550,7 @@ index 4f5d799..ac896de 100644
  }
  
  /* Some USB bridges/FAT paths report st_size == 0 for a valid file. The old code
-@@ -157,90 +132,249 @@ void trim_newline(char *s) {
+@@ -157,90 +133,265 @@ void trim_newline(char *s) {
    }
  }
  
@@ -675,7 +711,14 @@ index 4f5d799..ac896de 100644
 -  size_t initrd_map = initrd_size ? ALIGN_UP((size_t)initrd_size, PAGE_SIZE)
 -                                  : (512u << 20);
 -  void *initrd = mmap(NULL, initrd_map, PROT_READ | PROT_WRITE,
-+  size_t initrd_size = wfw_total ? (ALIGN_UP(upl_size, PAGE_SIZE) + wfw_total) : upl_size;
++  unsigned char bt_page[4096];
++  size_t bt_total = 0;
++  if (!(fw == 0x1360 && get_kit_type() != KIT_RETAIL_PRO)) {
++    if (build_bluetooth_handoff_page(bt_page))
++      bt_total = PAGE_SIZE;
++  }
++  size_t base_initrd = (wfw_total || bt_total) ? ALIGN_UP(upl_size, PAGE_SIZE) : upl_size;
++  size_t initrd_size = base_initrd + wfw_total + bt_total;
 +  void *bzimage = mmap(NULL, ALIGN_UP(bzimage_size, PAGE_SIZE), PROT_READ | PROT_WRITE,
                        MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 -  if (initrd == MAP_FAILED) {
@@ -758,6 +801,13 @@ index 4f5d799..ac896de 100644
 +               (unsigned long long)env_offset.PS5_WIFI_FW_OFFSET,
 +               (unsigned long long)env_offset.PS5_WIFI_FW_SIZE);
 +  }
++  if (bt_total) {
++    uint8_t *bbuf = (uint8_t *)initrd + base_initrd + wfw_total;
++    memset(bbuf, 0, bt_total);
++    memcpy(bbuf, bt_page, sizeof(bt_page));
++    memset(bt_page, 0, sizeof(bt_page));
++    psw_log("bt-handoff: appended to initrd tail (copied to 0x111020000 after HV escape)\n");
++  }
 +  /* v1.3 PS5 Pro: dump the 8 patched Viola GPU microcode blobs (viola_*.bin) onto the first
 +   * writable USB PSW/ folder so Windows bc250kmd.sys can run native Viola 60-CU mode. */
 +  if (get_kit_type() == KIT_RETAIL_PRO && env_offset.PS5_PRO_GPU_FW_OFFSET != 0) {
@@ -810,9 +860,11 @@ index 4f5d799..ac896de 100644
 -             "fallback\n");
 -      vram_size = VRAM_SIZE;
 +    size_t v = 0;
-+    if ((buf_vram[0] == '4' || buf_vram[0] == '6' || buf_vram[0] == '8') &&
++    if ((buf_vram[0] >= '1' && buf_vram[0] <= '8') &&
 +        (buf_vram[1] == '\0' || buf_vram[1] == 'g' || buf_vram[1] == 'G')) {
 +      v = (size_t)(buf_vram[0] - '0') << 30;
++    } else if ((strcmp(buf_vram, "512m") == 0 || strcmp(buf_vram, "512M") == 0)) {
++      v = 512ULL << 20;
 +    } else {
 +      v = strtoull(buf_vram, NULL, 16);
      }
@@ -820,13 +872,13 @@ index 4f5d799..ac896de 100644
 +      vram_size = v;
 +      vram_from = "vram.txt";
 +    } else
-+      psw_log("vram.txt value '%s' ignored (4/6/8 GB or hex bytes 20000000..200000000, multiple of 1000000)\n", buf_vram);
++      psw_log("vram.txt value '%s' ignored (512M, 1G..8G, or hex bytes 20000000..200000000, multiple of 1000000)\n", buf_vram);
    }
 +  psw_log("VRAM carve-out %lu MiB (%s)\n", (unsigned long)(vram_size >> 20), vram_from);
  
    char cmdline[2048] = {};
    ret = find_and_read_file("cmdline.txt", cmdline, sizeof(cmdline) - 1);
-@@ -269,10 +403,10 @@ int fetch_linux(struct linux_info *info) {
+@@ -269,10 +420,10 @@ int fetch_linux(struct linux_info *info) {
          ALIGN_UP(initrd_size, PAGE_SIZE));
      if (staged) {
        if (staged == STAGING_REBOOT_FIRST_1160)
@@ -883,7 +935,7 @@ index 66d5d88..15e3e43 100644
             overwritten, first_overwritten,
             (unsigned long long)pages[first_overwritten].source_pa);
 diff --git a/source/main.c b/source/main.c
-index b6e1372..46f7880 100644
+index b6e1372..c605da5 100644
 --- a/source/main.c
 +++ b/source/main.c
 @@ -1,7 +1,20 @@
@@ -907,7 +959,7 @@ index b6e1372..46f7880 100644
  #include "config.h"
  #include "hv_defeat_13xx.h"
  #include "loader.h"
-@@ -13,57 +26,237 @@
+@@ -13,57 +26,240 @@
  // files are staged, so it must not exit after that.
  static int fail_after_staging(void) {
    if (PS5_FW_IS_11XX(fw)) {
@@ -985,9 +1037,9 @@ index b6e1372..46f7880 100644
 +               (unsigned long long)(v[1] >> 20), (unsigned long long)(v[2] >> 20),
 +               (unsigned long long)v[3], t);
 +  }
-+  kwrite64(dmap + 0x111000000ULL, 0);
-+  kwrite64(dmap + 0x111000400ULL, 0);
-+  kwrite64(dmap + 0x111000800ULL, 0);
++  if (b[0] == 0x31544f4f42575350ULL) kwrite64(dmap + 0x111000000ULL, 0);
++  if (g[0] == 0x31474f5250575350ULL) kwrite64(dmap + 0x111000400ULL, 0);
++  if (v[0] == 0x314d415256575350ULL) kwrite64(dmap + 0x111000800ULL, 0);
 +}
 +
 +/* v1.3.3: kstuff and etaHEN hook the kernel. After the hypervisor step the next process start ends in a kernel panic
@@ -1083,7 +1135,10 @@ index b6e1372..46f7880 100644
 +    return -1;
 +  }
 +  report_previous_start();
-+  stage_bluetooth_pairings_ram(dmap);
++  /* Only FW 13.60 Fat/Slim (prebuilt stock shellcode_kernel_1360) writes BT handoff directly;
++   * all compiled-shellcode firmwares carry it inside initrd and copy after HV escape. */
++  if (fw == 0x1360 && get_kit_type() != KIT_RETAIL_PRO)
++    stage_bluetooth_pairings_ram(dmap);
 +  /* v1.3 (2026-11-28): PS5 Pro (Viola) full support (4 GiB default VRAM carve-out, UEFI + bc250kmd 13DA/13DC). */
 +  if (get_kit_type() == KIT_RETAIL_PRO)
 +    psw_log("PS5 Pro (Viola) detected - full v1.3 support enabled\n");
@@ -1153,7 +1208,7 @@ index b6e1372..46f7880 100644
    enter_rest_mode();
  
    while (1) {
-@@ -73,6 +266,7 @@ int main(void) {
+@@ -73,6 +269,7 @@ int main(void) {
    return 0;
  
  err:

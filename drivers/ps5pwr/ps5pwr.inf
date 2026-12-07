@@ -11,7 +11,7 @@ Class       = System
 ClassGUID   = {4d36e97d-e325-11ce-bfc1-08002be10318}
 Provider    = %Mfg%
 CatalogFile = ps5pwr.cat
-DriverVer   = 12/07/2026,1.36.2.0
+DriverVer   = 12/07/2026,1.36.3.0
 PnpLockdown = 1
 
 [Manufacturer]

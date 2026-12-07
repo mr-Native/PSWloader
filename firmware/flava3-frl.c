@@ -198,7 +198,7 @@ int ps5_flava3_frl_video_sequence_pkt(uint8_t vic, struct ps5_hdmi_commands *out
     vals[1][0] = 0x00; vals[1][1] = 0x00; writes[1].reg = 0x7231; writes[1].data = vals[1]; writes[1].bytes = 2;
     vals[2][0] = vic; writes[2].reg = 0x7227; writes[2].data = vals[2]; writes[2].bytes = 1;
     if (ps5_hdmi_commands_write_block(&inner, writes, 3)) return -1;
-    if (ps5_hdmi_commands_mask(&inner, 0x7226, 0x00, 0x80)) return -1;
+    if (ps5_hdmi_commands_mask(&inner, 0x7226, 0x08, 0x8c)) return -1; /* ITC=0 + Full Range RGB (GitHub #89) */
     if (ps5_hdmi_commands_mask(&inner, 0x7228, 0x00, 0x30)) return -1;
     if (ps5_hdmi_commands_mask(&inner, 0x7225, 0x80, 0xc0)) return -1; /* YCbCr BT.709 */
     if (ps5_hdmi_commands_mask(&inner, 0x7226, 0x00, 0x70)) return -1; /* SDR colorimetry */

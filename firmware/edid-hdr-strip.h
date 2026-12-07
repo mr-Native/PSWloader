@@ -13,9 +13,13 @@
 
 #include <stdint.h>
 
-/* Strip CTA-861 Extended Tag 6 (HDR Static Metadata) blocks in-place across all 128-byte
- * CEA extension blocks (starting at offset 128). Recomputes each modified block's checksum.
- * Returns the number of HDR blocks removed (0 if none or invalid). */
+/* Strip CTA-861 HDR/Dolby Vision/HDR10+ extended data blocks in-place across all 128-byte
+ * CEA extension blocks (starting at offset 128):
+ *   - Extended Tag 0x06: HDR Static Metadata Data Block
+ *   - Extended Tag 0x07: HDR Dynamic Metadata Data Block
+ *   - Extended Tag 0x01: Vendor-Specific Video Data Block for Dolby Vision (OUI 46 D0 00)
+ *                        or HDR10+ (OUI 8B 84 90) (GitHub #82 Philips/Samsung 4K TVs)
+ * Recomputes each modified block's checksum. Returns the number of HDR blocks removed. */
 static __inline unsigned ps5_edid_strip_cta_hdr(uint8_t *edid, unsigned bytes)
 {
     unsigned removed = 0;
@@ -31,9 +35,21 @@ static __inline unsigned ps5_edid_strip_cta_hdr(uint8_t *edid, unsigned bytes)
 
         while (i < dtd) {
             unsigned len = (unsigned)(b[i] & 0x1Fu) + 1u;
+            int is_hdr = 0;
             if (i + len > dtd)
                 break;
-            if ((b[i] >> 5) == 7u && len > 1u && b[i + 1u] == 6u) {
+            if ((b[i] >> 5) == 7u && len > 1u) {
+                uint8_t etag = b[i + 1u];
+                if (etag == 6u || etag == 7u) {
+                    is_hdr = 1;
+                } else if (etag == 1u && len >= 5u) {
+                    /* Dolby Vision VSVDB (00-D0-46 little-endian: 46 D0 00) or HDR10+ (90-84-8B: 8B 84 90) */
+                    if ((b[i + 2u] == 0x46u && b[i + 3u] == 0xD0u && b[i + 4u] == 0x00u) ||
+                        (b[i + 2u] == 0x8Bu && b[i + 3u] == 0x84u && b[i + 4u] == 0x90u))
+                        is_hdr = 1;
+                }
+            }
+            if (is_hdr) {
                 /* Shift bytes [i+len .. 126] down by len, zero trailing freed bytes before checksum */
                 unsigned move_n = 127u - i - len;
                 for (unsigned k = 0; k < move_n; k++)
