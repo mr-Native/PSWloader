@@ -1,0 +1,56 @@
+name: Notify issues to test beta release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Pre-release tag (e.g. v1.3.4-beta-r1)'
+        required: true
+        default: 'v1.3.4-beta-r1'
+      issues:
+        description: 'Comma-separated issue numbers to notify'
+        required: true
+        default: '85,84,83,82,81,79,78,76,75,73,72,71,70,57'
+  push:
+    branches:
+      - beta
+    paths:
+      - '.github/workflows/release-notify-beta.yml'
+
+permissions:
+  issues: write
+
+jobs:
+  notify-beta-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Comment and set waiting for feedback label
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const tag = (context.payload.inputs && context.payload.inputs.release_tag) || 'v1.3.4-beta-r1';
+            const rawIssues = (context.payload.inputs && context.payload.inputs.issues) || '85,84,83,82,81,79,78,76,75,73,72,71,70,57';
+            const nums = rawIssues.split(',').map(s => parseInt(s.trim(), 10)).filter(n => Number.isInteger(n) && n > 0);
+            const url = `https://github.com/${owner}/${repo}/releases/tag/${tag}`;
+            const body =
+              `Please test **PSWloader ${tag}** and let us know if this resolves your issue: ${url}\n\n` +
+              `Make sure to also replace \`PSWloader.elf\` in your PS5 Payload Manager after updating. ` +
+              `If the issue still occurs, please reply here with fresh logs (` +
+              `Support ZIP from the Dashboard or \`pswloader.txt\`) so we can check it right away.`;
+
+            for (const issue_number of nums) {
+              const { data: issue } = await github.rest.issues.get({ owner, repo, issue_number });
+              if (issue.state !== 'open') {
+                core.info(`#${issue_number} is not open, skipping.`);
+                continue;
+              }
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+              await github.rest.issues.setLabels({
+                owner,
+                repo,
+                issue_number,
+                labels: ['waiting for feedback'],
+              });
+              core.info(`Notified #${issue_number} and set label to 'waiting for feedback'`);
+            }
