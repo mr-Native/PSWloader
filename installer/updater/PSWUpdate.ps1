@@ -406,43 +406,92 @@ if (Test-Path $DriversDir) {
             $same = (Test-Path -LiteralPath $imgFile) -and ((Get-FileHash -LiteralPath $imgFile).Hash -eq (Get-FileHash -LiteralPath (Join-Path $inf.DirectoryName 'ps5pwr.sys')).Hash)
             if ($pwrDevs.Count -and -not $pwrUnbound.Count -and $same) { LogInfo "  ps5pwr: the loaded driver file is this package's - nothing to do"; $script:DriversUpToDate++; continue }
         }
-        # v1.1: the GPU driver too is only staged and put in at the next start (ConfigFlags 0x20) when bc250kmd already runs -
-        # a live display driver swap can keep pnputil busy or leave the screen dark (staged + one restart loads it
-        # with HDMI audio on). Unlike ps5pwr one restart is enough.
+        # v1.1 / v1.3.4-beta-r3 (#84): a bound GPU driver NEVER gets live 'pnputil /install' - not even when the
+        # DriverVer number matches (a fresher build date or .cat timestamp still triggers a live bc250kmd unload/reload
+        # which freezes the display while PSWUpdateScreen holds input hooks). If bc250kmd.sys + UMDs + version all match
+        # the loaded package, skip pnputil completely; otherwise stage-only (/add-driver) + ConfigFlags 0x20 at next boot.
         $gpuDevs = @()
+        $deferredDevs = @()
         if ($inf.Name -ieq 'ps5gpu.inf') {
             $newVer = ((Select-String -Path $inf.FullName -Pattern '^\s*DriverVer\s*=\s*[^,]+,\s*([0-9.]+)' | Select-Object -First 1).Matches.Groups[1].Value)
-            $umdChanged = $false
-            try {
-                $curInf = (Get-CimInstance Win32_PnPSignedDriver -ErrorAction SilentlyContinue | Where-Object { $_.DeviceID -like 'PCI\VEN_1002&DEV_13*' } | Select-Object -First 1).InfName
-                if ($curInf) {
-                    $drvRepo = Get-ChildItem "$env:SystemRoot\System32\DriverStore\FileRepository\ps5gpu.inf_amd64_*" -Directory -ErrorAction SilentlyContinue |
-                        Sort-Object LastWriteTime -Descending | Select-Object -First 1
-                    if ($drvRepo) {
-                        foreach ($uRel in @('desktop\bc250d3d_router.dll', 'd3d11\amdgpu_wddm_d3d11.dll', 'd3d12\amdgpu_wddm_d3d12.dll')) {
-                            $sU = Join-Path $inf.DirectoryName $uRel; $dU = Join-Path $drvRepo.FullName $uRel
-                            if ((Test-Path -LiteralPath $sU) -and (-not (Test-Path -LiteralPath $dU) -or (Get-FileHash -LiteralPath $sU).Hash -ne (Get-FileHash -LiteralPath $dU).Hash)) {
-                                $umdChanged = $true; break
-                            }
-                        }
+            $allGpu = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue |
+                Where-Object { $_.Service -eq 'bc250kmd' -and @($_.HardwareID) -like 'PCI\VEN_1002&DEV_13*' })
+            if ($allGpu.Count) {
+                $gpuChanged = $false
+                $kImg = [string](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd' -Name ImagePath -ErrorAction SilentlyContinue).ImagePath
+                $kImgFile = $kImg -replace '^\\SystemRoot', $env:SystemRoot
+                $srcKmd = Join-Path $inf.DirectoryName 'bc250kmd.sys'
+                if (-not (Test-Path -LiteralPath $kImgFile) -or (Get-FileHash -LiteralPath $kImgFile).Hash -ne (Get-FileHash -LiteralPath $srcKmd).Hash) {
+                    $gpuChanged = $true
+                }
+                if (-not $gpuChanged) {
+                    foreach ($gd in $allGpu) {
+                        if (($gd | Get-PnpDeviceProperty DEVPKEY_Device_DriverVersion -ErrorAction SilentlyContinue).Data -ne $newVer) { $gpuChanged = $true; break }
                     }
                 }
-            } catch { }
-            $gpuDevs = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue |
-                Where-Object { $_.Service -eq 'bc250kmd' -and @($_.HardwareID) -like 'PCI\VEN_1002&DEV_13*' } |
-                Where-Object { $umdChanged -or (($_ | Get-PnpDeviceProperty DEVPKEY_Device_DriverVersion -ErrorAction SilentlyContinue).Data -ne $newVer) })
+                if (-not $gpuChanged) {
+                    try {
+                        $drvRepo = Get-ChildItem "$env:SystemRoot\System32\DriverStore\FileRepository\ps5gpu.inf_amd64_*" -Directory -ErrorAction SilentlyContinue |
+                            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+                        if (-not $drvRepo) {
+                            $gpuChanged = $true
+                        } else {
+                            foreach ($uRel in @('desktop\bc250d3d_router.dll', 'd3d11\amdgpu_wddm_d3d11.dll', 'd3d11\amdgpu_wddm_d3d1132.dll', 'd3d12\amdgpu_wddm_d3d12.dll')) {
+                                $sU = Join-Path $inf.DirectoryName $uRel; $dU = Join-Path $drvRepo.FullName $uRel
+                                if ((Test-Path -LiteralPath $sU) -and (-not (Test-Path -LiteralPath $dU) -or (Get-FileHash -LiteralPath $sU).Hash -ne (Get-FileHash -LiteralPath $dU).Hash)) {
+                                    $gpuChanged = $true; break
+                                }
+                            }
+                        }
+                    } catch { $gpuChanged = $true }
+                }
+                if (-not $gpuChanged) {
+                    LogInfo "  ps5gpu: the loaded GPU driver and UMDs already match this package - nothing to do"
+                    $script:DriversUpToDate++; continue
+                }
+                $gpuDevs = $allGpu
+            }
         }
-        $pnpArgs = if ($pwrDevs.Count -or $pwrUnbound.Count -or $gpuDevs.Count) { "/add-driver `"$($inf.FullName)`"" } else { "/add-driver `"$($inf.FullName)`" /install" }
+        # v1.3.4-beta-r3 (#84): bound PS5 storage/network/BT drivers (ps5m2flt, ps5nvmsi, ps5wifi, ps5gbe, ps5btx) also
+        # never get live 'pnputil /install' - a newly signed .cat timestamp can restart the boot NVMe filter or IW620
+        # DMA live and freeze the update. Skip when the loaded .sys matches, else stage + reinstall at next boot.
+        $ps5SafeMap = @{
+            'ps5wifi.inf'  = @('ps5wifi',  'ps5wifi.sys')
+            'ps5gbe.inf'   = @('ps5gbe',   'ps5gbe.sys')
+            'ps5btx.inf'   = @('ps5btx',   'ps5btx.sys')
+            'ps5m2flt.inf' = @('ps5m2flt', 'ps5m2flt.sys')
+            'ps5nvmsi.inf' = @('ps5nvmsi', 'ps5nvmsi.sys')
+        }
+        $infLower = $inf.Name.ToLower()
+        if ($ps5SafeMap.ContainsKey($infLower)) {
+            $sName = $ps5SafeMap[$infLower][0]; $sFile = $ps5SafeMap[$infLower][1]
+            $srcSys = Join-Path $inf.DirectoryName $sFile
+            $sImg = [string](Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$sName" -Name ImagePath -ErrorAction SilentlyContinue).ImagePath
+            $sImgFile = if ($sImg) { $sImg -replace '^\\SystemRoot', $env:SystemRoot } else { '' }
+            if ($sImgFile -and (Test-Path -LiteralPath $sImgFile) -and (Test-Path -LiteralPath $srcSys)) {
+                $sameSys = ((Get-FileHash -LiteralPath $sImgFile).Hash -eq (Get-FileHash -LiteralPath $srcSys).Hash)
+                if ($sameSys) {
+                    LogInfo "  $sName`: the loaded driver file is this package's - nothing to do"
+                    $script:DriversUpToDate++; continue
+                }
+                $bound = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.Service -eq $sName })
+                if ($bound.Count -or $sName -eq 'ps5m2flt' -or $sName -eq 'ps5nvmsi') {
+                    $deferredDevs = $bound
+                }
+            }
+        }
+        $deferLive = ($pwrDevs.Count -gt 0 -or $pwrUnbound.Count -gt 0 -or $gpuDevs.Count -gt 0 -or $deferredDevs.Count -gt 0 -or ($ps5SafeMap.ContainsKey($infLower) -and ($infLower -eq 'ps5m2flt.inf' -or $infLower -eq 'ps5nvmsi.inf') -and (Test-Path "HKLM:\SYSTEM\CurrentControlSet\Services\$($ps5SafeMap[$infLower][0])")))
+        $pnpArgs = if ($deferLive) { "/add-driver `"$($inf.FullName)`"" } else { "/add-driver `"$($inf.FullName)`" /install" }
         $p = Start-Process -FilePath "$env:SystemRoot\System32\pnputil.exe" `
             -ArgumentList $pnpArgs `
             -NoNewWindow -PassThru `
             -RedirectStandardOutput "$env:TEMP\pswupd-pnp-out.txt" `
             -RedirectStandardError "$env:TEMP\pswupd-pnp-err.txt"
         $null = $p.Handle   # Windows PowerShell 5.1: keeps ExitCode readable after WaitForExit without -Wait
-        # v1.1: at most 5 minutes per package - a display driver swap can keep pnputil busy; the package is in the driver
-        # store by then and Windows finishes it at the next start
-        if (-not $p.WaitForExit(300000)) {
-            LogInfo "  Driver $rel`: pnputil did not finish in 5 minutes - the update goes on, Windows completes the driver at the next start"
+        # v1.3.4-beta-r3: at most 90 s per package so a hung pnputil never stalls the update screen
+        if (-not $p.WaitForExit(90000)) {
+            try { $p.Kill() } catch { }
+            LogInfo "  Driver $rel`: pnputil did not finish in 90 s - the update goes on, Windows completes the driver at the next start"
             continue
         }
         $out = ''
@@ -477,6 +526,12 @@ if (Test-Path $DriversDir) {
             foreach ($d in $gpuDevs) {
                 if (Set-ReinstallAtBoot $d.InstanceId) { LogOk "  $($d.InstanceId): GPU driver put in at the next start (no display restart now)" }
                 else { LogWarn "  $($d.InstanceId): could not set the reinstall flag - the GPU stays on the old driver" }
+            }
+            $script:DriversInstalled++
+            LogOk "  Driver $rel staged; it is installed at the next start"
+        } elseif (($p.ExitCode -eq 0 -or $p.ExitCode -eq 3010 -or $p.ExitCode -eq 259) -and $deferLive) {
+            foreach ($d in $deferredDevs) {
+                if (Set-ReinstallAtBoot $d.InstanceId) { LogOk "  $($d.InstanceId): driver put in at the next start (no live device restart now)" }
             }
             $script:DriversInstalled++
             LogOk "  Driver $rel staged; it is installed at the next start"
@@ -602,7 +657,8 @@ try {
     $hcod = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'HDAUDIO\FUNC_01&VEN_1002&DEV_AA01*' -and $_.Status -eq 'OK' }) | Select-Object -First 1
     $hepOk = @(Get-PnpDevice -Class AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -match 'HDMI|High Definition Audio' -and $_.Status -eq 'OK' }).Count -gt 0
     if ($hcod -and -not $hepOk) {
-        & pnputil.exe /restart-device "$($hcod.InstanceId)" 2>&1 | Out-Null
+        $hp = Start-Process -FilePath "$env:SystemRoot\System32\pnputil.exe" -ArgumentList "/restart-device `"$($hcod.InstanceId)`"" -NoNewWindow -PassThru -ErrorAction SilentlyContinue
+        if ($hp -and -not $hp.WaitForExit(15000)) { try { $hp.Kill() } catch { } }
         LogOk "HDMI audio: restarted codec $($hcod.InstanceId) to re-enumerate HDMI endpoint"
     }
     # v1.3.3-r2: ensure EnableSharedResidency=1 and clear any stale MemoryManager commit-limit overrides
@@ -1193,10 +1249,16 @@ try {
         if (-not (Test-Path $rp2[0])) { New-Item -Path $rp2[0] -Force | Out-Null }
         Set-ItemProperty -Path $rp2[0] -Name $rp2[1] -Value $rp2[2] -Type DWord -ErrorAction SilentlyContinue
     }
-    foreach ($app in @('MicrosoftWindows.Client.WebExperience','Microsoft.BingSearch','Microsoft.BingNews','Microsoft.BingWeather','Microsoft.StartExperiencesApp','Microsoft.Copilot','Microsoft.549981C3F5F10')) {
-        Get-AppxPackage -AllUsers -Name $app -ErrorAction SilentlyContinue | Remove-AppxPackage -AllUsers -ErrorAction SilentlyContinue
-        Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq $app } | Remove-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | Out-Null
-    }
+    $bloatApps = @('MicrosoftWindows.Client.WebExperience','Microsoft.BingSearch','Microsoft.BingNews','Microsoft.BingWeather','Microsoft.StartExperiencesApp','Microsoft.Copilot','Microsoft.549981C3F5F10')
+    try {
+        foreach ($pkg in @(Get-AppxPackage -AllUsers -ErrorAction SilentlyContinue | Where-Object { $bloatApps -contains $_.Name })) {
+            Remove-AppxPackage -Package $pkg.PackageFullName -AllUsers -ErrorAction SilentlyContinue
+        }
+        $prov = @(Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | Where-Object { $bloatApps -contains $_.DisplayName })
+        foreach ($pp in $prov) {
+            Remove-AppxProvisionedPackage -Online -PackageName $pp.PackageName -ErrorAction SilentlyContinue | Out-Null
+        }
+    } catch { }
     foreach ($uKey in (Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue)) {
         if ($uKey.PSChildName -match '^S-1-5-21-' -and $uKey.PSChildName -notlike '*_Classes') {
             $uRoot = "Registry::$($uKey.Name)"

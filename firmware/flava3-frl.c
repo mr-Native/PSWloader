@@ -198,7 +198,7 @@ int ps5_flava3_frl_video_sequence_pkt(uint8_t vic, struct ps5_hdmi_commands *out
     vals[1][0] = 0x00; vals[1][1] = 0x00; writes[1].reg = 0x7231; writes[1].data = vals[1]; writes[1].bytes = 2;
     vals[2][0] = vic; writes[2].reg = 0x7227; writes[2].data = vals[2]; writes[2].bytes = 1;
     if (ps5_hdmi_commands_write_block(&inner, writes, 3)) return -1;
-    if (ps5_hdmi_commands_mask(&inner, 0x7226, 0x08, 0x8c)) return -1; /* ITC=0 + Full Range RGB (GitHub #89) */
+    if (ps5_hdmi_commands_mask(&inner, 0x7226, 0x00, 0x80)) return -1; /* ITC=0; YCbCr 4:2:2 keeps RGB Q=00 */
     if (ps5_hdmi_commands_mask(&inner, 0x7228, 0x00, 0x30)) return -1;
     if (ps5_hdmi_commands_mask(&inner, 0x7225, 0x80, 0xc0)) return -1; /* YCbCr BT.709 */
     if (ps5_hdmi_commands_mask(&inner, 0x7226, 0x00, 0x70)) return -1; /* SDR colorimetry */
@@ -294,16 +294,16 @@ int ps5_flava3_frl_program(const struct ps5_hdmi_config *c, const struct ps5_icc
     STEP(submit_raw(io, pkt, msg_spd, sizeof(msg_spd), note, note_ctx));                        /* 22 */
 
     if (sleep_fn) sleep_fn(sleep_ctx, 1000);
-    /* Wait up to 2000 ms for 0x7019 bit 6 (FRL trained & active) */
+    /* Wait up to 3000 ms for 0x7019 bit 6 (FRL trained & active) */
     {
         uint8_t link = 0;
         int up = 0;
         step++; /* 23 */
-        for (unsigned w = 0; w <= 2000; w += 100) {
+        for (unsigned w = 0; w <= 3000; w += 100) {
             r = ps5_hdmi_register_read(io, 0x7019, 1, &link, note, note_ctx);
             if (r) goto fail;
             if (link & 0x40) { up = 1; break; }
-            if (w < 2000 && sleep_fn) sleep_fn(sleep_ctx, 100);
+            if (w < 3000 && sleep_fn) sleep_fn(sleep_ctx, 100);
         }
         if (!up) { r = -110; goto fail; }
     }

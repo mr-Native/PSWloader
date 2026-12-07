@@ -107,7 +107,7 @@ function Update-Steps {
     if ($steps.Children.Count) { $prev = $steps.Children[$steps.Children.Count - 1]; Set-Line $prev $false $prev.Children[1].Text }
     [void]$steps.Children.Add((New-Line $parts[1] ([int]$parts[0] -lt 100))); Set-Pct ([int]$parts[0])
   }
-  $script:shown = $lines.Count; $scroll.ScrollToEnd()
+  $script:shown = $lines.Count; $script:lastProgAt = Get-Date; $scroll.ScrollToEnd()
 }
 function Release-Input([string]$Head, [string]$Text) {
   try { [PswUpdBlock.Hooks]::Off() } catch { }
@@ -124,7 +124,7 @@ if ($Preview) {
   $fs = [IO.File]::Open($Preview, 'Create'); $enc.Save($fs); $fs.Close(); $win.Close(); return
 }
 
-$script:released = $false; $script:start = Get-Date; $script:begun = $false; $script:restartAt = $null
+$script:released = $false; $script:start = Get-Date; $script:lastProgAt = Get-Date; $script:begun = $false; $script:restartAt = $null
 $win.Cursor = [System.Windows.Input.Cursors]::None
 $win.Add_PreviewKeyDown({ if (-not $script:released) { $_.Handled = $true } })
 $win.Add_Closing({ param($s, $e) if (-not $script:released) { $e.Cancel = $true } })
@@ -146,6 +146,7 @@ $timer.Add_Tick({
     }
     elseif ($fresh -and $st.phase -eq 'failed') { Release-Input 'The update could not be installed' ((L ([string]$st.text)) + ' ' + (L 'The log is in C:\PSWSetup\Update.')) }
     elseif (-not $script:begun -and ((Get-Date) - $script:start).TotalSeconds -ge 75) { Release-Input 'The update did not start' 'Keyboard and mouse work again. Open the Updates page of the PSWloader Dashboard and try again.' }
+    elseif ($script:begun -and -not $script:restartAt -and ((Get-Date) - $script:lastProgAt).TotalSeconds -ge 240) { Release-Input 'The update stopped responding' 'Keyboard and mouse work again. Check C:\PSWSetup\Update for the log or restart the console.' }
     elseif (((Get-Date) - $script:start).TotalMinutes -ge $MaxMinutes) { Release-Input 'The update takes unusually long' 'Keyboard and mouse work again. Check the Updates page of the PSWloader Dashboard.' }
   } catch { }
 })

@@ -13,6 +13,7 @@
   "install_source": "payload_manager_mirror",
   "install_source_detail": "",
   "source_name": "mr-Native/PSWloader",
-  "sha256": "01897de4d46adb4cbfb936bc11afc47b8b6d000fb61f9dfe860373498bb6e6d8",
-  "size": 9001408
+  "sha256": "e1b1a67642764d81cca47934b8883a6b83adccee37df1e085e920c80daf6da19",
+  "size": 9001408,
+  "bytes": 9001408
 }

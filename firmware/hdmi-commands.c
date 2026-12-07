@@ -60,7 +60,7 @@ int ps5_hdmi_commands_write_single(struct ps5_hdmi_commands *p,uint16_t reg,uint
     finish(p,8);return 0;
 }
 int ps5_hdmi_commands_event(struct ps5_hdmi_commands *p,unsigned minor,uint8_t value) {
-    if(!((minor==1 && value<=3)||(minor==3 && value<=1)||(minor==4 && value<=1)||(minor==5 && value<=1)) || !reserve(p,5))return -1;
+    if(!((minor==1 && value<=3)||(minor==3 && value<=2)||(minor==4 && value<=1)||(minor==5 && value<=1)) || !reserve(p,5))return -1;
     uint8_t *d=p->data+p->used;
     d[0]=5;d[1]=5;d[2]=(uint8_t)minor;d[3]=1;d[4]=value;
     finish(p,5);return 0;
@@ -125,7 +125,7 @@ int ps5_hdmi_commands_submit(const struct ps5_icc_io *io,const struct ps5_hdmi_c
         } else if(d[0]==2 && d[2]==1) {
             if(n!=8 || d[3]!=1 || d[4]!=1)return -1;
         } else if(d[0]==5 && (d[2]==1 || d[2]==3 || d[2]==4 || d[2]==5)) {
-            if(n!=5 || d[3]!=1 || d[4]>(d[2]==1?3:1))return -1;
+            if(n!=5 || d[3]!=1 || d[4]>(d[2]==1?3:(d[2]==3?2:1)))return -1;
         } else if(d[0]==4 && d[2]==16) {
             if(n<5 || d[3]!=1)return -1;
         } else if(d[0]==4 && d[2]==2) {

@@ -723,6 +723,27 @@ static void test_program_timing(void)
         mock_reset(); verde_setup(PS5_HP_PICK);
         CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &t, 0, 0, st, res, &n) == 0 && M.submits > 0 && HP.generic == 1);
     }
+    {   /* v1.36.4 (#90): FLAVA3 native HDMI 2.1 FRL 4K@120Hz (VIC 118) & 4K@100Hz (VIC 117) must pass all 27 steps incl. step 21 msg_frl_start (event 5/3 val=2) */
+        struct ps5_timing k120 = { 1188000, 3840, 4016, 4104, 4400, 2160, 2168, 2178, 2250, 1, 1 };  /* VIC 118, sel 11 */
+        struct ps5_timing k100 = { 1188000, 3840, 4896, 4984, 5280, 2160, 2168, 2178, 2250, 1, 1 };  /* VIC 117, sel 10 */
+        struct ps5_timing k60  = {  594000, 3840, 4016, 4104, 4400, 2160, 2168, 2178, 2250, 1, 1 };  /* VIC 97 TMDS */
+        mock_reset(); hp_setup(PS5_HP_REPLAY_BOOT, 0);
+        M.regs[0x7c00] = 0x03; M.regs[0x7019] = 0x40; M.regs[0x705f] = 0x00;
+        CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &k120, 0, 0, st, res, &n) == 0 && HP.frl_active == 1 && M.submits >= 22);
+        /* Verify step 21 msg_frl_start (0x05,0x05,0x03,0x01,0x02) actually reached the EMC */
+        int saw_frl_start = 0;
+        for (unsigned i = 0; i < M.submits && i < 64; i++) {
+            if (M.sub_len[i] == 0x3d && M.sub[i][0x38] == 0x05 && M.sub[i][0x3a] == 0x03 && M.sub[i][0x3c] == 0x02)
+                saw_frl_start = 1;
+        }
+        CHECK(saw_frl_start == 1);
+        /* 4K@100Hz FRL also passes end-to-end */
+        mock_reset(); hp_setup(PS5_HP_REPLAY_BOOT, 0);
+        M.regs[0x7c00] = 0x00; M.regs[0x7019] = 0x40; M.regs[0x705f] = 0x00;
+        CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &k100, 0, 0, st, res, &n) == 0 && HP.frl_active == 1);
+        /* Switching back from FRL to TMDS 4K@60Hz runs FRL cleanup and clears frl_active */
+        CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &k60, 0, 0, st, res, &n) == 0 && HP.frl_active == 0);
+    }
     {   /* v1.32 VERDE (PS5 Slim): every timing up to 600 MHz programs (4K30, 1080p240 594.27 MHz of PS5 Linux), 4K120 not */
         struct ps5_timing k30 = { 297000, 3840, 4016, 4104, 4400, 2160, 2168, 2178, 2250, 1, 1 };   /* VIC 95 */
         struct ps5_timing f240 = { 594270, 1920, 1948, 1980, 2040, 1080, 1137, 1145, 1215, 1, 0 };
