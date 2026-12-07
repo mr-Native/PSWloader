@@ -2,7 +2,7 @@
 
 <p>
   <a href="https://discord.gg/ZjMVUx9AzB"><img alt="Discord" height="26" src="https://img.shields.io/badge/Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white"></a>
-  <a href="https://x.com/mrNative_"><img alt="mrNative on X" height="26" src="https://img.shields.io/badge/mrNative-000000?style=for-the-badge&logo=x&logoColor=white"></a>
+  <a href="https://x.com/mrNative_"><img alt="X" height="26" src="https://img.shields.io/badge/X-%23000000.svg?style=for-the-badge&logo=X&logoColor=white"></a>
 </p>
 
 # PSWloader
