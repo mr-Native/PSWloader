@@ -53,8 +53,8 @@ int main(void){
  assert(addr[2]==0x508 && val[2]==400000000);
  assert(addr[3]==0x500 && (val[3]&16));
  for(fail_at=1;fail_at<=4;fail_at++){writes=0;hz=7;assert(ps5_dcn201_pixel_dto(&io,&hz)==-2&&writes==fail_at&&hz==7);}
- fail_at=writes=0;reference_count=0;assert(ps5_dcn201_pixel_dto(&io,&hz)==-4&&!writes);
- reference_count=12001;assert(ps5_dcn201_pixel_dto(&io,&hz)==-4&&!writes);
+ fail_at=writes=0;reference_count=0;hz=0;assert(!ps5_dcn201_pixel_dto(&io,&hz)&&hz==600000000&&writes==4);
+ fail_at=writes=0;reference_count=12001;assert(ps5_dcn201_pixel_dto(&io,&hz)==-4&&!writes);
  fail_at=writes=0;
  assert(!ps5_dcn201_symbol_clock(&io)&&writes==1&&clock_reg==0x80000011);
  backend=0;writes=0;assert(ps5_dcn201_symbol_clock(&io)==-4&&!writes);

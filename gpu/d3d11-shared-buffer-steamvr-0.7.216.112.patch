@@ -1,0 +1,202 @@
+--- a/driver/umd/dxvk/ddi-resource.h
++++ b/driver/umd/dxvk/ddi-resource.h
+@@ -21,6 +21,8 @@
+     // shared with the compositor or are primaries; only a blt-model swap chain presents a buffer like this.
+     bool blt_model_buffer=false;
+     RuntimeSurface *runtime_surface=nullptr; // DeviceOwner owns; COM object is borrowed.
++    // Real KMD shared allocation backing shared D3D11 buffers (e.g. SteamVR SharedFrameInfoConstantBuffer, GitHub #70).
++    RuntimeSurfaceAllocation shared_buffer_alloc{};
+     // BD-309: the kernel allocations of an engine-private resource from its offer until its reclaim. The engine
+     // names at most kEngineOfferCapacity memory objects; a resource with more stays an offer hint.
+     static constexpr UINT kEngineOfferCapacity=8;
+--- a/driver/umd/dxvk/ddi-resource.cpp
++++ b/driver/umd/dxvk/ddi-resource.cpp
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: MIT
+ #include "ddi-resource.h"
+ #include "diagnostics.h"
++#include "runtime-surface-allocation.h"
+ #include "runtime-surface-format.h"
+ #include <algorithm>
+ #include <utility>
+@@ -41,12 +42,72 @@
+         left==1 ? " budget-spent" : "");
+     OutputDebugStringA(text);
+ }
++constexpr UINT kSharedBufferMiscMask =
++    D3D10_DDI_RESOURCE_MISC_SHARED |
++    0x00000100u /* D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX */ |
++    0x00000800u /* D3D11_RESOURCE_MISC_SHARED_NTHANDLE */ |
++    0x00001000u /* D3D11_1DDI_RESOURCE_MISC_RESTRICT_SHARED_RESOURCE_DRIVER */ |
++    0x00002000u /* D3D11_RESOURCE_MISC_RESTRICT_SHARED_RESOURCE */;
++constexpr unsigned long kSharedBufferMagic = 0x46554253ul; // "SBUF" marker in E26R v3 TextureLayout
++
++HRESULT allocate_shared_buffer_kmd(RuntimeDevice &device, HANDLE runtimeResource,
++    const D3D11_BUFFER_DESC &desc, RuntimeSurfaceAllocation &out) {
++    if (!device.domain.entered() || !device.hDevice || !runtimeResource ||
++        !device.KTCallbacks.pfnAllocateCb || !device.KTCallbacks.pfnDeallocate2Cb)
++        return E_INVALIDARG;
++    const UINT64 bytes = (std::max<UINT64>(desc.ByteWidth, 4096ull) + 4095ull) & ~4095ull;
++    // Encode as a valid linear A8R8G8B8 LB7A allocation (4 Bpp, 256-byte pitch) with an E26R v3
++    // resource record (Shared=1, Access=0) so KMD places it in the shared aperture (VidMm-admitted)
++    // without changing the KMD wire ABI.
++    UINT width = 64u, pitch = 256u;
++    UINT height = UINT((bytes + pitch - 1ull) / pitch);
++    if (height > 16384u) {
++        width = 4096u;
++        pitch = 16384u;
++        height = UINT((bytes + pitch - 1ull) / pitch);
++        if (height > 16384u) return E_INVALIDARG;
++    }
++    if (!height) height = 1u;
++    BC250_WDDM_ALLOCATION_PRIVATE lb7a{
++        BC250_WDDM_ALLOCATION_PRIVATE_MAGIC, 1ul, width, height, pitch, 21ul /* D3DDDIFMT_A8R8G8B8 */, bytes
++    };
++    BC250_SURFACE_RESOURCE_PRIVATE priv{};
++    priv.Magic = BC250_SURFACE_RESOURCE_MAGIC;
++    priv.Version = BC250_SURFACE_RESOURCE_TEXTURE_VERSION;
++    priv.Shared = 1ul;
++    priv.Access = 0ul;
++    priv.Width = desc.ByteWidth;
++    priv.Height = desc.StructureByteStride;
++    priv.MipLevels = 0ul;
++    priv.ArraySize = 0ul;
++    priv.Format = 0ul;
++    priv.Usage = UINT(desc.Usage);
++    priv.BindFlags = desc.BindFlags;
++    priv.CpuAccessFlags = desc.CPUAccessFlags;
++    priv.MiscFlags = desc.MiscFlags;
++    priv.TextureLayout = kSharedBufferMagic;
++    D3DDDI_ALLOCATIONINFO2 info{};
++    info.pPrivateDriverData = &lb7a;
++    info.PrivateDriverDataSize = sizeof(lb7a);
++    D3DDDICB_ALLOCATE alloc{};
++    alloc.hResource = runtimeResource;
++    alloc.pPrivateDriverData = &priv;
++    alloc.PrivateDriverDataSize = sizeof(priv);
++    alloc.NumAllocations = 1;
++    alloc.pAllocationInfo2 = &info;
++    HRESULT hr = device.KTCallbacks.pfnAllocateCb(device.hDevice, &alloc);
++    if (FAILED(hr)) return hr;
++    out = {runtimeResource, info.hAllocation, alloc.hKMResource};
++    return out.allocation ? S_OK : E_FAIL;
++}
+ }
+ HRESULT convert_resource(const D3D11DDIARG_CREATERESOURCE &s,ResourceDescription &out) {
+-    // Shared/primary ownership belongs to the runtime allocation/import path.
+-    // Never silently create an engine-private replacement for these resources.
++    // Shared/primary textures belong to the runtime allocation/import path.
++    // Shared buffers (e.g. SteamVR vrcompositor SharedFrameInfoConstantBuffer, GitHub #61) have no
++    // LB7A 2D surface representation and are backed by an engine buffer with the shared misc flags stripped.
++    const bool isBuffer=s.ResourceDimension==D3D10DDIRESOURCE_BUFFER || s.ResourceDimension==D3D11DDIRESOURCE_BUFFEREX;
+     if (s.pPrimaryDesc || (s.BindFlags & D3D10_DDI_BIND_PRESENT) ||
+-        (s.MiscFlags & (D3D10_DDI_RESOURCE_MISC_SHARED|D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE))) return E_NOTIMPL;
++        (!isBuffer && (s.MiscFlags & (D3D10_DDI_RESOURCE_MISC_SHARED|D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE)))) return E_NOTIMPL;
+     if (!s.pMipInfoList || !s.MipLevels || !s.ArraySize) return E_INVALIDARG;
+     D3D11_USAGE usage;
+     switch(s.Usage) {
+@@ -99,6 +160,13 @@
+     // Tiled resources (WDDM 1.3 flags, sent only once an FL12 adapter reports tiled tiers).
+     MISC(D3DWDDM1_3DDI_RESOURCE_MISC_TILED,D3D11_RESOURCE_MISC_TILED);
+     MISC(D3DWDDM1_3DDI_RESOURCE_MISC_TILE_POOL,D3D11_RESOURCE_MISC_TILE_POOL);
++    if (isBuffer) {
++        MISC(D3D10_DDI_RESOURCE_MISC_SHARED,0u);
++        MISC(0x00000100u,0u); // D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX
++        MISC(0x00000800u,0u); // D3D11_RESOURCE_MISC_SHARED_NTHANDLE
++        MISC(0x00001000u,0u); // D3D11_1DDI_RESOURCE_MISC_RESTRICT_SHARED_RESOURCE_DRIVER
++        MISC(0x00002000u,0u); // D3D11_RESOURCE_MISC_RESTRICT_SHARED_RESOURCE
++    }
+ #undef MISC
+     if (remaining) return DXGI_DDI_ERR_UNSUPPORTED;
+     ResourceDescription d; d.dimension=s.ResourceDimension;
+@@ -259,6 +327,13 @@
+     const auto &a=input.pOpenAllocationInfo2[0];
+     if (!a.hAllocation) return E_INVALIDARG;
+     if (!input.PrivateDriverDataSize) return decode_bare_allocation(a,metadata,desc);
++    // Support E26R v1 (12B) / v2 (16B) records from CPU/legacy UMDs via the LB7A allocation blob.
++    if (input.pPrivateDriverData && (input.PrivateDriverDataSize==12 || input.PrivateDriverDataSize==16)) {
++        unsigned long hdr[2]{};
++        std::memcpy(hdr,input.pPrivateDriverData,sizeof(hdr));
++        if (hdr[0]==BC250_SURFACE_RESOURCE_MAGIC && (hdr[1]==1 || hdr[1]==2))
++            return decode_bare_allocation(a,metadata,desc);
++    }
+     BC250_SHARED_SURFACE_ADMIT admit{};
+     admit.RequireShared=0;
+     admit.AccessMask=BC250_SURFACE_RESOURCE_ACCESS_MASK;
+@@ -333,8 +408,9 @@
+     enter_context(h,[&](ID3D11DeviceContext4 &) {
+         auto &owner=*static_cast<DdiDeviceHandle *>(h.pDrvPrivate)->owner;
+         if (!s || !desc || !owner.device()) { report_ddi_error(owner,D3DDDIERR_DEVICEREMOVED,DdiErrorClass::unsupported); return; }
++        const bool isBuffer=desc->ResourceDimension==D3D10DDIRESOURCE_BUFFER || desc->ResourceDimension==D3D11DDIRESOURCE_BUFFEREX;
+         if (desc->pPrimaryDesc || (desc->BindFlags&D3D10_DDI_BIND_PRESENT) ||
+-            (desc->MiscFlags&(D3D10_DDI_RESOURCE_MISC_SHARED|D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE))) {
++            (!isBuffer && (desc->MiscFlags&(D3D10_DDI_RESOURCE_MISC_SHARED|D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE)))) {
+             RuntimeSurfaceRequest request{}; D3D11_TEXTURE2D_DESC1 texture{};
+             HRESULT hr=convert_runtime_resource(*desc,reinterpret_cast<HANDLE>(runtimeHandle.handle),request,texture,
+                 &owner.scanout());
+@@ -392,7 +468,17 @@
+         const auto *initial=d.initial.empty() ? nullptr : d.initial.data();
+         switch(d.dimension) {
+         case D3D10DDIRESOURCE_BUFFER: case D3D11DDIRESOURCE_BUFFEREX: {
+-            ID3D11Buffer *p=nullptr; hr=owner.device()->CreateBuffer(&d.buffer,initial,&p); s->object=p; break;
++            const bool sharedBuf = (desc->MiscFlags & kSharedBufferMiscMask) != 0 && runtimeHandle.handle != nullptr;
++            if (sharedBuf) {
++                hr = allocate_shared_buffer_kmd(owner.runtime(), reinterpret_cast<HANDLE>(runtimeHandle.handle),
++                    d.buffer, s->shared_buffer_alloc);
++                if (FAILED(hr)) break;
++            }
++            ID3D11Buffer *p=nullptr; hr=owner.device()->CreateBuffer(&d.buffer,initial,&p); s->object=p;
++            if (FAILED(hr) && (s->shared_buffer_alloc.allocation || s->shared_buffer_alloc.runtime_resource)) {
++                (void)deallocate_runtime_surface(owner.runtime(), s->shared_buffer_alloc);
++            }
++            break;
+         }
+         case D3D10DDIRESOURCE_TEXTURE1D: {
+             ID3D11Texture1D *p=nullptr; hr=owner.device()->CreateTexture1D(&d.texture1d,initial,&p); s->object=p; break;
+@@ -420,6 +506,30 @@
+     enter_context(h,[&](ID3D11DeviceContext4 &) {
+         auto &owner=*static_cast<DdiDeviceHandle *>(h.pDrvPrivate)->owner;
+         if (!s || !args || !runtimeHandle.handle) { report_ddi_error(owner,D3DDDIERR_DEVICEREMOVED,DdiErrorClass::out_of_memory); return; }
++        // Shared D3D11 buffer open (SteamVR SharedFrameInfoConstantBuffer, GitHub #70).
++        if (args->pPrivateDriverData && args->PrivateDriverDataSize == sizeof(BC250_SURFACE_RESOURCE_PRIVATE) &&
++            args->NumAllocations == 1 && args->pOpenAllocationInfo2 && args->pOpenAllocationInfo2[0].hAllocation) {
++            BC250_SURFACE_RESOURCE_PRIVATE priv{};
++            std::memcpy(&priv, args->pPrivateDriverData, sizeof(priv));
++            if (priv.Magic == BC250_SURFACE_RESOURCE_MAGIC &&
++                priv.Version == BC250_SURFACE_RESOURCE_TEXTURE_VERSION &&
++                priv.MipLevels == 0ul && priv.TextureLayout == kSharedBufferMagic && priv.Width > 0ul) {
++                D3D11_BUFFER_DESC bd{priv.Width, D3D11_USAGE(priv.Usage), priv.BindFlags,
++                    priv.CpuAccessFlags, priv.MiscFlags, priv.Height};
++                ID3D11Buffer *buf = nullptr;
++                HRESULT bhr = owner.device() ? owner.device()->CreateBuffer(&bd, nullptr, &buf) : D3DDDIERR_DEVICEREMOVED;
++                if (FAILED(bhr) || !buf) {
++                    report_ddi_error(owner, FAILED(bhr) ? unopenable_resource(bhr) : D3DDDIERR_DEVICEREMOVED,
++                        DdiErrorClass::out_of_memory);
++                    return;
++                }
++                s->object = buf;
++                s->dimension = D3D10DDIRESOURCE_BUFFER;
++                s->shared_buffer_alloc = {reinterpret_cast<HANDLE>(runtimeHandle.handle),
++                    args->pOpenAllocationInfo2[0].hAllocation, args->hKMResource.handle};
++                return;
++            }
++        }
+         BC250_WDDM_ALLOCATION_PRIVATE metadata{}; D3D11_TEXTURE2D_DESC1 desc{};
+         HRESULT hr=decode_open_resource(*args,metadata,desc);
+ #ifdef AMDGPU_WDDM_LAB_FLAVOUR
+@@ -479,7 +589,14 @@
+             // unfinished cleanup independently of this DDI handle.
+             *s={};
+             if (ddi_device_status(hr)==D3DDDIERR_DEVICEREMOVED) report_ddi_error(owner,hr);
+-        } else if (s && s->object) { s->object->Release(); *s={}; }
++        } else if (s && (s->object || s->shared_buffer_alloc.allocation || s->shared_buffer_alloc.runtime_resource)) {
++            if (s->object) s->object->Release();
++            if (s->shared_buffer_alloc.allocation || s->shared_buffer_alloc.runtime_resource) {
++                auto &owner=*static_cast<DdiDeviceHandle *>(h.pDrvPrivate)->owner;
++                (void)deallocate_runtime_surface(owner.runtime(), s->shared_buffer_alloc);
++            }
++            *s={};
++        }
+     });
+ }
+ }

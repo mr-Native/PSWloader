@@ -809,8 +809,30 @@ STATIC VOID Ps5EdidPhaseFromVideo(UINTN Stage) {
   EdidFlush();
 }
 #endif
+STATIC UINTN Ps5FindSalinaDevice(VOID) {
+  if(PciExpressRead32(0x04005000)==0x9107104D) return 0x04005000;
+  for(UINTN Dev=0;Dev<32;Dev++) {
+    UINTN F0=Dev<<15;
+    if((PciExpressRead32(F0)&0xFFFFu)==0xFFFFu) continue;
+    UINTN MaxFn=((PciExpressRead32(F0+0x0C)>>16)&0x80u)?8:1;
+    for(UINTN Fn=0;Fn<MaxFn;Fn++) {
+      UINTN Br=F0|(Fn<<12);
+      UINT32 Id=PciExpressRead32(Br);
+      if((Id&0xFFFFu)!=0x1022u || ((PciExpressRead32(Br+0x0C)>>16)&0x7Fu)!=1u) continue;
+      UINTN Sec=(PciExpressRead32(Br+0x18)>>8)&0xFFu;
+      if(Sec<1 || Sec>0x7F) continue;
+      UINTN Cand=(Sec<<20)|0x5000;
+      if(PciExpressRead32(Cand)==0x9107104D) return Cand;
+      for(UINTN Sf=0;Sf<8;Sf++) {
+        UINTN Alt=(Sec<<20)|(Sf<<12);
+        if(PciExpressRead32(Alt)==0x9107104D) return Alt;
+      }
+    }
+  }
+  return 0x04005000;
+}
 EFI_STATUS EFIAPI Ps5HdmiProbeEntry(EFI_HANDLE ImageHandle,EFI_SYSTEM_TABLE *SystemTable) {
-  UINTN Device=0x04005000;
+  UINTN Device=Ps5FindSalinaDevice();
   UINT64 Bar2=((UINT64)PciExpressRead32(Device+0x1C)<<32)|(PciExpressRead32(Device+0x18)&~0xFU);
   UINT64 Bar4=((UINT64)PciExpressRead32(Device+0x24)<<32)|(PciExpressRead32(Device+0x20)&~0xFU);
   if(PciExpressRead32(Device)!=0x9107104D || !(PciExpressRead16(Device+4)&BIT1) || Bar2==0 || Bar4==0 ||
@@ -863,7 +885,7 @@ EFI_STATUS EFIAPI Ps5HdmiProbeEntry(EFI_HANDLE ImageHandle,EFI_SYSTEM_TABLE *Sys
 #ifdef PS5_HDMI_PREPARE
   unsigned Completed=0;
   if(Result==0) {
-    DEBUG((DEBUG_INFO,"PS5 HDMI config raw: %02x %02x %02x %02x %02x %02x %02x %02x converter=%u\n",
+    DEBUG((DEBUG_ERROR,"PS5 HDMI config raw: %02x %02x %02x %02x %02x %02x %02x %02x converter=%u\n",
       Config.raw[0],Config.raw[1],Config.raw[2],Config.raw[3],Config.raw[4],Config.raw[5],Config.raw[6],Config.raw[7],Config.converter));
     if(Config.converter==3) {
       DEBUG((DEBUG_ERROR,"PS5 HDMI prepare: VERDE converter (no pre-stage required)\n"));
@@ -897,7 +919,7 @@ EFI_STATUS EFIAPI Ps5HdmiProbeEntry(EFI_HANDLE ImageHandle,EFI_SYSTEM_TABLE *Sys
 #endif
   DEBUG((DEBUG_INFO,"PS5 USB-C: pdcon op mode port0=5 result=%d\n",UsbcResult));
   DEBUG((DEBUG_ERROR,"PS5 LED: colour %u brightness %u%% mix %06x (PswLed, service 9 type 0x20) result=%d\n",LedColor,LedPct,LedMix,LedResult));
-  if(Result==0) DEBUG((DEBUG_INFO,"PS5 HDMI probe: converter=%u TMDS polarity=%u swap=%u DP polarity=%u swap=%u raw-prefix=%02x/%02x/%02x\n",
+  if(Result==0) DEBUG((DEBUG_ERROR,"PS5 HDMI probe: converter=%u TMDS polarity=%u swap=%u DP polarity=%u swap=%u raw-prefix=%02x/%02x/%02x\n",
     Config.converter,Config.tmds_polarity,Config.tmds_swap,Config.dp_polarity,Config.dp_swap,
     Config.raw[0],Config.raw[1],Config.raw[2]));
 #ifdef PS5_HDMI_PREPARE

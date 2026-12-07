@@ -51,7 +51,10 @@ static inline int ps5_dcn201_dispclk_raise(const struct ps5_dcn201_mmio *io,uint
  if(!want)return 1;
  const unsigned wd=want&0x7f,wp=(want>>24)&0x7f;
  if(!ps5_dentist_divider(wd) || !ps5_dentist_divider(wp))return wd==0x7f||wp==0x7f?-6:-1;
- if((r->pll_req&0x1ff)!=30)return -5;          /* FbMult_int x 100 MHz must be the measured 3 GHz */
+ /* Upstream Linux dcn201_clk_mgr.c defaults dentist_vco_freq_khz to 3000000 kHz (FbMult_int=30) when
+  * CLK4_CLK_PLL_REQ reads 0 (observed on PS5 Pro Viola 1002:13DA where CLK4 counters are gated). */
+ const unsigned fb_mult=r->pll_req&0x1ffu;
+ if(fb_mult!=30u && fb_mult!=0u)return -5;     /* FbMult_int x 100 MHz must be 3 GHz (or gated 0) */
  const unsigned cd=v&0x7f,cp=(v>>24)&0x7f;
  if(cd==0x7f || cp==0x7f)return -6;
  /* larger divider = lower clock; an invalid current DID (0..7) counts as "must set" */

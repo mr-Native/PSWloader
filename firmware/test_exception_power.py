@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from ps5_exception_power import SOURCE, INF, HOOK, prepare_exception_power
+from ps5_exception_power import SOURCE, INF, HOOK, STRAY_IRQ_BREADCRUMB_HOOK, prepare_exception_power
 
 EDK = Path(os.environ.get('PSW_WORK', '/opt/pswloader-work') + '/edk2')
 
@@ -83,3 +83,58 @@ int main(void) {
                 self.assertEqual((root/SOURCE).read_text(),originals[SOURCE])
                 self.assertEqual((root/INF).read_text(),originals[INF])
                 self.assertFalse((root/SOURCE).with_name('Ps5FaultPower.c').exists())
+                prepare_exception_power(root,False,'ENCODER',stray_irq_guard=True)
+                guarded=(root/SOURCE).read_text()
+                self.assertIn(STRAY_IRQ_BREADCRUMB_HOOK,guarded)
+                self.assertEqual((root/INF).read_text(),originals[INF])
+                self.assertFalse((root/SOURCE).with_name('Ps5FaultPower.c').exists())
+
+    def test_stray_irq_guard_records_breadcrumb_and_falls_through(self):
+        harness = r'''
+#include <stdint.h>
+#include <stddef.h>
+#include <assert.h>
+typedef uintptr_t UINTN;
+typedef uint64_t UINT64;
+typedef uint32_t UINT32;
+typedef uint8_t UINT8;
+#define BIT10 0x400ULL
+#define BIT11 0x800ULL
+#define BIT0 0x1U
+#define X86_CPU_INTERRUPT_NUM 256
+static UINT64 Cell[5];
+#define PS5_FAULT_BREADCRUMB_ADDR ((UINTN)Cell)
+typedef struct { UINT64 ExceptionData, Rip, Cr2; } X64CTX;
+typedef struct { X64CTX *SystemContextX64; } SYSCTX;
+static unsigned eoi, wbinvds, continued;
+static UINT64 AsmReadMsr64(unsigned m) { assert(m==0x1B); return 0xFEE00000ULL|0x900ULL|BIT10; }
+static void AsmWriteMsr64(unsigned m, UINT64 v) { assert(m==0x80B && v==0); eoi++; }
+static void AsmWbinvd(void) { wbinvds++; }
+static void *mExternalInterruptHandlerTable[256];
+static uint32_t mPs5FaultReporting;
+static uint32_t mPs5StrayCount[256];
+static unsigned InterlockedCompareExchange32(uint32_t *p, unsigned c, unsigned x) {
+ unsigned old=*p; if(old==c)*p=x; return old;
+}
+static void run(UINTN ExceptionType, SYSCTX SystemContext) {
+HOOK_TEXT
+ continued++;
+}
+int main(void) {
+ X64CTX x={0x1234, 0x41005678ULL, 0xdeadbeefULL};
+ SYSCTX sc={&x};
+ run(0xC0, sc);
+ assert(eoi==1 && continued==0 && wbinvds==0 && Cell[0]==0);
+ run(14, sc);
+ assert(continued==1 && wbinvds==1);
+ assert(Cell[0]==0x31544F4F42575350ULL && Cell[1]==0x80EU && Cell[2]==0x1234 && Cell[3]==0x41005678ULL && Cell[4]==0xdeadbeefULL);
+ /* Second fault does not overwrite first breadcrumb */
+ x.Rip=0x9999;
+ run(13, sc);
+ assert(continued==2 && wbinvds==1 && Cell[1]==0x80EU && Cell[3]==0x41005678ULL);
+}
+'''.replace('HOOK_TEXT', STRAY_IRQ_BREADCRUMB_HOOK)
+        with tempfile.TemporaryDirectory() as work:
+            src=Path(work)/'guard.c';src.write_text(harness);exe=Path(work)/'guard'
+            subprocess.run(['gcc','-std=c11','-Wall','-Wextra','-Werror',str(src),'-o',str(exe)],check=True)
+            subprocess.run([str(exe)],check=True)

@@ -36,18 +36,89 @@ function Set-PswBcdFlags([string]$StorePath) {
   }
 }
 
+# 0. Windows 11 LTSC / Enterprise: keep VBS/HVCI disabled so PS5 storage & GPU drivers load reliably
+try {
+  $dg = 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard'
+  $hv = "$dg\Scenarios\HypervisorEnforcedCodeIntegrity"
+  if (-not (Test-Path $dg)) { New-Item -Path $dg -Force | Out-Null }
+  if (-not (Test-Path $hv)) { New-Item -Path $hv -Force | Out-Null }
+  Set-ItemProperty -Path $dg -Name 'EnableVirtualizationBasedSecurity' -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
+  Set-ItemProperty -Path $hv -Name 'Enabled' -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
+  L 'DeviceGuard VBS/HVCI disabled for PS5 driver compatibility (LTSC/Enterprise)'
+} catch { L ("DeviceGuard disable error: " + $_.Exception.Message) }
+
 # 1. boot files on the Windows disk + BCD testsigning
 try {
   $sysLetter = $env:SystemDrive.TrimEnd(':')
   $sysPart = Get-Partition -DriveLetter $sysLetter -ErrorAction Stop
   $own = Get-Partition -DiskNumber $sysPart.DiskNumber | Where-Object { $_.GptType -eq $espType } | Select-Object -First 1
   if (-not $own) {
+    $dn = $sysPart.DiskNumber
     $dp = Join-Path $env:TEMP 'psw-esp.txt'
-    Set-Content -Path $dp -Encoding ascii -Value @("select volume $sysLetter", 'shrink desired=300 minimum=300', "select disk $($sysPart.DiskNumber)",
-      'create partition efi size=300', 'format quick fs=fat32 label=System')
-    $o = (& diskpart /s $dp 2>&1) -join ' | '; L "no EFI partition on disk $($sysPart.DiskNumber) - diskpart: $o"
+    $diskObj = Get-Disk -Number $dn -ErrorAction SilentlyContinue
+    if ($diskObj -and $diskObj.PartitionStyle -ne 'GPT') {
+      L "disk $dn is $($diskObj.PartitionStyle) (not GPT) - cannot create EFI partition cleanly"
+    }
+    $freeMB = if ($diskObj) { [int][math]::Floor($diskObj.LargestFreeExtent / 1MB) } else { 0 }
+    if ($freeMB -lt 260) {
+      Set-Content -Path $dp -Encoding ascii -Value @("select volume $sysLetter", 'shrink desired=300 minimum=150')
+      $so = (& diskpart /s $dp 2>&1) -join ' | '; L "shrink ${sysLetter}: (free=${freeMB}MB) diskpart: $so"
+      $diskObj = Get-Disk -Number $dn -ErrorAction SilentlyContinue
+      $freeMB = if ($diskObj) { [int][math]::Floor($diskObj.LargestFreeExtent / 1MB) } else { 0 }
+      if ($freeMB -lt 200) {
+        try {
+          $sup = Get-PartitionSupportedSize -DiskNumber $dn -PartitionNumber $sysPart.PartitionNumber -ErrorAction Stop
+          $wantSz = $sysPart.Size - 300MB
+          if ($wantSz -lt $sup.SizeMin) { $wantSz = $sysPart.Size - 200MB }
+          if ($wantSz -ge $sup.SizeMin -and $wantSz -lt $sysPart.Size) {
+            Resize-Partition -DiskNumber $dn -PartitionNumber $sysPart.PartitionNumber -Size $wantSz -ErrorAction Stop
+            L "Resize-Partition disk $dn part $($sysPart.PartitionNumber) shrunk to $([math]::Round($wantSz/1GB, 2)) GB"
+          }
+        } catch { L ("Resize-Partition fallback failed: " + $_.Exception.Message) }
+      }
+    }
+    # Method A: standard diskpart create partition efi (internal NVMe / fixed disks)
+    Set-Content -Path $dp -Encoding ascii -Value @("select disk $dn", 'create partition efi size=300', 'format quick fs=fat32 label=System')
+    $o = (& diskpart /s $dp 2>&1) -join ' | '; L "no EFI partition on disk $dn - diskpart efi: $o"
+    $own = Get-Partition -DiskNumber $dn -ErrorAction SilentlyContinue | Where-Object { $_.GptType -eq $espType } | Select-Object -First 1
+    # Method B: Storage PowerShell New-Partition -GptType (handles USB SSDs where diskpart efi refuses removable media)
+    if (-not $own) {
+      try {
+        $np = New-Partition -DiskNumber $dn -Size 300MB -GptType $espType -ErrorAction Stop
+        Format-Volume -Partition $np -FileSystem FAT32 -NewFileSystemLabel 'System' -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
+        L "New-Partition ESP created on disk $dn part $($np.PartitionNumber)"
+      } catch { L ("New-Partition ESP fallback: " + $_.Exception.Message) }
+      $own = Get-Partition -DiskNumber $dn -ErrorAction SilentlyContinue | Where-Object { $_.GptType -eq $espType } | Select-Object -First 1
+    }
+    # Method C: create primary partition + override GPT type GUID to EFI System Partition (generic USB SSD / Samsung PSSD T7 fix)
+    if (-not $own) {
+      $beforeP = @(Get-Partition -DiskNumber $dn -ErrorAction SilentlyContinue | ForEach-Object PartitionNumber)
+      Set-Content -Path $dp -Encoding ascii -Value @("select disk $dn", 'create partition primary size=300', 'format quick fs=fat32 label=System')
+      $o1 = (& diskpart /s $dp 2>&1) -join ' | '; L "ESP fallback primary create on disk ${dn}: $o1"
+      $candP = Get-Partition -DiskNumber $dn -ErrorAction SilentlyContinue | Where-Object { $_.PartitionNumber -notin $beforeP } | Sort-Object Offset -Descending | Select-Object -First 1
+      if (-not $candP) {
+        Set-Content -Path $dp -Encoding ascii -Value @("select disk $dn", 'create partition primary', 'format quick fs=fat32 label=System')
+        $o2 = (& diskpart /s $dp 2>&1) -join ' | '; L "ESP fallback primary max-free on disk ${dn}: $o2"
+        $candP = Get-Partition -DiskNumber $dn -ErrorAction SilentlyContinue | Where-Object { $_.PartitionNumber -notin $beforeP } | Sort-Object Offset -Descending | Select-Object -First 1
+      }
+      if ($candP) {
+        try { Set-Partition -DiskNumber $dn -PartitionNumber $candP.PartitionNumber -GptType $espType -ErrorAction Stop; L "Set-Partition GptType=ESP ok on disk $dn part $($candP.PartitionNumber)" }
+        catch {
+          Set-Content -Path $dp -Encoding ascii -Value @("select disk $dn", "select partition $($candP.PartitionNumber)", 'set id=c12a7328-f81f-11d2-ba4b-00a0c93ec93b override', 'gpt attributes=0x8000000000000000')
+          $o3 = (& diskpart /s $dp 2>&1) -join ' | '; L "diskpart set id ESP override disk $dn part $($candP.PartitionNumber): $o3"
+        }
+        $own = Get-Partition -DiskNumber $dn -ErrorAction SilentlyContinue | Where-Object { $_.GptType -eq $espType } | Select-Object -First 1
+        if (-not $own) {
+          $candP = Get-Partition -DiskNumber $dn -PartitionNumber $candP.PartitionNumber -ErrorAction SilentlyContinue
+          if ($candP) {
+            try { $vol = Get-Volume -Partition $candP -ErrorAction SilentlyContinue; if (-not $vol -or $vol.FileSystem -ne 'FAT32') { Format-Volume -Partition $candP -FileSystem FAT32 -NewFileSystemLabel 'System' -Confirm:$false -ErrorAction SilentlyContinue | Out-Null } } catch { }
+            $own = $candP
+            L "using FAT32 primary boot partition on disk $dn part $($candP.PartitionNumber) as fallback ESP"
+          }
+        }
+      }
+    }
     Remove-Item $dp -ErrorAction SilentlyContinue
-    $own = Get-Partition -DiskNumber $sysPart.DiskNumber | Where-Object { $_.GptType -eq $espType } | Select-Object -First 1
   }
   if ($own) {
     $addedLetter = $false

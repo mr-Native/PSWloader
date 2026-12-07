@@ -300,9 +300,17 @@ typedef struct { PS5PWR_GFXCLK_OUT b; ULONG query_mhz, freq_mhz; } PS5PWR_GFXCLK
 #define IOCTL_PS5PWR_VERSION CTL_CODE(0x8002, 0x90A, METHOD_BUFFERED, FILE_READ_ACCESS)   /* v1.12.1 = 0x80026428 */
 typedef struct { ULONG size, major, minor, patch, caps; } PS5PWR_VERSION_OUT;
 #define PS5PWR_VER_MAJOR 1u
-#define PS5PWR_VER_MINOR 33u
-#define PS5PWR_VER_PATCH 0u
-#define PS5PWR_CAPS (0x400000u | 0x200000u | 0x100000u | 0x08u | 0x10u | 0x20u | 0x40u | 0x80u | 0x100u | 0x200u | 0x400u | 0x800u | 0x1000u | 0x2000u | 0x4000u | 0x8000u | 0x10000u | 0x20000u | 0x40000u | 0x80000u)   /* v1.27.0: 0x80000 GPU_FW (Viola WGPs / SMU block) */   /* v1.24.0: 0x40000 own LED mix (Led\Mix) */   /* v1.23.0: 0x20000 LED colour + brightness */   /* v1.22.0: 0x10000 CPU clock bridge */   /* v1.21.0: 0x8000 CpbDis cleared at start */   /* v1.18.0: 0x4000 hotplug FLAVA3+VERDE, on by default */   /* v1.17.0: 0x2000 PS5 Linux fan curve in the driver */   /* v1.16.0: 0x1000 warm restart left to the firmware */   /* v1.15.0: 0x400 op 21 boost window ceiling, 0x800 BAPM op 3 GFX CAC scale */   /* v1.14.0: 0x200 OC ops 7..20 */   /* v1.13: 0x100 hotplug pick + program */
+#define PS5PWR_VER_MINOR 36u
+#define PS5PWR_VER_PATCH 2u
+#define PS5PWR_CAPS (0x10000000u | 0x8000000u | 0x4000000u | 0x2000000u | 0x1000000u | 0x800000u | 0x400000u | 0x200000u | 0x100000u | 0x08u | 0x10u | 0x20u | 0x40u | 0x80u | 0x100u | 0x200u | 0x400u | 0x800u | 0x1000u | 0x2000u | 0x4000u | 0x8000u | 0x10000u | 0x20000u | 0x40000u | 0x80000u)   /* v1.36.0: 0x1000000 per-core MP1 CPU P-states 0x0B/0x0C, 0x2000000 read-only PS5 hardware RTC, 0x4000000 VERDE HDR EDID strip, 0x8000000 PS5 hardware buzzer IOCTL, 0x10000000 VERDE hotplug storm guard */   /* v1.35.0: 0x800000 FLAVA3 native FRL 4K100/120 + high-refresh TMDS */   /* v1.27.0: 0x80000 GPU_FW (Viola WGPs / SMU block) */   /* v1.24.0: 0x40000 own LED mix (Led\Mix) */   /* v1.23.0: 0x20000 LED colour + brightness */   /* v1.22.0: 0x10000 CPU clock bridge */   /* v1.21.0: 0x8000 CpbDis cleared at start */   /* v1.18.0: 0x4000 hotplug FLAVA3+VERDE, on by default */   /* v1.17.0: 0x2000 PS5 Linux fan curve in the driver */   /* v1.16.0: 0x1000 warm restart left to the firmware */   /* v1.15.0: 0x400 op 21 boost window ceiling, 0x800 BAPM op 3 GFX CAC scale */   /* v1.14.0: 0x200 OC ops 7..20 */   /* v1.13: 0x100 hotplug pick + program */
+#define IOCTL_PS5PWR_RTC_READ     CTL_CODE(0x8002, 0x913, METHOD_BUFFERED, FILE_READ_ACCESS)  /* v1.36.0: read-only PS5 hardware RTC = 0x8002644c */
+#define IOCTL_PS5PWR_CORE_PSTATE  CTL_CODE(0x8002, 0x914, METHOD_BUFFERED, FILE_READ_ACCESS)  /* v1.36.0: live per-core MP1 P-state query = 0x80026450 */
+#define IOCTL_PS5PWR_BUZZER       CTL_CODE(0x8002, 0x915, METHOD_BUFFERED, FILE_WRITE_ACCESS) /* v1.36.0: PS5 hardware buzzer (ICC 0x09/0x00) = 0x8002a454 */
+typedef struct { ULONG size, valid, raw_counter, status; LONGLONG correction, utc_epoch; } PS5PWR_RTC_OUT;
+typedef struct { ULONG size, active, hw_supported, mask_sent, updates; ULONG queried[8]; LONG results[8]; } PS5PWR_CORE_PSTATE_OUT;
+typedef struct { ULONG level; } PS5PWR_BUZZER_IN;                                              /* 0 silent, 1 short, 2 error, 3 long (ps5-linux buzzer.c) */
+typedef struct { LONG status; } PS5PWR_BUZZER_OUT;
+C_ASSERT(sizeof(PS5PWR_BUZZER_IN) == 4 && sizeof(PS5PWR_BUZZER_OUT) == 4);
 #define IOCTL_PS5PWR_HP_PICK CTL_CODE(0x8002, 0x90D, METHOD_BUFFERED, FILE_READ_ACCESS)      /* v1.13 = 0x80026434 */
 #define IOCTL_PS5PWR_HP_PROGRAM CTL_CODE(0x8002, 0x90E, METHOD_BUFFERED, FILE_WRITE_ACCESS)  /* v1.13 = 0x8002a438 */
 #define IOCTL_PS5PWR_HP_PROGRAM_TIMING CTL_CODE(0x8002, 0x911, METHOD_BUFFERED, FILE_WRITE_ACCESS)  /* v1.28 = 0x8002a444 */
@@ -348,9 +356,10 @@ C_ASSERT(sizeof(PS5PWR_HP_LOG) == 96 && sizeof(PS5PWR_HOTPLUG) == 12768);   /* o
 C_ASSERT(sizeof(struct ps5_hp_counters) <= 32 * sizeof(ULONG));
 C_ASSERT(sizeof(struct ps5_flava3_mode) <= 32);
 
+#include "../../firmware/ps5-rtc.h"
 typedef struct _EXT {
     PDEVICE_OBJECT lower;
-    volatile UCHAR *mbox, *bell;          /* region 0 / region 1 of ps5_icc_io */
+    volatile UCHAR *mbox, *bell, *rtc_mmio; /* region 0 / region 1 of ps5_icc_io + BAR4+0x8000 read-only Salina RTC */
     FAST_MUTEX icc_lock;
     LONG led_result, power_sent, s5_seen, shutdown_type, power_result, started;
     ULONGLONG led_cfg, led_var_cfg, led_at;   /* v1.23.0: applied setting (v1.24.0: LED_CFG, 64 bit); last value written to PswLed */
@@ -374,9 +383,14 @@ typedef struct _EXT {
     ULONG btn_cfg, btn_notes, btn_presses, btn_long, btn_drained, btn_stale, btn_offs;
     ULONGLONG btn_set_ms;                 /* thread only: when the event was set (stale signal expiry) */
     struct ps5_button_keys keys;
-    PKEVENT btn_event; HANDLE btn_handle; /* \BaseNamedObjects\Ps5PowerButton, SYSTEM + Administrators only */
-    PKEVENT btn_event_long; HANDLE btn_handle_long; /* v1.33: \BaseNamedObjects\Ps5PowerButtonLong (long press), same ACL */
-    ULONG btn_double; ULONGLONG btn_long_ms;
+    PKEVENT btn_event; HANDLE btn_handle; /* \BaseNamedObjects\Ps5PowerButton (1x short -> reboot), SYSTEM + Admins */
+    PKEVENT btn_event_long; HANDLE btn_handle_long; /* \BaseNamedObjects\Ps5PowerButtonLong (3x in 5 s -> display rescue) */
+    PKEVENT btn_event_hold; HANDLE btn_handle_hold; /* \BaseNamedObjects\Ps5PowerButtonHold (>=2 s hold, auto -> shutdown) */
+    PKEVENT btn_event_bootmgr; HANDLE btn_handle_bootmgr; /* \BaseNamedObjects\Ps5PowerButtonBootMgr (5x in 5 s -> UEFI boot mgr) */
+    ULONG btn_double, btn_holds, btn_bootmgrs;
+    ULONGLONG btn_long_ms, btn_hold_ms, btn_bootmgr_ms;
+    ULONG btn_down, btn_hold_fired, btn_click_count;
+    ULONGLONG btn_down_ms, btn_click_first_ms, btn_click_last_ms;
     ULONG hp_default;                     /* v1.33: 1 = Parameters\HotplugMode is missing (converter default) */
     KBUGCHECK_CALLBACK_RECORD btn_bug;
     LONG btn_bug_reg;
@@ -397,6 +411,11 @@ typedef struct _EXT {
     UCHAR fc_original[PS5_FC_SERVO_SIZE], fc_backup[PS5_FC_SERVO_SIZE];
     UCHAR fc_fw_original[PS5_FC_SERVO_SIZE]; BOOLEAN fc_fw_original_ok;   /* v1.17.2: PswFanOriginal (firmware r5.26.2+) */
     UCHAR fc_req[4 + PS5_FC_SERVO_SIZE], fc_io[0x7e4];
+    /* v1.36 (ps5-linux b33e7c53): read-only PS5 hardware RTC (Salina counter + NVS part 4 correction) */
+    LONG rtc_inited, rtc_valid;
+    LONGLONG rtc_correction;
+    ULONG rtc_last_counter, rtc_last_status;
+    UCHAR rtc_nvs_buf[PS5_RTC_REG_IMAGE_SIZE];
 } EXT, *PEXT;
 static PDEVICE_OBJECT g_ctl;                     /* \\.\Ps5Pwr */
 static PEXT g_fdo_ext;                           /* the (single) started 9107 FDO */
@@ -734,21 +753,64 @@ static void cpb_enable(void)
     reg_set(L"CpbWasDisabled", REG_DWORD, &was, sizeof(was));
 }
 
-/* v1.22.0: CPU clock bridge - Windows P-state requests (PStateCtl) -> SMU boost window ceiling (see the header) */
+/* v1.22.0 + v1.36.0: CPU clock bridge - Windows P-state requests (PStateCtl) -> per-core MP1 RequestCorePstate (0x0B)
+ * when out of boost (ps5-linux 0f615dc9 / 768f934b, CPU models 0x46 Launch & 0x48 Slim), and SMU boost window ceiling
+ * when any core asks for P0 (all cores reset to P0 via 0x0B(0xFF, 0) before entering Boost). */
 #include "../../firmware/ps5-pstate-ssdt.h"
 #define PS5_MSR_PSTATE_CURLIM 0xC0010061u
 #define PS5_MSR_PSTATE_CTL    0xC0010062u
 #define PS5_MSR_PSTATE_DEF0   0xC0010064u
+#define PS5_CPU_CORES         8u
 static struct ps5_pstate g_br_ps[PS5_PSS_MAX];
 static ULONG g_br_n, g_br_init, g_br_dead, g_br_errs, g_br_low, g_br_ticks, g_br_entries, g_br_logged_ceiling = 0xffffffffu, g_br_logged_idx = 0xffffffffu;
 static ULONG g_br_cfg_on = 1, g_br_cfg_pause, g_br_cfg_cpu_max = 3500, g_br_cfg_cpu_min = 800, g_br_cfg_gpu_min = 500, g_br_cfg_gpu_max = 2230;
+static ULONG g_br_cpupstate_hw, g_br_cpupstate_cfg = 1, g_br_cpupstate_dead, g_br_cpupstate_updates, g_br_cpupstate_logged_mask = 0xffffffffu;
 static volatile LONG g_br_minidx;
+static volatile LONG g_br_core_min[PS5_CPU_CORES];
+static LONG g_br_core_sent[PS5_CPU_CORES];
+static void cpuid_leaf(ULONG leaf, ULONG *a, ULONG *b, ULONG *c, ULONG *d)
+{
+    ULONG ra, rb, rc, rd;
+    __asm__ volatile("cpuid" : "=a"(ra), "=b"(rb), "=c"(rc), "=d"(rd) : "a"(leaf), "c"(0));
+    if (a) *a = ra;
+    if (b) *b = rb;
+    if (c) *c = rc;
+    if (d) *d = rd;
+}
+static ULONG cpu_is_ps5_pstate_model(void)
+{
+    ULONG eax = 0, ebx = 0, ecx = 0, edx = 0;
+    cpuid_leaf(0u, &eax, &ebx, &ecx, &edx);
+    /* "AuthenticAMD": ebx='Auth', edx='enti', ecx='cAMD' */
+    if (ebx != 0x68747541u || edx != 0x69746E65u || ecx != 0x444D4163u) return 0u;
+    cpuid_leaf(1u, &eax, &ebx, &ecx, &edx);
+    ULONG base_fam = (eax >> 8) & 0xFu;
+    ULONG fam = base_fam == 0xFu ? base_fam + ((eax >> 20) & 0xFFu) : base_fam;
+    ULONG model = ((eax >> 4) & 0xFu) | (((eax >> 16) & 0xFu) << 4);
+    /* 0x46: PS5 Launch (Oberon), 0x48: PS5 Slim (CFI-2000) - same P-state table (ps5-linux 768f934b) */
+    return (fam == 0x17u && (model == 0x46u || model == 0x48u)) ? 1u : 0u;
+}
+static ULONG cpu_phys_core_id(void)
+{
+    ULONG max_ext = 0, ebx = 0;
+    cpuid_leaf(0x80000000u, &max_ext, NULL, NULL, NULL);
+    if (max_ext >= 0x8000001Eu) {
+        cpuid_leaf(0x8000001Eu, NULL, &ebx, NULL, NULL);
+        return ebx & 0xFFu;
+    }
+    cpuid_leaf(1u, NULL, &ebx, NULL, NULL);
+    return ((ebx >> 24) >> 1) & 7u;
+}
 static KIPI_BROADCAST_WORKER br_ipi;
 static ULONG_PTR br_ipi(ULONG_PTR arg)
 {
     LONG idx = (LONG)(rdmsr64(PS5_MSR_PSTATE_CTL) & 7), cur;
+    ULONG core = cpu_phys_core_id();
     UNREFERENCED_PARAMETER(arg);
     do { cur = g_br_minidx; if (idx >= cur) break; } while (InterlockedCompareExchange(&g_br_minidx, idx, cur) != cur);
+    if (core < PS5_CPU_CORES) {
+        do { cur = g_br_core_min[core]; if (idx >= cur) break; } while (InterlockedCompareExchange(&g_br_core_min[core], idx, cur) != cur);
+    }
     return 0;
 }
 static void br_reload(void)                                  /* once per second: Parameters */
@@ -756,12 +818,36 @@ static void br_reload(void)                                  /* once per second:
     ULONG gpu_stock = g_is_viola ? 2350u : 2230u;
     g_br_cfg_on = reg_dword(L"CpuBridge", 1) ? 1 : 0;
     g_br_cfg_pause = reg_dword(L"CpuBridgePause", 0) ? 1 : 0;
+    g_br_cpupstate_cfg = reg_dword(L"CpuCorePstates", 1) ? 1 : 0;
     g_br_cfg_cpu_max = reg_dword(L"BridgeCpuMaxMhz", 3500); g_br_cfg_cpu_min = reg_dword(L"BridgeCpuMinMhz", 800);
     g_br_cfg_gpu_max = reg_dword(L"BridgeGpuMaxMhz", gpu_stock); g_br_cfg_gpu_min = reg_dword(L"BridgeGpuMinMhz", 500);
     if (g_br_cfg_cpu_max < 800 || g_br_cfg_cpu_max > 3800) g_br_cfg_cpu_max = 3500;
     if (g_br_cfg_cpu_min < 800 || g_br_cfg_cpu_min > g_br_cfg_cpu_max) g_br_cfg_cpu_min = 800;
     if (g_br_cfg_gpu_max < 500 || g_br_cfg_gpu_max > 2400) g_br_cfg_gpu_max = gpu_stock;
     if (g_br_cfg_gpu_min < 500 || g_br_cfg_gpu_min > g_br_cfg_gpu_max) g_br_cfg_gpu_min = 500;
+}
+static int br_core_send(uint8_t core_mask, uint8_t pstate)
+{
+    PCI_SLOT_NUMBER slot; ULONG id = 0; uint32_t resp = 0; int rc;
+    slot.u.AsULONG = 0;
+    ExAcquireFastMutex(&g_smn_lock);
+    if (HalGetBusDataByOffset(PCIConfiguration, 0, slot.u.AsULONG, &id, 0, sizeof(id)) != sizeof(id) || (id & 0xffff) != 0x1022 || g_smu.poisoned) {
+        ExReleaseFastMutex(&g_smn_lock); return -7;
+    }
+    rc = ps5_smu_request_core_pstate(&g_smu_ops, &g_smu, core_mask, pstate, &resp);
+    ExReleaseFastMutex(&g_smn_lock);
+    return rc;
+}
+static void br_cores_reset_p0(void)
+{
+    if (!g_br_cpupstate_hw || g_br_cpupstate_dead || ps5_smu_blocked()) return;
+    if (br_core_send(0xFFu, 0u) == 0) {
+        for (ULONG c = 0; c < PS5_CPU_CORES; c++) g_br_core_sent[c] = 0;
+    }
+}
+static void br_cores_invalidate(void)
+{
+    for (ULONG c = 0; c < PS5_CPU_CORES; c++) g_br_core_sent[c] = -1;
 }
 /* send floor/ceiling (open = 1) or close the window (open = 0); the GFXCLK request goes again after it. PASSIVE. */
 static int br_send(int open, uint32_t p2, uint32_t p3)
@@ -779,6 +865,15 @@ static int br_send(int open, uint32_t p2, uint32_t p3)
     ExReleaseFastMutex(&g_smn_lock);
     return rc;
 }
+static ULONG br_pack_core_mask(void)
+{
+    ULONG mask = 0;
+    for (ULONG c = 0; c < PS5_CPU_CORES; c++) {
+        ULONG v = (g_br_core_sent[c] >= 0 && g_br_core_sent[c] <= 7) ? (ULONG)g_br_core_sent[c] : 0xFu;
+        mask |= (v << (c * 4u));
+    }
+    return mask;
+}
 static void br_tick(int second)                               /* hotplug thread, every 250 ms */
 {
     if (ps5_smu_blocked()) return;                            /* v1.27.0: PS5 Pro without the Viola firmware */
@@ -788,18 +883,83 @@ static void br_tick(int second)                               /* hotplug thread,
     if (!g_br_init) {
         ULONG64 def[PS5_PSS_MAX];
         for (ULONG i = 0; i < PS5_PSS_MAX; i++) def[i] = rdmsr64(PS5_MSR_PSTATE_DEF0 + i);
-        g_br_n = ps5_pstate_decode(def, rdmsr64(PS5_MSR_PSTATE_CURLIM), g_br_ps); g_br_init = 1;
+        g_br_n = ps5_pstate_decode(def, rdmsr64(PS5_MSR_PSTATE_CURLIM), g_br_ps);
+        g_br_cpupstate_hw = cpu_is_ps5_pstate_model();
+        br_cores_invalidate();
+        g_br_init = 1;
         { ULONG v = g_br_n; reg_set(L"CpuBridgeStates", REG_DWORD, &v, sizeof(v)); }
+        { ULONG v = g_br_cpupstate_hw; reg_set(L"CpuCorePstatesHw", REG_DWORD, &v, sizeof(v)); }
     }
     if (!g_br_cfg_on || g_br_n < 2) {
         if (g_br_open && !g_br_cfg_on) { (void)br_send(0, 0, 0); InterlockedExchange(&g_br_open, 0); g_br_cur_p3 = g_br_cur_p2 = 0; }
+        if (!g_br_cfg_on) br_cores_reset_p0();
         return;
     }
     if (g_br_cfg_pause) {                                     /* window closed (the ThermalManager asks for it under full GPU load) */
         if (g_br_open) { (void)br_send(0, 0, 0); InterlockedExchange(&g_br_open, 0); g_br_cur_p3 = g_br_cur_p2 = 0; }
+        br_cores_reset_p0();
         return;
     }
-    g_br_minidx = 7; KeIpiGenericCall(br_ipi, 0); idx = (ULONG)g_br_minidx;
+    g_br_minidx = 7;
+    for (ULONG c = 0; c < PS5_CPU_CORES; c++) g_br_core_min[c] = 7;
+    KeIpiGenericCall(br_ipi, 0);
+    idx = (ULONG)g_br_minidx;
+
+    /* v1.36.0 (ps5-linux 0f615dc9 / 768f934b): per-core MP1 P-state scaling when no core demands P0 boost */
+    int use_percore = (g_br_cpupstate_hw && g_br_cpupstate_cfg && !g_br_cpupstate_dead) ? 1 : 0;
+    if (use_percore) {
+        if (idx == 0) {
+            /* Boost needed: put every core at P0 first so none stays stuck in a remapped SMU state, then enter boost window */
+            g_br_low = 0;
+            p2 = (g_br_cfg_gpu_min << 16) | g_br_cfg_cpu_min;
+            p3 = (g_br_cfg_gpu_max << 16) | g_br_cfg_cpu_max;
+            cur = (ULONG)g_br_cur_p3;
+            if (++g_br_ticks >= 240) { g_br_ticks = 0; if (g_br_open) { g_br_cur_p3 = g_br_cur_p2 = 0; cur = 0; } }
+            if (!g_br_open || cur != p3 || (ULONG)g_br_cur_p2 != p2) {
+                if (!g_br_open) br_cores_reset_p0();
+                rc = br_send(1, p2, p3);
+                if (rc == 0) { g_br_cur_p3 = (LONG)p3; g_br_cur_p2 = (LONG)p2; InterlockedExchange(&g_br_open, 1); g_br_errs = 0; g_br_entries++; }
+                else if (++g_br_errs >= 3) { g_br_dead = 1; { ULONG v = (ULONG)(LONG)rc; reg_set(L"CpuBridgeError", REG_DWORD, &v, sizeof(v)); } }
+            }
+            goto report;
+        }
+        /* No core asks for P0: hold boost briefly (2 s) to prevent rapid flapping, then drop to per-core P-states */
+        if (g_br_open && ++g_br_low < 8) goto report;
+        g_br_low = 0;
+        if (g_br_open) {
+            (void)br_send(0, 0, 0);
+            InterlockedExchange(&g_br_open, 0);
+            g_br_cur_p3 = g_br_cur_p2 = 0;
+            br_cores_invalidate();
+        }
+        for (ULONG c = 0; c < PS5_CPU_CORES; c++) {
+            ULONG p = (ULONG)g_br_core_min[c];
+            if (p >= g_br_n) p = g_br_n - 1u;
+            while (p > 0 && g_br_ps[p].mhz < g_br_cfg_cpu_min) p--;
+            while (p + 1u < g_br_n && g_br_ps[p].mhz > g_br_cfg_cpu_max) p++;
+            if (g_br_core_sent[c] == (LONG)p) continue;
+            rc = br_core_send((uint8_t)(1u << c), (uint8_t)p);
+            if (rc == 0) {
+                g_br_core_sent[c] = (LONG)p;
+                g_br_cpupstate_updates++;
+            } else {
+                g_br_core_sent[c] = -1;
+                if (rc == -5 && g_br_cpupstate_updates == 0) {
+                    /* SMU rejected 0x0B on first attempt: fall back permanently to legacy window bridge */
+                    g_br_cpupstate_dead = 1;
+                    use_percore = 0;
+                    break;
+                }
+            }
+        }
+        if (use_percore) {
+            /* Keep g_br_cur_p3 low word reflecting highest active core MHz for existing dashboard/telemetry readers */
+            ULONG hi_mhz = idx < g_br_n ? g_br_ps[idx].mhz : g_br_cfg_cpu_min;
+            g_br_cur_p3 = (LONG)((g_br_cfg_gpu_max << 16) | hi_mhz);
+            goto report;
+        }
+    }
+
     want = idx == 0 || idx >= g_br_n ? g_br_cfg_cpu_max : g_br_ps[idx].mhz;
     if (idx >= g_br_n) want = g_br_cfg_cpu_max;
     if (want > g_br_cfg_cpu_max) want = g_br_cfg_cpu_max;
@@ -814,11 +974,18 @@ static void br_tick(int second)                               /* hotplug thread,
     if (rc == 0) { g_br_cur_p3 = (LONG)p3; g_br_cur_p2 = (LONG)p2; InterlockedExchange(&g_br_open, 1); g_br_errs = 0; g_br_entries++; }
     else if (++g_br_errs >= 3) { g_br_dead = 1; { ULONG v = (ULONG)(LONG)rc; reg_set(L"CpuBridgeError", REG_DWORD, &v, sizeof(v)); } }
 report:
-    if (second && ((ULONG)(g_br_cur_p3 & 0xffff) != g_br_logged_ceiling || idx != g_br_logged_idx)) {
-        ULONG c = (ULONG)(g_br_cur_p3 & 0xffff), st = g_br_entries;
-        reg_set(L"CpuBridgeCeiling", REG_DWORD, &c, sizeof(c)); reg_set(L"CpuBridgeMinIdx", REG_DWORD, &idx, sizeof(idx));
-        reg_set(L"CpuBridgeEntries", REG_DWORD, &st, sizeof(st));
-        g_br_logged_ceiling = c; g_br_logged_idx = idx;
+    if (second) {
+        ULONG mask = br_pack_core_mask();
+        ULONG pc_active = (g_br_cpupstate_hw && g_br_cpupstate_cfg && !g_br_cpupstate_dead) ? 1u : 0u;
+        if ((ULONG)(g_br_cur_p3 & 0xffff) != g_br_logged_ceiling || idx != g_br_logged_idx || mask != g_br_cpupstate_logged_mask) {
+            ULONG c = (ULONG)(g_br_cur_p3 & 0xffff), st = g_br_entries, up = g_br_cpupstate_updates;
+            reg_set(L"CpuBridgeCeiling", REG_DWORD, &c, sizeof(c)); reg_set(L"CpuBridgeMinIdx", REG_DWORD, &idx, sizeof(idx));
+            reg_set(L"CpuBridgeEntries", REG_DWORD, &st, sizeof(st));
+            reg_set(L"CpuCorePstatesActive", REG_DWORD, &pc_active, sizeof(pc_active));
+            reg_set(L"CpuCorePstateMask", REG_DWORD, &mask, sizeof(mask));
+            reg_set(L"CpuCorePstateUpdates", REG_DWORD, &up, sizeof(up));
+            g_br_logged_ceiling = c; g_br_logged_idx = idx; g_br_cpupstate_logged_mask = mask;
+        }
     }
 }
 
@@ -876,6 +1043,7 @@ static void unmap(PEXT e)
 {
     if (e->mbox) { MmUnmapIoSpace((PVOID)e->mbox, PAGE_SIZE); e->mbox = NULL; }
     if (e->bell) { MmUnmapIoSpace((PVOID)e->bell, PAGE_SIZE); e->bell = NULL; }
+    if (e->rtc_mmio) { MmUnmapIoSpace((PVOID)e->rtc_mmio, PAGE_SIZE); e->rtc_mmio = NULL; }
 }
 /* v1.2: read config space through the PCI bus driver (PDO) */
 static NTSTATUS read_config(PEXT e, ULONG off, PVOID buf, ULONG len)
@@ -899,7 +1067,7 @@ static NTSTATUS read_config(PEXT e, ULONG off, PVOID buf, ULONG len)
  * 0x85400000 / 0x85308000; the BARs come from config space, the window must also be in the resources */
 static NTSTATUS map_resources(PEXT e, PCM_RESOURCE_LIST rl)
 {
-    PHYSICAL_ADDRESS mbox = { 0 }, bell = { 0 };
+    PHYSICAL_ADDRESS mbox = { 0 }, bell = { 0 }, rtc_pa = { 0 };
     ULONG bar[6] = { 0 };
     if (!rl || !rl->Count) return STATUS_DEVICE_CONFIGURATION_ERROR;
     if (!NT_SUCCESS(read_config(e, 0x10, bar, sizeof(bar)))) return STATUS_DEVICE_CONFIGURATION_ERROR;
@@ -914,13 +1082,79 @@ static NTSTATUS map_resources(PEXT e, PCM_RESOURCE_LIST rl)
         start = (ULONG64)d->u.Memory.Start.QuadPart;
         if (bar2 && start <= bar2 + DOORBELL_OFF && bar2 + DOORBELL_OFF + PAGE_SIZE <= start + len) bell.QuadPart = (LONGLONG)(bar2 + DOORBELL_OFF);
         if (bar4 && start <= bar4 && bar4 + PAGE_SIZE <= start + len) mbox.QuadPart = (LONGLONG)bar4;
+        if (bar4 && start <= bar4 + PS5_RTC_BAR4_PAGE && bar4 + PS5_RTC_BAR4_PAGE + PAGE_SIZE <= start + len)
+            rtc_pa.QuadPart = (LONGLONG)(bar4 + PS5_RTC_BAR4_PAGE);
     }
     e->mbox_pa = mbox; e->bell_pa = bell;
     if (!mbox.QuadPart || !bell.QuadPart) return STATUS_DEVICE_CONFIGURATION_ERROR;
     e->mbox = MmMapIoSpaceEx(mbox, PAGE_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
     e->bell = MmMapIoSpaceEx(bell, PAGE_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
     if (!e->mbox || !e->bell) { unmap(e); return STATUS_INSUFFICIENT_RESOURCES; }
+    if (rtc_pa.QuadPart) e->rtc_mmio = MmMapIoSpaceEx(rtc_pa, PAGE_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
     return STATUS_SUCCESS;
+}
+/* v1.36.0 (ps5-linux b33e7c53): read-only PS5 hardware RTC (Salina BAR4+0x80CC/D0 + ICC NVS part 4 correction) */
+static int rtc_read_counter_hw(PEXT e, uint32_t *counter_out, uint32_t *status_out)
+{
+    if (!e || !e->rtc_mmio) return -1;
+    for (unsigned i = 0; i < 16u; i++) {
+        uint32_t before = READ_REGISTER_ULONG((volatile ULONG *)(e->rtc_mmio + PS5_RTC_STATUS_OFF));
+        uint32_t first  = READ_REGISTER_ULONG((volatile ULONG *)(e->rtc_mmio + PS5_RTC_COUNTER_OFF));
+        KeStallExecutionProcessor(100);
+        uint32_t second = READ_REGISTER_ULONG((volatile ULONG *)(e->rtc_mmio + PS5_RTC_COUNTER_OFF));
+        uint32_t after  = READ_REGISTER_ULONG((volatile ULONG *)(e->rtc_mmio + PS5_RTC_STATUS_OFF));
+        if (status_out) *status_out = after;
+        if (!ps5_rtc_status_valid(before) || !ps5_rtc_status_valid(after) || first == 0xFFFFFFFFu || second == 0xFFFFFFFFu)
+            return -2;
+        if (first == second) {
+            if (counter_out) *counter_out = second;
+            return 0;
+        }
+    }
+    return -3;
+}
+static void rtc_init_once(PEXT e)
+{
+    if (!e || e->rtc_inited || !e->rtc_mmio) return;
+    e->rtc_inited = 1;
+    uint32_t counter = 0, status = 0;
+    if (rtc_read_counter_hw(e, &counter, &status) != 0) {
+        ULONG z = 0; reg_set(L"RtcValid", REG_DWORD, &z, sizeof(z));
+        ps5_hp_log(e, "rtc: Salina counter invalid (status=%08lx)", (ULONG)status);
+        return;
+    }
+    int ok = 1;
+    RtlZeroMemory(e->rtc_nvs_buf, sizeof(e->rtc_nvs_buf));
+    icc_acquire(e);
+    for (unsigned i = 0; i < PS5_RTC_NVS_CHUNKS && ok; i++) {
+        uint8_t req[6]; unsigned bytes = 0;
+        ps5_rtc_build_nvs_read_req(i, req);
+        int r = icc_query_robust(e, PS5_RTC_ICC_SERVICE_NVS, PS5_RTC_ICC_NVS_READ, req, sizeof(req), e->fc_io, sizeof(e->fc_io), &bytes);
+        if (r != 0 || bytes < 2u + PS5_RTC_NVS_CHUNK_SIZE || ps5_rtc_le16(e->fc_io) != 0u) {
+            ok = 0;
+        } else {
+            RtlCopyMemory(e->rtc_nvs_buf + i * PS5_RTC_NVS_CHUNK_SIZE, e->fc_io + 2u, PS5_RTC_NVS_CHUNK_SIZE);
+        }
+    }
+    icc_release(e);
+    int64_t corr = 0, utc = 0;
+    int pr = ok ? ps5_rtc_parse_nvs_image(e->rtc_nvs_buf, &corr) : -10;
+    RtlSecureZeroMemory(e->rtc_nvs_buf, sizeof(e->rtc_nvs_buf));
+    if (pr == 0 && ps5_rtc_compute_utc(counter, corr, &utc) == 0) {
+        e->rtc_correction = corr;
+        e->rtc_last_counter = counter;
+        e->rtc_last_status = status;
+        e->rtc_valid = 1;
+        ULONG v1 = 1u; LONGLONG c64 = corr, u64 = utc;
+        reg_set(L"RtcValid", REG_DWORD, &v1, sizeof(v1));
+        reg_set(L"RtcRawCounter", REG_DWORD, &counter, sizeof(counter));
+        reg_set(L"RtcCorrection", REG_QWORD, &c64, sizeof(c64));
+        reg_set(L"RtcUtcEpoch", REG_QWORD, &u64, sizeof(u64));
+        ps5_hp_log(e, "rtc: valid counter=%lu corr=%lld utc=%lld", (ULONG)counter, (long long)corr, (long long)utc);
+    } else {
+        ULONG z = 0; reg_set(L"RtcValid", REG_DWORD, &z, sizeof(z));
+        ps5_hp_log(e, "rtc: NVS parse failed (ok=%d pr=%d counter=%lu)", ok, pr, (ULONG)counter);
+    }
 }
 static void log_event(PDEVICE_OBJECT d, ULONG code, LONG a, LONG b)
 {
@@ -1040,13 +1274,23 @@ static NTSTATUS fw_var(PCWSTR name, PVOID buf, PULONG len)
     return ExGetFirmwareEnvironmentVariable(&n, &g_hp_guid, buf, len, &attr);
 }
 
+static void hp_sleep_ms(void *ctx, unsigned ms)
+{
+    UNREFERENCED_PARAMETER(ctx);
+    LARGE_INTEGER dt;
+    dt.QuadPart = -10000LL * (LONGLONG)ms;
+    (void)KeDelayExecutionThread(KernelMode, FALSE, &dt);
+}
+
 /* boot EDID + current mode, HDMI config, HDMI events on. Returns HP_ARMED, HP_ARM_FAILED (retry) or HP_INACTIVE. */
 static ULONG hp_arm(PEXT e, ULONG cfg)
 {
     struct ps5_hp *hp = &e->hp; struct ps5_icc_io io;
     UCHAR mode_var[sizeof(struct ps5_hdmi_mode_var)];
+    UCHAR edid_info_var[64];
     ULONG len = sizeof(hp->boot_edid);
     int var_r, cfg_r = 1, bridge_r = 0, ev_r = 1, kept = 0;
+    hp->sleep_ms = hp_sleep_ms; hp->sleep_ctx = e;
     NTSTATUS st = fw_var(L"Ps5HdmiEdid", hp->boot_edid, &len);
     /* v1.7.2 : the boot EDID is only logged/reported, never compared. Booting without a display (or the
      * firmware EDID phase skipped) left hotplug off for the whole session, so a display plugged in later stayed black.
@@ -1058,11 +1302,20 @@ static ULONG hp_arm(PEXT e, ULONG cfg)
         hp->boot_edid_bytes = len;
         ps5_hp_log(e, "hotplug: boot EDID %lu B crc %08x", len, ps5_hdmi_mode_crc32(hp->boot_edid, len));
     }
+    len = sizeof(edid_info_var);
+    if (NT_SUCCESS(fw_var(L"Ps5HdmiEdidInfo", edid_info_var, &len)) && len >= 24 &&
+        *(const ULONG *)edid_info_var == 0x49444550u) {
+        hp->frl_rate = (uint8_t)((edid_info_var[20] >> 1) & 0x07u);
+        ps5_hp_log(e, "hotplug: boot Ps5HdmiEdidInfo raw0=%02x frl_rate=%u", edid_info_var[20], hp->frl_rate);
+    }
     hp->source = PS5_HP_SRC_NONE; hp->mode_id = 0xffffffffu;
     len = sizeof(mode_var);
     st = fw_var(PS5_HDMI_MODE_VAR_NAME, mode_var, &len);
     if (!NT_SUCCESS(st)) ps5_hp_log(e, "hotplug: Ps5HdmiMode unavailable (%08lx): bridge readback", (ULONG)st);
     else if ((var_r = ps5_hp_mode_from_var(hp, mode_var, len)) != 0) ps5_hp_log(e, "hotplug: Ps5HdmiMode invalid (%d, %lu B)", var_r, len);
+    /* v1.36.0 (ps5-linux c8fe83a4): read registry knobs at PASSIVE_LEVEL before acquiring icc_lock (FAST_MUTEX) */
+    int verde_hide_hdr = reg_dword(L"VerdeHideHdr", 1) ? 1 : 0;
+    int verde_hp_guard = reg_dword(L"VerdeHotplugGuard", 1) ? 1 : 0;
     icc_acquire(e);
     if (!e->hp_stop && e->mbox) {
         icc_prepare(e);
@@ -1077,6 +1330,8 @@ static ULONG hp_arm(PEXT e, ULONG cfg)
             if (hp->source == PS5_HP_SRC_NONE && hp->cfg.converter == PS5_HP_CONVERTER_FLAVA3 && (bridge_r = ps5_hp_mode_from_bridge(hp, &io)) < 0) ps5_hp_mode_default(hp);
             if (hp->source == PS5_HP_SRC_NONE && hp->cfg.converter == PS5_HP_CONVERTER_VERDE) { ps5_hp_mode_default(hp); bridge_r = -1; }
             hp->mode = cfg;
+            hp->verde_hide_hdr = verde_hide_hdr;
+            hp->verde_hotplug_guard = verde_hp_guard;
             ps5_hp_arm_reset(hp, now_ms());              /* drop pre-arm events, then events on */
             ev_r = ps5_hp_events(hp, &io, &g_hp_packet, 1);
         }
@@ -1160,6 +1415,9 @@ static void hp_publish(PEXT e)
     reg_set(L"HotplugLastEdid", REG_BINARY, e->hp.pub_edid, e->hp.pub_bytes);
     reg_set(L"HotplugLastEdidSame", REG_DWORD, &same, sizeof(same));
     reg_set(L"HotplugEdidEvents", REG_DWORD, &n, sizeof(n));
+    if (e->hp.verde_link_up) { ULONG vl = e->hp.verde_link_up; reg_set(L"VerdeLinkUpEvents", REG_DWORD, &vl, sizeof(vl)); }
+    if (e->hp.verde_hdr_stripped) { ULONG vh = e->hp.verde_hdr_stripped; reg_set(L"VerdeHdrStripped", REG_DWORD, &vh, sizeof(vh)); }
+    if (e->hp.verde_hp_suppressed) { ULONG vs = e->hp.verde_hp_suppressed; reg_set(L"VerdeHotplugSuppressed", REG_DWORD, &vs, sizeof(vs)); }
 }
 static void hp_tick(PEXT e)
 {
@@ -1194,7 +1452,24 @@ static void btn_note(void *c, uint8_t svc, uint16_t type, const uint8_t *p, unsi
     UNREFERENCED_PARAMETER(p); UNREFERENCED_PARAMETER(n);
     if (svc != PS5_BUTTON_SERVICE) return;
     e->btn_notes++;
-    if (e->btn_on) (void)ps5_button_event(&e->keys, svc, type, now_ms());   /* 0x8010 down / 0x8011 up, <2 s = short */
+    if (!e->btn_on) return;
+    ULONGLONG now = now_ms();
+    if (type == 0x8010) {
+        e->btn_down = 1; e->btn_hold_fired = 0; e->btn_down_ms = now;
+    } else if (type == 0x8011 && e->btn_down) {
+        e->btn_down = 0;
+        if (!e->btn_hold_fired) {
+            ULONGLONG held = now >= e->btn_down_ms ? now - e->btn_down_ms : 0;
+            if (held < 2000) {
+                if (e->btn_click_count == 0 || (now >= e->btn_click_first_ms && now - e->btn_click_first_ms > 5000)) {
+                    e->btn_click_first_ms = now; e->btn_click_count = 1;
+                } else {
+                    e->btn_click_count++;
+                }
+                e->btn_click_last_ms = now;
+            }
+        }
+    }
 }
 static void btn_drop(void *c, uint8_t svc, uint16_t type, const uint8_t *p, unsigned n)
 {
@@ -1261,7 +1536,11 @@ static NTSTATUS btn_event_open(PCWSTR path, PKEVENT *event, HANDLE *handle)
 static NTSTATUS btn_event_create(PEXT e)
 {
     NTSTATUS st = btn_event_open(L"\\BaseNamedObjects\\Ps5PowerButton", &e->btn_event, &e->btn_handle);
-    if (NT_SUCCESS(st)) (void)btn_event_open(L"\\BaseNamedObjects\\Ps5PowerButtonLong", &e->btn_event_long, &e->btn_handle_long);
+    if (NT_SUCCESS(st)) {
+        (void)btn_event_open(L"\\BaseNamedObjects\\Ps5PowerButtonLong", &e->btn_event_long, &e->btn_handle_long);
+        (void)btn_event_open(L"\\BaseNamedObjects\\Ps5PowerButtonHold", &e->btn_event_hold, &e->btn_handle_hold);
+        (void)btn_event_open(L"\\BaseNamedObjects\\Ps5PowerButtonBootMgr", &e->btn_event_bootmgr, &e->btn_handle_bootmgr);
+    }
     return st;
 }
 static void btn_event_close(PEXT e)
@@ -1270,6 +1549,10 @@ static void btn_event_close(PEXT e)
     if (e->btn_handle) { ZwClose(e->btn_handle); e->btn_handle = NULL; }
     if (e->btn_event_long) { ObDereferenceObject(e->btn_event_long); e->btn_event_long = NULL; }
     if (e->btn_handle_long) { ZwClose(e->btn_handle_long); e->btn_handle_long = NULL; }
+    if (e->btn_event_hold) { ObDereferenceObject(e->btn_event_hold); e->btn_event_hold = NULL; }
+    if (e->btn_handle_hold) { ZwClose(e->btn_handle_hold); e->btn_handle_hold = NULL; }
+    if (e->btn_event_bootmgr) { ObDereferenceObject(e->btn_event_bootmgr); e->btn_event_bootmgr = NULL; }
+    if (e->btn_handle_bootmgr) { ZwClose(e->btn_handle_bootmgr); e->btn_handle_bootmgr = NULL; }
 }
 /* once per second: Parameters\EnablePowerButton (DWORD, default 1 = on; 0 = kill switch, notifications off) */
 static void btn_config(PEXT e)
@@ -1288,6 +1571,8 @@ static void btn_config(PEXT e)
     icc_acquire(e);
     if (!e->hp_stop && e->mbox) {
         ps5_button_init(&e->keys, 1000);
+        e->btn_down = 0; e->btn_hold_fired = 0; e->btn_click_count = 0;
+        e->btn_down_ms = 0; e->btn_click_first_ms = 0; e->btn_click_last_ms = 0;
         InterlockedExchange(&e->btn_on, 1);        /* before the send: a half-done enable is switched off as well */
         e->btn_enable_result = btn_send(e, 1);
         if (e->btn_enable_result) btn_off_locked(e, "enable failed");   /* error path: off + drain */
@@ -1297,10 +1582,14 @@ static void btn_config(PEXT e)
     ps5_hp_log(e, "button: notifications on: result %ld (try %ld)", e->btn_enable_result, e->btn_tries);
     if (!e->btn_enable_result) e->btn_tries = 0;
 }
-/* every tick while on: poll (unless the hotplug tick already did), hand short presses to user mode */
+/* every tick while on: poll (unless the hotplug tick already did), evaluate gestures:
+ *  - hold >= 2 s (auto, without release) -> Ps5PowerButtonHold (clean shutdown)
+ *  - 5x short within 5 s (immediate)     -> Ps5PowerButtonBootMgr (reboot to UEFI Boot Manager)
+ *  - 3x (or 4x) short within 5 s         -> Ps5PowerButtonLong (display rescue)
+ *  - 1x short                            -> Ps5PowerButton (clean reboot) */
 static void btn_tick(PEXT e)
 {
-    struct ps5_icc_io io; ULONG presses = 0, longs = 0, doubles = 0; int k;
+    struct ps5_icc_io io; ULONG presses = 0, longs = 0, holds = 0, bootmgrs = 0, doubles = 0;
     ULONGLONG now;
     icc_acquire(e);
     if (!e->hp_stop && e->mbox && e->btn_on) {
@@ -1308,38 +1597,82 @@ static void btn_tick(PEXT e)
             icc_io(e, &io, 200);
             for (int i = 0; i < 8 && ps5_icc_poll(&io, icc_note, e) > 0; i++) {}
         }
-        while ((k = ps5_button_pop(&e->keys)) != 0) { if (k == PS5_KEY_DOWN) presses++; else if (k == PS5_KEY_ENTER) longs++; else doubles++; }
+        now = now_ms();
+        if (e->btn_down && !e->btn_hold_fired && now >= e->btn_down_ms && (now - e->btn_down_ms) >= 2000) {
+            e->btn_hold_fired = 1;
+            e->btn_click_count = 0;
+            holds++;
+        } else if (!e->btn_down && e->btn_click_count > 0) {
+            if (e->btn_click_count >= 5) {
+                bootmgrs++;
+                e->btn_click_count = 0;
+            } else if ((now >= e->btn_click_last_ms && (now - e->btn_click_last_ms) >= 1500) ||
+                       (now >= e->btn_click_first_ms && (now - e->btn_click_first_ms) >= 5000)) {
+                if (e->btn_click_count == 1) presses++;
+                else if (e->btn_click_count == 2) doubles++;
+                else longs++; /* 3 or 4 clicks within 5 s -> display rescue */
+                e->btn_click_count = 0;
+            }
+        }
     }
     icc_release(e);
     now = now_ms();
-    if (e->hp_stop) return;                         /* S5/stop in progress: no new shutdown request */
+    if (e->hp_stop) return;                         /* S5/stop in progress: no new action */
     if (doubles) { e->btn_double += doubles; ps5_hp_log(e, "button: %lu double press(es) ignored", doubles); }
-    if (longs) {                                    /* v1.33: the display rescue of the listener (ps5-powerbutton 1.1) */
+    if (holds) {
+        e->btn_holds += holds;
+        if (e->btn_event_hold) {
+            KeSetEvent(e->btn_event_hold, IO_NO_INCREMENT, FALSE);
+            e->btn_hold_ms = now ? now : 1;
+            ps5_hp_log(e, "button: hold >=2 s (auto) -> Ps5PowerButtonHold set (total %lu)", e->btn_holds);
+        } else ps5_hp_log(e, "button: hold >=2 s: no event, ignored");
+    } else if (e->btn_hold_ms && now - e->btn_hold_ms >= BTN_STALE_MS) {
+        e->btn_hold_ms = 0;
+        if (e->btn_event_hold && KeReadStateEvent(e->btn_event_hold)) {
+            KeClearEvent(e->btn_event_hold);
+            ps5_hp_log(e, "button: hold not consumed within %u ms -> cleared", BTN_STALE_MS);
+        }
+    }
+    if (bootmgrs) {
+        e->btn_bootmgrs += bootmgrs;
+        if (e->btn_event_bootmgr) {
+            KeSetEvent(e->btn_event_bootmgr, IO_NO_INCREMENT, FALSE);
+            e->btn_bootmgr_ms = now ? now : 1;
+            ps5_hp_log(e, "button: 5x within 5 s -> Ps5PowerButtonBootMgr set (total %lu)", e->btn_bootmgrs);
+        } else ps5_hp_log(e, "button: 5x within 5 s: no event, ignored");
+    } else if (e->btn_bootmgr_ms && now - e->btn_bootmgr_ms >= BTN_STALE_MS) {
+        e->btn_bootmgr_ms = 0;
+        if (e->btn_event_bootmgr && KeReadStateEvent(e->btn_event_bootmgr)) {
+            KeClearEvent(e->btn_event_bootmgr);
+            ps5_hp_log(e, "button: bootmgr press not consumed within %u ms -> cleared", BTN_STALE_MS);
+        }
+    }
+    if (longs) {                                    /* 3x within 5 s -> display rescue */
         e->btn_long += longs;
         if (e->btn_event_long) {
             KeSetEvent(e->btn_event_long, IO_NO_INCREMENT, FALSE);
             e->btn_long_ms = now ? now : 1;
-            ps5_hp_log(e, "button: long press (2..8 s) -> Ps5PowerButtonLong set (total %lu)", e->btn_long);
-        } else ps5_hp_log(e, "button: %lu long press(es) (2..8 s): no event, ignored", longs);
-    } else if (e->btn_long_ms && now - e->btn_long_ms >= BTN_STALE_MS) {   /* nobody took it: no rescue at a later listener start */
+            ps5_hp_log(e, "button: 3x within 5 s -> Ps5PowerButtonLong set (total %lu)", e->btn_long);
+        } else ps5_hp_log(e, "button: 3x within 5 s: no event, ignored");
+    } else if (e->btn_long_ms && now - e->btn_long_ms >= BTN_STALE_MS) {
         e->btn_long_ms = 0;
         if (e->btn_event_long && KeReadStateEvent(e->btn_event_long)) {
             KeClearEvent(e->btn_event_long);
-            ps5_hp_log(e, "button: long press not consumed within %u ms (no listener?) -> cleared", BTN_STALE_MS);
+            ps5_hp_log(e, "button: rescue press not consumed within %u ms -> cleared", BTN_STALE_MS);
         }
     }
-    if (presses && e->btn_event) {
+    if (presses && e->btn_event) {                  /* 1x short -> clean reboot */
         e->btn_presses += presses;
         KeSetEvent(e->btn_event, IO_NO_INCREMENT, FALSE);
         e->btn_set_ms = now ? now : 1;
-        ps5_hp_log(e, "button: short press -> Ps5PowerButton set (total %lu)", e->btn_presses);
+        ps5_hp_log(e, "button: 1x short press -> Ps5PowerButton set (total %lu)", e->btn_presses);
         log_event(e->self, 0x12, (LONG)presses, (LONG)e->btn_presses);
         { ULONG n = e->btn_presses; reg_set(L"PowerButtonPresses", REG_DWORD, &n, sizeof(n)); }
     } else if (e->btn_set_ms && now - e->btn_set_ms >= BTN_STALE_MS) {
         e->btn_set_ms = 0;
         if (e->btn_event && KeReadStateEvent(e->btn_event)) {
             KeClearEvent(e->btn_event); e->btn_stale++;
-            ps5_hp_log(e, "button: press not consumed within %u ms (no listener?) -> cleared", BTN_STALE_MS);
+            ps5_hp_log(e, "button: press not consumed within %u ms -> cleared", BTN_STALE_MS);
         }
     }
 }
@@ -1555,6 +1888,7 @@ static VOID hp_thread(PVOID ctx)
 {
     PEXT e = ctx; ULONG tick = 0, tries = 0; ULONGLONG retry_at = 0;
     LARGE_INTEGER period;
+    rtc_init_once(e);                                    /* v1.36.0: read-only Salina RTC + NVS correction */
     while (!e->hp_stop) {
         int second = tick++ % (1000 / HP_TICK_MS) == 0;
         if (second) btn_config(e);                       /* v1.10: EnablePowerButton once per second */
@@ -1589,6 +1923,7 @@ static VOID hp_thread(PVOID ctx)
     }
     btn_off(e, "thread stops");                          /* v1.10: stop/remove/unload/S5 - mbox still mapped here */
     fc_stop(e, "thread stops", 0);                          /* v1.17: original servo table + firmware auto */
+    br_cores_reset_p0();                                 /* v1.36.0: leave every CPU core at P0 on stop/S5 */
     ps5_hp_log(e, "hotplug: thread stops");
     PsTerminateSystemThread(STATUS_SUCCESS);
 }
@@ -2032,7 +2367,7 @@ static NTSTATUS dispatch_ctl(PDEVICE_OBJECT d, PIRP irp)
         if (s->Parameters.DeviceIoControl.OutputBufferLength < sizeof(PS5PWR_HP_VERDICT)) return complete(irp, STATUS_BUFFER_TOO_SMALL, 0);
         o = irp->AssociatedIrp.SystemBuffer;
         RtlZeroMemory(o, sizeof(*o));
-        o->size = sizeof(*o); o->version = 1;
+        o->size = sizeof(*o); o->version = 1u | ((ULONG)e->hp.frl_rate << 8);
         o->prog_seq = e->hp.prog_seq; o->prog_echoes = e->hp.prog_echoes; o->held = (ULONG)e->hp.held; o->mode_id = e->hp.mode_id;
         return complete(irp, STATUS_SUCCESS, sizeof(*o));
     }
@@ -2124,6 +2459,64 @@ static NTSTATUS dispatch_ctl(PDEVICE_OBJECT d, PIRP irp)
         reg_set(L"ViolaWgpResult", REG_DWORD, &o->result, sizeof(o->result));
         return complete(irp, STATUS_SUCCESS, sizeof(*o));
     }
+    if (code == IOCTL_PS5PWR_RTC_READ) {   /* v1.36.0: read-only PS5 hardware RTC */
+        if (!e || !e->started) return complete(irp, STATUS_DEVICE_NOT_READY, 0);
+        if (s->Parameters.DeviceIoControl.OutputBufferLength < sizeof(PS5PWR_RTC_OUT)) return complete(irp, STATUS_BUFFER_TOO_SMALL, 0);
+        PS5PWR_RTC_OUT *o = irp->AssociatedIrp.SystemBuffer;
+        RtlZeroMemory(o, sizeof(*o));
+        o->size = sizeof(*o);
+        uint32_t cnt = 0, st_reg = 0; int64_t utc = 0;
+        if (e->rtc_valid && rtc_read_counter_hw(e, &cnt, &st_reg) == 0 && ps5_rtc_compute_utc(cnt, e->rtc_correction, &utc) == 0) {
+            o->valid = 1u; o->raw_counter = cnt; o->status = st_reg;
+            o->correction = e->rtc_correction; o->utc_epoch = utc;
+        } else {
+            o->valid = 0u; o->status = st_reg;
+        }
+        return complete(irp, STATUS_SUCCESS, sizeof(*o));
+    }
+    if (code == IOCTL_PS5PWR_CORE_PSTATE) {   /* v1.36.0: live per-core MP1 P-state query (0x0C) */
+        if (!e || !e->started) return complete(irp, STATUS_DEVICE_NOT_READY, 0);
+        if (s->Parameters.DeviceIoControl.OutputBufferLength < sizeof(PS5PWR_CORE_PSTATE_OUT)) return complete(irp, STATUS_BUFFER_TOO_SMALL, 0);
+        PS5PWR_CORE_PSTATE_OUT *o = irp->AssociatedIrp.SystemBuffer;
+        RtlZeroMemory(o, sizeof(*o));
+        o->size = sizeof(*o);
+        o->active = (g_br_cpupstate_hw && g_br_cpupstate_cfg && !g_br_cpupstate_dead) ? 1u : 0u;
+        o->hw_supported = g_br_cpupstate_hw;
+        o->mask_sent = br_pack_core_mask();
+        o->updates = g_br_cpupstate_updates;
+        PCI_SLOT_NUMBER slot; ULONG id = 0; slot.u.AsULONG = 0;
+        ExAcquireFastMutex(&g_smn_lock);
+        if (!ps5_smu_blocked() && !g_smu.poisoned &&
+            HalGetBusDataByOffset(PCIConfiguration, 0, slot.u.AsULONG, &id, 0, sizeof(id)) == sizeof(id) && (id & 0xffff) == 0x1022) {
+            for (uint8_t c = 0; c < PS5_CPU_CORES; c++) {
+                uint32_t resp = 0, val = 0;
+                o->results[c] = ps5_smu_query_core_pstate(&g_smu_ops, &g_smu, c, &resp, &val);
+                o->queried[c] = val;
+            }
+        } else {
+            for (uint8_t c = 0; c < PS5_CPU_CORES; c++) o->results[c] = -7;
+        }
+        ExReleaseFastMutex(&g_smn_lock);
+        return complete(irp, STATUS_SUCCESS, sizeof(*o));
+    }
+    if (code == IOCTL_PS5PWR_BUZZER) {   /* v1.36.0 (ps5-linux drivers/ps5/buzzer.c): ICC indicator 0x09/0x00 */
+        if (!e || !e->started) return complete(irp, STATUS_DEVICE_NOT_READY, 0);
+        if (s->Parameters.DeviceIoControl.InputBufferLength < sizeof(PS5PWR_BUZZER_IN) ||
+            s->Parameters.DeviceIoControl.OutputBufferLength < sizeof(PS5PWR_BUZZER_OUT))
+            return complete(irp, STATUS_BUFFER_TOO_SMALL, 0);
+        ULONG level = ((const PS5PWR_BUZZER_IN *)irp->AssociatedIrp.SystemBuffer)->level;
+        if (level > 3u) return complete(irp, STATUS_INVALID_PARAMETER, 0);
+        if (e->hp_stop || e->btn_sx || !e->mbox) return complete(irp, STATUS_DEVICE_NOT_READY, 0);
+        UCHAR payload[4] = { (UCHAR)level, 0, 0, 0 }, rep[32] = { 0 };
+        unsigned repn = 0; LONG r = -1;
+        icc_acquire(e);
+        if (!e->hp_stop && !e->btn_sx && e->mbox)
+            r = icc_query_robust(e, 0x09, 0x00, payload, sizeof(payload), rep, sizeof(rep), &repn);
+        icc_release(e);
+        PS5PWR_BUZZER_OUT *o = irp->AssociatedIrp.SystemBuffer;
+        o->status = r;
+        return complete(irp, r == 0 ? STATUS_SUCCESS : icc_query_status(r), sizeof(*o));
+    }
     if (code == IOCTL_PS5PWR_BAPM) {
         if (!e || !e->started) return complete(irp, STATUS_DEVICE_NOT_READY, 0);
         if (s->Parameters.DeviceIoControl.InputBufferLength < sizeof(PS5PWR_BAPM_IN) ||
@@ -2134,7 +2527,7 @@ static NTSTATUS dispatch_ctl(PDEVICE_OBJECT d, PIRP irp)
         PS5PWR_BAPM_OUT *o = irp->AssociatedIrp.SystemBuffer;
         RtlZeroMemory(o, sizeof(*o));
         NTSTATUS st = bapm_call(&in, o);
-        InterlockedExchange(&g_br_open, 0); g_br_cur_p3 = g_br_cur_p2 = 0;   /* v1.22.1: BAPM prepare sends UniversalModeExit - the bridge opens the window again */
+        InterlockedExchange(&g_br_open, 0); g_br_cur_p3 = g_br_cur_p2 = 0; br_cores_invalidate();   /* v1.22.1/v1.36.0: BAPM prepare sends UniversalModeExit */
         return complete(irp, st, NT_SUCCESS(st) ? sizeof(*o) : 0);
     }
     return complete(irp, STATUS_INVALID_DEVICE_REQUEST, 0);

@@ -34,16 +34,14 @@ STATIC int AlreadyLocked (void *Context) { return 0; }
 STATIC void StayLocked (void *Context) { }
 STATIC CONST struct ps5_pci_io Io = {NULL, AlreadyLocked, StayLocked, RawRead, RawWrite};
 
-STATIC BOOLEAN AriForwarding (UINTN Address) {
-  UINTN Bus = Address >> 20;
-  UINTN Bridge;
-  UINT32 Identity;
-  if (Bus == 0x40) { Bridge = 0x9000; Identity = 0x13DF1022; }
-  else if (Bus == 0x20) { Bridge = 0x41000; Identity = 0x13E51022; }
-  else return FALSE;
-  if (MmioRead32 (ECAM_BASE + Bridge) != Identity ||
-      MmioRead8 (ECAM_BASE + Bridge + 0x19) != Bus ||
-      (MmioRead16 (ECAM_BASE + Bridge + 6) & BIT4) == 0) return FALSE;
+STATIC BOOLEAN CheckBridgeAri (UINTN Bridge, UINTN Bus, BOOLEAN *FoundBridge) {
+  UINT32 Id = MmioRead32 (ECAM_BASE + Bridge);
+  if ((Id & 0xFFFFu) != 0x1022u || (Id >> 16) == 0u || (Id >> 16) == 0xFFFFu) return FALSE;
+  UINT8 Sec = MmioRead8 (ECAM_BASE + Bridge + 0x19);
+  UINT8 Sub = MmioRead8 (ECAM_BASE + Bridge + 0x1A);
+  if (Sec < 1 || Sec > Sub || Bus < Sec || Bus > Sub) return FALSE;
+  *FoundBridge = TRUE;
+  if ((MmioRead16 (ECAM_BASE + Bridge + 6) & BIT4) == 0) return FALSE;
   UINTN Cap = MmioRead8 (ECAM_BASE + Bridge + 0x34) & 0xFC;
   // At most 48 conventional capabilities; malformed/cyclic lists fail closed.
   for (UINTN Count = 0; Count < 48 && Cap >= 0x40 && Cap <= 0xFC; Count++) {
@@ -53,6 +51,33 @@ STATIC BOOLEAN AriForwarding (UINTN Address) {
       return (MmioRead16 (ECAM_BASE + Bridge + Cap + 0x28) & BIT5) != 0;
     }
     Cap = MmioRead8 (ECAM_BASE + Bridge + Cap + 1) & 0xFC;
+  }
+  return FALSE;
+}
+
+STATIC BOOLEAN AriForwarding (UINTN Address) {
+  UINTN Bus = Address >> 20;
+  if (Bus == 0) return FALSE;
+  BOOLEAN Found = FALSE;
+  /* Fast-path: Oberon / standard Viola root ports at 00:01.1 (Bus 0x40) and 00:08.1 (Bus 0x20). */
+  if (Bus == 0x40) {
+    BOOLEAN Ari = CheckBridgeAri (0x9000, Bus, &Found);
+    if (Found) return Ari;
+  } else if (Bus == 0x20) {
+    BOOLEAN Ari = CheckBridgeAri (0x41000, Bus, &Found);
+    if (Found) return Ari;
+  }
+  /* Fallback: bounded Bus-0 scan (1:1 ps5-linux PCI topology) for PS5 Pro root-port/bus shifts. */
+  for (UINTN Dev = 0; Dev < 32; Dev++) {
+    UINTN F0 = Dev << 15;
+    if ((MmioRead32 (ECAM_BASE + F0) & 0xFFFFu) == 0xFFFFu) continue;
+    UINTN MaxFn = (MmioRead8 (ECAM_BASE + F0 + 0x0E) & 0x80u) ? 8 : 1;
+    for (UINTN Fn = 0; Fn < MaxFn; Fn++) {
+      UINTN Off = F0 | (Fn << 12);
+      if ((MmioRead8 (ECAM_BASE + Off + 0x0E) & 0x7Fu) != 1u) continue;
+      BOOLEAN Ari = CheckBridgeAri (Off, Bus, &Found);
+      if (Found) return Ari;
+    }
   }
   return FALSE;
 }

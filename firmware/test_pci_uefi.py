@@ -153,4 +153,20 @@ UINT32 EFIAPI InterlockedCompareExchange32(volatile UINT32 *V,UINT32 Cmp,UINT32 
         self.assertLess(len(self.calls),110)
         self.assert_serialized()
 
+    def test_ps5_pro_moved_root_port_discovers_ari_via_bus0_scan(self):
+        # Root port shifted off 00:01.1 to 00:02.1 (multi-function dev 2), covering Bus 0x41 with ARI enabled
+        f0 = 0xf0010000
+        self.put(f0, 4, 0x14a01022); self.put(f0 + 0x0e, 1, 0x80)
+        br = 0xf0011000
+        self.put(br, 4, 0x14a11022); self.put(br + 0x0e, 1, 0x01)
+        self.put(br + 0x19, 1, 0x41); self.put(br + 0x1a, 1, 0x41)
+        self.put(br + 6, 2, 0x10); self.put(br + 0x34, 1, 0x40)
+        self.put(br + 0x40, 1, 0x10); self.put(br + 0x42, 2, 0x42)
+        self.put(br + 0x68, 2, 0x20)
+        self.put(0xf4108150, 2, 0x010b)
+        self.put(0xf4100f24, 4, 0x778899aa)
+        self.assertEqual(self.lib.PciExpressRead32(0x041080a4), 0x778899aa)
+        self.assertTrue(any(c[0] == 'w' and c[1] == 0xf4100d00 for c in self.calls))
+        self.assert_serialized()
+
 if __name__=='__main__':unittest.main()

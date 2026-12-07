@@ -103,6 +103,7 @@
 #include <ndis.h>
 #include <windot11.h>
 #include "iw620_hw.h"
+#include "ps5wifi-he.h"
 
 #define PS5WIFI_TAG         'ifw5'
 #define PS5WIFI_VERSION     0x0001000Au   /* v1.0.10 */
@@ -931,6 +932,30 @@ static BOOLEAN iw620_hw_init(PWIFI_ADAPTER a) {
             off += total;
         }
     }
+    /* v1.0.32: port ps5-iw620-he.patch - replace known broken 26-byte 5 GHz HE TLV with
+       the corrected 30-byte STA profile (with 4 PPE bytes) and push via CMD_11AX_CFG before
+       CMD_MAC_CONTROL so firmware and association stay consistent. On 2.4 GHz clear B55. */
+    {
+        if (a->hw_he_cap_5g_len > 0) diag_write_binary(L"HeCap5gRaw", a->hw_he_cap_5g, a->hw_he_cap_5g_len);
+        if (a->hw_he_cap_2g_len > 0) diag_write_binary(L"HeCap2gRaw", a->hw_he_cap_2g, a->hw_he_cap_2g_len);
+        USHORT fixed5 = ps5_iw620_fix_he_profile(a->hw_he_cap_5g, a->hw_he_cap_5g_len, sizeof(a->hw_he_cap_5g));
+        USHORT fixed2 = ps5_iw620_fix_he_profile(a->hw_he_cap_2g, a->hw_he_cap_2g_len, sizeof(a->hw_he_cap_2g));
+        if (fixed5) a->hw_he_cap_5g_len = fixed5;
+        if (fixed2) a->hw_he_cap_2g_len = fixed2;
+        diag_write_dword(L"HeCap5gFixed", fixed5 ? 1u : 0u);
+        diag_write_dword(L"HeCap2gFixed", fixed2 ? 1u : 0u);
+        if (ps5_iw620_he_needs_fw_cfg(a->hw_he_cap_5g, a->hw_he_cap_5g_len)) {
+            UCHAR cfg_buf[sizeof(CMD_11AX_CFG_HDR) + PS5_IW620_HE_FIXED_5G_TOTAL];
+            CMD_11AX_CFG_HDR *ch = (CMD_11AX_CFG_HDR *)cfg_buf;
+            ch->action = CMD_ACT_GEN_SET;
+            ch->band_config = 2u;   /* 5 GHz STA band, matching mlan_sta_cmd.c */
+            RtlCopyMemory(cfg_buf + sizeof(CMD_11AX_CFG_HDR), a->hw_he_cap_5g, a->hw_he_cap_5g_len);
+            BOOLEAN ax_ok = iw620_exec_cmd(a, CMD_11AX_CFG, cfg_buf,
+                                           (USHORT)(sizeof(CMD_11AX_CFG_HDR) + a->hw_he_cap_5g_len),
+                                           NULL, NULL, 1000);
+            diag_write_dword(L"Cmd11axCfgOk", ax_ok ? 1u : 0u);
+        }
+    }
     diag_write_dword(L"Dot11nCap", spec.dot_11n_dev_cap);
     diag_write_dword(L"McsSupport", spec.dev_mcs_support);
     diag_write_dword(L"Dot11acCap", a->dot_11ac_dev_cap);
@@ -1057,7 +1082,7 @@ static VOID iw620_tx_ba_setup(PWIFI_ADAPTER a) {
     if (++a->tx_ba_tok == 0) a->tx_ba_tok = 1;
     req[7] = a->tx_ba_tok;                                           /* dialog_token */
     *(USHORT *)(req + 8)  = (USHORT)((0u << 2) | (64u << 6) | 0x2u); /* TID 0, window 64, immediate Block Ack */
-    *(USHORT *)(req + 10) = 0xFFFFu;                                 /* block_ack_tmo: none */
+    *(USHORT *)(req + 10) = 0u;                                      /* v1.0.32 (ps5-iw620-he.patch): 0 = no TX BA inactivity timeout */
     a->tx_ba_tries++;
     BOOLEAN ok = iw620_exec_cmd(a, CMD_11N_ADDBA_REQ, req, sizeof(req), rsp, &rlen, 2000);
     USHORT status = (ok && rlen >= 10) ? *(const USHORT *)(rsp + 8) : 0xFFFFu;   /* [0]result [1..6]mac [7]token [8..9]status [10..11]param */
@@ -2247,7 +2272,7 @@ static VOID MiniportSendNbls(NDIS_HANDLE ctx, PNET_BUFFER_LIST nbl_list, NDIS_PO
                 ULONG pay_len = copied - (hdr80211 + 8);
                 ULONG eth_len = 14 + pay_len;
                 ULONG pkt_total = sizeof(PCIE_IF_HDR) + sizeof(IW620_TXPD) + eth_len;
-                ULONG dma_len = (pkt_total < ADMA_MIN_PKT_SIZE) ? ADMA_MIN_PKT_SIZE : ((pkt_total + 7u) & ~7u);
+                ULONG dma_len = ps5_iw620_tx_dma_len(pkt_total);
                 if (dma_len > TX_BUF_STRIDE) {
                     a->tx_drop++;
                     KeReleaseSpinLock(&a->tx_lock, old_irql);
@@ -2255,7 +2280,7 @@ static VOID MiniportSendNbls(NDIS_HANDLE ctx, PNET_BUFFER_LIST nbl_list, NDIS_PO
                 }
 
                 PCIE_IF_HDR *ifh = (PCIE_IF_HDR *)dst;
-                ifh->len = (USHORT)dma_len;
+                ifh->len = (USHORT)pkt_total; /* ps5-iw620-tx-min128: real length in IF header & TxPD */
                 ifh->type = MLAN_TYPE_DATA;
 
                 IW620_TXPD *txpd = (IW620_TXPD *)(dst + sizeof(PCIE_IF_HDR));

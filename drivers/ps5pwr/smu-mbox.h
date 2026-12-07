@@ -34,10 +34,12 @@
 #define PS5_SMU_TRIES 20000u       /* x 10 us = 200 ms of stalls (plus the SMN accesses): the caller spins under a
                                        * fast mutex at APC_LEVEL; an answer normally takes microseconds */
 
-#define PS5_SMU_MSG_GET_VERSION    0x02u   /* arg 0 -> firmware version (Linux: 0x004a1400) */
-#define PS5_SMU_MSG_GET_IF_VERSION 0x03u   /* arg 0 -> driver interface version (Linux: 8) */
-#define PS5_SMU_MSG_QUERY_GFXCLK   0x0fu   /* arg 0 -> current GFXCLK in MHz */
-#define PS5_SMU_MSG_REQUEST_GFXCLK 0x0eu   /* arg MHz -> SMU sets GFXCLK (PS5 Linux ps5_mp1_request_gfxclk) */
+#define PS5_SMU_MSG_GET_VERSION          0x02u   /* arg 0 -> firmware version (Linux: 0x004a1400) */
+#define PS5_SMU_MSG_GET_IF_VERSION       0x03u   /* arg 0 -> driver interface version (Linux: 8) */
+#define PS5_SMU_MSG_REQUEST_CORE_PSTATE  0x0Bu   /* arg = core_mask(1..0xff) | ((pstate 0..7) << 16) (ps5-linux 0f615dc9) */
+#define PS5_SMU_MSG_QUERY_CORE_PSTATE    0x0Cu   /* arg = core(0..7) -> current core P-state */
+#define PS5_SMU_MSG_QUERY_GFXCLK         0x0fu   /* arg 0 -> current GFXCLK in MHz */
+#define PS5_SMU_MSG_REQUEST_GFXCLK       0x0eu   /* arg MHz -> SMU sets GFXCLK (PS5 Linux ps5_mp1_request_gfxclk) */
 #define PS5_SMU_GFX_MIN_MHZ 500u          /* PS5 Linux PS5_GPU_MIN_MHZ */
 #define PS5_SMU_GFX_MAX_MHZ 2230u         /* PS5 Linux PS5_GPU_MAX_MHZ (non-Pro) */
 #define PS5PRO_SMU_GFX_MAX_MHZ 2350u      /* PS5 Linux PS5PRO_GPU_MAX_MHZ (Viola) */
@@ -123,6 +125,11 @@ struct ps5_smu_state {
 int ps5_smu_send(const struct ps5_smn_ops *o, struct ps5_smu_state *s, uint32_t msg, uint32_t arg,
                  uint32_t *resp, uint32_t *value);
 int ps5_smu_allowed(uint32_t msg, uint32_t arg);
+/* v0.10 (ps5-linux 0f615dc9 / 768f934b): per-core CPU P-state control via MP1 SMU 0x0B / 0x0C. */
+int ps5_smu_request_core_pstate(const struct ps5_smn_ops *o, struct ps5_smu_state *s,
+                                uint8_t core_mask, uint8_t pstate, uint32_t *resp);
+int ps5_smu_query_core_pstate(const struct ps5_smn_ops *o, struct ps5_smu_state *s,
+                              uint8_t core, uint32_t *resp, uint32_t *pstate);
 /* v0.4: boost window enter = write C2PMSG_56..59 with the constants above, then UniversalModeEntry(0). Same return
  * codes as ps5_smu_send; nothing is written if the mailbox is poisoned or busy. */
 int ps5_smu_boost_enter(const struct ps5_smn_ops *o, struct ps5_smu_state *s, uint32_t *resp);

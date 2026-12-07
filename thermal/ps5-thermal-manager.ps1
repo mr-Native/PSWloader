@@ -169,6 +169,7 @@ param([int]$FanTargetC = 60, [int]$TargetC = 83, [int]$MinMhz = 1000, [int]$MaxM
       [ValidateRange(-1, 4)][int]$CpuBoost = -1, [int]$GuardC = 0, [string]$GuardFile = 'C:\ps5-work\thermal-guard-limit.txt',
       [ValidateSet('', 'efficiency', 'standard', 'oc')][string]$SetPreset = '', [string[]]$SetSetting = @(), [double]$TempDeadbandC = 1.0)
 $ErrorActionPreference = 'Stop'
+try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = [System.Diagnostics.ProcessPriorityClass]::BelowNormal } catch { }
 foreach ($cand in @($Driver, 'C:\BC250\drivers\ps5pwr\v1.9\ps5pwr.ps1', 'C:\BC250\drivers\ps5pwr\v1.8.2\ps5pwr.ps1', 'C:\BC250\drivers\ps5pwr\v1.7\ps5pwr.ps1', 'C:\BC250\drivers\ps5pwr\v1.6\ps5pwr.ps1')) { if (Test-Path $cand) { $Driver = $cand; break } }
 # v1.3.8: capability of the LOADED ps5pwr: SHA256 of the image named in the service ImagePath, and the file must not be
 # newer than the last boot (swap scripts stage the new image in place; it only loads at the next boot).
@@ -245,8 +246,8 @@ $stockGpuMax = if ($isPs5Pro) { 2350 } else { 2230 }
 $PresetTable = @{
   efficiency = @{ BridgeCpuMhz = 2400; MaxMhz = 1600;         TargetC = 80; FanTargetC = 74; CpuMaxPercent = 80;  CpuBoost = 0; CpuHighC = 82; CpuLowC = 77; GuardC = 88; IdleMhz = 500; WinMode = 'off'; BapmPct = 100 }   # v1.11.0: reduced clocks, quietest   # v1.6: quiet, moderate
   standard   = @{ BridgeCpuMhz = 3500; MaxMhz = $stockGpuMax; TargetC = 83; FanTargetC = 70; CpuMaxPercent = 100; CpuBoost = 2; CpuHighC = 85; CpuLowC = 80; GuardC = 90; IdleMhz = 1000; WinMode = 'cpu'; BapmPct = 100 }   # v1.6: 'Default' = GameOS GPU clock (2230 Fat/Slim, 2350 Pro)
-  oc         = @{ BridgeCpuMhz = 3500; MaxMhz = $stockGpuMax; TargetC = 86; FanTargetC = 66; CpuMaxPercent = 100; CpuBoost = 2; CpuHighC = 87; CpuLowC = 83; GuardC = 92
-                  OcFmaxMhz = 0; IdleMhz = 1000; WinMode = 'always'; BapmPct = $(if ($isPs5Pro) { 100 } else { 85 }) }   # v1.10.0: GFX CAC 85 % only measured on the base PS5
+  oc         = @{ BridgeCpuMhz = 3500; MaxMhz = $stockGpuMax; TargetC = 91; FanTargetC = 66; CpuMaxPercent = 100; CpuBoost = 2; CpuHighC = 92; CpuLowC = 86; GuardC = 95
+                  OcFmaxMhz = 0; IdleMhz = 1000; WinMode = 'always'; BapmPct = $(if ($isPs5Pro) { 100 } else { 85 }) }   # v1.13.2: headroom for 40-CU sustained load without premature throttling
 }
 function Get-Crc32([byte[]]$Bytes, [int]$Count) {   # CRC-32 IEEE 802.3 (zlib / gBS->CalculateCrc32)
   if (-not $script:CrcTable) { $script:CrcTable = [uint32[]]::new(256)
@@ -519,8 +520,17 @@ if ($DriverHasBridge) {   # v1.12.0: the driver owns the window; the plan's mini
   powercfg /setactive scheme_current | Out-Null
   Set-BridgeReg 'BridgeCpuMaxMhz' $BridgeCpuMhz; Set-BridgeReg 'BridgeGpuMaxMhz' $MaxMhz; Set-BridgeReg 'BridgeGpuMinMhz' 500; Set-BridgeReg 'CpuBridgePause' 0
 }
-if ($CpuBoost -ge 0) { powercfg /setacvalueindex scheme_current sub_processor PERFBOOSTMODE $CpuBoost | Out-Null
-  powercfg /setdcvalueindex scheme_current sub_processor PERFBOOSTMODE $CpuBoost | Out-Null; powercfg /setactive scheme_current | Out-Null }
+if ($CpuBoost -ge 0) {
+  $eppVal = if ($Preset -eq 'efficiency') { 70 } else { 33 }
+  $incVal = if ($Preset -eq 'efficiency') { 50 } else { 30 }
+  foreach ($ac in '/setacvalueindex', '/setdcvalueindex') {
+    powercfg $ac scheme_current sub_processor PERFBOOSTMODE $CpuBoost | Out-Null
+    powercfg $ac scheme_current sub_processor CPMINCORES 10 | Out-Null
+    powercfg $ac scheme_current sub_processor 36687f9e-e3a5-4dbf-b1dc-15eb381c6863 $eppVal | Out-Null
+    powercfg $ac scheme_current sub_processor 06cadf0e-64ed-448a-8927-ce7bf90eb35d $incVal | Out-Null
+    powercfg $ac scheme_current sub_processor 4009efa7-e72d-4cba-9edf-91084ea8cbc3 2 | Out-Null
+  }
+  powercfg /setactive scheme_current | Out-Null }
 try { Set-Content -LiteralPath $GuardFile -Value $GuardC -Encoding ascii } catch { }
 Set-FanPresetReg $Preset
 W ([ordered]@{ event = 'preset'; driver = $Driver; ps5pwr = $LoadedPs5Pwr; fan_min_c = $FanMinC; oc_max_mhz = $ocMaxApplied; preset = $Preset; source = $src; max_mhz = $MaxMhz; target_c = $TargetC; fan_c = $FanTargetC
@@ -666,6 +676,7 @@ while ($true) {
   }
   if ($gpu -and -not $ocGpu) {
     $err = $TargetC - $t; if ([Math]::Abs($err) -le $TempDeadbandC) { $err = 0 }
+    if ($err -lt 0 -and $raw -lt $TargetC) { $err = 0 }   # v1.14.1: never throttle GPU further while live Tctl is already cooling below TargetC
     $limit = [Math]::Max($MinMhz, [Math]::Min($MaxMhz, $limit + $err * $GainMhzPerC))
     $want = if ($limit -ge $MaxMhz) { $MaxMhz } else { [int]([Math]::Floor($limit / 25) * 25) }
     $capMhz = if ($gpuIdle -and $IdleMhz -gt 0) { [Math]::Min($want, $IdleMhz) } else { $want }   # v1.10.0: idle clock
@@ -677,9 +688,9 @@ while ($true) {
     }
   }
   $newCpu = $cpu
-  if ($t -ge $CpuHighC -and $cpu -gt $CpuMinPercent) { $newCpu = [Math]::Max($CpuMinPercent, $cpu - 10) }
-  elseif ($t -le $CpuLowC -and $cpu -lt $CpuMaxPercent) { $newCpu = [Math]::Min($CpuMaxPercent, $cpu + 10) }
-  if ($newCpu -ne $cpu) { W ([ordered]@{ event = 'cpu_max'; tctl_c = $t; from = $cpu; to = $newCpu; user_max = $script:UserCpuMax }); $cpu = $newCpu; Update-CpuMax }
+  if ($t -ge $CpuHighC -and $raw -ge $CpuHighC -and $cpu -gt $CpuMinPercent) { $newCpu = [Math]::Max($CpuMinPercent, $cpu - 10) }
+  elseif ($raw -le $CpuLowC -and $cpu -lt $CpuMaxPercent) { $newCpu = $CpuMaxPercent }   # v1.14.1: instant CPU recovery once live Tctl cools <= CpuLowC
+  if ($newCpu -ne $cpu) { W ([ordered]@{ event = 'cpu_max'; tctl_c = $t; tctl_raw_c = $raw; from = $cpu; to = $newCpu; user_max = $script:UserCpuMax }); $cpu = $newCpu; Update-CpuMax }
   if (((Get-Date) - $lastPlanPoll).TotalSeconds -ge 10) {   # v1.13.0: user plan value + Windows power mode
     $lastPlanPoll = Get-Date
     $pv = Get-PlanCpuMax
@@ -724,9 +735,59 @@ while ($true) {
   if ($g -and $null -ne $g.gfx_busy_permille) {
     $bp = [int]$g.gfx_busy_permille
     $cpuPct = if ($cpuCtr) { try { [double]$cpuCtr.NextValue() } catch { -1 } } else { -1 }
-    if ($IdleMhz -gt 0 -and $gpu) {   # v1.10.0: GPU clock follows the load (a fixed request keeps the GPU at that clock even idle)
-      if ($bp -ge 250 -and $gpuIdle) { $gpuIdle = $false; $gpuQuiet = 0; W ([ordered]@{ event = 'gpu_dpm'; state = 'active'; gfx_busy_permille = $bp; to = $MaxMhz }) }
-      elseif ($bp -lt 100) { $gpuQuiet++; if (-not $gpuIdle -and $gpuQuiet -ge 10) { $gpuIdle = $true; W ([ordered]@{ event = 'gpu_dpm'; state = 'idle'; gfx_busy_permille = $bp; to = $IdleMhz }) } }
+    # v1.14.0 (PSWloader v1.3.3, PCVR / VR): detect active VR compositor/runtime/streamer every ~10 s for zero-stutter 90/120 Hz frame pacing
+    if (-not $script:vrCheckAt -or ((Get-Date) - $script:vrCheckAt).TotalSeconds -ge 10) {
+      $script:vrCheckAt = Get-Date
+      $vrNames = @('vrcompositor', 'vrserver', 'vrmonitor', 'OVRServer_x64', 'VirtualDesktop.Streamer', 'alvr_dashboard', 'alvr_launcher', 'Monado', 'psvr2')
+      $vrProcs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $vrNames -contains $_.ProcessName })
+      $vrNow = ($vrProcs.Count -gt 0)
+      if ($vrNow -ne [bool]$script:vrActive) {
+        $script:vrActive = $vrNow
+        W ([ordered]@{ event = 'vr_mode'; active = $vrNow; procs = @($vrProcs | ForEach-Object { $_.ProcessName } | Select-Object -Unique); tctl_c = $t })
+      }
+      if ($vrNow) {
+        foreach ($vp in $vrProcs) {
+          if ($vp.ProcessName -in @('vrcompositor', 'vrserver', 'OVRServer_x64', 'VirtualDesktop.Streamer', 'alvr_dashboard')) {
+            try { if ($vp.PriorityClass -eq 'Normal') { $vp.PriorityClass = 'AboveNormal' } } catch { }
+          }
+        }
+      }
+    }
+    if ($IdleMhz -gt 0 -and $gpu) {   # v1.10.0 / v1.14.0: GPU clock follows load; during active PCVR never idle-downclock (holds MaxMhz for 90/120 Hz VSync frame pacing)
+      $wakeThresh = if ($script:vrActive) { 0 } elseif ($cpuPct -ge 65) { 250 } else { 80 }
+      if ($bp -ge $wakeThresh -and $gpuIdle) {
+        $gpuIdle = $false; $gpuQuiet = 0
+        $rWake = Request-Gpu $MaxMhz
+        if ($rWake -and $rWake.request.status -eq 0) { $gpuSet = $MaxMhz; $limit = [double]$MaxMhz }
+        W ([ordered]@{ event = 'gpu_dpm'; state = 'active'; gfx_busy_permille = $bp; vr = [bool]$script:vrActive; to = $MaxMhz; readback = $(if ($rWake) { $rWake.readback.mhz } else { $null }) })
+      }
+      elseif (-not $script:vrActive -and $bp -lt 150 -and $cpuPct -ge 60) {
+        $gpuQuiet++
+        if (-not $gpuIdle -and $gpuQuiet -ge 10) {
+          $gpuIdle = $true
+          W ([ordered]@{ event = 'gpu_dpm'; state = 'idle_cpu_load'; gfx_busy_permille = $bp; cpu_pct = [Math]::Round($cpuPct, 1); to = $IdleMhz })
+        }
+      }
+      elseif (-not $script:vrActive -and $bp -lt 40) {
+        $gpuQuiet++
+        if (-not $gpuIdle -and $gpuQuiet -ge 25) {
+          $gpuIdle = $true
+          W ([ordered]@{ event = 'gpu_dpm'; state = 'idle'; gfx_busy_permille = $bp; to = $IdleMhz })
+          # v1.14.4: reclaim bloated background working sets right after a game/benchmark exits to idle (foreground-safe)
+          try {
+            $trimMap = @{ TextInputHost = 30MB; explorer = 90MB; SearchHost = 40MB; StartMenuExperienceHost = 30MB; ShellHost = 30MB; ShellExperienceHost = 30MB; msedgewebview2 = 30MB; steamwebhelper = 80MB; WmiPrvSE = 35MB; powershell = 40MB; RuntimeBroker = 25MB; sihost = 25MB }
+            if (-not ('PswTmIdleTrim.Native' -as [type])) {
+              Add-Type -Namespace PswTmIdleTrim -Name Native -MemberDefinition '[DllImport("kernel32.dll")] public static extern System.IntPtr OpenProcess(uint a, bool i, int pid); [DllImport("kernel32.dll")] public static extern bool SetProcessWorkingSetSize(System.IntPtr h, System.IntPtr min, System.IntPtr max); [DllImport("kernel32.dll")] public static extern bool CloseHandle(System.IntPtr h); [DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr hWnd, out uint pid);'
+            }
+            [uint32]$fgP = 0; $fgH = [PswTmIdleTrim.Native]::GetForegroundWindow()
+            if ($fgH -ne [IntPtr]::Zero) { [void][PswTmIdleTrim.Native]::GetWindowThreadProcessId($fgH, [ref]$fgP) }
+            Get-Process -ErrorAction SilentlyContinue | Where-Object { $trimMap.ContainsKey($_.ProcessName) -and $_.WorkingSet64 -gt $trimMap[$_.ProcessName] -and ($fgP -eq 0 -or $_.Id -ne $fgP) } | ForEach-Object {
+              $h0 = [PswTmIdleTrim.Native]::OpenProcess(0x0500, $false, $_.Id)
+              if ($h0 -ne [IntPtr]::Zero) { [void][PswTmIdleTrim.Native]::SetProcessWorkingSetSize($h0, [IntPtr](-1), [IntPtr](-1)); [void][PswTmIdleTrim.Native]::CloseHandle($h0) }
+            }
+          } catch { }
+        }
+      }
       else { $gpuQuiet = 0 }
     }
     if ($autoWin) {   # v1.9.0 / v1.10.0: boost window follows the load
@@ -750,19 +811,57 @@ while ($true) {
         }
       }
     }
-    if ($DriverHasBridge -and $WinMode -ne 'off') {   # v1.12.0: GPU-bound -> window closed (the SMU then gives the GPU its full clock)
-      if ($bp -ge 900) { $brHigh++; $brLow = 0 } elseif ($bp -lt 750) { $brLow++; $brHigh = 0 } else { $brHigh = 0; $brLow = 0 }
-      if (((Get-Date) - $brLast).TotalSeconds -ge 15) {
-        if (-not $brPaused -and $brHigh -ge 2) { Set-BridgeReg 'CpuBridgePause' 1; $brPaused = $true; $brLast = Get-Date; W ([ordered]@{ event = 'bridge_pause'; reason = 'gpu_saturated'; gfx_busy_permille = $bp; tctl_c = $t }) }
-        elseif ($brPaused -and $brLow -ge 2) { Set-BridgeReg 'CpuBridgePause' 0; $brPaused = $false; $brLast = Get-Date; W ([ordered]@{ event = 'bridge_resume'; gfx_busy_permille = $bp; tctl_c = $t }) }
+    if ($DriverHasBridge) {   # v1.14.3: combined idle CPU cap (BridgeCpuMaxMhz + PROCTHROTTLEMAX 50% + PERFBOOSTMODE 0) so the CPU reliably clocks down <=1.6 GHz in idle in every mode, waking instantly on load
+      $effCpuMax = if ($modeCap -gt 0) { [Math]::Min($BridgeCpuMhz, $modeCap) } else { $BridgeCpuMhz }
+      $idleCpuCeil = if ($Preset -eq 'efficiency') { 800 } else { 1000 }
+      if ($script:vrActive -or $bp -ge 55 -or $cpuPct -ge 12) {
+        $script:cpuIdleTicks = 0
+        if ($script:cpuIdleCapped) {
+          Set-BridgeReg 'BridgeCpuMaxMhz' $effCpuMax
+          if ($CpuBoost -ge 0) {
+            powercfg /setacvalueindex scheme_current sub_processor PERFBOOSTMODE $CpuBoost | Out-Null
+            powercfg /setdcvalueindex scheme_current sub_processor PERFBOOSTMODE $CpuBoost | Out-Null
+          }
+          $script:cpuIdleCapped = $false; Update-CpuMax
+          W ([ordered]@{ event = 'cpu_idle_wake'; bridge_cpu_max_mhz = $effCpuMax; cpu_pct = [Math]::Round($cpuPct, 1); gfx_busy_permille = $bp })
+        }
+      } elseif ($bp -lt 45 -and $cpuPct -ge 0 -and $cpuPct -lt 8) {
+        $script:cpuIdleTicks = [int]$script:cpuIdleTicks + 1
+        if (-not $script:cpuIdleCapped -and $script:cpuIdleTicks -ge 12 -and $effCpuMax -gt $idleCpuCeil) {
+          Set-BridgeReg 'BridgeCpuMaxMhz' $idleCpuCeil
+          powercfg /setacvalueindex scheme_current sub_processor PERFBOOSTMODE 0 | Out-Null
+          powercfg /setdcvalueindex scheme_current sub_processor PERFBOOSTMODE 0 | Out-Null
+          $idlePct = [Math]::Min($script:UserCpuMax, 40)
+          Set-CpuMax $idlePct; $script:PlanWritten = $idlePct; Save-PlanState
+          $script:cpuIdleCapped = $true
+          W ([ordered]@{ event = 'cpu_idle_cap'; bridge_cpu_max_mhz = $idleCpuCeil; plan_max_pct = $idlePct; cpu_pct = [Math]::Round($cpuPct, 1); gfx_busy_permille = $bp })
+        }
       }
     }
+    if ($DriverHasBridge -and $WinMode -ne 'off') {   # v1.14.0: instant GPU bridge pause (>=75% busy, or >=55% during active PCVR for 90/120 Hz VSync frame pacing) with 45s transition hold
+      $brPauseThresh = if ($script:vrActive) { 550 } else { 750 }
+      if ($bp -ge $brPauseThresh) { $brHigh++; $brLow = 0 } elseif ($bp -lt 400) { $brLow++; $brHigh = 0 } else { $brHigh = 0; $brLow = 0 }
+      $brElapsed = ((Get-Date) - $brLast).TotalSeconds
+      $pureCpuLoad = ($bp -lt 200 -and $cpuPct -ge 60)
+      if (-not $brPaused -and $brHigh -ge 1) { Set-BridgeReg 'CpuBridgePause' 1; $brPaused = $true; $brLast = Get-Date; W ([ordered]@{ event = 'bridge_pause'; reason = 'gpu_saturated'; gfx_busy_permille = $bp; tctl_c = $t }) }
+      elseif ($brPaused -and (($pureCpuLoad -and $brLow -ge 2) -or ($brLow -ge 22 -and $brElapsed -ge 45))) { Set-BridgeReg 'CpuBridgePause' 0; $brPaused = $false; $brLast = Get-Date; W ([ordered]@{ event = 'bridge_resume'; reason = $(if ($pureCpuLoad) { 'cpu_load' } else { 'gpu_idle' }); gfx_busy_permille = $bp; cpu_pct = [Math]::Round($cpuPct, 1); tctl_c = $t }) }
+    }
+  }
+  if ((++$script:trimTick) % 60 -eq 1) {
+    try {
+      [System.GC]::Collect()
+      if (-not ('PswTmTrim.Native' -as [type])) {
+        Add-Type -Namespace PswTmTrim -Name Native -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool SetProcessWorkingSetSize(System.IntPtr h, System.IntPtr min, System.IntPtr max);'
+      }
+      [void][PswTmTrim.Native]::SetProcessWorkingSetSize([System.Diagnostics.Process]::GetCurrentProcess().Handle, [IntPtr](-1), [IntPtr](-1))
+    } catch { }
   }
   Start-Sleep -Seconds $PollSeconds
 }
 } finally {
   Set-CpuMax $script:UserCpuMax; $script:PlanWritten = $script:UserCpuMax; Save-PlanState   # v1.13.0: the user's value back
-  if ($DriverHasBridge) { Set-BridgeReg 'CpuBridgePause' 0 }   # v1.12.0: the driver keeps the window
+  if ($CpuBoost -ge 0) { powercfg /setacvalueindex scheme_current sub_processor PERFBOOSTMODE $CpuBoost | Out-Null; powercfg /setdcvalueindex scheme_current sub_processor PERFBOOSTMODE $CpuBoost | Out-Null; powercfg /setactive scheme_current | Out-Null }
+  if ($DriverHasBridge) { Set-BridgeReg 'CpuBridgePause' 0; Set-BridgeReg 'BridgeCpuMaxMhz' $BridgeCpuMhz }   # v1.14.3: restore bridge limits on exit
   if ($boostOn) { try { & $Driver -BoostExit | Out-Null; Remove-Item $boostMark -EA SilentlyContinue; W ([ordered]@{ event = 'oc_boost_exit' }) } catch { } }
   $ox = Exit-Oc 'stop'; if ($ox) { W ([ordered]@{ event = 'oc_unforce'; reason = 'stop'; result = $ox }) }   # v1.7.0
   if ($CpuBoost -ge 0 -and $origBoost) { powercfg /setacvalueindex scheme_current sub_processor PERFBOOSTMODE $origBoost[0] | Out-Null

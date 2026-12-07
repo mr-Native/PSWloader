@@ -623,7 +623,9 @@ static void enable_reg_privs(void)
 }
 
 /* v2.1: inject ps5nvmsi + ps5m2flt as boot-start drivers into an offline Windows installation on <drive>:\ */
-static int inject_offline_nvme(wchar_t drive, const wchar_t *nvmsi_src, const wchar_t *m2flt_src, FILE *logf)
+/* v2.4 (PSWloader v1.3.4, LTSC 2024 support): also disable offline VBS/HVCI and stage the CKS .cip policy
+ * into System32\CodeIntegrity\CiPolicies\Active so Windows 11 Enterprise/IoT LTSC 2024 boots cleanly on first start. */
+static int inject_offline_nvme(wchar_t drive, wchar_t stick_drive, const wchar_t *nvmsi_src, const wchar_t *m2flt_src, FILE *logf)
 {
     wchar_t hive[MAX_PATH], dst_nv[MAX_PATH], dst_m2[MAX_PATH];
     swprintf(hive, MAX_PATH, L"%lc:\\Windows\\System32\\config\\SYSTEM", drive);
@@ -728,6 +730,36 @@ static int inject_offline_nvme(wchar_t drive, const wchar_t *nvmsi_src, const wc
             RegCloseKey(hk);
         }
 
+        /* 4c. v2.4 (Windows 11 LTSC 2024 / Enterprise): ensure VBS + HVCI (Memory Integrity) are disabled in the
+         * offline SYSTEM hive so CKS/test-signed ps5nvmsi.sys & ps5m2flt.sys can load on the very first boot. */
+        swprintf(sub, 512, L"%ls\\Control\\DeviceGuard", cs);
+        if (RegCreateKeyExW(root, sub, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &hk, NULL) == ERROR_SUCCESS) {
+            reg_set_dw(hk, L"EnableVirtualizationBasedSecurity", 0);
+            RegCloseKey(hk);
+        }
+        swprintf(sub, 512, L"%ls\\Control\\DeviceGuard\\Scenarios\\HypervisorEnforcedCodeIntegrity", cs);
+        if (RegCreateKeyExW(root, sub, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &hk, NULL) == ERROR_SUCCESS) {
+            reg_set_dw(hk, L"Enabled", 0);
+            RegCloseKey(hk);
+        }
+
+        /* 4d. v2.4: stage signed PS5-CKS-2026 policy (.cip) into target CodeIntegrity\CiPolicies\Active if present on stick */
+        if (stick_drive) {
+            wchar_t cks_src[MAX_PATH], ci_dir[MAX_PATH], cks_dst[MAX_PATH];
+            swprintf(cks_src, MAX_PATH, L"%lc:\\PSW\\cks\\{C8424424-16CB-4E5F-A0D9-4B7DDF387BFE}.cip", stick_drive);
+            if (GetFileAttributesW(cks_src) != INVALID_FILE_ATTRIBUTES) {
+                swprintf(ci_dir, MAX_PATH, L"%lc:\\Windows\\System32\\CodeIntegrity", drive);
+                CreateDirectoryW(ci_dir, NULL);
+                swprintf(ci_dir, MAX_PATH, L"%lc:\\Windows\\System32\\CodeIntegrity\\CiPolicies", drive);
+                CreateDirectoryW(ci_dir, NULL);
+                swprintf(ci_dir, MAX_PATH, L"%lc:\\Windows\\System32\\CodeIntegrity\\CiPolicies\\Active", drive);
+                CreateDirectoryW(ci_dir, NULL);
+                swprintf(cks_dst, MAX_PATH, L"%ls\\{C8424424-16CB-4E5F-A0D9-4B7DDF387BFE}.cip", ci_dir);
+                BOOL cc = CopyFileW(cks_src, cks_dst, FALSE);
+                if (logf) { fwprintf(logf, L"nvmewatch: %lc:\\ CKS policy staged=%d\n", drive, (int)cc); fflush(logf); }
+            }
+        }
+
         /* v2.3: no Enum\PCI\<NVMe instance> key any more. In a fresh install Enum is still empty, so a key created here
          * (only LowerFilters + MSI values, no Service/ClassGUID/ConfigFlags) carries the real instance id of the boot
          * NVMe; PnP then takes it as an already configured device without a driver and the first boot waits forever on
@@ -761,7 +793,7 @@ static int nvmewatch(const wchar_t *stick_drive, const wchar_t *nvmsi_src, const
             if (GetFileAttributesW(sys) != INVALID_FILE_ATTRIBUTES &&
                 GetFileAttributesW(spec) != INVALID_FILE_ATTRIBUTES &&
                 GetFileAttributesW(drv) == INVALID_FILE_ATTRIBUTES) {
-                if (inject_offline_nvme(d, nvmsi_src, m2flt_src, logf) && stick_log[0]) {
+                if (inject_offline_nvme(d, skip, nvmsi_src, m2flt_src, logf) && stick_log[0]) {
                     CopyFileW(L"X:\\psw-nvmewatch.log", stick_log, FALSE);
                 }
             }

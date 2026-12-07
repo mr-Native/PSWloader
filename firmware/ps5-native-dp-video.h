@@ -124,6 +124,7 @@ STATIC VOID Ps5FrameRateLog(CONST CHAR8 *When) {
    Dt/1596300ULL,When,ps5_display_modes[mPs5ModeId].name));
 }
 #include "ps5-hdmi-mode-var.h"   /* r6.2.8: vendor GUID of Ps5HdmiBridge (the same as Ps5HdmiEdid) */
+STATIC BOOLEAN mPs5SinkScdc;   /* r6.2.11: sink advertises SCDC (>340 MHz) -> clear SCDC 0x20=0x00 on <=340 MHz modes */
 STATIC VOID Ps5NativeDisplaySelect(VOID) {
  PS5_HDMI_VIDEO_PROTOCOL *Video=NULL;
  if(EFI_ERROR(gBS->LocateProtocol(&mPs5HdmiVideoGuid,NULL,(VOID **)&Video)) || !Video)Video=NULL;
@@ -177,6 +178,7 @@ STATIC VOID Ps5NativeDisplaySelect(VOID) {
    ps5_display_modes[PS5_DISPLAY_FORCE].name,Parsed==0?ps5_display_offered(&Info,(enum ps5_mode_id)PS5_DISPLAY_FORCE):-1,
    (Mask>>PS5_DISPLAY_FORCE)&1U,ps5_display_modes[mPs5ModeId].name));
 #endif
+ mPs5SinkScdc=(Parsed==0 && Info.scdc!=0);
  DEBUG((DEBUG_ERROR,"PS5 display: policy=%u refresh=%a edid=%r bytes=%u flags=%x updates=%u parse=%d replay-mask=%x -> %a\n",
    (UINT32)PS5_DISPLAY_POLICY,mPs5RefreshMax?"max":"native",S,(UINT32)Bytes,Flags,Updates,Parsed,Mask,ps5_display_modes[mPs5ModeId].name));
  if(Parsed==0 && Info.has_preferred)
@@ -254,11 +256,12 @@ STATIC VOID Ps5NativeDpCrcProbe(EFI_PCI_IO_PROTOCOL *Pci) {
 #include "ps5-native-gop.h"
 /* aperture-helper begin (VRAM-size draft): MMHUB system aperture from MMMC_VM_FB_LOCATION_BASE/TOP (16 MiB units),
  * mmhub_v2_0_init_system_aperture_regs: low = fb_start>>18, high = fb_end>>18. Plausible = base 0xF400 (the loader's
- * FB_BASE), 512 MiB..4 GiB; anything else keeps the former 512 MiB constants. */
+ * FB_BASE), 512 MiB..8 GiB (covers 1 GiB unified default and 4..6 GiB vram.txt / PS5 Pro carve-outs); anything else
+ * keeps the former 512 MiB constants. */
 STATIC VOID Ps5MmhubAperture(UINT32 FbBase,UINT32 FbTop,UINT32 *Low,UINT32 *High) {
  FbBase&=0xffffff;FbTop&=0xffffff;
  *Low=0x3d0000;*High=0x3d07ff;
- if(FbBase==0xf400 && FbTop>=0xf41f && FbTop<=0xf4ff){*Low=FbBase<<6;*High=(FbTop<<6)|0x3f;}
+ if(FbBase==0xf400 && FbTop>=0xf41f && FbTop<=0xf5ff){*Low=FbBase<<6;*High=(FbTop<<6)|0x3f;}
 }
 /* aperture-helper end */
 STATIC BOOLEAN Ps5NativeScanout(EFI_PCI_IO_PROTOCOL *Pci) {
@@ -437,13 +440,13 @@ STATIC EFI_STATUS Ps5NativeDpArmTiming(EFI_PCI_IO_PROTOCOL *Pci,CONST UINT8 *Rom
  DEBUG((DEBUG_ERROR,"PS5 DP video: pixel clock intent %ux100Hz DP_DTO (%a)\n",Clock[0],M->name));
  Ps5GpuSnapshot();
  EFI_STATUS Status=Ps5AtomExecute(Pci,Rom,65536,12,Clock,4);
- if(EFI_ERROR(Status))return Status;
+ if(EFI_ERROR(Status)){DEBUG((DEBUG_ERROR,"PS5 DP video: ATOM SetPixelClock failed: %r\n",Status));return Status;}
  struct ps5_dcn201_mmio Io={Pci,VideoRead,VideoWrite,VideoDelay};
  /* PS5 Linux requires HBR3 x4 for the internal bridge. Retain hardware
   * automatic symbol-clock routing; direct force experiment was unsuccessful. */
  UINT32 ReferenceHz=0;
  int Dto=ps5_dcn201_pixel_dto_hz(&Io,M->t.clock_khz*1000U,&ReferenceHz);
- DEBUG((DEBUG_INFO,"PS5 DP video: measured-reference DTO=%d referenceHz=%u\n",Dto,ReferenceHz));
+ DEBUG((Dto?DEBUG_ERROR:DEBUG_INFO,"PS5 DP video: measured-reference DTO=%d referenceHz=%u\n",Dto,ReferenceHz));
  Ps5GpuSnapshot();if(Dto)return EFI_DEVICE_ERROR;
  /* DPG bypasses memory/DPP fetch. These bounded blanking-window test
   * values are experimental, not a DML calculation for framebuffer scanout. */
@@ -531,12 +534,14 @@ STATIC EFI_STATUS Ps5NativeDpVideo(EFI_PCI_IO_PROTOCOL *Pci,CONST UINT8 *Rom,uns
  }
  CONST struct ps5_mode_entry *M=&ps5_display_modes[mPs5ModeId];
  struct ps5_flava3_mode F;BOOLEAN Geometry=FALSE;
- if(mPs5ModeId!=PS5_MODE_1080P60) {
+ if(mPs5ModeId!=PS5_MODE_1080P60 || mPs5SinkScdc) {
   struct ps5_flava3_mode_x X;
   if(!Video->SetMode || ps5_flava3_modex_for(mPs5ModeId,&X))return EFI_UNSUPPORTED;
   F=X.m;
-  /* r5.13: the manual-timing extension only for PS5_BRIDGE_MANUAL; every other mode keeps the 30-byte SetMode. */
-  Status=X.manual?Video->SetMode(&X,sizeof(X)):Video->SetMode(&F,sizeof(F));if(EFI_ERROR(Status))return Status;
+  if(!X.m.high_tmds && mPs5SinkScdc)X.clear_scdc=1;   /* r6.2.11: clear GameOS 4K60 SCDC scrambling on <=340 MHz modes */
+  /* r5.13/r6.2.11: pass the extended struct when manual timing or SCDC clear is needed; keep 30-byte SetMode otherwise. */
+  Status=(X.manual || X.clear_scdc)?Video->SetMode(&X,sizeof(X)):Video->SetMode(&F,sizeof(F));if(EFI_ERROR(Status))return Status;
+  if(X.clear_scdc)DEBUG((DEBUG_ERROR,"PS5 display: FLAVA3 SCDC clear armed for <=340 MHz on SCDC sink\n"));
   if(X.manual)DEBUG((DEBUG_ERROR,"PS5 display: manual FLAVA3 timing 7042=%02x%02x/%02x%02x/%02x%02x/%02x%02x 7063=%02x%02x.. 7078=%02x%02x\n",
     X.m7042[0],X.m7042[1],X.m7042[2],X.m7042[3],X.m7042[4],X.m7042[5],X.m7042[6],X.m7042[7],X.m7063[0],X.m7063[1],X.m7078[0],X.m7078[1]));
   Geometry=F.uw_geometry!=0;

@@ -30,13 +30,11 @@ if ($null -ne $req.ledColor -and $ledColors.ContainsKey([string]$req.ledColor) -
 # 0b. All 40 GPU compute units (v1.4): the GPU driver reads CuMode at its next start (40 = all units, 24 = as shipped).
 # v1.6: from its settings store (active StateV2 generation\Data); Parameters only counts before its first start.
 function Set-GpuCuMode([int]$Mode) {
-  $par = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters'
-  if (-not (Test-Path $par)) { New-Item -Path $par -Force | Out-Null }
-  New-ItemProperty -Path $par -Name 'CuMode' -PropertyType DWord -Value $Mode -Force | Out-Null
   $sv2 = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2'
   $act = [string](Get-ItemProperty -Path $sv2 -Name Active -ErrorAction SilentlyContinue).Active
   if ($act -and (Test-Path "$sv2\Generations\$act\Data")) {
-    New-ItemProperty -Path "$sv2\Generations\$act\Data" -Name 'CuMode' -PropertyType DWord -Value $Mode -Force | Out-Null }
+    New-ItemProperty -Path "$sv2\Generations\$act\Data" -Name 'CuMode' -PropertyType DWord -Value $Mode -Force | Out-Null
+  }
 }
 function Get-GpuCuMode {
   $sv2 = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2'
@@ -47,6 +45,41 @@ function Get-GpuCuMode {
 if ($null -ne $req.cuUnlock) {
   Set-GpuCuMode $(if ([bool]$req.cuUnlock) { 40 } else { 24 })
   if ($req.cuOnly) { exit 0 }
+}
+
+# 0b2. Dedicated GPU memory (VRAM) selector (v1.3.4, #81/#85): writes 4 / 6 / 8 into PSW\vram.txt on a mounted
+# FAT32/exFAT USB drive (existing PSW\ folder first, else any removable FAT32/exFAT USB volume) and optionally shuts
+# down so the user boots back through GameOS -> PSWloader.elf (a warm Windows restart does not re-run shellcode_hv).
+if ($null -ne $req.vramGb -and ([int]$req.vramGb -in 4, 6, 8)) {
+  $gb = [int]$req.vramGb
+  $stFile = "$Data\vram-status.json"
+  $target = ''
+  try {
+    $vols = @(Get-Volume -ErrorAction SilentlyContinue | Where-Object {
+      $_.DriveLetter -and $_.FileSystem -in 'FAT32','exFAT' -and $_.DriveLetter -ne $env:SystemDrive.TrimEnd(':')
+    })
+    $pick = $vols | Where-Object { Test-Path "$($_.DriveLetter):\PSW" } | Select-Object -First 1
+    if (-not $pick) { $pick = $vols | Where-Object { $_.DriveType -eq 'Removable' } | Select-Object -First 1 }
+    if (-not $pick) { $pick = $vols | Select-Object -First 1 }
+    if ($pick) {
+      $pswDir = "$($pick.DriveLetter):\PSW"
+      if (-not (Test-Path -LiteralPath $pswDir)) { New-Item -ItemType Directory -Force -Path $pswDir | Out-Null }
+      $vf = Join-Path $pswDir 'vram.txt'
+      [System.IO.File]::WriteAllText($vf, "$gb`n", [System.Text.Encoding]::ASCII)
+      $chk = ([System.IO.File]::ReadAllText($vf)).Trim()
+      if ($chk -eq "$gb") { $target = $vf }
+    }
+  } catch { }
+  if ($target) {
+    Set-Content -LiteralPath $stFile -Value (@{ ok = $true; gb = $gb; path = $target; reason = 'ok' } | ConvertTo-Json -Compress) -Encoding UTF8
+    if ([bool]$req.vramShutdown) {
+      Start-Sleep -Milliseconds 400
+      Stop-Computer -Force
+    }
+  } else {
+    Set-Content -LiteralPath $stFile -Value (@{ ok = $false; gb = $gb; path = ''; reason = 'no-usb' } | ConvertTo-Json -Compress) -Encoding UTF8
+  }
+  if ($req.vramOnly) { exit 0 }
 }
 
 # 0c. Display mode (v1.7, PSWloader v1.3.2 r5): normal | keep | basic | test through PSWDisplay.ps1
@@ -63,12 +96,12 @@ if ($null -ne $req.displayState -and [string]$req.displayState -in 'normal', 'ke
 # v1.5: Efficiency runs the 36 base units - a stored CuMode 40 goes back to 24 (from the next start), whoever asks for Efficiency
 if ([string]$req.powerPreset -eq 'efficiency' -and (Get-GpuCuMode) -eq 40) { Set-GpuCuMode 24 }
 
-# 1. Custom fan curve (16 bytes: 8x temp_C [40..89], 8x duty_pct [10..100], last point always 100%)
+# 1. Custom fan curve (16 bytes: 8x temp_C [40..95], 8x duty_pct [10..100], last point always 100%)
 if ($null -ne $req.customCurve -and @($req.customCurve).Count -eq 16) {
   $bytes = New-Object byte[] 16
   $prevT = 40; $prevD = 10
   for ($i = 0; $i -lt 8; $i++) {
-    $tc = [Math]::Max($prevT, [Math]::Min(89, [int]$req.customCurve[$i])); $prevT = $tc
+    $tc = [Math]::Max($prevT, [Math]::Min(95, [int]$req.customCurve[$i])); $prevT = $tc
     $dc = [Math]::Max($prevD, [Math]::Min(100, [int]$req.customCurve[$i + 8])); $prevD = $dc
     $bytes[$i] = [byte]$tc; $bytes[$i + 8] = [byte]$dc
   }

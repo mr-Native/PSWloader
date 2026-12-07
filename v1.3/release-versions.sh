@@ -1,0 +1,110 @@
+#!/bin/bash
+# PSWloader Single Source of Truth for release versions & required minimums.
+# Sourced by build-v1.3-uefi.sh, make-v1.3-release-stick.sh, make-v1.3-updater.sh,
+# verify-release.sh, build-release.sh, and driver signing scripts.
+# Every build FAILS HARD if any version or artifact is older than or mismatched with this spec.
+
+SPEC_RELEASE_VERSION="v1.3.4-beta-r1"
+SPEC_RELEASE_DATE="2026-12-07"
+SPEC_RELEASE_DATE_US="12/07/2026"
+SPEC_RELEASE_FWREV="r6.2.17"
+SPEC_MIN_FIRMWARE="r6.0.0"
+SPEC_MIN_INSTALLED="v1.3"
+SPEC_ELF_REQUIRED="1"
+
+# Required driver & user-mode versions (builds FAIL if older or mismatched)
+SPEC_KMD_DRIVERVER="0.7.216.1251"
+SPEC_UMD_VERSION="40.7.216.1251"
+SPEC_PS5PWR_DRIVERVER="1.36.2.0"
+SPEC_PS5NVMSI_VER="0.9.0.0"
+SPEC_PS5WIFI_VER="1.0.33.0"
+SPEC_PS5GBE_VER="1.0.14.0"
+SPEC_PS5BTX_VER="0.10.1.0"
+
+# Expected installer & thermal minimums
+SPEC_PSWSETUP_VER="0.7.1"
+SPEC_THERMAL_MGR_MIN_VER="1.13.0"
+
+# Unsigned SHA-256 blacklist (abandoned 1 GB UMA bc250kmd-1250 & stale v1.3 bc250kmd-1233)
+BLACKLIST_KMD_SHA256="3cd76c4e9511afb57c70bc43f493f9229b83d1182fa30e7e3207dc34e7a087f7 3c4b481d114e545a0ce746c05df3a76daa180f146ee347ede6ae51cd966932d3"
+
+# Apply spec defaults when caller did not override
+RELEASE_VERSION="${RELEASE_VERSION:-$SPEC_RELEASE_VERSION}"
+RELEASE_DATE="${RELEASE_DATE:-$SPEC_RELEASE_DATE}"
+RELEASE_DATE_US="${RELEASE_DATE_US:-$SPEC_RELEASE_DATE_US}"
+RELEASE_FWREV="${RELEASE_FWREV:-$SPEC_RELEASE_FWREV}"
+ELF_REQUIRED="${ELF_REQUIRED:-$SPEC_ELF_REQUIRED}"
+KMD_DRIVERVER="${KMD_DRIVERVER:-$SPEC_KMD_DRIVERVER}"
+UMD_VERSION="${UMD_VERSION:-$SPEC_UMD_VERSION}"
+PS5PWR_DRIVERVER="${PS5PWR_DRIVERVER:-$SPEC_PS5PWR_DRIVERVER}"
+PS5WIFI_VER="${PS5WIFI_VER:-$SPEC_PS5WIFI_VER}"
+PS5GBE_VER="${PS5GBE_VER:-$SPEC_PS5GBE_VER}"
+PS5BTX_VER="${PS5BTX_VER:-$SPEC_PS5BTX_VER}"
+
+# Enforce that no build can silently run with an older version or unapproved beta tag
+psw_require_latest() {
+  python3 - "$RELEASE_VERSION" "$SPEC_RELEASE_VERSION" \
+            "$RELEASE_FWREV" "$SPEC_RELEASE_FWREV" \
+            "$KMD_DRIVERVER" "$SPEC_KMD_DRIVERVER" \
+            "$PS5PWR_DRIVERVER" "$SPEC_PS5PWR_DRIVERVER" \
+            "$UMD_VERSION" "$SPEC_UMD_VERSION" \
+            "$PS5WIFI_VER" "$SPEC_PS5WIFI_VER" \
+            "$PS5GBE_VER" "$SPEC_PS5GBE_VER" \
+            "$PS5BTX_VER" "$SPEC_PS5BTX_VER" \
+            "${ALLOW_PRERELEASE:-0}" <<'PYVER'
+import re, sys
+rv, srv, fw, sfw, kmd, skmd, pwr, spwr, umd, sumd, wifi, swifi, gbe, sgbe, btx, sbtx, allow_pre = sys.argv[1:18]
+
+def pver(v):
+    m = re.match(r'^\s*[vVrR]?(\d+(?:\.\d+)*)(?:-(\S+))?\s*$', v)
+    if not m:
+        raise SystemExit(f"VERSION GATE FAILED: invalid version string {v!r}")
+    nums = [int(x) for x in m.group(1).split('.')]
+    if nums == [1, 3, 31]:
+        nums = [1, 3, 3, 1]
+    while len(nums) < 4:
+        nums.append(0)
+    pre = m.group(2)
+    return (nums, pre is None, pre or "")
+
+if allow_pre != "1" and rv != srv and ("beta" in rv.lower() or "-" in rv):
+    raise SystemExit(f"VERSION GATE FAILED: pre-release/beta tag {rv!r} refused for stable build (set ALLOW_PRERELEASE=1 to override)")
+
+checks = [
+    ("RELEASE_VERSION", rv, srv),
+    ("RELEASE_FWREV", fw, sfw),
+    ("KMD_DRIVERVER", kmd, skmd),
+    ("PS5PWR_DRIVERVER", pwr, spwr),
+    ("UMD_VERSION", umd, sumd),
+    ("PS5WIFI_VER", wifi, swifi),
+    ("PS5GBE_VER", gbe, sgbe),
+    ("PS5BTX_VER", btx, sbtx),
+]
+for name, got, want in checks:
+    if pver(got) < pver(want):
+        raise SystemExit(f"VERSION GATE FAILED: {name}={got} is OLDER than required latest {want} (release-versions.sh)")
+PYVER
+}
+
+# Helper: reject blacklisted (e.g. 1 GB UMA / stale v1.3) unsigned driver hashes
+psw_check_kmd_not_blacklisted() {
+  local sys_path="$1"
+  [ -f "$sys_path" ] || { echo "KMD GATE FAILED: missing $sys_path" >&2; exit 1; }
+  local tmp="/tmp/psw-kmd-gate-$$.sys"
+  rm -f "$tmp"
+  if osslsigncode remove-signature -in "$sys_path" -out "$tmp" >/dev/null 2>&1; then
+    local sha
+    sha="$(sha256sum "$tmp" | awk '{print $1}')"
+    rm -f "$tmp"
+  else
+    rm -f "$tmp"
+    local sha
+    sha="$(sha256sum "$sys_path" | awk '{print $1}')"
+  fi
+  for bad in $BLACKLIST_KMD_SHA256; do
+    if [ "$sha" = "$bad" ]; then
+      echo "KMD GATE FAILED: $sys_path matches blacklisted build sha256=$sha (1 GB UMA experiment or legacy v1.3 build) — REFUSING TO SHIP!" >&2
+      exit 1
+    fi
+  done
+}

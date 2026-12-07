@@ -4,7 +4,7 @@ import subprocess
 DIRECTORY = 'UefiCpuPkg/Library/CpuExceptionHandlerLib'
 SOURCE = DIRECTORY + '/DxeException.c'
 INF = DIRECTORY + '/DxeCpuExceptionHandlerLib.inf'
-HOOK = '''  if (((UINTN)ExceptionType >= 32) && ((UINTN)ExceptionType < X86_CPU_INTERRUPT_NUM) &&
+STRAY_IRQ_GUARD = '''  if (((UINTN)ExceptionType >= 32) && ((UINTN)ExceptionType < X86_CPU_INTERRUPT_NUM) &&
       (mExternalInterruptHandlerTable[(UINTN)ExceptionType] == NULL)) {
     // r5.25.5: a device interrupt without a handler (e.g. the ICC's MSI on 0xC0-0xC4 once DXE enables
     // interrupts after CpuDxe) is no fault - acknowledge it at the local APIC and resume. It dead-looped here before:
@@ -39,7 +39,9 @@ HOOK = '''  if (((UINTN)ExceptionType >= 32) && ((UINTN)ExceptionType < X86_CPU_
       }
     }
   }
-  if (((UINTN)ExceptionType < X86_CPU_INTERRUPT_NUM) &&
+'''
+
+HOOK = STRAY_IRQ_GUARD + '''  if (((UINTN)ExceptionType < X86_CPU_INTERRUPT_NUM) &&
       (mExternalInterruptHandlerTable[(UINTN)ExceptionType] == NULL)) {
     // This path would otherwise dump to UART and dead-loop. Never resume it.
     DisableInterrupts ();
@@ -51,8 +53,26 @@ HOOK = '''  if (((UINTN)ExceptionType >= 32) && ((UINTN)ExceptionType < X86_CPU_
   }
 '''
 
+STRAY_IRQ_BREADCRUMB_HOOK = STRAY_IRQ_GUARD + '''  if (((UINTN)ExceptionType < X86_CPU_INTERRUPT_NUM) &&
+      (mExternalInterruptHandlerTable[(UINTN)ExceptionType] == NULL)) {
+    // r6.2.14: record UEFI CPU exception in retained-RAM PSWBOOT1 breadcrumb without a 448s power-meter spin,
+    // then fall through to CommonExceptionHandlerWorker for normal register dump.
+    if (InterlockedCompareExchange32 (&mPs5FaultReporting, 0, 1) == 0) {
+      volatile UINT64 *Ps5Cell = (volatile UINT64 *)(UINTN)PS5_FAULT_BREADCRUMB_ADDR;
+      Ps5Cell[0] = 0x31544F4F42575350ULL;
+      Ps5Cell[1] = 0x800U + (UINT64)(UINTN)ExceptionType;
+      Ps5Cell[2] = (SystemContext.SystemContextX64 != NULL) ? SystemContext.SystemContextX64->ExceptionData : 0ULL;
+      Ps5Cell[3] = (SystemContext.SystemContextX64 != NULL) ? SystemContext.SystemContextX64->Rip : 0ULL;
+      Ps5Cell[4] = (SystemContext.SystemContextX64 != NULL) ? SystemContext.SystemContextX64->Cr2 : 0ULL;
+      AsmWbinvd ();
+    }
+  }
+'''
 
-def prepare_exception_power(root, enabled, encoder):
+
+def prepare_exception_power(root, enabled, encoder, stray_irq_guard=False):
+    if enabled and stray_irq_guard:
+        raise ValueError('exception_power_telemetry and stray_irq_guard are mutually exclusive')
     originals = {p: subprocess.check_output(['git', 'show', 'HEAD:' + p],
                  cwd=root, text=True) for p in (SOURCE, INF)}
     source, inf = originals[SOURCE], originals[INF]
@@ -68,6 +88,11 @@ def prepare_exception_power(root, enabled, encoder):
             'VOID ps5_fault_power_report (unsigned Code);\nVOID ps5_fault_power_calibrate (VOID);\n\n' + declaration)
         source = source.replace(anchor, HOOK + anchor)
         inf = inf.replace(inf_anchor, inf_anchor + '  Ps5FaultPower.c\n')
+    elif stray_irq_guard:
+        source = source.replace(declaration,
+            '#ifndef PS5_FAULT_BREADCRUMB_ADDR\n#define PS5_FAULT_BREADCRUMB_ADDR 0x111000000ULL\n#endif\n'
+            'STATIC volatile UINT32 mPs5FaultReporting;\nSTATIC UINT32 mPs5StrayCount[X86_CPU_INTERRUPT_NUM];\n\n' + declaration)
+        source = source.replace(anchor, STRAY_IRQ_BREADCRUMB_HOOK + anchor)
     (root / SOURCE).write_text(source)
     (root / INF).write_text(inf)
     target = root / DIRECTORY / 'Ps5FaultPower.c'

@@ -24,14 +24,23 @@ public static class Ps5Pwr {
   public const uint FAN_SET = 0x8002a414; public const uint TCTL = 0x80026418; public const uint GFXCLK = 0x8002a41c;
   public const uint BAPM = 0x8002a430; public const uint VERSION = 0x80026428;
   public const uint HP_PICK = 0x80026434; public const uint HP_PROGRAM = 0x8002a438;
+  public const uint RTC_READ = 0x8002644c; public const uint CORE_PSTATE = 0x80026450; public const uint BUZZER = 0x8002a454;
   public static bool Old = Environment.GetEnvironmentVariable("PS5PWR_MOCK_OLD") == "1";
   public static byte[] Call(uint code, byte[] input, int outLen) {
     Console.Error.WriteLine("IOCTL " + code.ToString("x8") + " " + (input == null ? "-" : BitConverter.ToString(input).Replace("-", "")) + " " + outLen);
     byte[] o = new byte[Math.Max(outLen, 4)];
     if (code == VERSION) {
       if (Old) throw new Exception("ioctl failed 1");
-      BitConverter.GetBytes(20u).CopyTo(o, 0); BitConverter.GetBytes(1u).CopyTo(o, 4); BitConverter.GetBytes(13u).CopyTo(o, 8);
-      BitConverter.GetBytes(0u).CopyTo(o, 12); BitConverter.GetBytes(0x1F8u).CopyTo(o, 16); return o; }
+      BitConverter.GetBytes(20u).CopyTo(o, 0); BitConverter.GetBytes(1u).CopyTo(o, 4); BitConverter.GetBytes(36u).CopyTo(o, 8);
+      BitConverter.GetBytes(1u).CopyTo(o, 12); BitConverter.GetBytes(0x1F0001F8u).CopyTo(o, 16); return o; }
+    if (code == RTC_READ) {
+      BitConverter.GetBytes(32u).CopyTo(o, 0); BitConverter.GetBytes(1u).CopyTo(o, 4); BitConverter.GetBytes(471245400u).CopyTo(o, 8);
+      BitConverter.GetBytes(0u).CopyTo(o, 12); BitConverter.GetBytes(-3057L).CopyTo(o, 16); BitConverter.GetBytes(1796618343L).CopyTo(o, 24); return o; }
+    if (code == CORE_PSTATE) {
+      BitConverter.GetBytes(84u).CopyTo(o, 0); BitConverter.GetBytes(1u).CopyTo(o, 4); BitConverter.GetBytes(1u).CopyTo(o, 8);
+      BitConverter.GetBytes(0x00001010u).CopyTo(o, 12); BitConverter.GetBytes(42u).CopyTo(o, 16);
+      BitConverter.GetBytes(2u).CopyTo(o, 20); return o; }
+    if (code == BUZZER) { BitConverter.GetBytes(0).CopyTo(o, 0); return o; }
     if (code == HP_PICK) { BitConverter.GetBytes(2u).CopyTo(o, 0); BitConverter.GetBytes(5u).CopyTo(o, 4); BitConverter.GetBytes(1u).CopyTo(o, 12);
       BitConverter.GetBytes((ushort)3440).CopyTo(o, 24); BitConverter.GetBytes((ushort)1440).CopyTo(o, 32); BitConverter.GetBytes(4u).CopyTo(o, 44); o[48] = 0; o[49] = 0xff; return o; }
     if (code == HP_PROGRAM) { BitConverter.GetBytes(15u).CopyTo(o, 4); BitConverter.GetBytes(BitConverter.ToUInt32(input, 0)).CopyTo(o, 12); BitConverter.GetBytes(6u).CopyTo(o, 16); return o; }
@@ -65,7 +74,7 @@ int main(int c, char **v) {
 
 
 def macro(name):
-    return re.search(r'#define ' + name + r' (CTL_CODE\([^)]*\))', DRV).group(1)
+    return re.search(r'#define\s+' + name + r'\s+(CTL_CODE\([^)]*\))', DRV).group(1)
 
 
 @unittest.skipUnless(shutil.which('pwsh') and shutil.which('cc'), 'pwsh / cc missing')
@@ -135,8 +144,38 @@ class CliIoctlPath(unittest.TestCase):
 
     def test_version(self):
         r, _ = self.cli('-Version')
-        self.assertIn('"loaded": "1.13.0"', r.stdout)
+        self.assertIn('"loaded": "1.36.1"', r.stdout)
         self.assertIn('"hold_and_above_stock": true', r.stdout)
+        self.assertIn('"hw_rtc": true', r.stdout)
+        self.assertIn('"cpu_core_pstates": true', r.stdout)
+        self.assertIn('"buzzer": true', r.stdout)
+        self.assertIn('"verde_hotplug_guard": true', r.stdout)
+
+    def test_v136_rtc_core_pstates_and_buzzer(self):
+        self.assertEqual(macro('IOCTL_PS5PWR_RTC_READ'), 'CTL_CODE(0x8002, 0x913, METHOD_BUFFERED, FILE_READ_ACCESS)')
+        self.assertEqual(macro('IOCTL_PS5PWR_CORE_PSTATE'), 'CTL_CODE(0x8002, 0x914, METHOD_BUFFERED, FILE_READ_ACCESS)')
+        self.assertEqual(macro('IOCTL_PS5PWR_BUZZER'), 'CTL_CODE(0x8002, 0x915, METHOD_BUFFERED, FILE_WRITE_ACCESS)')
+        self.assertIn('RTC_READ = 0x8002644c', CLI)
+        self.assertIn('CORE_PSTATE = 0x80026450', CLI)
+        self.assertIn('BUZZER = 0x8002a454', CLI)
+        r, calls = self.cli('-Rtc')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(calls[0], ('8002644c', '-', 32))
+        self.assertIn('"valid": true', r.stdout)
+        self.assertIn('"raw_counter": 471245400', r.stdout)
+        r, calls = self.cli('-CorePstates')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(calls[0], ('80026450', '-', 84))
+        self.assertIn('"active": true', r.stdout)
+        self.assertIn('"updates": 42', r.stdout)
+        r, calls = self.cli('-Beep', '0')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(calls[0][0], self.ver)
+        self.assertEqual(calls[1], ('8002a454', '00000000', 4))
+        self.assertIn('"level": 0', r.stdout)
+        r, calls = self.cli('-Beep', '1', old=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual([c for c in calls if c[0] == '8002a454'], [])
 
     def test_v113_hotplug_pick_and_program(self):
         self.assertEqual(macro('IOCTL_PS5PWR_HP_PICK'), 'CTL_CODE(0x8002, 0x90D, METHOD_BUFFERED, FILE_READ_ACCESS)')
@@ -159,12 +198,12 @@ class CliIoctlPath(unittest.TestCase):
 
     def test_driver_uses_shared_table_and_version_constants(self):
         self.assertIn('ps5_smu_oc_decode(in->op, in->mhz, &arg, &queue)', DRV)
-        self.assertIn('#define PS5PWR_VER_MINOR 33u', DRV)
-        self.assertIn('#define PS5PWR_VER_PATCH 0u', DRV)
-        self.assertIn('DriverVer   = 12/02/2026,1.33.1.0', (HERE / 'ps5pwr.inf').read_text())
+        self.assertIn('#define PS5PWR_VER_MINOR 36u', DRV)
+        self.assertIn('#define PS5PWR_VER_PATCH 2u', DRV)
+        self.assertIn('DriverVer   = 12/07/2026,1.36.2.0', (HERE / 'ps5pwr.inf').read_text())
         # v1.17.0: PS5 Linux fan curve in the driver (caps 0x2000), switched by Parameters\FanCurve
         self.assertIn('0x2000u | 0x4000u | 0x8000u | 0x10000u | 0x20000u | 0x40000u | 0x80000u)', DRV)
-        self.assertIn('#define PS5PWR_CAPS (0x400000u | 0x200000u | 0x100000u |', DRV)   # v1.33.0: 0x400000 long press event; v1.31.0: 0x200000 HP_VERDICT; v1.28.0: 0x100000 HP_PROGRAM_TIMING (generic display modes)   # v1.18.0: 0x4000 hotplug FLAVA3+VERDE; v1.21.0: 0x8000 CpbDis cleared
+        self.assertIn('#define PS5PWR_CAPS (0x10000000u | 0x8000000u | 0x4000000u | 0x2000000u | 0x1000000u | 0x800000u | 0x400000u | 0x200000u | 0x100000u |', DRV)   # v1.36.0: per-core MP1 CPU P-states, read-only PS5 RTC, VERDE HDR EDID strip + storm guard, buzzer IOCTL
         self.assertIn('reg_dword(L"FanCurve", 1)', DRV)
         # v1.17.1: fc_service runs on the ticks where it reads FanCurve itself (1.17.0 never read it), and no
         # registry write happens while icc_lock (a FAST_MUTEX, APC_LEVEL) is held

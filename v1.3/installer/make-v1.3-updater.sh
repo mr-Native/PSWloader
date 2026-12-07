@@ -3,7 +3,7 @@
 # v1.3.x install stick (make-v1.3-release-stick.sh output) and the repository - never from an older updater stage.
 # The package updates v1.3 installations only (payload version.json minInstalled = v1.3): v1.3 needed a new installation.
 #
-# Usage: ./make-v1.3-updater.sh <stick_out_dir> <version, e.g. v1.3.1> <out_dir>
+# Usage: ./make-v1.3-updater.sh <stick_out_dir> <version, e.g. v1.3.4-beta-r1> <out_dir>
 #   payload/   drivers (CKS-signed, as on the stick), tools, firmware (stick PSW/pswloader-upl.bin + pswloader-kernel.bin),
 #              certs, cks, vcruntime, updater, version.json (+ minInstalled)
 #   setup/     PSWSetup engine + the stick payload without the large driver packages (the components the updater runs:
@@ -16,6 +16,10 @@ STICK="${1:?Usage: $0 <stick_out_dir> <version> <out_dir>}"
 VER="${2:?missing version}"
 OUT="${3:?missing out_dir}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# shellcheck source=../release-versions.sh
+source "$REPO/v1.3-beta/release-versions.sh"
+RELEASE_VERSION="$VER"
+psw_require_latest
 SP="$STICK/sources/\$OEM\$/\$1/PSWSetup"
 [ -f "$SP/engine/PSWSetup.ps1" ] && [ -f "$SP/payload/manifest.json" ] || { echo "not a v1.3 stick: $STICK" >&2; exit 1; }
 [ -f "$STICK/PSW/pswloader-upl.bin" ] && [ -f "$STICK/PSW/pswloader-kernel.bin" ] || { echo "stick has no PSW firmware files" >&2; exit 1; }
@@ -30,7 +34,7 @@ cp -a "$SP/payload/drivers" "$SP/payload/certs" "$SP/payload/cks" "$SP/payload/v
 cp -a "$SP/payload/tools/dashboard" "$SP/payload/tools/selfcheck" "$SP/payload/tools/ps5pwr" "$P/tools/"
 cp "$SP/payload/scripts/ps5-thermal-manager.ps1" "$P/tools/thermal/"
 cp "$SP/payload/scripts/icons/"* "$P/tools/icons/"
-for f in psw-uefi-bootmanager.ps1 psw-hide-testmode.ps1 psw-startpins.ps1 psw-welcome.ps1 psw-display.ps1 ps5-postboot.ps1 PSWEdition.exe; do
+for f in psw-uefi-bootmanager.ps1 psw-hide-testmode.ps1 psw-startpins.ps1 psw-welcome.ps1 psw-display.ps1 ps5-postboot.ps1 PSWBluetoothSync.ps1 PSWEdition.exe; do
   [ -f "$SP/payload/scripts/$f" ] && cp "$SP/payload/scripts/$f" "$P/tools/"
 done
 cp "$STICK/PSW/pswloader-upl.bin" "$STICK/PSW/pswloader-kernel.bin" "$P/firmware/"

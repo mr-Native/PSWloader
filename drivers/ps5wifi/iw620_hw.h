@@ -106,8 +106,10 @@
 #define CMD_802_11_KEY_MATERIAL 0x005Eu
 #define CMD_FUNC_INIT           0x00A9u
 #define CMD_FUNC_SHUTDOWN       0x00AAu
+#define CMD_11AX_CFG            0x0266u
 #define CMD_PCIE_ADMA_INIT      0x0284u
 #define CMD_RET_BIT             0x8000u
+#define CMD_ACT_GEN_SET         0x0001u
 
 /* MAC_CONTROL action bits */
 #define MAC_ACT_RX_ON           0x0001u
@@ -211,6 +213,12 @@ typedef struct _CMD_GET_HW_SPEC_BODY {
 typedef struct _CMD_MAC_CONTROL_BODY {
     ULONG action;
 } CMD_MAC_CONTROL_BODY;
+
+typedef struct _CMD_11AX_CFG_HDR {
+    USHORT action;
+    UCHAR  band_config;
+    /* Followed by HE Capability TLV */
+} CMD_11AX_CFG_HDR;
 
 typedef struct _CMD_SCAN_REQ_HDR {
     UCHAR bss_mode;

@@ -103,6 +103,7 @@ STATIC CHAR16 mWindowsPath[]=L"\\EFI\\Boot\\bootx64.efi";
 #ifdef PS5_NATIVE_SETUP
 #include "ps5-vbios-export.h"
 #include "ps5-wifi-fw-export.h"
+#include "ps5-rescue-log.h"
 #endif
 
 STATIC EFI_TEXT_STRING mConsoleOutput;
@@ -1356,6 +1357,7 @@ STATIC VOID Ps5RecordBmBoot(EFI_DEVICE_PATH_PROTOCOL *Fp)
 }
 STATIC VOID Ps5WarmMsixUnmask(VOID);   /* r5.27.0: also for starts from the Boot Manager, see below */
 STATIC VOID Ps5ApplyFanTarget(CONST CHAR8 *When,EFI_HANDLE Esp);   /* r5.28.7: quiet fan table at ReadyToBoot */
+STATIC VOID Ps5PublishBtPairings(VOID);                            /* r6.2.16: GameOS BT pairings handoff -> volatile UEFI variable */
 STATIC VOID EFIAPI Ps5BcdReadyToBoot(EFI_EVENT Event,VOID *Context)
 {
   UINT16 Cur=0;UINTN S=sizeof(Cur),Count=0;CHAR16 Name[16];EFI_BOOT_MANAGER_LOAD_OPTION Opt;EFI_HANDLE *H=NULL;
@@ -1369,6 +1371,7 @@ STATIC VOID EFIAPI Ps5BcdReadyToBoot(EFI_EVENT Event,VOID *Context)
 #endif
   if(mPs5ConfigEsp!=NULL || mPs5BootSelected!=NULL) Ps5PowerPresetSave(mPs5ConfigEsp?mPs5ConfigEsp:mPs5BootSelected);
   if(mPs5ConfigEsp!=NULL || mPs5BootSelected!=NULL) Ps5ApplyFanTarget("boot menu",mPs5ConfigEsp?mPs5ConfigEsp:mPs5BootSelected);   /* r5.28.7: only if not up yet */
+  Ps5PublishBtPairings();
   if(mPs5Set.testsign==1 || EFI_ERROR(gRT->GetVariable(L"BootCurrent",&gEfiGlobalVariableGuid,NULL,&S,&Cur)))return;
   UnicodeSPrint(Name,sizeof(Name),L"Boot%04X",Cur);
   if(EFI_ERROR(EfiBootManagerVariableToLoadOption(Name,&Opt)))return;
@@ -1441,6 +1444,30 @@ STATIC VOID Ps5ApplyFanTarget(CONST CHAR8 *When,EFI_HANDLE Esp) {
   }
   DEBUG((DEBUG_ERROR,"PS5 fan: %a: quiet backup table, target %u C: %r (flags %x, MainSoC %d mC, duty %u.%u%% -> %u.%u%%)\n",When,Target,S,Flags,T,
     D0<=1024?D0*100/1024:0,D0<=1024?(D0*1000/1024)%10:0,D1<=1024?D1*100/1024:0,D1<=1024?(D1*1000/1024)%10:0));
+}
+#include "ps5-bt-handoff.h"
+STATIC VOID Ps5PublishBtPairings(VOID) {
+  STATIC BOOLEAN Done=FALSE;
+  if(Done)return;
+  Done=TRUE;
+#ifndef PS5_BT_HANDOFF_ADDR
+  CONST struct ps5_bt_handoff *Src=(CONST struct ps5_bt_handoff *)(UINTN)PS5_BT_HANDOFF_PHYS;
+  VOID *WipePtr=(VOID *)(UINTN)PS5_BT_HANDOFF_PHYS;
+#else
+  CONST struct ps5_bt_handoff *Src=(CONST struct ps5_bt_handoff *)(UINTN)PS5_BT_HANDOFF_ADDR;
+  VOID *WipePtr=(VOID *)(UINTN)PS5_BT_HANDOFF_ADDR;
+#endif
+  struct ps5_bt_handoff Copy;
+  CopyMem(&Copy,Src,sizeof(Copy));
+  UINT32 ValidBytes=ps5_bt_handoff_validate(&Copy,(UINT32)sizeof(Copy));
+  if(ValidBytes>0) {
+    STATIC EFI_GUID PswGuid={0x5efc5ae0,0xb753,0x4f7a,{0xa6,0x62,0xe3,0x4d,0x15,0xa6,0xd8,0xe5}};
+    EFI_STATUS St=gRT->SetVariable(L"PswBtPairings",&PswGuid,EFI_VARIABLE_BOOTSERVICE_ACCESS|EFI_VARIABLE_RUNTIME_ACCESS,ValidBytes,&Copy);
+    DEBUG((DEBUG_ERROR,"PS5 bt: PswBtPairings published (%u device(s), %u skipped, %u B): %r\n",Copy.count,Copy.skipped,ValidBytes,St));
+    /* Immediately wipe the RAM handoff page so link keys never linger in unallocated physical RAM. */
+    ps5_bt_memzero(WipePtr,4096u);
+  }
+  ps5_bt_memzero(&Copy,(UINT32)sizeof(Copy));
 }
 STATIC VOID Ps5InstallPStateSsdt(VOID) {
   STATIC BOOLEAN Done=FALSE; STATIC UINT8 Aml[4096];
@@ -1576,6 +1603,7 @@ STATIC EFI_STATUS Ps5LaunchWindows(EFI_HANDLE Selected)
   Ps5PowerPresetSave(mPs5ConfigEsp?mPs5ConfigEsp:Selected);      /* r5.6: only if changed in the menu; r5.15.2: config ESP */
   Ps5FirmwareUpdateConfirm(mPs5ConfigEsp?mPs5ConfigEsp:Selected,Selected); /* r5.25.13; r6.2.8: both ESPs */
   Ps5InstallPStateSsdt();                                        /* r5.12: only with pstates=1 */
+  Ps5PublishBtPairings();                                        /* r6.2.16: GameOS BT pairings -> PswBtPairings volatile var */
 #ifdef PS5_LAB_SANDISK
   Ps5LabSanDiskDefault(Selected);
 #endif
@@ -2547,10 +2575,12 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
         mPs5Resolution=Early.resolution<PS5_SET_RES_COUNT?Early.resolution:0;   /* r5.27 */
       }
 #endif
+      if (!DisplayStarted) Ps5RescueLogWrite("pre-display",Selected,"Pre-display hardware/PCIe/HDMI snapshot");
       if (!DisplayStarted) { Ps5StartDisplay(); DisplayStarted=TRUE; ps5_progress(PS5_PROG_DISPLAY);
 #ifdef PS5_NATIVE_DP_VIDEO
         Ps5PublishDisplayInfo(mPs5ConfigEsp?mPs5ConfigEsp:Selected);   /* r5.27: for PSWDisplay in Windows */
 #endif
+        Ps5RescueLogWrite("display-and-disks-ready",Selected,"Display initialized and boot medium selected");
       }
       PS5_TS("display-end");
       /* r5.28.0 (INACCESSIBLE_BOOT_DEVICE 0x7B: after a Windows restart the
@@ -2633,11 +2663,16 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
       PS5_TS("setup-window-end");
       if(EFI_ERROR(SetupStatus)) {
         DEBUG((DEBUG_ERROR,"PS5 native setup: prerequisites failed %r; stopping before OS boot\n",SetupStatus));
+        Ps5RescueLogWrite("setup-failed",Selected,"Native setup prerequisites failed before OS boot");
         ConsoleSnapshot();CpuDeadLoop();
         return SetupStatus;
       }
+      Ps5RescueLogWrite("pre-windows-launch",Selected,"Handing off to Windows EFI boot manager");
 #endif
       { EFI_STATUS Ls=Ps5LaunchWindows(Selected);
+#ifdef PS5_NATIVE_SETUP
+        if (EFI_ERROR(Ls)) Ps5RescueLogWrite("windows-launch-failed",Selected,"Ps5LaunchWindows returned error");
+#endif
         if (mPs5WarmDirectHit && EFI_ERROR(Ls)) Ps5WarmColdRestart("direct boot failed");
         return Ls; }
     }
@@ -2650,8 +2685,10 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
         PS5_BOOT_MEDIUM_QUIET_ATTEMPTS));
       ConsoleSnapshot();
       PS5_TS("display-begin-no-medium");
+      Ps5RescueLogWrite("pre-display-no-medium",NULL,"Pre-display snapshot (no bootx64.efi medium yet)");
       Ps5StartDisplay(); DisplayStarted=TRUE;
       PS5_TS("display-end-no-medium");
+      Ps5RescueLogWrite("no-boot-medium-display",NULL,"No bootx64.efi medium found in initial scan; display started");
     }
     if (CycleHold) continue;   /* r5.25.2: waiting after usbpowercycle - no second power cycle, no "no medium" lines */
     UINTN Late=Attempt+1-PS5_BOOT_MEDIUM_QUIET_ATTEMPTS;       /* passes since the display came up */
@@ -2671,6 +2708,7 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
         if (NoMedDiag==NULL) gBS->InstallProtocolInterface(&NoMedDiag,&mPs5DiagGuid,EFI_NATIVE_INTERFACE,&mPs5DiagProtocol); }
 #endif
       Ps5UsbMassAllow("no medium setup");
+      Ps5RescueLogWrite("no-boot-medium-menu",NULL,"No bootx64.efi medium after 13 s; opening UEFI Boot Manager");
       Ps5NativeSetupEnter(NULL);
     }
     if (Late%50!=0) continue;
@@ -2695,6 +2733,9 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
 #endif
   }
   DEBUG((DEBUG_ERROR,"PS5 Windows boot: no bootx64.efi medium after bounded wait\n"));
+#ifdef PS5_NATIVE_SETUP
+  Ps5RescueLogWrite("no-boot-medium-timeout",NULL,"No bootx64.efi medium found after bounded wait");
+#endif
   Print(L"No medium with \\EFI\\Boot\\bootx64.efi. Check the USB disk.\r\n");
   return EFI_NOT_FOUND;
 }

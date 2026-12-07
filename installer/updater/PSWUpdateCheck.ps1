@@ -156,6 +156,10 @@ function Show-PswChoice([string]$Bar, [string]$Head, [string]$Text, [string[]]$I
 # <<< psw-ui
 
 $ErrorActionPreference = 'SilentlyContinue'
+foreach ($lp in @((Join-Path $PSScriptRoot 'PSWLang.ps1'), "$env:ProgramFiles\PSWloader\PSWLang.ps1", 'C:\PSWSetup\Update\PSWLang.ps1', (Join-Path (Split-Path -Parent $PSScriptRoot) 'dashboard\PSWLang.ps1'))) {
+  if ($lp -and (Test-Path -LiteralPath $lp)) { try { . $lp; Initialize-PswLang; break } catch { } }
+}
+if (-not (Get-Command L -ErrorAction SilentlyContinue)) { function L([string]$s) { $s } }
 $DataDir    = 'C:\ProgramData\PSWloader'
 $ConfigPath = Join-Path $DataDir 'updater.json'
 $VerPath    = Join-Path $DataDir 'version.json'
@@ -195,11 +199,10 @@ try {
                 try { if (-not (Test-Path 'HKCU:\Software\PSWloader')) { New-Item -Path 'HKCU:\Software\PSWloader' -Force | Out-Null }; Set-ItemProperty -Path 'HKCU:\Software\PSWloader' -Name OpenPage -Value 'Health' -Type String } catch { }
                 Start-Process "$env:SystemRoot\System32\conhost.exe" -ArgumentList "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$dashFw`"" -WindowStyle Hidden
             } else {
-            [void](Show-PswDialog -Bar 'PSWloader' -Head 'PSWloader.elf is outdated' -One 'Close' -Text (
-                "This Windows is set up for PSWloader $($vjFw.version) (firmware $($vjFw.minFirmware) or newer), " +
-                "but the console was started with an older PSWloader.elf (running: $bios).`n`n" +
-                "Restarts, drivers and fan control can fail.`n`n" +
-                "Replace PSWloader.elf in your Payload Manager with the one from the $($vjFw.version) release, then start PSWloader again."))
+            [void](Show-PswDialog -Bar 'PSWloader' -Head (L 'PSWloader.elf is outdated') -One (L 'Close') -Text (
+                ((L 'This Windows is set up for PSWloader {0} (firmware {1} or newer), but the console was started with an older PSWloader.elf (running: {2}).') -f $vjFw.version, $vjFw.minFirmware, $bios) + "`n`n" +
+                (L 'Restarts, drivers and fan control can fail.') + "`n`n" +
+                ((L 'Replace PSWloader.elf in your Payload Manager with the one from the {0} release, then start PSWloader again.') -f $vjFw.version)))
             }
         }
     }
@@ -253,6 +256,7 @@ function Compare-PswVersion([string]$A, [string]$B) {   # -1 / 0 / 1, $null when
     $p = foreach ($v in $A, $B) {
         [void]($v -match $re)
         $n = @($Matches[1].Split('.') | ForEach-Object { [int]$_ }); while ($n.Count -lt 3) { $n += 0 }
+        if ($n.Count -eq 3 -and $n[0] -eq 1 -and $n[1] -eq 3 -and $n[2] -eq 31) { $n = @(1, 3, 3, 1) }   # historical hotfix 1.3.3.1
         , @($n, $Matches[2]) }
     for ($i = 0; $i -lt [Math]::Max($p[0][0].Count, $p[1][0].Count); $i++) {
         $x = if ($i -lt $p[0][0].Count) { $p[0][0][$i] } else { 0 }; $y = if ($i -lt $p[1][0].Count) { $p[1][0][$i] } else { 0 }
@@ -323,8 +327,10 @@ if (-not $Legacy -and -not $Preview -and (Test-Path -LiteralPath $dash) -and (Ge
     exit 0
 }
 # v1.2: update window in the PSWloader look (Update now / Not now / Turn off update checks)
-$ans = Show-PswDialog -Bar 'PSWloader Update' -Head "PSWloader $latestStr$(if ($isBeta) { ' (beta)' }) is available" -One 'Update now' -Two 'Turn off update checks' -Three 'Not now' -Preview $Preview `
-  -Text "Your version: $installedStr.$(if ($isBeta) { "`n`nThis is a beta version. Beta versions are experimental: drivers can stop working or your installation can be damaged. Use it at your own risk." })`n`nDownload and install the update now? The updater shows its progress and restarts Windows at the end."
+$betaTag = if ($isBeta) { ' ' + (L '(beta)') } else { '' }
+$betaWarn = if ($isBeta) { "`n`n" + (L 'This is a beta version. Beta versions are experimental: drivers can stop working or your installation can be damaged. Use it at your own risk.') } else { '' }
+$ans = Show-PswDialog -Bar (L 'PSWloader Update') -Head ((L 'PSWloader {0} is available') -f "$latestStr$betaTag") -One (L 'Update now') -Two (L 'Turn off update checks') -Three (L 'Not now') -Preview $Preview `
+  -Text (((L 'Your version: {0}.') -f $installedStr) + $betaWarn + "`n`n" + (L 'Download and install the update now? The updater shows its progress and restarts Windows at the end.'))
 if ($Preview) { exit 0 }
 $script:choice = switch ($ans) { 1 { 'Yes' } 2 { 'Disable' } default { 'No' } }
 Write-Log "User selected: $($script:choice)"
@@ -335,8 +341,8 @@ if ($script:choice -eq 'Disable') {
         if (-not (Test-Path 'HKCU:\Software\PSWloader')) { New-Item -Path 'HKCU:\Software\PSWloader' -Force | Out-Null }   # never -Force on an existing key: it empties it
         Set-ItemProperty -Path 'HKCU:\Software\PSWloader' -Name AutoUpdateCheck -Value 0 -Type DWord
         Write-Log 'Disabled the automatic update check (HKCU AutoUpdateCheck = 0)'
-        [void](Show-PswDialog -Bar 'PSWloader Update' -Head 'Update checks turned off' -One 'Close' `
-            -Text "PSWloader no longer looks for updates at sign-in.`n`nTo turn the check back on: PSWloader Dashboard > Updates > Automatic update check.")
+        [void](Show-PswDialog -Bar (L 'PSWloader Update') -Head (L 'Update checks turned off') -One (L 'Close') `
+            -Text ((L 'PSWloader no longer looks for updates at sign-in.') + "`n`n" + (L 'To turn the check back on: PSWloader Dashboard > Updates > Automatic update check.')))
     } catch {
         Write-Log "ERROR: failed to turn off the update check: $_"
     }
@@ -372,6 +378,6 @@ try {
 } catch {
     Write-Log "ERROR: download/launch failed: $_"
     $relUrl = "https://github.com/$($cfg.repo)/releases/latest"   # "Open releases" opens the page, the window stays until Close
-    [void](Show-PswDialog -Bar 'PSWloader Update' -Head 'The update could not be downloaded' -One 'Open releases' -Two 'Close' `
-          -Text "The PSWloader $latestStr updater could not be downloaded or started:`n$_`n`nYou can download it from the releases page." -Stay @{ 1 = { Start-Process $relUrl } })
+    [void](Show-PswDialog -Bar (L 'PSWloader Update') -Head (L 'The update could not be downloaded') -One (L 'Open releases') -Two (L 'Close') `
+          -Text (((L 'The PSWloader {0} updater could not be downloaded or started:') -f $latestStr) + "`n$_`n`n" + (L 'You can download it from the releases page.')) -Stay @{ 1 = { Start-Process $relUrl } })
 }

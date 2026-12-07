@@ -25,14 +25,14 @@ rem Log: X:\psw-install.log, copied to the stick as PSW\psw-install.log
 setlocal enabledelayedexpansion
 set "SRC=%~d0"
 set "LOG=X:\psw-install.log"
-set "SETUP=0" & set "AUTO=0" & set "FORCE=0" & set "MODEL=" & set "MIN_GB=0" & set "MAX_GB=0" & set "UNATTEND=" & set "EDITION=Windows 11 Pro"
+set "SETUP=0" & set "AUTO=0" & set "FORCE=0" & set "MODEL=" & set "MIN_GB=0" & set "MAX_GB=0" & set "UNATTEND=" & set "EDITION=Windows 11 Pro" & set "CUSTOM_ED=0"
 :args
 if "%~1"=="" goto args_done
 if /i "%~1"=="/auto" ( set "AUTO=1" & set "MODEL=%~2" & set "MIN_GB=%~3" & set "MAX_GB=%~4" & shift & shift & shift & shift & goto args )
 if /i "%~1"=="/unattend" ( set "UNATTEND=%~2" & shift & shift & goto args )
 if /i "%~1"=="/force-wipe" ( set "FORCE=1" & shift & goto args )
 if /i "%~1"=="/from-setup" ( set "SETUP=1" & shift & goto args )
-if /i "%~1"=="/edition" ( set "EDITION=%~2" & shift & shift & goto args )
+if /i "%~1"=="/edition" ( set "EDITION=%~2" & set "CUSTOM_ED=1" & shift & shift & goto args )
 echo Unknown option %1 & goto fail
 :args_done
 if "%AUTO%%FORCE%"=="11" ( echo /force-wipe is not allowed with /auto & goto fail )
@@ -45,7 +45,7 @@ if "%SETUP%"=="1" (
   echo ==========================================================================
   echo.
 )
-echo psw-install v1.8.4 src=%SRC% setup=%SETUP% auto=%AUTO% model="%MODEL%" window=%MIN_GB%..%MAX_GB% edition="%EDITION%" > %LOG%
+echo psw-install v1.8.5 src=%SRC% setup=%SETUP% auto=%AUTO% model="%MODEL%" window=%MIN_GB%..%MAX_GB% edition="%EDITION%" > %LOG%
 
 rem ---------------------------------------------------------------- 1. find the image (wim / esd / swm)
 set "IMG=" & set "SWM="
@@ -55,6 +55,8 @@ if exist "%SRC%\sources\install.swm" ( set "IMG=%SRC%\sources\install.swm" & set
 if not defined IMG ( echo No sources\install.wim/.esd/.swm on %SRC% - this script must run from the Windows stick. & goto fail )
 echo image %IMG% >> %LOG%
 set "INDEX="
+set "FIRST_IDX="
+set "FIRST_NAME="
 set "CUR="
 dism /English /Get-WimInfo /WimFile:"%IMG%" > X:\psw-wiminfo.txt 2>&1
 type X:\psw-wiminfo.txt >> %LOG%
@@ -63,7 +65,15 @@ for /f "usebackq tokens=1,* delims=:" %%a in ("X:\psw-wiminfo.txt") do (
   for /f "tokens=1" %%k in ("!K!") do set "K=%%k"
   if defined V for /f "tokens=*" %%v in ("!V!") do set "V=%%v"
   if /i "!K!"=="Index" set "CUR=!V!"
-  if /i "!K!"=="Name" if /i "!V!"=="%EDITION%" if not defined INDEX set "INDEX=!CUR!"
+  if /i "!K!"=="Name" (
+    if not defined FIRST_IDX ( set "FIRST_IDX=!CUR!" & set "FIRST_NAME=!V!" )
+    if /i "!V!"=="%EDITION%" if not defined INDEX set "INDEX=!CUR!"
+  )
+)
+if not defined INDEX if "%CUSTOM_ED%"=="0" if defined FIRST_IDX (
+  set "INDEX=!FIRST_IDX!"
+  set "EDITION=!FIRST_NAME!"
+  echo Default edition not in WIM; falling back to index !INDEX! ("!EDITION!") >> %LOG%
 )
 if not defined INDEX ( echo Image "%EDITION%" not found in %IMG% - see X:\psw-wiminfo.txt & goto fail )
 echo edition "%EDITION%" = index %INDEX% >> %LOG%
@@ -201,6 +211,9 @@ rem never waits for. Windows Setup copies such boot-critical device settings fro
 rem does the same: both services (boot start), the NVMe device keys with ps5nvmsi as lower filter + MSI values, the disk
 rem class filter ps5m2flt.
 if "!TNVME!"=="1" call :bootcritical %W% || ( echo boot-critical driver setup failed & goto fail_auto )
+rem v1.8.5 (GitHub #51): USB SSD targets need BootDriverFlags=0x14 + boot-start on USBXHCI/USBHUB3/USBSTOR/UASPStor,
+rem otherwise standard Windows 11 (including LTSC 2024) hits 0x7B INACCESSIBLE_BOOT_DEVICE on first boot.
+if "!TUSB!"=="1" call :bootcritical_usb %W% || ( echo USB boot-critical driver setup failed & goto fail_auto )
 bcdboot %W%:\Windows /s %S%: /f UEFI >> %LOG% 2>&1 || ( echo bcdboot failed & goto fail_auto )
 rem PS5 boot options (same values PSWSetup sets): test signing for our drivers, no dynamic tick (freeze ~9 min after start otherwise)
 set "BCD=%S%:\EFI\Microsoft\Boot\BCD"
@@ -336,6 +349,31 @@ reg add "!OFF!\!R!\Device Parameters\Interrupt Management\MessageSignaledInterru
 reg add "!OFF!\!R!\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties" /v MessageNumberLimit /t REG_DWORD /d 1 /f >> %LOG% 2>&1
 echo bootcritical: NVMe key !R! >> %LOG%
 set /a NVK+=1
+exit /b 0
+
+:bootcritical_usb
+rem v1.8.5: enable USB boot-start + BOT mode (pswbot.sys) in the offline SYSTEM hive so USB SSDs (JMicron, ASMedia, Realtek, etc.) do not 0x7B on first boot
+set "DW=%~1"
+set "OFF=HKLM\PSWOFFSYS\ControlSet001"
+if exist "%DW%:\Windows\System32\drivers\USBSTOR.SYS" if not exist "%DW%:\Windows\System32\drivers\pswbot.sys" (
+  copy /y "%DW%:\Windows\System32\drivers\USBSTOR.SYS" "%DW%:\Windows\System32\drivers\pswbot.sys" >> %LOG% 2>&1
+)
+reg load HKLM\PSWOFFSYS "%DW%:\Windows\System32\config\SYSTEM" >> %LOG% 2>&1 || exit /b 1
+reg add "%OFF%\Control" /v BootDriverFlags /t REG_DWORD /d 20 /f >> %LOG% 2>&1
+for %%S in (USBXHCI UCX01000 USBHUB3 USBSTOR UASPStor) do (
+  reg query "%OFF%\Services\%%S" > nul 2>&1 && (
+    reg add "%OFF%\Services\%%S" /v Start /t REG_DWORD /d 0 /f >> %LOG% 2>&1
+    reg add "%OFF%\Services\%%S" /v BootFlags /t REG_DWORD /d 20 /f >> %LOG% 2>&1
+    echo bootcritical_usb: %%S Start=0 BootFlags=0x14 >> %LOG%
+  )
+)
+if exist "%DW%:\Windows\System32\drivers\pswbot.sys" (
+  reg query "%OFF%\Services\UASPStor" > nul 2>&1 && (
+    reg add "%OFF%\Services\UASPStor" /v ImagePath /t REG_EXPAND_SZ /d "\SystemRoot\System32\drivers\pswbot.sys" /f >> %LOG% 2>&1
+    echo bootcritical_usb: UASPStor -> pswbot.sys (BOT mode) >> %LOG%
+  )
+)
+reg unload HKLM\PSWOFFSYS >> %LOG% 2>&1 || exit /b 1
 exit /b 0
 
 :addpart

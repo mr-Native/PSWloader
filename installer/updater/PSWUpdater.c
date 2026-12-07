@@ -93,6 +93,7 @@ static int parse_ver(const wchar_t *s, long n[4], const wchar_t **pre)
         if (*s == L'.') { s++; continue; }
         break;
     }
+    if (i == 3 && n[0] == 1 && n[1] == 3 && n[2] == 31) { n[2] = 3; n[3] = 1; } /* historical hotfix 1.3.3.1 */
     if (*s == L'-' && s[1]) { *pre = s + 1; return 1; }
     while (*s == L' ') s++;
     return *s == 0;
@@ -264,41 +265,75 @@ static int is_elevated(void)
     }
     return r;
 }
-/* v1.4: the Dashboard and its update task are there (task registry tree: readable for every user) */
+/* v1.6.2: the Dashboard and its update worker are installed (check files in ProgramFiles - readable by every non-elevated user,
+ * unlike HKLM\...\TaskCache\Tree which returns ERROR_ACCESS_DENIED for standard users and falsely forced /legacy). */
 static int dashboard_ready(wchar_t *dash, size_t cap)
 {
-    wchar_t pf[MAX_PATH]; HKEY k;
+    wchar_t pf[MAX_PATH], run[MAX_PATH];
     if (!GetEnvironmentVariableW(L"ProgramFiles", pf, MAX_PATH)) return 0;
     swprintf(dash, cap, L"%ls\\PSWloader\\PSWDashboard.ps1", pf);
     if (GetFileAttributesW(dash) == INVALID_FILE_ATTRIBUTES) return 0;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Schedule\\TaskCache\\Tree\\PSWloader Update",
-                      0, KEY_READ, &k) != ERROR_SUCCESS) return 0;
-    RegCloseKey(k);
+    swprintf(run, MAX_PATH, L"%ls\\PSWloader\\PSWUpdateRun.ps1", pf);
+    if (GetFileAttributesW(run) == INVALID_FILE_ATTRIBUTES) return 0;
     return 1;
 }
 static void hkcu_set(const wchar_t *name, const wchar_t *value)
 {
     RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\PSWloader", name, REG_SZ, value, (DWORD)((wcslen(value) + 1) * sizeof(wchar_t)));
 }
-/* v1.5: the Dashboard on its Updates page (HKCU OpenPage; a running Dashboard takes the request) - 1 when started */
+/* v1.6.1: open or instantly wake the running Dashboard on its Updates page (HKCU OpenPage + ShowEvt) - 1 when started/woken */
 static int open_dashboard_updates(const wchar_t *dash)
 {
     wchar_t sys[MAX_PATH], conhost[MAX_PATH], line[2048];
     hkcu_set(L"OpenPage", L"Updates");
+    HANDLE ev = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"Local\\PSWloaderDashboardShow");
+    if (ev) { SetEvent(ev); CloseHandle(ev); return 1; }
     GetSystemDirectoryW(sys, MAX_PATH);
     swprintf(conhost, MAX_PATH, L"%ls\\conhost.exe", sys);
-    swprintf(line, 2048, L"\"%ls\" --headless powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"%ls\" -Page Updates", conhost, dash);
+    swprintf(line, 2048, L"\"%ls\" --headless \"%ls\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File \"%ls\" -Page Updates", conhost, sys, dash);
     STARTUPINFOW si; PROCESS_INFORMATION pi; ZeroMemory(&si, sizeof(si)); si.cb = sizeof(si); ZeroMemory(&pi, sizeof(pi));
     if (!CreateProcessW(conhost, line, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) return 0;
     CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
     return 1;
 }
 
+/* v1.6: stage a local/unpublished updater folder into C:\ProgramData\PSWloader\update\pkg + status.json (phase=ready)
+ * so the Dashboard runs the exact same native update + full-screen cover flow as a public GitHub release.
+ * Requires Administrator rights (enforced by C:\ProgramData\PSWloader\update ACL). Returns 1 on success. */
+static int stage_local_for_dashboard(const wchar_t *src_dir, const wchar_t *target_ver, int payload_changed)
+{
+    const wchar_t *upd = L"C:\\ProgramData\\PSWloader\\update";
+    const wchar_t *pkg = L"C:\\ProgramData\\PSWloader\\update\\pkg";
+    CreateDirectoryW(L"C:\\ProgramData\\PSWloader", NULL);
+    CreateDirectoryW(upd, NULL);
+
+    wchar_t ps[MAX_PATH], cmd[4096];
+    GetSystemDirectoryW(ps, MAX_PATH);
+    wcscat(ps, L"\\WindowsPowerShell\\v1.0\\powershell.exe");
+    swprintf(cmd, 4096,
+        L"\"%ls\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \""
+        L"$ErrorActionPreference='Stop';"
+        L"$pkg='%ls'; if(Test-Path -LiteralPath $pkg){Remove-Item -LiteralPath $pkg -Recurse -Force};"
+        L"New-Item -ItemType Directory -Force -Path $pkg|Out-Null;"
+        L"foreach($s in 'engine','payload','setup'){$sp=Join-Path '%ls' $s; if(Test-Path -LiteralPath $sp){Copy-Item -LiteralPath $sp -Destination (Join-Path $pkg $s) -Recurse -Force}};"
+        L"$st=[ordered]@{phase='ready';text='PSWloader %ls is ready to install.';percent=100;at=(Get-Date).ToString('o');version='%ls';payloadChanged=$%ls};"
+        L"($st|ConvertTo-Json -Depth 3)|Set-Content -LiteralPath '%ls\\status.json' -Encoding UTF8\"",
+        ps, pkg, src_dir, target_ver, target_ver, payload_changed ? L"true" : L"false", upd);
+
+    STARTUPINFOW si; PROCESS_INFORMATION pi; ZeroMemory(&si, sizeof(si)); si.cb = sizeof(si); ZeroMemory(&pi, sizeof(pi));
+    if (!CreateProcessW(ps, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, src_dir, &si, &pi)) return 0;
+    WaitForSingleObject(pi.hProcess, 120000);
+    DWORD rc = 1;
+    GetExitCodeProcess(pi.hProcess, &rc);
+    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    return rc == 0;
+}
+
 int wmain(int argc, wchar_t **argv)
 {
     wchar_t dir[MAX_PATH], engine[MAX_PATH], pkg_ver_path[MAX_PATH];
     wchar_t ps[MAX_PATH], cmd[8192], extra[4096] = L"";
-    int quiet = 0, no_reboot = 0, legacy = 0;
+    int quiet = 0, no_reboot = 0, legacy = 0, stage_dash = 0;
 
     DWORD n = GetModuleFileNameW(NULL, dir, MAX_PATH);
     if (!n || n >= MAX_PATH) return 1;
@@ -319,6 +354,7 @@ int wmain(int argc, wchar_t **argv)
         if (!_wcsicmp(argv[i], L"/quiet")) { quiet = 1; wcscat(extra, L" -Quiet"); }
         else if (!_wcsicmp(argv[i], L"/noreboot")) { no_reboot = 1; }
         else if (!_wcsicmp(argv[i], L"/legacy")) { legacy = 1; }
+        else if (!_wcsicmp(argv[i], L"/stage-dashboard")) { stage_dash = 1; }
         else if (wcslen(extra) + wcslen(argv[i]) + 4 < 4096) {
             wcscat(extra, L" \""); wcscat(extra, argv[i]); wcscat(extra, L"\"");
         }
@@ -384,15 +420,30 @@ int wmain(int argc, wchar_t **argv)
         return 3;
     }
 
-    /* v1.4: the update in the Dashboard (no prompt) - or this updater elevated, as before */
-    if (!is_elevated()) {
-        wchar_t dash[MAX_PATH], self[MAX_PATH], args[4096] = L"/legacy";
-        if (!legacy && !quiet && dashboard_ready(dash, MAX_PATH)) {
+    /* v1.6: ALWAYS hand over to the Dashboard (even when started elevated/as admin, and even for unpublished local builds).
+     * When already elevated (or via /stage-dashboard), stage the local package directly into ProgramData\PSWloader\update\pkg
+     * with status.json phase=ready so the Dashboard runs the exact same native update + full-screen cover flow as a public release. */
+    if (!legacy && !quiet) {
+        wchar_t dash[MAX_PATH], self[MAX_PATH];
+        if (dashboard_ready(dash, MAX_PATH)) {
             GetModuleFileNameW(NULL, self, MAX_PATH);
-            hkcu_set(L"UpdLocalVersion", target_ver);
-            hkcu_set(L"UpdLocalExe", self);
-            if (open_dashboard_updates(dash)) return 0;
+            if (is_elevated()) {
+                if (stage_local_for_dashboard(dir, target_ver, payload_changed)) {
+                    if (open_dashboard_updates(dash)) return 0;
+                }
+            } else if (stage_dash) {
+                HINSTANCE h = ShellExecuteW(NULL, L"runas", self, L"/stage-dashboard", g_dir, SW_SHOWNORMAL);
+                return ((INT_PTR)h > 32) ? 0 : 5;
+            } else {
+                hkcu_set(L"UpdLocalVersion", target_ver);
+                hkcu_set(L"UpdLocalExe", self);
+                if (open_dashboard_updates(dash)) return 0;
+            }
         }
+    }
+
+    if (!is_elevated()) {
+        wchar_t self[MAX_PATH], args[4096] = L"/legacy";
         if (legacy) {   /* already restarted for elevation and still not elevated (UAC off for a standard user): stop, no loop */
             if (!quiet) pswdlg(L"PSWloader Updater", L"Administrator rights are needed",
                                L"The updater could not get administrator rights. Sign in with an administrator account and start it again.",

@@ -1,4 +1,6 @@
-﻿# thermal-guard-v18.3.ps1 (v18.3 = stop only after 3 consecutive samples >= limit (1.5 s) or at once at limit+5 C;
+# thermal-guard-v18.4.ps1 (v18.4 = BelowNormal priority + zero-WMI idle polling via Process.GetProcesses() every 2 s when
+#   no 3DMark/Java process is running, eliminating continuous WmiPrvSE CPU load during games; full 500 ms WMI/Tctl tracking
+#   starts immediately once a candidate process appears; v18.3 = stop only after 3 consecutive samples >= limit (1.5 s) or at once at limit+5 C;
 #   single Tctl spikes are logged as thermal_spike - a single spike to 90-92 C can occur while the filtered Tctl is ~70 C)
 # v18.2 = single instance: named mutex Global\PS5ThermalGuard - a second guard logs guard_duplicate_exit and quits
 #   (two guards in parallel would fight over the log file).
@@ -24,6 +26,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = [System.Diagnostics.ProcessPriorityClass]::BelowNormal } catch { }
 $AppRoot = 'C:\Program Files (x86)\Steam\steamapps\common\3DMark Demo\'
 $TctlIoctl = [Convert]::ToUInt32('80026418', 16)
 
@@ -53,6 +56,9 @@ public static class Ps5ThermalGuardV17 {
 "@
 
 function Get-3DMarkProcesses {
+    # v18.4: fast Win32 pre-filter avoids calling Get-CimInstance Win32_Process (WmiPrvSE) twice per second while idle/gaming
+    $cand = @([System.Diagnostics.Process]::GetProcesses() | Where-Object { $_.ProcessName -match '^(3DMark|TimeSpyDemo|javaw?|Futuremark)' })
+    if ($cand.Count -eq 0) { return @() }
     $items = @(Get-CimInstance Win32_Process -ErrorAction Stop)
     @($items | Where-Object {
         ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($script:AppRoot, [StringComparison]::OrdinalIgnoreCase)) -or
@@ -164,8 +170,10 @@ while ($true) {
         if ($seenBenchmark) {
             if ($null -eq $idleSince) { $idleSince = Get-Date }
             elseif (((Get-Date) - $idleSince).TotalSeconds -ge $IdleExitSeconds) { break }
+            Start-Sleep -Milliseconds $PollMilliseconds
+        } else {
+            Start-Sleep -Milliseconds ([Math]::Max($PollMilliseconds, 2000))
         }
-        Start-Sleep -Milliseconds $PollMilliseconds
         continue
     }
     $seenBenchmark = $true
@@ -197,14 +205,15 @@ while ($true) {
             at=(Get-Date).ToString('o'); event='sample'; pids=$pidList; names=$nameList;
             tctl_c=$reading.celsius; raw=$reading.raw; limit_c=$ThermalLimitC
         })
-        # v18.3: Tctl jumps for a moment on every load step (Zen 2); a single sample over the limit (90-92 C) would stop a
-        # benchmark while the median-filtered Tctl stays near 70 C. Stop only when the limit holds for 3 samples in a row (1.5 s at 500 ms)
-        # or immediately at limit + 5 C. Short spikes are logged as thermal_spike.
+        # v18.5: Zen 2 + 40-CU GPU load steps cause a brief 2-4 s Tctl spike (93-98 C) while the blower ramps up from idle,
+        # even while SoC zone0 is still ~72 C. Require sustained over-temp (5 consecutive samples >= limit, or 2 consecutive
+        # >= limit+8 C, or immediate emergency stop at >= 103 C) so brief fan-ramp spikes never kill benchmarks/games.
         if ($reading.celsius -ge $ThermalLimitC) { $script:hotCount++ } else { $script:hotCount = 0 }
-        if ($script:hotCount -ge 1 -and $script:hotCount -lt 3 -and $reading.celsius -lt ($ThermalLimitC + 5)) {
+        if ($reading.celsius -ge ($ThermalLimitC + 8)) { $script:critCount++ } else { $script:critCount = 0 }
+        if ($script:hotCount -ge 1 -and $script:hotCount -lt 5 -and $script:critCount -lt 2 -and $reading.celsius -lt 103) {
             Write-ThermalRow ([ordered]@{ at=(Get-Date).ToString('o'); event='thermal_spike'; tctl_c=$reading.celsius; limit_c=$ThermalLimitC; consecutive=$script:hotCount })
         }
-        if ($script:hotCount -ge 3 -or $reading.celsius -ge ($ThermalLimitC + 5)) {
+        if ($script:hotCount -ge 5 -or $script:critCount -ge 2 -or $reading.celsius -ge 103) {
             $stop = Stop-3DMarkProcessTree
             Write-ThermalRow ([ordered]@{
                 at=(Get-Date).ToString('o'); event='thermal_limit'; pids=$pidList; names=$nameList;

@@ -23,6 +23,7 @@
 #include <wdf.h>
 #include <ntstrsafe.h>
 #include <bthxddi.h>
+#include "ps5btx-quirks.h"
 
 #define ECAM_BASE 0xF0000000ULL
 #define TAG 'tb5p'
@@ -40,6 +41,23 @@ static ULONG gDciInt, gDciBin, gDciBout;
 static PVOID gPages[48]; static ULONG gNPages; static BOOLEAN gRunning;
 static HANDLE gLog; static ULONG gLogged;
 static ULONG gNEv, gNAclIn, gNAclOut, gNCmd, gNDrop, gNErr;
+static struct ps5_iw620_bt_quirks gIwQuirks;
+static ULONG RegReadDword(PCWSTR name, ULONG defVal)
+{
+    UNICODE_STRING kp, vn; OBJECT_ATTRIBUTES oa; HANDLE h = NULL; ULONG out = defVal;
+    RtlInitUnicodeString(&kp, L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\ps5btx\\Parameters");
+    InitializeObjectAttributes(&oa, &kp, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    if (NT_SUCCESS(ZwOpenKey(&h, KEY_READ, &oa))) {
+        UCHAR buf[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(ULONG)]; ULONG len = 0;
+        RtlInitUnicodeString(&vn, name);
+        if (NT_SUCCESS(ZwQueryValueKey(h, &vn, KeyValuePartialInformation, buf, sizeof(buf), &len))) {
+            PKEY_VALUE_PARTIAL_INFORMATION kv = (PKEY_VALUE_PARTIAL_INFORMATION)buf;
+            if (kv->Type == REG_DWORD && kv->DataLength == sizeof(ULONG)) out = *(ULONG *)kv->Data;
+        }
+        ZwClose(h);
+    }
+    return out;
+}
 typedef struct { ULONG code, major, outLen, inLen; LONG st; } IOTR; static IOTR gIoTr[32]; static volatile LONG gIoTrN, gIoTrShown;   /* v0.3 */
 static volatile LONG gIoN[6], gIoOther; static volatile LONG gIoLastCode, gIoLastSt, gIoLastOut, gIoLastIn;   /* v0.2: IOCTL counters (any IRQL) */
 /* buffers inside gBuf (one page): 0 control data, 1024 interrupt IN (event), 2048 bulk IN (ACL, 1024 bytes + 4) */
@@ -529,7 +547,22 @@ static void Dispatch(TRB *e)
         if (cc == 1 || cc == 13) {
             for (ULONG i = 0; i < n && gEvAsmLen < sizeof gEvAsm; i++) gEvAsm[gEvAsmLen++] = EVB[i];
             while (gEvAsmLen >= 2 && gEvAsmLen >= 2u + gEvAsm[1]) {   /* complete event(s) */
-                ULONG len = 2u + gEvAsm[1]; Deliver(HciPacketEvent, gEvAsm, len);
+                ULONG len = 2u + gEvAsm[1];
+                UCHAR lkCmd[PS5_IW620_LK_REPLY_CMD_LEN];
+                ULONGLONG nowMs = KeQueryInterruptTime() / 10000ULL;
+                enum ps5_iw620_bt_action act = ps5_iw620_bt_filter_event(&gIwQuirks, gEvAsm, len, nowMs, lkCmd);
+                if (act == PS5_BT_INJECT_LK_REPLY) {
+                    LogF("iw620: repeated link key request for %02x:%02x:%02x:%02x:%02x:%02x -> replying directly",
+                         lkCmd[8], lkCmd[7], lkCmd[6], lkCmd[5], lkCmd[4], lkCmd[3]);
+                    if (Control(0x20, 0, 0, 0, PS5_IW620_LK_REPLY_CMD_LEN, 0, lkCmd, NULL)) {
+                        gIwQuirks.pending_reply_cc = 0;
+                        gNErr++;
+                        LogF("iw620: link key reply control transfer failed");
+                    }
+                    RtlSecureZeroMemory(lkCmd, sizeof(lkCmd));
+                } else if (act == PS5_BT_PASS) {
+                    Deliver(HciPacketEvent, gEvAsm, len);
+                }
                 RtlMoveMemory(gEvAsm, gEvAsm + len, gEvAsmLen - len); gEvAsmLen -= len;
             }
         } else { gNErr++; gEvAsmLen = 0; }
@@ -582,7 +615,7 @@ static VOID PollThread(PVOID ctx)
     LARGE_INTEGER ms1; ms1.QuadPart = -10000; ULONG tick = 0;
     ExSetTimerResolution(10000, TRUE);
     while (!gStop) {
-        if (!gLog && tick % 1000 == 0) { LogOpen(); if (gLog) LogF("==== ps5btx v0.9 log opened late (boot start: C: was not ready)"); }   /* v0.9 */
+        if (!gLog && tick % 1000 == 0) { LogOpen(); if (gLog) LogF("==== ps5btx v0.10 log opened late (boot start: C: was not ready)"); }   /* v0.10 */
         WDFREQUEST r;
         while (NT_SUCCESS(WdfIoQueueRetrieveNextRequest(gWriteQ, &r))) {   /* v0.4: Information = sizeof(ULONG) (bytes written in the output) */
             NTSTATUS ws = DoWrite(r); WdfRequestCompleteWithInformation(r, ws, NT_SUCCESS(ws) ? sizeof(ULONG) : 0); }
@@ -593,8 +626,10 @@ static VOID PollThread(PVOID ctx)
         while (gIoTrShown < gIoTrN && gIoTrShown < 32) { IOTR *t = &gIoTr[gIoTrShown];
             LogF("ioctl #%d: code %08x (fn %03x) major %u out %u in %u", gIoTrShown, t->code, (t->code >> 2) & 0xFFF, t->major, t->outLen, t->inLen); gIoTrShown++; }
         if (++tick % 60000 == 0 || (tick < 60000 && tick % 3000 == 0))
-            LogF("stats: events %u acl in %u acl out %u cmds %u dropped %u errors %u | ioctl ver %d setver %d caps %d write %d read %d other %d last %08x major %d out %d in %d | fifo %u",
-                 gNEv, gNAclIn, gNAclOut, gNCmd, gNDrop, gNErr, gIoN[0], gIoN[1], gIoN[2], gIoN[3], gIoN[4], gIoOther, gIoLastCode, gIoLastSt, gIoLastOut, gIoLastIn, gFifoCount);
+            LogF("stats: events %u acl in %u acl out %u cmds %u dropped %u errors %u | iw620 le_feat %u le_cmd %u lk_fix %u lk_cc %u | ioctl ver %d setver %d caps %d write %d read %d other %d last %08x major %d out %d in %d | fifo %u",
+                 gNEv, gNAclIn, gNAclOut, gNCmd, gNDrop, gNErr,
+                 gIwQuirks.masked_le_features, gIwQuirks.masked_le_cmds, gIwQuirks.lk_replied, gIwQuirks.lk_cc_absorbed,
+                 gIoN[0], gIoN[1], gIoN[2], gIoN[3], gIoN[4], gIoOther, gIoLastCode, gIoLastSt, gIoLastOut, gIoLastIn, gFifoCount);
         KeWaitForSingleObject(&gWake, Executive, KernelMode, FALSE, &ms1);
     }
     ExSetTimerResolution(0, FALSE);
@@ -693,7 +728,7 @@ static void FreeAll(void)
 static NTSTATUS PrepareHw(WDFDEVICE dev, WDFCMRESLIST raw, WDFCMRESLIST tr)
 {
     UNREFERENCED_PARAMETER(raw);
-    LogOpen(); LogF("==== ps5btx v0.9 start");
+    LogOpen(); LogF("==== ps5btx v0.10 start");
     for (ULONG i = 0; i < WdfCmResourceListGetCount(tr); i++) {
         PCM_PARTIAL_RESOURCE_DESCRIPTOR d = WdfCmResourceListGetDescriptor(tr, i);
         if (d->Type == CmResourceTypeMemory && !gXhci && d->u.Memory.Length >= 0x130000) {
@@ -715,6 +750,14 @@ static NTSTATUS PrepareHw(WDFDEVICE dev, WDFCMRESLIST raw, WDFCMRESLIST tr)
     if (!gChip) { FreeAll(); return STATUS_DEVICE_CONFIGURATION_ERROR; }
     if (PhyInit() || XhciStart() || DeviceUp()) { LogF("start failed"); FreeAll(); return STATUS_DEVICE_NOT_READY; }
     if (gVid == 0x0E8D) MtkBtInit();
+    {
+        ULONG leFix = RegReadDword(L"Iw620LeFix", 1u);
+        ULONG lkFix = RegReadDword(L"Iw620LinkKeyFix", 1u);
+        ps5_iw620_bt_init(&gIwQuirks, gVid, gPid, leFix != 0, lkFix != 0);
+        if (gIwQuirks.enabled_le || gIwQuirks.enabled_lk)
+            LogF("iw620 quirks enabled: le=%d linkkey=%d (vid=%04x pid=%04x)",
+                 gIwQuirks.enabled_le, gIwQuirks.enabled_lk, gVid, gPid);
+    }
     gFifoEv.head = gFifoEv.count = gFifoAcl.head = gFifoAcl.count = 0;
     NTSTATUS st = CreatePdo(dev);
     LogF("bthx child: %08x", st);
@@ -728,7 +771,10 @@ static NTSTATUS ReleaseHw(WDFDEVICE dev, WDFCMRESLIST tr)
 {
     UNREFERENCED_PARAMETER(dev); UNREFERENCED_PARAMETER(tr);
     if (gThread) { gStop = 1; KeSetEvent(&gWake, 0, FALSE); KeWaitForSingleObject(gThread, Executive, KernelMode, FALSE, NULL); ObDereferenceObject(gThread); gThread = NULL; }
-    LogF("stop: events %u acl in %u acl out %u cmds %u dropped %u errors %u", gNEv, gNAclIn, gNAclOut, gNCmd, gNDrop, gNErr);
+    ps5_iw620_bt_clear_key(&gIwQuirks);
+    LogF("stop: events %u acl in %u acl out %u cmds %u dropped %u errors %u | iw620 le_feat %u le_cmd %u lk_fix %u",
+         gNEv, gNAclIn, gNAclOut, gNCmd, gNDrop, gNErr,
+         gIwQuirks.masked_le_features, gIwQuirks.masked_le_cmds, gIwQuirks.lk_replied);
     FreeAll();
     if (gLog) { ZwClose(gLog); gLog = NULL; }
     return STATUS_SUCCESS;

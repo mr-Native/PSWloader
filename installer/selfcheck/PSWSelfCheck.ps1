@@ -313,17 +313,33 @@ Step 'pswloader check' {
   }
   $bn = if ($script:Console.board -eq 'unknown board') { "board not in the PS5 Linux list$(if ($script:Console.boardId) { " (id $($script:Console.boardId), GDDR6 $($script:Console.gddr6))" })" } else { "board $($script:Console.board)" }
   Chk 0 'Console' "$($script:Console.model)$(if ($script:Console.chassis) { ", chassis $($script:Console.chassis)" }), $bn$(if ($script:Console.gpu) { ", GPU $($script:Console.gpu)" })."
-  # v1.6: restart pending - an update/setup newer than the last start, or Windows itself waits for a restart;
-  # older drivers or firmware are then "restart to load", not "run the updater"
-  $boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime; $since = $null
-  try { if ($vj -and $vj.updatedAt) { $since = [datetime]$vj.updatedAt } } catch { }
-  $sr = Get-Item "$env:ProgramData\PSWloader\setup-result.json" -ErrorAction SilentlyContinue; if ($sr -and (-not $since -or $sr.LastWriteTime -gt $since)) { $since = $sr.LastWriteTime }
-  $winPending = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or
-                (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') -or
-                [bool](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations -ErrorAction SilentlyContinue)
-  $script:RestartPending = ($since -and $since -gt $boot) -or $winPending
-  if ($since -and $since -gt $boot) { Chk 1 'Restart' "PSWloader $(if ($vj) { $vj.version }) was installed on $($since.ToString('yyyy-MM-dd HH:mm')) - restart Windows to finish it (new drivers and firmware load then)." 'restart' }
-  elseif ($winPending) { Chk 1 'Restart' 'Windows waits for a restart (updates or drivers).' 'restart' }
+  # v1.17.0 (PSWloader v1.3.3): PSWloader-only restart pending check (never triggered by Windows Updates or PendingFileRenameOperations,
+  # and immune to RTC/NTP clock jumps across reboots). Checks ONLY:
+  #   (1) volatile registry key HKLM:\SOFTWARE\PSWloader\PendingRestart (auto-cleared by the Windows kernel on every reboot), or
+  #   (2) a PSWloader driver (bc250kmd/ps5pwr/ps5gbe/ps5wifi/mtkwlex/mtkwecx/ps5btx) actually reporting CM_PROB_NEED_RESTART (14) or CONFIGFLAG_REINSTALL (0x20).
+  $pswRestartReasons = New-Object System.Collections.Generic.List[string]
+  try {
+    $prk = Get-ItemProperty 'HKLM:\SOFTWARE\PSWloader\PendingRestart' -ErrorAction SilentlyContinue
+    if ($prk) {
+      $rTag = if ($prk.Reason) { [string]$prk.Reason } else { 'update' }
+      $rVer = if ($prk.Version) { " ($($prk.Version))" } else { '' }
+      $pswRestartReasons.Add("PSWloader $rTag$rVer")
+    }
+  } catch { }
+  try {
+    foreach ($svc in 'bc250kmd', 'ps5pwr', 'ps5gbe', 'ps5wifi', 'mtkwlex', 'mtkwecx', 'ps5btx') {
+      foreach ($dv in @(Get-CimInstance Win32_PnPEntity -Filter "Service='$svc'" -ErrorAction SilentlyContinue)) {
+        if ([int]$dv.ConfigManagerErrorCode -eq 14) { $pswRestartReasons.Add("$svc driver") }
+        else {
+          $cf = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Enum\$($dv.PNPDeviceID)" -Name ConfigFlags -ErrorAction SilentlyContinue).ConfigFlags
+          if ($null -ne $cf -and (([int]$cf) -band 0x20) -ne 0) { $pswRestartReasons.Add("$svc reinstall") }
+        }
+      }
+    }
+  } catch { }
+  $script:RestartPending = ($pswRestartReasons.Count -gt 0)
+  if ($script:RestartPending) { Chk 1 'Restart' ("PSWloader needs a restart to finish applying changes (" + ($pswRestartReasons -join ', ') + ').') 'restart' }
+  else { Chk 0 'Restart' 'Nothing waits for a restart.' }
   # v1.7: hardware fingerprint - this Windows on another console (board, GPU) or with another internal SSD; the first check
   # with rights to write keeps the fingerprint, troubleshooting sets the console-specific parts up again and takes the new one
   $nvm = (Get-PhysicalDisk -ErrorAction SilentlyContinue | Where-Object { $_.BusType -eq 'NVMe' } | Select-Object -First 1).FriendlyName
@@ -347,6 +363,23 @@ Step 'pswloader check' {
   elseif ($have -and $have -gt (& $rev 'r5.28.15')) {
     Chk 0 'Firmware' "$bios (testing - newer than v1.2.2 r5.28.15)" }
   else { Chk 0 'Firmware' "$bios" }
+  try {
+    $cPart = Get-Partition -DriveLetter ($env:SystemDrive.TrimEnd(':')) -ErrorAction SilentlyContinue
+    if ($cPart) {
+      $cParts = @(Get-Partition -DiskNumber $cPart.DiskNumber -ErrorAction SilentlyContinue)
+      $cEsp = @($cParts | Where-Object { $_.GptType -eq '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' })
+      $hasOwnBoot = $false
+      foreach ($p in @($cEsp + @($cParts | Where-Object { $_.GptType -ne '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' -and $_.Size -ge 100MB -and $_.Size -le 2GB }))) {
+        $v = ($p.AccessPaths | Where-Object { $_ -like '\\?\Volume*' } | Select-Object -First 1)
+        if ($v -and (Test-Path -LiteralPath (Join-Path $v 'EFI\Microsoft\Boot\BCD'))) { $hasOwnBoot = $true; break }
+      }
+      if (-not $cEsp.Count -and -not $hasOwnBoot) {
+        Chk 2 'Boot partition' "Windows disk $($cPart.DiskNumber) has no EFI System Partition (boot files may sit on another stick). Run Troubleshoot to create it." 'bootpart'
+      } elseif (-not $hasOwnBoot) {
+        Chk 2 'Boot partition' "The EFI partition on Windows disk $($cPart.DiskNumber) has no Windows Boot Manager (EFI\Microsoft\Boot\BCD). Run Troubleshoot to repair it." 'bootpart'
+      }
+    }
+  } catch { }
   $ts = ((bcdedit /enum '{current}' 2>$null | Select-String -Pattern 'testsigning') -join ' ')
   if ($ts -match 'Yes') { Chk 0 'Test signing' 'On (needed for the PS5 drivers).' } else { Chk 2 'Test signing' 'Off - the PS5 drivers cannot load.' 'testsigning' }
   # PS5 drivers by service; expected versions for PSWloader v1.2.2 (older = note, newer = recognized as testing)
@@ -397,7 +430,7 @@ Step 'pswloader check' {
   try {
     $hctl = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'PCI\VEN_1002*' -and @($_.CompatibleID) -match 'CC_0403' }) | Select-Object -First 1
     $hcod = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'HDAUDIO\FUNC_01&VEN_1002&DEV_AA01*' }) | Select-Object -First 1
-    $heps = @(Get-PnpDevice -Class AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -match 'HDMI' })
+    $heps = @(Get-PnpDevice -Class AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -match 'HDMI|High Definition Audio' })
     $hok = @($heps | Where-Object { $_.Status -eq 'OK' })
     $kmdAudio = ''
     try { $sv2 = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2'; $ga = (Get-ItemProperty $sv2 -ErrorAction Stop).Active
@@ -442,6 +475,26 @@ Step 'pswloader check' {
   if ($uip -and $uip -notmatch '(?i)\\pswbot\.sys$') { Chk 1 'USB disk mode' 'USB disks use UAS, which can crash the PS5 USB stack.' 'usbbot' }
   elseif ($uld -and $uld -notmatch '(?i)\\pswbot\.sys$' -and (Get-CimInstance Win32_SystemDriver -Filter "Name='UASPStor'").State -eq 'Running') { Chk 1 'USB disk mode' 'Bulk-Only is set and takes effect after the next restart.' }
   elseif ($uip) { Chk 0 'USB disk mode' 'USB disks run Bulk-Only (the stable mode).' }
+  # v1.16.0 (PSWloader v1.3.3): generic PCVR / VR readiness check (Vulkan ICD x64/WoW64, ADL/H.264 MFT, USB suspend off, OpenXR runtime, clean DWM MPO)
+  try {
+    $vk64Ok = @((Get-ItemProperty 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -ErrorAction SilentlyContinue).PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' -and (Test-Path $_.Name) }).Count -gt 0
+    $vk32Ok = @((Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers' -ErrorAction SilentlyContinue).PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' -and (Test-Path $_.Name) }).Count -gt 0
+    $mpoBroken = ((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\Dwm' -Name OverlayTestMode -ErrorAction SilentlyContinue).OverlayTestMode -eq 5)
+    $usbNoSusp = ((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\USB' -Name DisableSelectiveSuspend -ErrorAction SilentlyContinue).DisableSelectiveSuspend -eq 1)
+    $gpuCls = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0000'
+    $vk64Path = [string]@((Get-ItemProperty $gpuCls -ErrorAction SilentlyContinue).VulkanDriverName)[0]
+    $dsRoot = if ($vk64Path) { Split-Path (Split-Path $vk64Path -Parent) -Parent } else { '' }
+    $adlOk = [bool]($dsRoot -and (Test-Path (Join-Path $dsRoot 'adl\atiadlxx.dll')))
+    $oxr = [string](Get-ItemProperty 'HKLM:\SOFTWARE\Khronos\OpenXR\1' -Name ActiveRuntime -ErrorAction SilentlyContinue).ActiveRuntime
+    $vrParts = @()
+    if ($vk64Ok -and $vk32Ok) { $vrParts += 'Vulkan ICD x64+x86' } elseif ($vk64Ok) { $vrParts += 'Vulkan ICD x64' } else { $vrParts += 'Vulkan ICD missing' }
+    if ($adlOk) { $vrParts += 'ADL' }
+    if ($mpoBroken) { $vrParts += 'stale OverlayTestMode=5 (causes DWM DX12 crashes)' }
+    if ($usbNoSusp) { $vrParts += 'USB suspend off' }
+    if ($oxr) { $vrParts += ('OpenXR: ' + (Split-Path $oxr -Leaf)) }
+    if ($vk64Ok -and $usbNoSusp -and -not $mpoBroken) { Chk 0 'PCVR / VR readiness' (($vrParts -join ', ') + '.') }
+    else { Chk 1 'PCVR / VR readiness' (($vrParts -join ', ') + ' (run PSWloader updater to fix).') }
+  } catch { }
   # code 28 = no driver: about 20 Sony PCI functions of the console have no Windows driver - expected, not counted
   $bad = @(Get-CimInstance Win32_PnPEntity -ErrorAction SilentlyContinue | Where-Object { $_.ConfigManagerErrorCode -notin 0, 28 })
   if ($bad.Count) { Chk 1 'Other devices' ("$($bad.Count) device(s) with a problem: " + (($bad | Select-Object -First 3 | ForEach-Object { "$($_.Name) (code $($_.ConfigManagerErrorCode))" }) -join ', ') + '.') } else { Chk 0 'Other devices' 'No device reports a problem.' }
@@ -466,15 +519,23 @@ Step 'pswloader check' {
   # services of PSWloader that should run, and services Windows saw stopping unexpectedly in the last 24 hours
   foreach ($sv in @(Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(psw|ps5|bc250)' -and $_.StartMode -eq 'Auto' -and $_.State -ne 'Running' })) {
     Chk 2 "Service $($sv.Name)" "The service is not running (state $($sv.State), exit code $($sv.ExitCode))." "service:$($sv.Name)" }
-  $crashed = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Service Control Manager'; Id = 7031, 7034; StartTime = (Get-Date).AddDays(-1) } -ErrorAction SilentlyContinue)
+  $svcSince = (Get-Date).AddDays(-1)
+  try {
+    $svcClrFile = "$env:ProgramData\PSWloader\services-cleared-at.txt"
+    if (Test-Path -LiteralPath $svcClrFile) {
+      $svcClr = [datetime]::Parse((Get-Content -LiteralPath $svcClrFile -Raw).Trim(), [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime()
+      if ($svcClr -gt $svcSince) { $svcSince = $svcClr }
+    }
+  } catch { }
+  $crashed = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Service Control Manager'; Id = 7031, 7034; StartTime = $svcSince } -ErrorAction SilentlyContinue)
   if ($crashed.Count) {
     $names = @($crashed | ForEach-Object { [string]$_.Properties[0].Value } | Group-Object | Sort-Object Count -Descending | Select-Object -First 3 | ForEach-Object { "$($_.Name) ($($_.Count)x)" })
-    Chk 1 'Services' "Windows services stopped unexpectedly in the last 24 hours: $($names -join ', '). The support zip has the details." }
+    Chk 1 'Services' "Windows services stopped unexpectedly in the last 24 hours: $($names -join ', '). The support zip has the details." 'servicecrashes' }
   else { Chk 0 'Services' 'No service stopped unexpectedly in the last 24 hours.' }
   $c = Get-PSDrive C -ErrorAction SilentlyContinue; $gb = if ($c) { [math]::Round($c.Free / 1GB, 1) } else { 0 }
   if ($gb -lt 3) { Chk 2 'Free space' "Only $gb GB free on C:. Windows needs more room to run and update." 'freespace' } elseif ($gb -lt 10) { Chk 1 'Free space' "$gb GB free on C: - getting low." 'freespace' } else { Chk 0 'Free space' "$gb GB free on C:." }
   $dumps = @(Get-ChildItem "$env:SystemRoot\Minidump" -Filter *.dmp -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt (Get-Date).AddDays(-7) })
-  if ($dumps.Count) { Chk 1 'Crashes' "Windows stopped with an error $(if ($dumps.Count -eq 1) { 'once' } else { "$($dumps.Count) times" }) in the last 7 days (the reports are in the zip)." } else { Chk 0 'Crashes' 'No crash in the last 7 days.' }
+  if ($dumps.Count) { Chk 1 'Crashes' "Windows stopped with an error $(if ($dumps.Count -eq 1) { 'once' } else { "$($dumps.Count) times" }) in the last 7 days (the reports are in the zip)." 'crashes' } else { Chk 0 'Crashes' 'No crash in the last 7 days.' }
   $up = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' })
   if ($up.Count) { Chk 0 'Network' "Connected ($(($up | ForEach-Object { switch ([int]$_.NdisPhysicalMedium) { 9 { 'Wi-Fi' } 14 { 'Ethernet' } 10 { 'Bluetooth' } default { $_.Name } } }) -join ', '))." } else { Chk 1 'Network' 'No network connection.' 'network' }
   # v1.10: read/write check of every drive with a letter (internal, USB, sticks) - up to 512 MiB written and read

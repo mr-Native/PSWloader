@@ -21,6 +21,10 @@ int ps5_smu_allowed(uint32_t msg, uint32_t arg)
     case PS5_SMU_MSG_UNIVERSAL_EXIT:
     case PS5_SMU_MSG_GET_GFX_FREQ:
         return arg == 0;
+    case PS5_SMU_MSG_REQUEST_CORE_PSTATE:
+        return (arg & 0xffu) != 0u && (arg & 0xff00u) == 0u && (arg >> 20) == 0u && (((arg >> 16) & 0xfu) <= 7u);
+    case PS5_SMU_MSG_QUERY_CORE_PSTATE:
+        return arg < 8u;
     case PS5_SMU_MSG_REQUEST_GFXCLK:
         return arg >= PS5_SMU_GFX_MIN_MHZ && arg <= (g_smu_viola ? PS5PRO_SMU_GFX_MAX_MHZ : PS5_SMU_GFX_MAX_MHZ);
     case PS5_SMU_MSG_GET_GFX_VID:                         /* v0.8 */
@@ -56,6 +60,21 @@ int ps5_smu_send(const struct ps5_smn_ops *o, struct ps5_smu_state *s, uint32_t 
     if (value) *value = 0;
     if (!ps5_smu_allowed(msg, arg)) return -1;
     return send_raw(o, s, msg, arg, resp, value);
+}
+
+int ps5_smu_request_core_pstate(const struct ps5_smn_ops *o, struct ps5_smu_state *s,
+                                uint8_t core_mask, uint8_t pstate, uint32_t *resp)
+{
+    if (!core_mask || pstate > 7u) { if (resp) *resp = 0; return -1; }
+    uint32_t arg = (uint32_t)core_mask | (((uint32_t)pstate & 0xfu) << 16);
+    return ps5_smu_send(o, s, PS5_SMU_MSG_REQUEST_CORE_PSTATE, arg, resp, (uint32_t *)0);
+}
+
+int ps5_smu_query_core_pstate(const struct ps5_smn_ops *o, struct ps5_smu_state *s,
+                              uint8_t core, uint32_t *resp, uint32_t *pstate)
+{
+    if (core >= 8u) { if (resp) *resp = 0; if (pstate) *pstate = 0; return -1; }
+    return ps5_smu_send(o, s, PS5_SMU_MSG_QUERY_CORE_PSTATE, (uint32_t)core, resp, pstate);
 }
 
 /* the mailbox protocol itself; callers have checked msg/arg (allow-list or the v0.6 OC range) */

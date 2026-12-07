@@ -24,6 +24,7 @@
  * glue function 104D:9107, which is found through ECAM (no driver owns it on Windows).
  */
 #include <ndis.h>
+#include "ps5gbe-vlan.h"
 
 #define PS5GBE_TAG 'ebg5'
 #define PS5GBE_VERSION 0x00010000
@@ -40,6 +41,7 @@
 #define GBE_REG_MODE 0x10
 #define GBE_REG_MAC_HI 0x14
 #define GBE_REG_MAC_LO 0x18
+#define GBE_REG_MC_HASH 0x1c
 #define GBE_REG_RXBUF 0x30
 #define GBE_REG_TX_DMA_CTRL 0x34
 #define GBE_REG_RX_DMA_CTRL 0x38
@@ -53,6 +55,8 @@
 #define GBE_REG_RX_PCODE 0x78
 #define GBE_REG_TXKICK 0x9c
 #define GBE_REG_RESET 0xac
+#define GBE_REG_MIB_RX_DROP 0x110
+#define GBE_REG_MIB_RX_CRC 0x114
 #define GBE_REG_COAL 0x204
 #define GBE_PCS_BASE 0x4000
 #define GBE_CLK_ENABLE 0x7597c00
@@ -60,7 +64,14 @@
 #define GBE_COAL_VAL 0x10001388
 #define GBE_DMA_STOP 0x2
 #define GBE_DMA_KICK 0x4
-#define GBE_ISR_LSO_RECOVER 0x500000
+#define GBE_MODE_PROMISC 0x10u
+#define GBE_MC_HASH_CLEAR 0x80000000u
+#define GBE_MC_HASH_CLEARED 0x00020000u
+#define GBE_MC_HASH_BUSY 0x00004000u
+#define GBE_MC_HASH_SET 0x00007000u
+#define GBE_MC_HASH_BITS 256u
+#define GBE_ISR_RX_EMPTY 0x22u
+#define GBE_ISR_LSO_RECOVER 0x500000u
 
 #define DESC_DONE 0x80000000u
 #define DESC_WRAP 0x40000000u
@@ -74,10 +85,11 @@
 
 #define RING_SIZE 256
 #define RING_BYTES (RING_SIZE * 16)
+#define RX_RING_MAX 1024u   /* v1.0.13 (ps5-linux mts.h): 1024-entry RX ring with 256 fallback */
 #define TX_SCRATCH_SIZE 0xa0000
-#define RX_POOL_SIZE (RING_SIZE * DESC_RX_LEN)
 #define MAX_FRAME 1514
 #define POLL_MS 2
+#define MC_MAX_LIST 32u
 
 typedef struct _GBE_DESC { ULONG flags, buf, w2, w3; } GBE_DESC;
 
@@ -94,19 +106,22 @@ typedef struct _ADAPTER {
     volatile UCHAR *glue2;         /* glue BAR2 */
     ULONG glue2_len;
     ULONG chip;                    /* (rev & 0xff000000 -> 0x110000/0x120000) | rev & 0xffff */
+    ULONG rx_ring_size, rx_ring_bytes, rx_pool_size;
     GBE_DESC *tx_ring, *rx_ring;
     NDIS_PHYSICAL_ADDRESS tx_ring_pa, rx_ring_pa;
     UCHAR *tx_scratch, *rx_pool;
     NDIS_PHYSICAL_ADDRESS tx_scratch_pa, rx_pool_pa;
     ULONG tx_head, tx_tail, tx_off, rx_head;
-    PMDL rx_mdl[RING_SIZE];
-    PNET_BUFFER_LIST rx_nbl[RING_SIZE];
+    PMDL rx_mdl[RX_RING_MAX];
+    PNET_BUFFER_LIST rx_nbl[RX_RING_MAX];
     UCHAR perm_mac[6], cur_mac[6];
+    UCHAR mc_list[MC_MAX_LIST][6];
+    ULONG mc_count;
     ULONG packet_filter, lookahead;
     LONG paused, halting;
     ULONG link_up, link_tick;
     PEX_TIMER hr_timer; ULONGLONG rx_active_until, link_t;   /* v1.0.12 */
-    ULONG64 tx_ok, rx_ok, tx_bytes, rx_bytes, rx_err, tx_drop;
+    ULONG64 tx_ok, rx_ok, tx_bytes, rx_bytes, rx_err, rx_missed, tx_drop, lso_recover;
 } ADAPTER, *PADAPTER;
 
 static NDIS_HANDLE g_driver;
@@ -358,14 +373,43 @@ static void init_tx_ring(PADAPTER a)
 }
 static void rx_fill(PADAPTER a)
 {
-    for (ULONG i = 0; i < RING_SIZE; i++) {
+    for (ULONG i = 0; i < a->rx_ring_size; i++) {
         a->rx_ring[i].buf = a->rx_pool_pa.LowPart + i * DESC_RX_LEN;
         a->rx_ring[i].w2 = 0;
         a->rx_ring[i].w3 = 0;
         KeMemoryBarrier();
-        a->rx_ring[i].flags = DESC_RX_LEN | (i == RING_SIZE - 1 ? DESC_WRAP : 0);
+        a->rx_ring[i].flags = DESC_RX_LEN | (i == a->rx_ring_size - 1u ? DESC_WRAP : 0);
     }
     a->rx_head = 0;
+}
+/* v1.0.13 (ps5-linux mts_main.c gbe_set_rx_mode): hardware promiscuous + 256-bit multicast hash filter */
+static void apply_rx_filter(PADAPTER a)
+{
+    if (!a->base) return;
+    if (a->packet_filter & NDIS_PACKET_TYPE_PROMISCUOUS) {
+        setb(a, GBE_REG_MODE, GBE_MODE_PROMISC);
+        return;
+    }
+    clrb(a, GBE_REG_MODE, GBE_MODE_PROMISC);
+    if (a->packet_filter & NDIS_PACKET_TYPE_ALL_MULTICAST) {
+        for (ULONG bit = 0; bit < GBE_MC_HASH_BITS; bit++) {
+            wr(a, GBE_REG_MC_HASH, GBE_MC_HASH_SET | bit);
+            for (int t = 0; t < 1000 && (rd(a, GBE_REG_MC_HASH) & GBE_MC_HASH_BUSY); t++)
+                KeStallExecutionProcessor(1);
+        }
+        return;
+    }
+    wr(a, GBE_REG_MC_HASH, GBE_MC_HASH_CLEAR);
+    for (int t = 0; t < 1000 && !(rd(a, GBE_REG_MC_HASH) & GBE_MC_HASH_CLEARED); t++)
+        KeStallExecutionProcessor(1);
+    if (a->packet_filter & NDIS_PACKET_TYPE_MULTICAST) {
+        for (ULONG k = 0; k < a->mc_count; k++) {
+            ULONG bit = ps5gbe_mc_hash(a->mc_list[k]);
+            wr(a, GBE_REG_MC_HASH, GBE_MC_HASH_SET | bit);
+            for (int t = 0; t < 1000 && (rd(a, GBE_REG_MC_HASH) & GBE_MC_HASH_BUSY); t++)
+                KeStallExecutionProcessor(1);
+        }
+    }
 }
 static void init_rings_hw(PADAPTER a)
 {
@@ -581,27 +625,39 @@ static void indicate_link(PADAPTER a)
 static ULONG rx_poll(PADAPTER a)
 {
     PNET_BUFFER_LIST head = NULL, *tail = &head;
-    ULONG n = 0, i = a->rx_head;
-    /* v1.0.11: was 64 frames per poll = 32000 frames/s at the 2 ms poll = 387 Mbit/s.
-       One poll now takes what the ring holds (256 frames = 128000 frames/s). */
-    while (n < RING_SIZE && (a->rx_ring[i].flags & DESC_DONE)) {
+    ULONG n = 0, i = a->rx_head, rsz = a->rx_ring_size;
+    /* v1.0.13 (ps5-linux mts.h): drain up to the full 1024-entry RX ring in one poll */
+    while (n < rsz && (a->rx_ring[i].flags & DESC_DONE)) {
         ULONG len = a->rx_ring[i].flags & DESC_RX_LEN_MASK;
-        if (len >= 60 && len <= DESC_RX_LEN && !a->paused && a->packet_filter) {
+        ULONG w2 = a->rx_ring[i].w2;
+        struct ps5gbe_rx_vlan rv;
+        ps5gbe_decode_rx_vlan(w2, &rv);
+        if (len >= rv.min_len && len <= DESC_RX_LEN && !a->paused && a->packet_filter) {
             PNET_BUFFER_LIST nbl = a->rx_nbl[i];
             NET_BUFFER_DATA_LENGTH(NET_BUFFER_LIST_FIRST_NB(nbl)) = len;
             NET_BUFFER_DATA_OFFSET(NET_BUFFER_LIST_FIRST_NB(nbl)) = 0;
             NET_BUFFER_CURRENT_MDL_OFFSET(NET_BUFFER_LIST_FIRST_NB(nbl)) = 0;
             NET_BUFFER_LIST_NEXT_NBL(nbl) = NULL;
+            if (rv.is_vlan) {
+                NDIS_NET_BUFFER_LIST_8021Q_INFO qi;
+                qi.Value = NULL;
+                qi.TagHeader.UserPriority = rv.user_priority;
+                qi.TagHeader.CanonicalFormatId = rv.cfi;
+                qi.TagHeader.VlanId = rv.vlan_id;
+                NET_BUFFER_LIST_INFO(nbl, Ieee8021QNetBufferListInfo) = qi.Value;
+            } else {
+                NET_BUFFER_LIST_INFO(nbl, Ieee8021QNetBufferListInfo) = NULL;
+            }
             nbl->SourceHandle = a->handle;
             nbl->Status = NDIS_STATUS_SUCCESS;
             *tail = nbl; tail = &NET_BUFFER_LIST_NEXT_NBL(nbl);
             a->rx_ok++; a->rx_bytes += len;
             mark(51 + (a->rx_ok & 1), 0x00e000e0);   /* magenta: frame received */
-        } else if (len < 60 || len > DESC_RX_LEN) {
+        } else if (len < rv.min_len || len > DESC_RX_LEN) {
             a->rx_err++;
         }
         n++;
-        i = (i + 1) % RING_SIZE;
+        i = (i + 1u) % rsz;
     }
     if (!n) return 0;
     if (head) {
@@ -611,11 +667,11 @@ static ULONG rx_poll(PADAPTER a)
         NdisMIndicateReceiveNetBufferLists(a->handle, head, NDIS_DEFAULT_PORT_NUMBER, cnt,
             NDIS_RECEIVE_FLAGS_DISPATCH_LEVEL | NDIS_RECEIVE_FLAGS_RESOURCES);
     }
-    for (ULONG k = 0, j = a->rx_head; k < n; k++, j = (j + 1) % RING_SIZE) {
+    for (ULONG k = 0, j = a->rx_head; k < n; k++, j = (j + 1u) % rsz) {
         a->rx_ring[j].w2 = 0;
         a->rx_ring[j].w3 = 0;
         KeMemoryBarrier();
-        a->rx_ring[j].flags = DESC_RX_LEN | (j == RING_SIZE - 1 ? DESC_WRAP : 0);
+        a->rx_ring[j].flags = DESC_RX_LEN | (j == rsz - 1u ? DESC_WRAP : 0);
     }
     a->rx_head = i;
     setb(a, GBE_REG_RX_DMA_CTRL, GBE_DMA_KICK);
@@ -632,13 +688,16 @@ static ULONG poll_once(PADAPTER a)
     ULONG isr = rd(a, GBE_REG_ISR);
     if (isr) wr(a, GBE_REG_ISR, isr);
     NdisDprAcquireSpinLock(&a->lock);
-    if (isr & GBE_ISR_LSO_RECOVER) tx_rebuild(a);
+    if (isr & GBE_ISR_LSO_RECOVER) { a->lso_recover++; tx_rebuild(a); }
     tx_complete(a);
     NdisDprReleaseSpinLock(&a->lock);
     ULONG got = rx_poll(a);
+    if ((isr & GBE_ISR_RX_EMPTY) && !got) setb(a, GBE_REG_RX_DMA_CTRL, GBE_DMA_KICK);
     ULONGLONG now = KeQueryInterruptTime();
     if (now - a->link_t >= 5000000ull) {   /* v1.0.12: every 500 ms by time (the poll period varies now) */
         a->link_t = now; a->link_tick++;
+        a->rx_missed += rd(a, GBE_REG_MIB_RX_DROP);
+        a->rx_err += rd(a, GBE_REG_MIB_RX_CRC);
         ULONG up = rd(a, GBE_REG_LINK) & 1;
         if (up != a->link_up) { a->link_up = up; indicate_link(a); }
         mark(54, up ? 0x0000ffff : 0x00404040);   /* cyan: link up, grey: down */
@@ -750,7 +809,7 @@ static NDIS_STATUS query(PADAPTER a, NDIS_OID_REQUEST *r)
     case OID_GEN_CURRENT_LOOKAHEAD: u = a->lookahead; break;
     case OID_GEN_LINK_SPEED: u = a->link_up ? 10000000 : 0; break;   /* 100 bps units */
     case OID_GEN_TRANSMIT_BUFFER_SPACE: u = TX_SCRATCH_SIZE; break;
-    case OID_GEN_RECEIVE_BUFFER_SPACE: u = RX_POOL_SIZE; break;
+    case OID_GEN_RECEIVE_BUFFER_SPACE: u = a->rx_pool_size; break;
     case OID_GEN_TRANSMIT_BLOCK_SIZE: case OID_GEN_RECEIVE_BLOCK_SIZE: u = DESC_RX_LEN; break;
     case OID_GEN_VENDOR_ID: u = 0x00ffffff; break;
     case OID_GEN_VENDOR_DESCRIPTION: return put(r, "PS5 Gigabit Ethernet (ps5gbe)", 30);
@@ -765,11 +824,12 @@ static NDIS_STATUS query(PADAPTER a, NDIS_OID_REQUEST *r)
     case OID_GEN_RCV_OK: q = a->rx_ok; return put(r, &q, 8);
     case OID_GEN_XMIT_ERROR: q = a->tx_drop; return put(r, &q, 8);
     case OID_GEN_RCV_ERROR: q = a->rx_err; return put(r, &q, 8);
-    case OID_GEN_RCV_NO_BUFFER: case OID_802_3_RCV_ERROR_ALIGNMENT: case OID_802_3_XMIT_ONE_COLLISION:
+    case OID_GEN_RCV_NO_BUFFER: q = a->rx_missed; return put(r, &q, 8);
+    case OID_802_3_RCV_ERROR_ALIGNMENT: case OID_802_3_XMIT_ONE_COLLISION:
     case OID_802_3_XMIT_MORE_COLLISIONS: u = 0; break;
     case OID_802_3_PERMANENT_ADDRESS: return put(r, a->perm_mac, 6);
     case OID_802_3_CURRENT_ADDRESS: return put(r, a->cur_mac, 6);
-    case OID_802_3_MAXIMUM_LIST_SIZE: u = 32; break;
+    case OID_802_3_MAXIMUM_LIST_SIZE: u = MC_MAX_LIST; break;
     case OID_GEN_STATISTICS: {
         NDIS_STATISTICS_INFO s;
         NdisZeroMemory(&s, sizeof(s));
@@ -778,8 +838,8 @@ static NDIS_STATUS query(PADAPTER a, NDIS_OID_REQUEST *r)
         s.Header.Size = NDIS_SIZEOF_STATISTICS_INFO_REVISION_1;
         s.SupportedStatistics = NDIS_STATISTICS_FLAGS_VALID_DIRECTED_FRAMES_RCV | NDIS_STATISTICS_FLAGS_VALID_BYTES_RCV |
             NDIS_STATISTICS_FLAGS_VALID_DIRECTED_FRAMES_XMIT | NDIS_STATISTICS_FLAGS_VALID_BYTES_XMIT |
-            NDIS_STATISTICS_FLAGS_VALID_RCV_ERROR | NDIS_STATISTICS_FLAGS_VALID_XMIT_ERROR;
-        s.ifHCInUcastPkts = a->rx_ok; s.ifHCInOctets = a->rx_bytes; s.ifInErrors = a->rx_err;
+            NDIS_STATISTICS_FLAGS_VALID_RCV_ERROR | NDIS_STATISTICS_FLAGS_VALID_RCV_DISCARDS | NDIS_STATISTICS_FLAGS_VALID_XMIT_ERROR;
+        s.ifHCInUcastPkts = a->rx_ok; s.ifHCInOctets = a->rx_bytes; s.ifInErrors = a->rx_err; s.ifInDiscards = a->rx_missed;
         s.ifHCOutUcastPkts = a->tx_ok; s.ifHCOutOctets = a->tx_bytes; s.ifOutErrors = a->tx_drop;
         return put(r, &s, sizeof(s));
     }
@@ -794,7 +854,8 @@ static NDIS_STATUS set(PADAPTER a, NDIS_OID_REQUEST *r)
     switch (r->DATA.SET_INFORMATION.Oid) {
     case OID_GEN_CURRENT_PACKET_FILTER:
         if (len < 4) { r->DATA.SET_INFORMATION.BytesNeeded = 4; return NDIS_STATUS_INVALID_LENGTH; }
-        a->packet_filter = *(ULONG *)buf;   /* no hardware filter: MAC delivers unicast/broadcast/multicast */
+        a->packet_filter = *(ULONG *)buf;
+        apply_rx_filter(a);
         r->DATA.SET_INFORMATION.BytesRead = 4;
         return NDIS_STATUS_SUCCESS;
     case OID_GEN_CURRENT_LOOKAHEAD:
@@ -803,7 +864,10 @@ static NDIS_STATUS set(PADAPTER a, NDIS_OID_REQUEST *r)
         r->DATA.SET_INFORMATION.BytesRead = 4;
         return NDIS_STATUS_SUCCESS;
     case OID_802_3_MULTICAST_LIST:
-        if (len % 6 || len / 6 > 32) return NDIS_STATUS_MULTICAST_FULL;
+        if (len % 6 || len / 6 > MC_MAX_LIST) return NDIS_STATUS_MULTICAST_FULL;
+        a->mc_count = len / 6;
+        if (len) NdisMoveMemory(a->mc_list, buf, len);
+        apply_rx_filter(a);
         r->DATA.SET_INFORMATION.BytesRead = len;
         return NDIS_STATUS_SUCCESS;
     case OID_PNP_SET_POWER:
@@ -833,15 +897,15 @@ static VOID cancel_oid(NDIS_HANDLE ctx, PVOID id) { UNREFERENCED_PARAMETER(ctx);
 /* ---------------------------------------------------------------- lifecycle */
 static void free_adapter(PADAPTER a)
 {
-    for (ULONG i = 0; i < RING_SIZE; i++) {
+    for (ULONG i = 0; i < a->rx_ring_size; i++) {
         if (a->rx_nbl[i]) NdisFreeNetBufferList(a->rx_nbl[i]);
         if (a->rx_mdl[i]) NdisFreeMdl(a->rx_mdl[i]);
     }
     if (a->nbl_pool) NdisFreeNetBufferListPool(a->nbl_pool);
     if (a->tx_ring) NdisMFreeSharedMemory(a->handle, RING_BYTES, FALSE, a->tx_ring, a->tx_ring_pa);
-    if (a->rx_ring) NdisMFreeSharedMemory(a->handle, RING_BYTES, FALSE, a->rx_ring, a->rx_ring_pa);
+    if (a->rx_ring) NdisMFreeSharedMemory(a->handle, a->rx_ring_bytes, FALSE, a->rx_ring, a->rx_ring_pa);
     if (a->tx_scratch) NdisMFreeSharedMemory(a->handle, TX_SCRATCH_SIZE, TRUE, a->tx_scratch, a->tx_scratch_pa);
-    if (a->rx_pool) NdisMFreeSharedMemory(a->handle, RX_POOL_SIZE, TRUE, a->rx_pool, a->rx_pool_pa);
+    if (a->rx_pool) NdisMFreeSharedMemory(a->handle, a->rx_pool_size, TRUE, a->rx_pool, a->rx_pool_pa);
     if (a->dma) NdisMDeregisterScatterGatherDma(a->dma);
     if (a->glue) MmUnmapIoSpace((PVOID)a->glue, a->glue_len);
     if (a->glue2) MmUnmapIoSpace((PVOID)a->glue2, a->glue2_len);
@@ -944,15 +1008,28 @@ static NDIS_STATUS initialize(NDIS_HANDLE handle, NDIS_HANDLE drvctx, PNDIS_MINI
 
     step = 6; OK(6);
     NdisMAllocateSharedMemory(handle, RING_BYTES, FALSE, (PVOID *)&a->tx_ring, &a->tx_ring_pa);
-    NdisMAllocateSharedMemory(handle, RING_BYTES, FALSE, (PVOID *)&a->rx_ring, &a->rx_ring_pa);
     NdisMAllocateSharedMemory(handle, TX_SCRATCH_SIZE, TRUE, (PVOID *)&a->tx_scratch, &a->tx_scratch_pa);
-    NdisMAllocateSharedMemory(handle, RX_POOL_SIZE, TRUE, (PVOID *)&a->rx_pool, &a->rx_pool_pa);
+    /* v1.0.13 (ps5-linux mts.h): prefer 1024-entry RX ring (1.5 MiB), fall back to 256 if contiguous DMA < 4 GiB is fragmented */
+    a->rx_ring_size = RX_RING_MAX;
+    a->rx_ring_bytes = a->rx_ring_size * 16u;
+    a->rx_pool_size = a->rx_ring_size * DESC_RX_LEN;
+    NdisMAllocateSharedMemory(handle, a->rx_ring_bytes, FALSE, (PVOID *)&a->rx_ring, &a->rx_ring_pa);
+    NdisMAllocateSharedMemory(handle, a->rx_pool_size, TRUE, (PVOID *)&a->rx_pool, &a->rx_pool_pa);
+    if (!a->rx_ring || !a->rx_pool || !below_4g(a->rx_ring_pa, a->rx_ring_bytes) || !below_4g(a->rx_pool_pa, a->rx_pool_size)) {
+        if (a->rx_ring) { NdisMFreeSharedMemory(handle, a->rx_ring_bytes, FALSE, a->rx_ring, a->rx_ring_pa); a->rx_ring = NULL; }
+        if (a->rx_pool) { NdisMFreeSharedMemory(handle, a->rx_pool_size, TRUE, a->rx_pool, a->rx_pool_pa); a->rx_pool = NULL; }
+        a->rx_ring_size = RING_SIZE;
+        a->rx_ring_bytes = a->rx_ring_size * 16u;
+        a->rx_pool_size = a->rx_ring_size * DESC_RX_LEN;
+        NdisMAllocateSharedMemory(handle, a->rx_ring_bytes, FALSE, (PVOID *)&a->rx_ring, &a->rx_ring_pa);
+        NdisMAllocateSharedMemory(handle, a->rx_pool_size, TRUE, (PVOID *)&a->rx_pool, &a->rx_pool_pa);
+    }
     st = NDIS_STATUS_RESOURCES;
     if (!a->tx_ring || !a->rx_ring || !a->tx_scratch || !a->rx_pool) goto fail;
-    if (!below_4g(a->tx_ring_pa, RING_BYTES) || !below_4g(a->rx_ring_pa, RING_BYTES) ||
-        !below_4g(a->tx_scratch_pa, TX_SCRATCH_SIZE) || !below_4g(a->rx_pool_pa, RX_POOL_SIZE)) goto fail;
+    if (!below_4g(a->tx_ring_pa, RING_BYTES) || !below_4g(a->rx_ring_pa, a->rx_ring_bytes) ||
+        !below_4g(a->tx_scratch_pa, TX_SCRATCH_SIZE) || !below_4g(a->rx_pool_pa, a->rx_pool_size)) goto fail;
     NdisZeroMemory(a->tx_ring, RING_BYTES);
-    NdisZeroMemory(a->rx_ring, RING_BYTES);
+    NdisZeroMemory(a->rx_ring, a->rx_ring_bytes);
 
     NET_BUFFER_LIST_POOL_PARAMETERS pp;
     NdisZeroMemory(&pp, sizeof(pp));
@@ -965,7 +1042,7 @@ static NDIS_STATUS initialize(NDIS_HANDLE handle, NDIS_HANDLE drvctx, PNDIS_MINI
     step = 7; OK(7);
     a->nbl_pool = NdisAllocateNetBufferListPool(handle, &pp);
     if (!a->nbl_pool) goto fail;
-    for (ULONG i = 0; i < RING_SIZE; i++) {
+    for (ULONG i = 0; i < a->rx_ring_size; i++) {
         a->rx_mdl[i] = NdisAllocateMdl(handle, a->rx_pool + i * DESC_RX_LEN, DESC_RX_LEN);
         if (!a->rx_mdl[i]) goto fail;
         a->rx_nbl[i] = NdisAllocateNetBufferAndNetBufferList(a->nbl_pool, 0, 0, a->rx_mdl[i], 0, DESC_RX_LEN);
@@ -1030,7 +1107,7 @@ static NDIS_STATUS initialize(NDIS_HANDLE handle, NDIS_HANDLE drvctx, PNDIS_MINI
     ga.IfConnectorPresent = TRUE;
     ga.SupportedStatistics = NDIS_STATISTICS_DIRECTED_FRAMES_RCV_SUPPORTED | NDIS_STATISTICS_BYTES_RCV_SUPPORTED |
         NDIS_STATISTICS_DIRECTED_FRAMES_XMIT_SUPPORTED | NDIS_STATISTICS_BYTES_XMIT_SUPPORTED |
-        NDIS_STATISTICS_RCV_ERROR_SUPPORTED | NDIS_STATISTICS_XMIT_ERROR_SUPPORTED;
+        NDIS_STATISTICS_RCV_ERROR_SUPPORTED | NDIS_STATISTICS_RCV_DISCARDS_SUPPORTED | NDIS_STATISTICS_XMIT_ERROR_SUPPORTED;
     ga.SupportedOidList = g_oids;
     ga.SupportedOidListLength = sizeof(g_oids);
     step = 9; OK(9);

@@ -12,6 +12,19 @@ $Title = 'PSWloader Display'
 $Choices = @('auto', '1920x1080@60', '1920x1080@120', '2560x1440@60', '2560x1440@120', '3440x1440@60', '3440x1440@100', '3840x2160@60', '1280x720@144')   # = ps5_set_res (ps5-settings.h v1.10)
 $Guid = '{5efc5ae0-b753-4f7a-a662-e34d15a6d8e5}'   # PS5_POWER_PRESET_GUID
 
+# Reading UEFI variables (SeSystemEnvironmentPrivilege) and mounting the ESP require elevation.
+# Auto-relaunch elevated when invoked interactively without Admin rights so users never see a false "firmware too old" error.
+if (-not $Preview) {
+  $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+  if (-not $isAdmin) {
+    if ($List -or $Set) { Write-Error 'Administrator privileges are required to read UEFI display info or write PS5UEFI.CFG.'; exit 5 }
+    try {
+      Start-Process powershell.exe -Verb RunAs -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"")
+      exit 0
+    } catch { exit 5 }
+  }
+}
+
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -87,10 +100,25 @@ function Set-Resolution($Root, [int]$Choice) {
 
 function Get-ChoiceText([int]$c) { if ($c -eq 0) { 'Automatic (native resolution of the monitor)' } else { $Choices[$c] -replace 'x', ' x ' -replace '@', ' at ' -replace '$', ' Hz' } }
 
+function Get-LiveModeText {
+  try {
+    $vc = Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue |
+          Where-Object { $_.CurrentHorizontalResolution -gt 0 -and $_.CurrentVerticalResolution -gt 0 } |
+          Select-Object -First 1
+    if ($vc) {
+      $hz = if ($vc.CurrentRefreshRate -gt 0) { " at $($vc.CurrentRefreshRate) Hz" } else { '' }
+      return "$($vc.CurrentHorizontalResolution) x $($vc.CurrentVerticalResolution)$hz"
+    }
+  } catch { }
+  return $null
+}
+
 $info = Get-DisplayInfo
 if ($List) {
   if (-not $info) { 'Ps5DisplayInfo not found: PSWloader firmware r5.27 or newer is needed.'; exit 2 }
-  "current:   $(if ($info.Current) { $Choices[$info.Current] } else { 'other' })"
+  $live = Get-LiveModeText
+  if ($live) { "live:      $live" }
+  "boot:      $(if ($info.Current) { $Choices[$info.Current] } else { 'other' })"
   "requested: $($Choices[[Math]::Min($info.Requested, 8)]) (result $(@('automatic', 'applied', 'not offered by the monitor')[[Math]::Min($info.Result, 2)]))"
   "offered:   $((1..8 | Where-Object { $info.Mask -band (1 -shl $_) } | ForEach-Object { $Choices[$_] }) -join ', ')"
   "settings:  ESP partition $($info.ConfigEsp)"
@@ -255,9 +283,11 @@ if (-not $info) {
 }
 $items = @(0) + @(1..8 | Where-Object { $info.Mask -band (1 -shl $_) })
 $sel = [array]::IndexOf($items, [int]$info.Requested); if ($sel -lt 0) { $sel = 0 }
-$now = if ($info.Current) { Get-ChoiceText $info.Current } else { 'a mode not in this list' }
+$bootNow = if ($info.Current) { Get-ChoiceText $info.Current } else { 'a mode not in this list' }
+$liveNow = Get-LiveModeText
+$now = if ($liveNow) { "$liveNow (UEFI boot mode: $bootNow)" } else { $bootNow }
 $text = "Now: $now." + $(if ($info.Result -eq 2) { " The saved resolution $(Get-ChoiceText $info.Requested) is not offered by this monitor." } else { '' }) +
-        "`nChoose the resolution PSWloader starts with. Windows restarts to apply it."
+        "`nChoose the UEFI boot resolution PSWloader starts with (Windows restarts to apply it). You can also switch resolutions and refresh rates live in Windows Settings -> System -> Display."
 $pick = Show-PswChoice -Bar $Title -Head 'Choose the resolution' -Text $text -Items @($items | ForEach-Object { Get-ChoiceText $_ }) -Selected $sel `
           -One 'Apply and restart' -Two 'Cancel' -Preview $Preview
 if ($Preview -or $pick -lt 0) { exit 0 }

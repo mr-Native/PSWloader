@@ -54,7 +54,7 @@ function Set-Status([string]$Phase, [string]$Text, [int]$Percent = -1, [hashtabl
 function Compare-PswVersion([string]$A, [string]$B) {
   $re = '^\s*[vV]?(\d+(?:\.\d+)*)(?:-(\S+))?\s*$'
   if ($A -notmatch $re -or $B -notmatch $re) { return $null }
-  $p = foreach ($v in $A, $B) { [void]($v -match $re); $n = @($Matches[1].Split('.') | ForEach-Object { [int]$_ }); while ($n.Count -lt 3) { $n += 0 }; , @($n, $Matches[2]) }
+  $p = foreach ($v in $A, $B) { [void]($v -match $re); $n = @($Matches[1].Split('.') | ForEach-Object { [int]$_ }); while ($n.Count -lt 3) { $n += 0 }; if ($n.Count -eq 3 -and $n[0] -eq 1 -and $n[1] -eq 3 -and $n[2] -eq 31) { $n = @(1, 3, 3, 1) }; , @($n, $Matches[2]) }
   for ($i = 0; $i -lt [Math]::Max($p[0][0].Count, $p[1][0].Count); $i++) {
     $x = if ($i -lt $p[0][0].Count) { $p[0][0][$i] } else { 0 }; $y = if ($i -lt $p[1][0].Count) { $p[1][0][$i] } else { 0 }
     if ($x -ne $y) { return [Math]::Sign($x - $y) } }
@@ -100,7 +100,7 @@ try {
 
   if ($action -eq 'prepare') {
     $tag = [string]$req.tag
-    if ($tag -notmatch '^v\d+(\.\d+){1,3}(-[A-Za-z0-9._]+)?$') { Fail "Not a release name: $tag" }
+    if ($tag -notmatch '^v\d+(\.\d+){1,3}(-[A-Za-z0-9._-]+)?$') { Fail "Not a release name: $tag" }
     $inst = [string](Read-Json "$Data\version.json").version
     $cmp = Compare-PswVersion $tag $inst
     if ($inst -and ($null -eq $cmp -or $cmp -le 0)) { Fail "PSWloader $tag is not newer than the installed $inst." }   # never a downgrade or a reinstall
@@ -192,18 +192,20 @@ try {
     $tag = [string]$pv.version
     $inst = [string](Read-Json "$Data\version.json").version
     $cmp = Compare-PswVersion $tag $inst
-    if ($inst -and ($null -eq $cmp -or $cmp -le 0)) { Remove-Item -LiteralPath $PkgDir -Recurse -Force -ErrorAction SilentlyContinue; Fail "PSWloader $tag is not newer than the installed $inst." }
+    if ($inst -and ($null -eq $cmp -or $cmp -lt 0)) { Remove-Item -LiteralPath $PkgDir -Recurse -Force -ErrorAction SilentlyContinue; Fail "PSWloader $tag is older than the installed $inst." }
     $prev = [string](Read-Json "$Data\version.json").version
     Set-Status 'installing' "Installing PSWloader $tag ..." 0 @{ version = $tag }
     New-Item -ItemType Directory -Force "$SetupDir\Update" | Out-Null
+    Remove-Item -LiteralPath "$SetupDir\Update\last-result.txt", "$SetupDir\Update\last-warnings.txt" -Force -ErrorAction SilentlyContinue
     Set-Content -LiteralPath $ProgressFile -Value "1`tStarting the update to PSWloader $tag" -Encoding UTF8
     $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
     $p = Start-Process -FilePath $ps -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "`"$PkgDir\engine\PSWUpdate.ps1`"", '-Root', "`"$PkgDir`"", '-Quiet') -WindowStyle Hidden -Wait -PassThru
     $code = $p.ExitCode
     $lr = try { [string](Get-Content -LiteralPath "$SetupDir\Update\last-result.txt" -Raw -ErrorAction Stop).Trim() } catch { '' }
-    $status = ($lr -split '\|')[0]; if (-not $status) { $status = @{ 0 = 'OK'; 1 = 'WARN'; 3 = 'BLOCKED' }[$code]; if (-not $status) { $status = 'FAIL' } }
+    $status = ($lr -split '\|')[0]
+    if (-not $status) { $status = if ($code -eq 0) { 'OK' } elseif ($code -eq 3) { 'BLOCKED' } else { 'FAIL' } }
     $warn = @(try { Get-Content -LiteralPath "$SetupDir\Update\last-warnings.txt" -Encoding UTF8 -ErrorAction Stop | Where-Object { $_ } } catch { })
-    $res = [ordered]@{ version = $tag; previous = $prev; status = $status; exit = $code; warnings = $warn; log = ($lr -split '\|')[2]; at = (Get-Date).ToString('o') }
+    $res = [ordered]@{ version = $tag; previous = $prev; status = $status; exit = $code; payloadChanged = [bool]$pv.payloadChanged; warnings = $warn; log = ($lr -split '\|')[2]; at = (Get-Date).ToString('o') }
     ($res | ConvertTo-Json -Depth 3) | Set-Content -LiteralPath $ResultFile -Encoding UTF8
     Log "PSWUpdate exit $code ($status)"
     if ($status -eq 'FAIL' -or $status -eq 'BLOCKED') {
@@ -211,6 +213,10 @@ try {
       Fail $(if ($status -eq 'BLOCKED') { 'This update cannot be installed on this installation - see the update log.' } else { 'The update could not be installed - see the update log.' })
     }
     # the full-screen cover on the following start(s) (PSWloader Reboot Cover task, registered by PSWUpdate.ps1)
+    try {
+      $prk = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey('SOFTWARE\PSWloader\PendingRestart', $true, [Microsoft.Win32.RegistryOptions]::Volatile)
+      if ($prk) { $prk.SetValue('Reason', 'update'); $prk.SetValue('Version', [string]$tag); $prk.SetValue('At', (Get-Date).ToString('o')); $prk.Close() }
+    } catch { }
     Set-Content -LiteralPath "$SetupDir\Update\reboot-pending.txt" -Value @('phase=applying', "step=PSWloader $tag") -Encoding UTF8
     Add-Content -LiteralPath $ProgressFile -Value "100`tRestarting the console ..." -Encoding UTF8
     Remove-Item -LiteralPath $PkgDir -Recurse -Force -ErrorAction SilentlyContinue

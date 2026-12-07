@@ -33,6 +33,7 @@
 #define PS5_HP_SERVICE_HDMI    0x10
 #define PS5_HP_EV_UNPLUG       0x01
 #define PS5_HP_EV_EDID         0x02
+#define PS5_HP_EV_LINK_UP      0x03   /* v1.36 (ps5-linux c8fe83a4): VERDE link-up notification */
 #define PS5_HP_EDID_MAX        512u     /* stored EDID bytes; longer EDIDs compare as different      */
 #define PS5_HP_QUEUE           16u
 #define PS5_HP_POLL_MAX_MSGS   8u       /* per poll tick                                              */
@@ -43,6 +44,8 @@
 #define PS5_HP_MAX_ATTEMPTS    3u       /* per event; backoff 1 s, 2 s                                */
 #define PS5_HP_RATE_WINDOW_MS  60000u   /* more than PS5_HP_RATE_MAX good replays in this window ...  */
 #define PS5_HP_RATE_MAX        3u       /* ... -> hold until the next unplug event                    */
+#define PS5_HP_VERDE_STORM_WINDOW_MS 120000u /* v1.36 (ps5-linux): at most 4 identical-EDID hotplugs in 120 s on VERDE */
+#define PS5_HP_VERDE_STORM_MAX 4u       /* 5th identical EDID in window -> suppress until replug/EDID change */
 #define PS5_HP_STORM_WINDOW_MS 10000u
 #define PS5_HP_STORM_MSGS      64u      /* polled messages per window before polling pauses          */
 #define PS5_HP_STORM_PAUSE_MS  10000u
@@ -71,8 +74,9 @@ enum ps5_hp_mode { PS5_HP_OFF = 0, PS5_HP_LOG = 1, PS5_HP_REPLAY_BOOT = 2, PS5_H
 
 /* v1.13: modes ps5pwr may pick / program = the DCN replays of the release firmware r5.24 (build-uefi --display-replay
  * 3440p60 3440p100 ugreen1440p60 2560x1440p120 720p144, plus the always present 1080p60) */
-#define PS5_HP_PICK_MASK ((1u << PS5_MODE_1080P60) | (1u << PS5_MODE_3440P60) | (1u << PS5_MODE_3440P100) | \
-                          (1u << PS5_MODE_UGREEN1440P60) | (1u << PS5_MODE_2560P120) | (1u << PS5_MODE_720P144))
+#define PS5_HP_PICK_MASK ((1u << PS5_MODE_1080P60) | (1u << PS5_MODE_1440P60) | (1u << PS5_MODE_3440P60) | \
+                          (1u << PS5_MODE_3440P100) | (1u << PS5_MODE_UGREEN1440P60) | (1u << PS5_MODE_2560P120) | \
+                          (1u << PS5_MODE_720P144))
 /* v1.13: the mode for a new EDID, same rule as the firmware refresh=max (highest refresh at the native resolution) */
 struct ps5_hp_pick {
     uint32_t seq;                          /* 1, 2, ... per picked EDID                                */
@@ -154,6 +158,20 @@ struct ps5_hp {
     /* v1.33 re-detection: end of the window after our own start (0 = closed); the one unplug / EDID already taken */
     uint64_t redetect_until_ms;
     int redetect_unplug, redetect_edid;
+    /* v1.35: native HDMI 2.1 FRL on FLAVA3 (4K100 VIC 117 / 4K120 VIC 118) */
+    uint8_t frl_rate;                      /* trained FRL rate from EDID byte 0 bits 3:1 (0..6) */
+    uint8_t manual_used;                   /* 1 after any FLAVA3 manual mode: refresh 1440p stock counters (ps5-linux) */
+    int frl_active;                        /* 1 while FLAVA3 is driving native FRL (needs SCDC 0x31=0 on TMDS exit) */
+    /* v1.36 (ps5-linux c8fe83a4): VERDE CTA HDR block strip when infoframes are off + event 3 link-up + storm guard */
+    int verde_hide_hdr;                    /* 1: strip CTA HDR static metadata block from EDID on VERDE */
+    int verde_hotplug_guard;               /* 1: suppress VERDE identical-EDID storms (>4 in 120 s until replug) */
+    unsigned verde_same_edids;             /* consecutive identical-EDID hotplugs in current 120 s window on VERDE */
+    uint64_t verde_same_since_ms;          /* start timestamp of current 120 s VERDE identical-EDID window */
+    uint32_t verde_link_up;                /* count of HDMI event 0x03 link-up notifications on VERDE */
+    uint32_t verde_hdr_stripped;           /* count of EDIDs where CTA HDR block was stripped on VERDE */
+    uint32_t verde_hp_suppressed;          /* count of VERDE identical-EDID hotplugs suppressed by storm guard */
+    void (*sleep_ms)(void *ctx, unsigned ms);
+    void *sleep_ctx;
 };
 
 /* supplied by the caller (driver: DbgPrintEx + ring; host test: buffer) */

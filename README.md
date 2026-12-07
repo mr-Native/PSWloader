@@ -12,26 +12,18 @@ The Windows kernel is used as Microsoft ships it, PatchGuard stays on, and Windo
 
 - Latest stock Windows 11 from the official Microsoft ISO
 - Secure Boot and TPM 2.0 on, test mode off: the PS5 drivers are signed with PSWloader's own key (Custom Kernel Signers)
-- GPU driver (*AMD Oberon*, *AMD Viola* on PS5 Pro): DirectX 11, DirectX 12, Vulkan and OpenGL 4.6
-- HDMI output with HDMI audio
+- GPU driver (AMD Oberon, AMD Viola on PS5 Pro): 6 GB default dedicated VRAM (10.33 GB GPU pool), DirectX 11, DirectX 12 Ultimate (Feature Level 12_2), Vulkan, OpenGL 4.6, PCVR / VR support (Vulkan ICD, H.264 hardware encoder, ADL) and optional all 40 GPU compute units on PS5 Fat/Slim
+- HDMI output with HDMI audio, high-refresh TMDS (up to 600 MHz), DisplayID 1.3/2.0 and native HDMI 2.1 FRL (4K@100 / 4K@120 on FLAVA3)
 - All 8 CPU cores / 16 threads; Windows power plans set the CPU clock, boost up to about 3.5 GHz
 - Install to an internal M.2 SSD or a USB drive
 - Wired Ethernet, on-board Wi-Fi (2.4 GHz / 5 GHz), Bluetooth, USB devices
-- Power button shutdown, automatic fan control, power profiles *Performance* and *Efficiency*
+- Console power button controls: 1× short press = reboot, hold ≥ 2 s = clean shutdown, 3× within 5 s = blind Display Rescue, 5× within 5 s = reboot to UEFI Boot Manager
+- Automatic fan control, power profiles *Performance* and *Efficiency*
 - Firmware setup with boot order, display and power settings and a system check
 - Restart from Windows boots straight back into Windows, without GameOS
-- **PSWloader Dashboard** in Windows: hardware overview, power profiles and fan curve, console light colour, health check
-  with automatic repair, support zip and updates
-
-**PS5 Pro:** supported since v1.3 on system software 11.00 to 13.60, with the full GPU (60 compute units) on 13.00, 13.20
-and 13.60. It is **not yet tested on a real PS5 Pro**. If you own one, please try it and send a support zip (Dashboard → Tools) in an issue, or a DM on X/Twitter: @mrNative_
+- **PSWloader Dashboard** in Windows (English, Deutsch, Español, Français, 简体中文): hardware overview with live DXGI VRAM readout, power profiles, fan curve, 40 GPU compute units switch, console light colour, health check with integrated troubleshooting & crash clearing, support zip and in-app updates
 
 PSWloader is tested and built on a PS5 Fat with system software 13.60.
-
-**Other system software versions:** PSWloader is built to run on the same versions as PS5 Linux (3.00 to 13.60 on
-Fat and Slim): the firmware takes the PCI layout from the console instead of fixed values measured on 13.60. Only
-13.60 is tested so far. If you use another version and run into problems, please report them in an issue, with the logs listed
-in [Troubleshooting](docs/troubleshooting.md#reporting-a-problem).
 
 ## Requirements
 
@@ -52,22 +44,20 @@ Download the files from the [latest release](../../releases/latest).
 3. Copy `PSWloader.elf` into a folder of the Payload Manager on the console.
 4. Plug in the Windows USB installer drive and your target drive, then start **PSWloader.elf**. When the orange light stays on, wake the console.
 5. On the PSWloader screen press `DEL` and pick the Windows USB installer drive. On an NTFS drive the console restarts once by itself.
-6. Install Windows as usual. If Setup asks about an upgrade, choose **No**. On the internal M.2 SSD, ignore the two tiny reserved partitions (~33 MB and ~17 MB) — they belong to PlayStation (GameOS) and must stay untouched; only delete any other existing partitions and install into the unallocated space.
+6. Install Windows as usual. If Setup asks about an upgrade, choose **No**. On the internal M.2 SSD, ignore the two tiny reserved partitions (~33 MB and ~17 MB) - they belong to PlayStation (GameOS) and must stay untouched; only delete any other existing partitions and install into the unallocated space.
 7. Setup restarts come back through PSWloader by themselves and Setup continues automatically (you can unplug the USB installer drive after the first restart). If a restart ever ends in GameOS, start **PSWloader.elf** again.
-8. Before the first sign-in Windows shows **"Just a moment..."** while all PS5 drivers and tools install automatically. This usually takes 5–15 minutes; do not switch the console off. On the first sign-in, confirm the restart prompt to activate all drivers.
+8. Before the first sign-in Windows shows **"Just a moment..."** while all PS5 drivers and tools install automatically. This usually takes 5-15 minutes; do not switch the console off. On the first sign-in, confirm the restart prompt to activate all drivers.
 9. Press `ESC` on the PSWloader screen to open the UEFI menu: under *Boot → Boot order*, move the installed Windows drive to the top if needed. Optionally turn on **Fast boot** (shorter start screen).
 
-**Please read carefully:**
-Secure Boot, TPM 2.0 (a software TPM in the firmware) and the driver signature are set up during the installation; test
-mode stays off. Many anti-cheat systems in games still refuse it: they only accept drivers signed by Microsoft, and the PS5
-drivers are signed with PSWloader's own key.
+**Please read carefully (Kernel Anti-Cheat Games):**
+PSWloader runs Windows the way it is meant to run: with Secure Boot, TPM 2.0 (a software TPM in the firmware) and its own signed drivers (Custom Kernel Signers, CKS) - no test mode. Most anti-cheat systems, such as Easy Anti-Cheat, BattlEye or Vanguard, still refuse these drivers because they only trust drivers signed through Microsoft's developer program, which costs a few hundred euros every year. If you would like to see anti-cheat games on PSWloader one day, you can help cover this via [Buy Me a Coffee](https://buymeacoffee.com/mrnative). Please keep in mind: this is the hurdle we know about today - once it is cleared, we can look at whatever technical hurdles come next, so there is no guarantee that it will work.
 
 PSWloader does not write to the console's flash or to GameOS data. On the internal SSD Windows only sees the area
 behind GameOS, and writes into the GameOS area are blocked. Back up anything important before installing anyway.
 
 ## Troubleshooting
 
-Fixes for common problems, known issues and the logs to attach to an issue are in **[docs/troubleshooting.md](docs/troubleshooting.md)**.
+Fixes for common problems, known issues and how to collect logs (**Support zip** in Windows or an empty `pswloader.txt` on a FAT32 USB drive if Windows does not start) are in **[docs/troubleshooting.md](docs/troubleshooting.md)**.
 
 ## Updating an existing installation
 
@@ -85,6 +75,8 @@ update and need no new `PSWloader.elf`; replace the ELF only when a release says
 If you enjoy this project and want to support my work, I'd be really happy if you bought me a coffee: https://buymeacoffee.com/mrnative
 
 If you're a content creator showcasing PSWloader, it would be great if you could link this GitHub repository as well as my [Buy Me a Coffee](https://buymeacoffee.com/mrnative) page and give it a quick mention.
+
+**Thanks to our Supporters!:** melongasoil, nolla58, OMEGA-ALMIGHTY, blackie chan, Raiyan Hussain & all other supporters
 
 ## Building from source
 

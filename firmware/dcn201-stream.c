@@ -70,8 +70,11 @@ int ps5_dcn201_pixel_dto(const struct ps5_dcn201_mmio *io,uint32_t *reference_hz
 int ps5_dcn201_pixel_dto_hz(const struct ps5_dcn201_mmio *io,uint32_t pixel_hz,uint32_t *reference_hz) {
  if(!io || !io->read || !io->write || !reference_hz || !pixel_hz)return -1;
  uint32_t count=0;
- /* CLK segment0 0x16c00 + CLK4_CLK2_CURRENT_CNT 0x467f, dwords. */
+ /* CLK segment0 0x16c00 + CLK4_CLK2_CURRENT_CNT 0x467f, dwords.
+  * Upstream Linux dcn201_clk_mgr.c defaults dprefclk_khz to 600000 kHz (count=6000) when
+  * CLK4_CLK2_CURRENT_CNT reads 0 (observed on PS5 Pro Viola 1002:13DA where CLK4 counters are gated). */
  if(io->read(io->context,0x6c9fc,&count))return -2;
+ if(count==0)count=6000U;
  if(count<1000 || count>12000)return -4;
  const struct ps5_dcn201_register_write w[]={
   {0x500,0x10,0},

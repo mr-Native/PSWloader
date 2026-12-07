@@ -4,7 +4,7 @@
 set -eu
 D=$(cd "$(dirname "$0")" && pwd); R=$D/../../firmware; O=${TMPDIR:-/tmp}/ps5pwr-hotplug-test.$$
 mkdir -p "$O"; trap 'rm -rf "$O"' EXIT
-SRC="$D/test_ps5pwr_hotplug.c $D/ps5pwr-hotplug.c $R/icc-power.c $R/icc-hdmi.c $R/hdmi-commands.c $R/flava3-prepare.c $R/flava3-video.c $R/verde-video.c $R/ps5-display-mode.c"
+SRC="$D/test_ps5pwr_hotplug.c $D/ps5pwr-hotplug.c $R/icc-power.c $R/icc-hdmi.c $R/hdmi-commands.c $R/flava3-prepare.c $R/flava3-video.c $R/flava3-frl.c $R/verde-video.c $R/ps5-display-mode.c"
 gcc -std=c11 -O2 -Wall -Wextra -Werror -DPS5_ICC_LINUX_NOTIFY=1 -DPS5_TESTDATA="\"$R/testdata\"" -I"$R" -o "$O/t-gcc" $SRC
 "$O/t-gcc" "$@"
 clang -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \

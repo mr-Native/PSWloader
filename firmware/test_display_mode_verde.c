@@ -56,10 +56,10 @@ int main(void) {
     {   struct ps5_edid_info far = e; far.dtd[0].clock_khz = 497780;              /* two steps: not the same timing */
         CHECK(ps5_display_offered(&far, PS5_MODE_2560P120) != 1); }
 
-    unsigned nf = ps5_edid_candidates(&e, c, 32);                                 /* (2) FLAVA3: no recipe for 1080p240 */
-    CHECK(has(c, nf, 2560, 1440, 120) && !has(c, nf, 1920, 1080, 240));
+    unsigned nf = ps5_edid_candidates(&e, c, 32);                                 /* (2) FLAVA3 v1.3.3: manual up to 600 MHz includes 1080p240 */
+    CHECK(has(c, nf, 2560, 1440, 120) && has(c, nf, 1920, 1080, 240));
     unsigned nv = ps5_edid_candidates_for(&e, c, 32, PS5_BRIDGE_VERDE);
-    CHECK(has(c, nv, 2560, 1440, 120) && has(c, nv, 1920, 1080, 240) && nv == nf + 1);
+    CHECK(has(c, nv, 2560, 1440, 120) && has(c, nv, 1920, 1080, 240) && nv == nf);
     printf("FLAVA3 %u candidate(s), VERDE %u\n", nf, nv);
 
     make_monitor(raw, &q120, &f240, 100);                                         /* sink limit 500 MHz: 1080p240 out */

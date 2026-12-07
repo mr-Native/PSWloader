@@ -1,0 +1,43 @@
+diff --git a/driver/umd/router/router.cpp b/driver/umd/router/router.cpp
+index d1262a7e..1888cd46 100644
+--- a/driver/umd/router/router.cpp
++++ b/driver/umd/router/router.cpp
+@@ -716,13 +716,35 @@ static HRESULT Forward(const char *entry, D3D10DDIARG_OPENADAPTER *args, size_t
+     char recordWord[32];
+     char kmdWord[48];
+     if (d.route == Route::Hosted) {
+-        hostedHr = TryGpu(c.hosted, entry, args, tableBytes);
++        // Route DWM on OpenAdapter10_2 to the full FL 12_1 DXVK D3D11 UMD so DWM can natively open
++        // DX11 Flip-model swapchains with DXGI_USAGE_UNORDERED_ACCESS (e.g. Overwatch DX11), with
++        // automatic fallback to bc250d3d_zink and bc250d3d CPU UMD.
++        wchar_t dxvkPath[PathChars] = {};
++        if (!strcmp(entry, "OpenAdapter10_2")) {
++            wchar_t dir[PathChars] = {};
++            ModuleDirectory(dir, PathChars);
++            wchar_t *slash = dir[0] ? wcsrchr(dir, L'\\') : nullptr;
++            if (slash) {
++                *slash = 0;
++#ifdef _WIN64
++                _snwprintf_s(dxvkPath, PathChars, _TRUNCATE, L"%ls\\d3d11\\amdgpu_wddm_d3d11.dll", dir);
++#else
++                _snwprintf_s(dxvkPath, PathChars, _TRUNCATE, L"%ls\\d3d11\\amdgpu_wddm_d3d1132.dll", dir);
++#endif
++            }
++        }
++        hostedHr = dxvkPath[0] ? TryGpu(dxvkPath, entry, args, tableBytes) : E_NOINTERFACE;
++        const wchar_t *usedModule = dxvkPath;
++        if (FAILED(hostedHr)) {
++            hostedHr = TryGpu(c.hosted, entry, args, tableBytes);
++            usedModule = c.hosted;
++        }
+         if (SUCCEEDED(hostedHr)) {
+             // The front goes on only after the hosted open succeeded, so the hosted table it saves is the
+             // real one and a failed hosted open still restores the caller's table untouched (TryGpu).
+-            const char *front = InstallFront(c, entry, args, exe);
++            const char *front = (usedModule == c.hosted) ? InstallFront(c, entry, args, exe) : "dxvk-native";
+             const char *kmd = TellCompositor(exe, args, BC250_DESKTOP_ROUTE_GPU, kmdWord, sizeof(kmdWord));
+-            Report(c, exe, entry, d, hostedHr, false, c.hosted, hostedHr, front,
++            Report(c, exe, entry, d, hostedHr, false, usedModule, hostedHr, front,
+                    PublishRoute(exe, BC250_DESKTOP_ROUTE_GPU, hostedHr, recordWord, sizeof(recordWord)), kmd);
+             return hostedHr;
+         }

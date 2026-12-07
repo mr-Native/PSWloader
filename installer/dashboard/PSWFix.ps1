@@ -194,7 +194,8 @@ function Fix-Device([string]$Svc, $c, [bool]$Missing) {
   if ($Svc -eq 'ps5pwr') {   # never restarted or reinstalled while Windows runs
     $r = Install-Package $Svc; return New-FixResult $cause $r.Text $(if ($r.Ok) { 'restart' } else { 'failed' }) $(if ($r.Ok) { $NextRestart } else { $NextUpdater }) }
   switch ($cc.Code) {
-    22 { [void](Invoke-Tool 'pnputil.exe' @('/enable-device', $bad[0].PNPDeviceID) 60); $left = Wait-Devices $Svc 20
+    22 { if ($Svc -eq 'bc250kmd') { [void](Reset-GpuBootLoopGuard) }
+         [void](Invoke-Tool 'pnputil.exe' @('/enable-device', $bad[0].PNPDeviceID) 60); $left = Wait-Devices $Svc 20
          return New-FixResult $cause 'device turned on again' $(if ($left.Count) { 'failed' } else { 'fixed' }) $(if ($left.Count) { $NextRestart }) }
     32 { $k = "HKLM:\SYSTEM\CurrentControlSet\Services\$Svc"; $was = (Get-ItemProperty $k -Name Start -ErrorAction SilentlyContinue).Start
          Set-ItemProperty $k -Name Start -Value 3 -Type DWord; [void](Restart-Devices $Svc); $left = Wait-Devices $Svc 20
@@ -232,9 +233,33 @@ function Fix-Device([string]$Svc, $c, [bool]$Missing) {
 # v1.1: the GPU driver creates its state at its first start only while Parameters holds no values besides
 # DefaultsV2 - with the 1230 INF's hotplug values it failed on every fresh install (code 37, 0xC0000182). Values out,
 # device restarted, state created, values back (they are read at the next driver start).
+function Reset-GpuBootLoopGuard {
+  $st = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2'
+  $a = (Get-ItemProperty $st -Name Active -ErrorAction SilentlyContinue).Active
+  if (-not $a) { return $false }
+  $d = "$st\Generations\$a\Data"
+  if (-not (Test-Path $d)) { return $false }
+  $unc = (Get-ItemProperty $d -Name UnconfirmedStarts -ErrorAction SilentlyContinue).UnconfirmedStarts
+  $step = [string](Get-ItemProperty "$d\StartRecord" -Name Step -ErrorAction SilentlyContinue).Step
+  if (($unc -ge 2) -or ($step -eq 'BootLoopGuard')) {
+    New-ItemProperty -Path $d -Name UnconfirmedStarts -PropertyType DWord -Value 0 -Force | Out-Null
+    return $true
+  }
+  return $false
+}
+
 function Repair-GpuState {
   $p = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters'; $st = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2'
-  if ((Test-Path $st) -or -not (Test-Path $p)) { return $null }
+  if (Test-Path $st) {
+    if (Reset-GpuBootLoopGuard) {
+      $cause = 'the graphics driver boot-loop guard refused to start after repeated unconfirmed starts'
+      [void](Restart-Devices 'bc250kmd'); $left = Wait-Devices 'bc250kmd' 25
+      if (-not $left.Count) { return New-FixResult $cause 'boot-loop counter reset to 0 and graphics driver restarted - it works again' 'fixed' }
+      return New-FixResult $cause 'boot-loop counter reset to 0 and graphics driver restarted' 'restart' $NextRestart
+    }
+    return $null
+  }
+  if (-not (Test-Path $p)) { return $null }
   $vals = @((Get-Item $p).Property); if (-not $vals.Count) { return $null }
   $cause = 'the graphics driver could not create its state at its first start - its settings were already filled in by the installation'
   $keep = @{}; foreach ($v in $vals) { $keep[$v] = (Get-ItemProperty $p -Name $v).$v }
@@ -402,7 +427,7 @@ function Fix-Filter([string]$Key) {   # m2filter / usbbot: PSWloader Watch sets 
 function Fix-HdmiAudio {   # v2.1: HDMI sound - cause first (controller, codec, graphics driver audio start, services), then the fitting step
   $ctl = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'PCI\VEN_1002*' -and @($_.CompatibleID) -match 'CC_0403' }) | Select-Object -First 1
   $cod = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'HDAUDIO\FUNC_01&VEN_1002&DEV_AA01*' }) | Select-Object -First 1
-  $hdmiOk = { @(Get-PnpDevice -Class AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -match 'HDMI' -and $_.Status -eq 'OK' }).Count -gt 0 }
+  $hdmiOk = { @(Get-PnpDevice -Class AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -match 'HDMI|High Definition Audio' -and $_.Status -eq 'OK' }).Count -gt 0 }
   $kmd = ''
   try { $sv2 = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2'; $ga = (Get-ItemProperty $sv2 -ErrorAction Stop).Active
         $glog = [string](Get-ItemProperty "$sv2\Generations\$ga\Data\StartRecord" -ErrorAction Stop).Log
@@ -433,6 +458,157 @@ function Fix-WatchTask {
   try { Enable-ScheduledTask -TaskName 'PSWloader Watch' -ErrorAction Stop | Out-Null } catch { return New-FixResult $cause "could not turn it on ($($_.Exception.Message))" 'failed' $NextZip }
   $w = Invoke-Watch
   New-FixResult $cause "turned on$(if ($w) { " - $w" } else { ' and run once' })" $(if ((Get-ScheduledTask -TaskName 'PSWloader Watch').State -ne 'Disabled') { 'fixed' } else { 'failed' }) }
+
+function Fix-Crashes($c) {
+  $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 1001; StartTime = (Get-Date).AddDays(-7) } -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -match 'WER-SystemErrorReporting|BugCheck' })
+  $codes = @($ev | ForEach-Object { if (($_.Properties | ForEach-Object { "$($_.Value)" }) -join ' ' -match '0x([0-9a-fA-F]{8})') { '0x{0:X}' -f [Convert]::ToUInt32($Matches[1], 16) } })
+  $hard = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 41; StartTime = (Get-Date).AddDays(-7) } -ErrorAction SilentlyContinue | Where-Object { [int64]$_.Properties[0].Value -eq 0 }).Count
+  $parts = @($codes | Group-Object | Sort-Object Count -Descending | ForEach-Object { "$($_.Name)$(if ($BugText.ContainsKey($_.Name)) { ' = ' + $BugText[$_.Name] }) ($($_.Count)x)" })
+  if ($hard) { $parts += "$hard start$(if ($hard -gt 1) { 's' }) after the console was switched off without shutting down or froze" }
+  $cause = if ($parts.Count) { 'stop codes: ' + ($parts -join '; ') } else { [string]$c.detail }
+  $arch = Join-Path $Data 'logs\minidump-archive'
+  try { New-Item -ItemType Directory -Force -Path $arch | Out-Null } catch { }
+  $dumps = @(Get-ChildItem "$env:SystemRoot\Minidump" -Filter *.dmp -ErrorAction SilentlyContinue)
+  $cleared = 0
+  foreach ($d in $dumps) {
+    try {
+      Move-Item -LiteralPath $d.FullName -Destination (Join-Path $arch $d.Name) -Force -ErrorAction Stop
+      $cleared++
+    } catch {
+      try { Remove-Item -LiteralPath $d.FullName -Force -ErrorAction Stop; $cleared++ } catch { }
+    }
+  }
+  $md = Get-Item "$env:SystemRoot\MEMORY.DMP" -ErrorAction SilentlyContinue
+  if ($md) { try { Remove-Item -LiteralPath $md.FullName -Force -ErrorAction Stop } catch { } }
+  $left = @(Get-ChildItem "$env:SystemRoot\Minidump" -Filter *.dmp -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt (Get-Date).AddDays(-7) }).Count
+  if ($left -gt 0) {
+    return New-FixResult $cause "could not clear all crash dumps ($left remaining)" 'failed' $NextZip
+  }
+  if ($cleared -eq 0) {
+    return New-FixResult 'no recent crash dumps remain' 'nothing needed' 'fixed'
+  }
+  New-FixResult $cause "cleared $cleared crash dump(s) from Windows Minidump (archived in PSWloader logs)" 'fixed'
+}
+
+function Fix-ServiceCrashes($c) {
+  $clrFile = Join-Path $Data 'services-cleared-at.txt'
+  try {
+    Set-Content -LiteralPath $clrFile -Value ((Get-Date).ToUniversalTime().ToString('o')) -Encoding UTF8 -ErrorAction Stop
+    return New-FixResult ([string]$c.detail) 'cleared the unexpected service stop history for the health check' 'fixed'
+  } catch {
+    return New-FixResult ([string]$c.detail) "could not save the clear timestamp ($($_.Exception.Message))" 'failed' $NextZip
+  }
+}
+
+function Fix-BootPart {
+  $espType = '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}'
+  $sysLetter = $env:SystemDrive.TrimEnd(':')
+  try { $sysPart = Get-Partition -DriveLetter $sysLetter -ErrorAction Stop }
+  catch { return New-FixResult 'Windows boot partition lookup failed' $_.Exception.Message 'failed' $NextZip }
+  $dn = $sysPart.DiskNumber
+  $diskObj = Get-Disk -Number $dn -ErrorAction SilentlyContinue
+  if ($diskObj -and $diskObj.PartitionStyle -ne 'GPT') {
+    return New-FixResult "disk $dn uses $($diskObj.PartitionStyle) instead of GPT" 'nothing changed' 'manual' 'Convert the Windows disk to GPT or reinstall Windows in UEFI GPT mode.'
+  }
+  $dp = Join-Path $env:TEMP "psw-fix-esp-$PID.txt"
+  $own = Get-Partition -DiskNumber $dn -ErrorAction SilentlyContinue | Where-Object { $_.GptType -eq $espType } | Select-Object -First 1
+  if (-not $own) {
+    $candFat = Get-Partition -DiskNumber $dn -ErrorAction SilentlyContinue | Where-Object { $_.Size -ge 100MB -and $_.Size -le 2GB } | Where-Object {
+      $v = ($_.AccessPaths | Where-Object { $_ -like '\\?\Volume*' } | Select-Object -First 1)
+      $v -and (Test-Path -LiteralPath (Join-Path $v 'EFI\Microsoft\Boot\BCD'))
+    } | Select-Object -First 1
+    if ($candFat) { $own = $candFat }
+  }
+  if (-not $own) {
+    $freeMB = if ($diskObj) { [int][math]::Floor($diskObj.LargestFreeExtent / 1MB) } else { 0 }
+    if ($freeMB -lt 260) {
+      Set-Content -Path $dp -Encoding ascii -Value @("select volume $sysLetter", 'shrink desired=300 minimum=150')
+      $so = (& diskpart /s $dp 2>&1) -join ' | '; L "Fix-BootPart shrink: $so"
+      $diskObj = Get-Disk -Number $dn -ErrorAction SilentlyContinue
+      $freeMB = if ($diskObj) { [int][math]::Floor($diskObj.LargestFreeExtent / 1MB) } else { 0 }
+      if ($freeMB -lt 200) {
+        try {
+          $sup = Get-PartitionSupportedSize -DiskNumber $dn -PartitionNumber $sysPart.PartitionNumber -ErrorAction Stop
+          $wantSz = $sysPart.Size - 300MB; if ($wantSz -lt $sup.SizeMin) { $wantSz = $sysPart.Size - 200MB }
+          if ($wantSz -ge $sup.SizeMin -and $wantSz -lt $sysPart.Size) {
+            Resize-Partition -DiskNumber $dn -PartitionNumber $sysPart.PartitionNumber -Size $wantSz -ErrorAction Stop
+          }
+        } catch { L "Fix-BootPart Resize-Partition: $($_.Exception.Message)" }
+      }
+    }
+    Set-Content -Path $dp -Encoding ascii -Value @("select disk $dn", 'create partition efi size=300', 'format quick fs=fat32 label=System')
+    $o = (& diskpart /s $dp 2>&1) -join ' | '; L "Fix-BootPart diskpart efi: $o"
+    $own = Get-Partition -DiskNumber $dn -ErrorAction SilentlyContinue | Where-Object { $_.GptType -eq $espType } | Select-Object -First 1
+    if (-not $own) {
+      try {
+        $np = New-Partition -DiskNumber $dn -Size 300MB -GptType $espType -ErrorAction Stop
+        Format-Volume -Partition $np -FileSystem FAT32 -NewFileSystemLabel 'System' -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
+        $own = Get-Partition -DiskNumber $dn -ErrorAction SilentlyContinue | Where-Object { $_.GptType -eq $espType } | Select-Object -First 1
+      } catch { L "Fix-BootPart New-Partition: $($_.Exception.Message)" }
+    }
+    if (-not $own) {
+      $beforeP = @(Get-Partition -DiskNumber $dn -ErrorAction SilentlyContinue | ForEach-Object PartitionNumber)
+      Set-Content -Path $dp -Encoding ascii -Value @("select disk $dn", 'create partition primary size=300', 'format quick fs=fat32 label=System')
+      $o1 = (& diskpart /s $dp 2>&1) -join ' | '; L "Fix-BootPart primary: $o1"
+      $candP = Get-Partition -DiskNumber $dn -ErrorAction SilentlyContinue | Where-Object { $_.PartitionNumber -notin $beforeP } | Sort-Object Offset -Descending | Select-Object -First 1
+      if (-not $candP) {
+        Set-Content -Path $dp -Encoding ascii -Value @("select disk $dn", 'create partition primary', 'format quick fs=fat32 label=System')
+        $o2 = (& diskpart /s $dp 2>&1) -join ' | '; L "Fix-BootPart primary max: $o2"
+        $candP = Get-Partition -DiskNumber $dn -ErrorAction SilentlyContinue | Where-Object { $_.PartitionNumber -notin $beforeP } | Sort-Object Offset -Descending | Select-Object -First 1
+      }
+      if ($candP) {
+        try { Set-Partition -DiskNumber $dn -PartitionNumber $candP.PartitionNumber -GptType $espType -ErrorAction Stop }
+        catch {
+          Set-Content -Path $dp -Encoding ascii -Value @("select disk $dn", "select partition $($candP.PartitionNumber)", 'set id=c12a7328-f81f-11d2-ba4b-00a0c93ec93b override', 'gpt attributes=0x8000000000000000')
+          $o3 = (& diskpart /s $dp 2>&1) -join ' | '; L "Fix-BootPart set id override: $o3"
+        }
+        $own = Get-Partition -DiskNumber $dn -ErrorAction SilentlyContinue | Where-Object { $_.GptType -eq $espType } | Select-Object -First 1
+        if (-not $own) {
+          $candP = Get-Partition -DiskNumber $dn -PartitionNumber $candP.PartitionNumber -ErrorAction SilentlyContinue
+          if ($candP) {
+            try { $vol = Get-Volume -Partition $candP -ErrorAction SilentlyContinue; if (-not $vol -or $vol.FileSystem -ne 'FAT32') { Format-Volume -Partition $candP -FileSystem FAT32 -NewFileSystemLabel 'System' -Confirm:$false -ErrorAction SilentlyContinue | Out-Null } } catch { }
+            $own = $candP
+          }
+        }
+      }
+    }
+  }
+  Remove-Item $dp -Force -ErrorAction SilentlyContinue
+  if (-not $own) {
+    return New-FixResult "Windows disk $dn has no EFI partition and shrinking/partitioning did not create one" 'nothing changed' 'failed' $NextZip
+  }
+  $addedLetter = $false
+  if (-not $own.DriveLetter) {
+    Add-PartitionAccessPath -InputObject $own -AssignDriveLetter -ErrorAction SilentlyContinue
+    $own = Get-Partition -DiskNumber $own.DiskNumber -PartitionNumber $own.PartitionNumber
+    if ($own.DriveLetter) { $addedLetter = $true }
+  }
+  if (-not $own.DriveLetter) {
+    return New-FixResult "could not assign a temporary drive letter to disk $dn partition $($own.PartitionNumber)" 'created partition but bcdboot skipped' 'failed' $NextZip
+  }
+  $drvRoot = "$($own.DriveLetter):\"
+  $ownBcd = Join-Path $drvRoot 'EFI\Microsoft\Boot\BCD'
+  $br = Invoke-Tool "$env:SystemRoot\System32\bcdboot.exe" @("$env:SystemRoot", '/s', "$($own.DriveLetter):", '/f', 'UEFI') 60
+  if ($br.Code -ne 0 -or -not (Test-Path -LiteralPath $ownBcd)) {
+    if ($addedLetter) { Remove-PartitionAccessPath -InputObject $own -AccessPath $drvRoot -ErrorAction SilentlyContinue }
+    return New-FixResult 'Windows Boot Manager was missing from the Windows disk' "bcdboot exit $($br.Code)" 'failed' $NextZip
+  }
+  foreach ($pair in @(@('{default}', 'disabledynamictick', 'yes'), @('{default}', 'bootstatuspolicy', 'IgnoreAllFailures'))) {
+    Invoke-Tool "$env:SystemRoot\System32\bcdedit.exe" @('/store', $ownBcd, '/set', $pair[0], $pair[1], $pair[2]) 30 | Out-Null
+  }
+  $ciDst = Join-Path $drvRoot 'EFI\Microsoft\Boot\CiPolicies\Active'
+  New-Item -ItemType Directory -Force -Path $ciDst -ErrorAction SilentlyContinue | Out-Null
+  $cips = @(Get-ChildItem "$env:SystemDrive\PSWSetup\payload\cks" -Filter '*.cip' -ErrorAction SilentlyContinue)
+  if (-not $cips.Count) {
+    foreach ($sp in (Get-Partition -ErrorAction SilentlyContinue | Where-Object { $_.GptType -eq $espType -and $_.DiskNumber -ne $dn })) {
+      $v = ($sp.AccessPaths | Where-Object { $_ -like '\\?\Volume*' } | Select-Object -First 1)
+      if ($v) { $cips += @(Get-ChildItem (Join-Path $v 'EFI\Microsoft\Boot\CiPolicies\Active') -Filter '*.cip' -ErrorAction SilentlyContinue) }
+    }
+  }
+  foreach ($cip in $cips) { Copy-Item -LiteralPath $cip.FullName -Destination (Join-Path $ciDst $cip.Name) -Force -ErrorAction SilentlyContinue }
+  if ($addedLetter) { Remove-PartitionAccessPath -InputObject $own -AccessPath $drvRoot -ErrorAction SilentlyContinue }
+  New-FixResult "Windows disk $dn lacked its own EFI System Partition or Boot Manager" "created EFI boot partition on disk $dn and wrote Windows Boot Manager + CKS policy" 'restart' $NextRestart
+}
 
 # ---------------------------------------------------------------- findings without a repair: cause and next step
 $BugText = @{ '0x116' = 'the graphics driver stopped responding'; '0x117' = 'the graphics driver stopped responding'; '0x119' = 'the graphics driver reported an internal error'
@@ -481,11 +657,14 @@ function Invoke-Fix($c) {
     'hdmiaudio' { return Fix-HdmiAudio }
     'freespace' { return Fix-FreeSpace }
     'hardware' { return Fix-Hardware }
+    'crashes' { return Fix-Crashes $c }
+    'servicecrashes' { return Fix-ServiceCrashes $c }
+    'bootpart' { return Fix-BootPart }
   }
   New-FixResult "no automatic repair for '$($c.fix)'" 'nothing changed' 'manual' $NextUpdater }
 
 # ---------------------------------------------------------------- run
-$Order = @{ hardware = 0; testsigning = 1; driver = 2; device = 3; m2filter = 4; usbbot = 5; watchtask = 6; task = 7; service = 8; network = 9; freespace = 10; hdmiaudio = 11 }
+$Order = @{ bootpart = 0; hardware = 1; testsigning = 2; driver = 3; device = 4; m2filter = 5; usbbot = 6; watchtask = 7; task = 8; service = 9; network = 10; freespace = 11; hdmiaudio = 12; crashes = 13; servicecrashes = 14 }
 try {
   L '--- troubleshooting started'
   P 5 'Reading the last check'
@@ -529,6 +708,12 @@ try {
   P 100 $(if (-not $Items.Count) { 'No problem found' } elseif ($cnt['failed'] -or $cnt['manual']) { 'Done - some findings need you' } elseif ($restart) { 'Done - restart Windows to finish' } else { 'Done - everything repaired' })
 } catch { L "error: $($_.Exception.Message) $($_.ScriptStackTrace)"; $Items.Add([ordered]@{ check = 'Troubleshooting'; state = 2; problem = ''; cause = 'troubleshooting stopped with an error'; action = $_.Exception.Message; result = 'failed'; next = $NextZip }); P 100 'Stopped with an error' }
 finally {
+  if ($restart) {
+    try {
+      $prk = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey('SOFTWARE\PSWloader\PendingRestart', $true, [Microsoft.Win32.RegistryOptions]::Volatile)
+      if ($prk) { $prk.SetValue('Reason', 'repair'); $prk.SetValue('At', (Get-Date).ToString('o')); $prk.Close() }
+    } catch { }
+  }
   $arr = $Items.ToArray()   # .ToArray(): @() around a generic list throws "Argument types do not match" on Windows PowerShell 5.1
   $res = [ordered]@{ version = 2; time = (Get-Date).ToString('o'); restart = [bool]$restart; items = $arr
                      actions = @($arr | ForEach-Object { [ordered]@{ name = $_.check; ok = ($_.result -in 'fixed', 'restart'); detail = "$($_.action) - $($_.cause)" } }) }

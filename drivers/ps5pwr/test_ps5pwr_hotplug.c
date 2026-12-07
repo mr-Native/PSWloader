@@ -713,10 +713,13 @@ static void test_program_timing(void)
         CHECK(ps5_hp_replay(&HP, &IO, &PKT, 0, 0) == 0 && M.submits == pn);
         for (unsigned i = 0; i < pn && i < 24; i++) CHECK(M.sub_len[i] == plen[i] && memcmp(M.sub[i], prog[i], plen[i]) == 0);
     }
-    {   /* a CEA timing PS5 Linux does not drive (720p60, VIC 4) is refused on FLAVA3 (no recipe); VERDE programs it (v1.32) */
+    {   /* v1.35: non-stock CEA timings <=600 MHz (e.g. 720p60 VIC 4, 1080p100 VIC 64, 4K50 VIC 96) program via FLAVA3 manual timing AND VERDE; unsupported >600 MHz non-FRL is refused */
         struct ps5_timing t = { 74250, 1280, 1390, 1430, 1650, 720, 725, 730, 750, 1, 1 };
+        struct ps5_timing over = { 1440000, 3840, 3888, 3920, 4000, 2160, 2163, 2168, 2500, 1, 0 };
         mock_reset(); hp_setup(PS5_HP_REPLAY_BOOT, 0);
-        CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &t, 0, 0, st, res, &n) == PS5_HP_NO_MODE && M.submits == 0);
+        CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &t, 0, 0, st, res, &n) == 0 && M.submits > 0 && HP.gen_x.manual == 1);
+        mock_reset(); hp_setup(PS5_HP_REPLAY_BOOT, 0);
+        CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &over, 0, 0, st, res, &n) == PS5_HP_NO_MODE && M.submits == 0);
         mock_reset(); verde_setup(PS5_HP_PICK);
         CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &t, 0, 0, st, res, &n) == 0 && M.submits > 0 && HP.generic == 1);
     }
@@ -957,6 +960,87 @@ static void test_flava3_scdc_clear(void)
     CHECK(found_no_scdc == 0);
 }
 
+static void test_verde_hdr_and_linkup(void)
+{
+    uint8_t dell[256], raw[256];
+    CHECK(load("dell-s3422dwg-edid.bin", dell, 256) == 256);
+
+    /* 1. VERDE with verde_hide_hdr = 1 strips CTA HDR static metadata block & counts event 3 */
+    mock_reset(); verde_setup(PS5_HP_PICK);
+    HP.verde_hide_hdr = 1;
+    uint8_t ev3[4] = { 0, PS5_HP_EV_LINK_UP, 0, 0 };
+    ps5_hp_note(&HP, PS5_HP_SERVICE_HDMI, 0x8000, ev3, sizeof(ev3));
+    CHECK(HP.verde_link_up == 1);
+    raw_edid(dell, raw); queue_edid(raw, 256, 256); tick(1200);
+    /* Dell S3422DWG EDID has CTA HDR static metadata block (tag 7 ext 6): must be stripped & valid checksum */
+    CHECK(HP.verde_hdr_stripped == 1);
+    uint8_t sum = 0; for (unsigned i = 0; i < 128; i++) sum = (uint8_t)(sum + HP.pub_edid[128 + i]);
+    CHECK(sum == 0);
+
+    /* 2. FLAVA3 never strips HDR even if verde_hide_hdr = 1, and never increments verde_link_up */
+    mock_reset(); hp_setup(PS5_HP_PICK, 0);
+    HP.verde_hide_hdr = 1;
+    ps5_hp_note(&HP, PS5_HP_SERVICE_HDMI, 0x8000, ev3, sizeof(ev3));
+    CHECK(HP.verde_link_up == 0);
+    raw_edid(dell, raw); queue_edid(raw, 256, 256); tick(1200);
+    CHECK(HP.verde_hdr_stripped == 0);
+}
+
+static void test_verde_hotplug_storm_guard(void)
+{
+    uint8_t raw[256], other[256];
+    raw_edid(EDID_A, raw); raw_edid(EDID_B, other);
+
+    /* 1. VERDE with verde_hotplug_guard = 1: 4 identical-EDID hotplugs in 120 s allowed (spaced >30 s so 60 s rate hold does not trip),
+     * 5th and 6th suppressed even after 120 s until a physical unplug or a different sink's EDID arrives */
+    mock_reset(); verde_arm(PS5_HP_PICK, 1000);
+    HP.verde_hotplug_guard = 1;
+    uint64_t t = 20000;
+    for (unsigned i = 0; i < 4; i++, t += 32000) {
+        queue_edid(raw, 256, 256); tick(t);
+        CHECK(HP.pending && run_due(t + 500));
+        CHECK(HP.verde_hp_suppressed == 0);
+    }
+    CHECK(HP.c.replay_ok == 4 && HP.verde_same_edids == 4 && !HP.held);
+    /* 5th identical EDID at 20000 + 4*32000 - 10000 = 138000 (118 s <= 120 s from 20000): suppressed */
+    queue_edid(raw, 256, 256); tick(138000);
+    CHECK(!HP.pending && HP.verde_hp_suppressed == 1 && HP.verde_same_edids == 5);
+    /* 6th identical EDID even much later (still latched until real replug or EDID change) */
+    queue_edid(raw, 256, 256); tick(300000);
+    CHECK(!HP.pending && HP.verde_hp_suppressed == 2);
+    /* Real unplug resets latch -> next EDID schedules replay normally */
+    queue_unplug(); tick(310000);
+    CHECK(HP.verde_same_edids == 0);
+    queue_edid(raw, 256, 256); tick(311000);
+    CHECK(HP.pending && run_due(311500) && HP.c.replay_ok == 5);
+
+    /* 2. Different sink EDID resets latch too */
+    mock_reset(); verde_arm(PS5_HP_PICK, 1000);
+    HP.verde_hotplug_guard = 1;
+    t = 20000;
+    for (unsigned i = 0; i < 4; i++, t += 32000) { queue_edid(raw, 256, 256); tick(t); CHECK(run_due(t + 500)); }
+    queue_edid(raw, 256, 256); tick(138000);
+    CHECK(!HP.pending && HP.verde_hp_suppressed == 1);
+    queue_edid(other, 256, 256); tick(145000);
+    CHECK(HP.pending && HP.verde_same_edids == 0 && HP.pick.seq == 1);
+
+    /* 3. After >120 s without hitting 5, the window resets and the 5th is allowed */
+    mock_reset(); verde_arm(PS5_HP_PICK, 1000);
+    HP.verde_hotplug_guard = 1;
+    t = 20000;
+    for (unsigned i = 0; i < 4; i++, t += 32000) { queue_edid(raw, 256, 256); tick(t); CHECK(run_due(t + 500)); }
+    queue_edid(raw, 256, 256); tick(20000 + PS5_HP_VERDE_STORM_WINDOW_MS + 1000);
+    CHECK(HP.pending && HP.verde_hp_suppressed == 0 && HP.verde_same_edids == 1);
+
+    /* 4. FLAVA3 is never gated by VERDE storm guard even when verde_hotplug_guard = 1 */
+    mock_reset(); hp_setup(PS5_HP_PICK, 0);
+    HP.verde_hotplug_guard = 1;
+    t = 20000;
+    for (unsigned i = 0; i < 4; i++, t += 32000) { queue_edid(raw, 256, 256); tick(t); CHECK(run_due(t + 500)); }
+    queue_edid(raw, 256, 256); tick(138000);
+    CHECK(HP.pending && HP.verde_hp_suppressed == 0);
+}
+
 int main(int argc, char **argv)
 {
     verbose = argc > 1 && !strcmp(argv[1], "-v");
@@ -986,6 +1070,8 @@ int main(int argc, char **argv)
         { "v1.31 verdict: echoes since the last program (4K60 the sink drops)", test_program_verdict },
         { "v1.33 VERDE re-detection after our own start: no replay, no echo, no verdict (field trace)", test_verde_redetect },
         { "v1.33 FLAVA3 SCDC clear on <=340 MHz for SCDC sinks only (#42)", test_flava3_scdc_clear },
+        { "v1.36 VERDE CTA HDR EDID strip and event 3 link-up tracking (c8fe83a4)", test_verde_hdr_and_linkup },
+        { "v1.36 VERDE identical-EDID hotplug storm guard (ps5-linux)", test_verde_hotplug_storm_guard },
     };
     for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
         int before = failures;
