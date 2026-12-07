@@ -1,8 +1,8 @@
 <img alt="PSWloader - native Windows 11 on the PS5" src="docs/img/pswloader-banner.svg">
 
 <p>
-  <a href="https://discord.gg/ZjMVUx9AzB"><img alt="Discord" height="26" src="https://img.shields.io/badge/Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white"></a>
-  <a href="https://x.com/mrNative_"><img alt="X" height="26" src="https://img.shields.io/badge/X-%23000000.svg?style=for-the-badge&logo=X&logoColor=white"></a>
+  <a href="https://discord.gg/ZjMVUx9AzB"><img alt="Discord" src="docs/img/badge-discord.svg"></a>
+  <a href="https://x.com/mrNative_"><img alt="X" src="docs/img/badge-x.svg"></a>
 </p>
 
 # PSWloader
