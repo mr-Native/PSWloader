@@ -484,7 +484,7 @@ $Comp.Gpu = @{ Default = $true; Phase = 2   # bc250kmd v10.14 (release set v1.0,
     if ([Environment]::GetEnvironmentVariable('VKD3D_CONFIG', 'Machine') -eq 'single_queue' -and $PSCmdlet.ShouldProcess('VKD3D_CONFIG', 'clear broken single_queue')) {
       [Environment]::SetEnvironmentVariable('VKD3D_CONFIG', $null, 'Machine'); Log '  cleared stale VKD3D_CONFIG=single_queue' }
     # v1.3.2: persistent HDMI audio defaults (DefaultsV2 + remove any stale kill switch)
-    foreach ($n in 'EnableDpAudio', 'EnableDpAudioContainerId', 'EnableDpAudioEndpoint', 'EnableDpAudioStream') {
+    foreach ($n in 'EnableDpAudio', 'EnableDpAudioContainerId', 'EnableDpAudioEndpoint', 'EnableDpAudioStream', 'EnableSharedResidency') {
       Set-RegValue Gpu "$CS\Services\bc250kmd\Parameters\DefaultsV2" $n 1 DWord | Out-Null }
     Set-RegValue Gpu "$CS\Control\GraphicsDrivers" 'TdrDelay' 10 DWord | Out-Null; Set-RegValue Gpu "$CS\Control\GraphicsDrivers" 'TdrDdiDelay' 10 DWord | Out-Null
     foreach ($d in Get-PciDevice 'PCI\VEN_1002&DEV_13EA*') {   # HDMI audio: the inbox INF writes MSISupported=0 -> Code 12
@@ -750,6 +750,9 @@ $Comp.System = @{ Default = $true; Phase = 2   # CrashControl (A1), PnP boot wai
       $vk64 = if ($gProps -and $gProps.VulkanDriverName) { @($gProps.VulkanDriverName)[0] } else { '' }
       $vk32 = if ($gProps -and $gProps.VulkanDriverNameWow) { @($gProps.VulkanDriverNameWow)[0] } else { '' }
       if ($vk64 -and (Test-Path $vk64)) {
+        if (Test-Path 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers') {
+          (Get-Item 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers').Property | Where-Object { $_ -match '(?i)(ps5gpu|bc250kmd)\.inf' -and $_ -ne $vk64 } | ForEach-Object { Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -Name $_ -Force -ErrorAction SilentlyContinue }
+        }
         Set-RegValue System 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' $vk64 0 DWord | Out-Null
         $dsRoot = Split-Path (Split-Path $vk64 -Parent) -Parent
         $adl64 = Join-Path $dsRoot 'adl\atiadlxx.dll'; $adl32 = Join-Path $dsRoot 'wow64\adl\atiadlxy.dll'; $mft64 = Join-Path $dsRoot 'mft\amdgpu_wddm_mft_h264.dll'
@@ -757,7 +760,12 @@ $Comp.System = @{ Default = $true; Phase = 2   # CrashControl (A1), PnP boot wai
         if (Test-Path $adl32) { Copy-Item $adl32 "$env:SystemRoot\SysWOW64\atiadlxy.dll" -Force -ErrorAction SilentlyContinue }
         if (Test-Path $mft64) { Start-Process regsvr32.exe -ArgumentList '/s', "`"$mft64`"" -Wait -WindowStyle Hidden -ErrorAction SilentlyContinue }
       }
-      if ($vk32 -and (Test-Path $vk32)) { Set-RegValue System 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers' $vk32 0 DWord | Out-Null }
+      if ($vk32 -and (Test-Path $vk32)) {
+        if (Test-Path 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers') {
+          (Get-Item 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers').Property | Where-Object { $_ -match '(?i)(ps5gpu|bc250kmd)\.inf' -and $_ -ne $vk32 } | ForEach-Object { Remove-ItemProperty -Path 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers' -Name $_ -Force -ErrorAction SilentlyContinue }
+        }
+        Set-RegValue System 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers' $vk32 0 DWord | Out-Null
+      }
     } catch { }
     # v1.3.3 (PCVR / VR): disable USB Selective Suspend globally & on root hubs for wired PCVR (Quest Link, PSVR2 PC, Index/Vive)
     Set-RegValue System "$CS\Services\USB" 'DisableSelectiveSuspend' 1 DWord | Out-Null

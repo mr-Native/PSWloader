@@ -1,4 +1,4 @@
-# PSWLang.ps1 v1.0 (PSWloader v1.3.3) - shared localization & vector flag helper for all PSWloader UI scripts
+# PSWLang.ps1 v1.0 (PSWloader v1.3.31) - shared localization & vector flag helper for all PSWloader UI scripts
 # (PSWDashboard.ps1, psw-welcome.ps1, PSWUpdateScreen.ps1, PSWRebootScreen.ps1, PSWUpdateCheck.ps1, PSWProgress.ps1).
 # Keeps all non-English strings in lang\<id>.json so scripts stay English-only and community-translatable.
 

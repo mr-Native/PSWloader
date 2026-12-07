@@ -34,7 +34,7 @@ try {
 $vdb = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Config' -Name VulnerableDriverBlocklistEnable -ErrorAction SilentlyContinue).VulnerableDriverBlocklistEnable
 
 $status = [ordered]@{
-  Version         = 'PSWloader v1.3.3'
+  Version         = 'PSWloader v1.3.31'
   SecureBoot      = if ($sb) { 'Active (UEFI Secure Boot ON)' } else { 'Inactive (OFF)' }
   SecureBootOn    = $sb
   Tpm2            = if ($tpmObj -and $tpmObj.TpmReady) { "Active ($tpmSpec)" } elseif ($tpmObj -and $tpmObj.TpmPresent) { 'Present (Not Ready)' } else { 'Not Present' }

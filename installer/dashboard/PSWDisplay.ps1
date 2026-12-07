@@ -1,4 +1,4 @@
-# PSWDisplay.ps1 v1.1 (PSWloader v1.3.3-beta-r1) - the display states of PSWloader and the way back to a picture.
+# PSWDisplay.ps1 v1.1 (PSWloader v1.3.31) - the display states of PSWloader and the way back to a picture.
 # Runs as SYSTEM or as administrator: started by the power-button listener (3x short press within 5 s, ps5-powerbutton 1.3)
 # and by the PSWloader Power task (Dashboard, PSWPowerApply.ps1).
 #

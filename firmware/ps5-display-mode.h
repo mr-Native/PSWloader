@@ -79,6 +79,8 @@ struct ps5_edid_info {
     uint8_t raw_byte0;             /* EDID byte 0 before PS5 fix (bits 3:1 = trained FRL rate)      */
     uint8_t hf_max_frl;            /* HF-VSDB / HF-SCDB Max_FRL_Rate (0..6; 4 = 4 lanes x 8 Gbps)   */
     uint8_t cta_ycbcr422;          /* 1 if any CTA extension block advertises YCbCr 4:2:2           */
+    uint8_t est_timings[3];        /* Base block bytes 35..37 (Established Timings I/II/III)        */
+    uint8_t std_timings[16];       /* Base block bytes 38..53 (8 x 2-byte Standard Timings)         */
 };
 
 /* Parse a raw EDID as delivered by ICC (byte 0 may be 0x01, PS5 quirk: Linux fix_edid sets it

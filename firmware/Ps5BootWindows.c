@@ -2548,6 +2548,7 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
         mPs5Resolution=Early.resolution<PS5_SET_RES_COUNT?Early.resolution:0;   /* r5.27 */
       }
 #endif
+      if (!DisplayStarted) Ps5RescueLogWrite("pre-display",Selected,"Pre-display hardware/PCIe/HDMI snapshot");
       if (!DisplayStarted) { Ps5StartDisplay(); DisplayStarted=TRUE; ps5_progress(PS5_PROG_DISPLAY);
 #ifdef PS5_NATIVE_DP_VIDEO
         Ps5PublishDisplayInfo(mPs5ConfigEsp?mPs5ConfigEsp:Selected);   /* r5.27: for PSWDisplay in Windows */
@@ -2657,6 +2658,7 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
         PS5_BOOT_MEDIUM_QUIET_ATTEMPTS));
       ConsoleSnapshot();
       PS5_TS("display-begin-no-medium");
+      Ps5RescueLogWrite("pre-display-no-medium",NULL,"Pre-display snapshot (no bootx64.efi medium yet)");
       Ps5StartDisplay(); DisplayStarted=TRUE;
       PS5_TS("display-end-no-medium");
       Ps5RescueLogWrite("no-boot-medium-display",NULL,"No bootx64.efi medium found in initial scan; display started");

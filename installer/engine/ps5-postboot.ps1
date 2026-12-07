@@ -50,10 +50,12 @@ try {
   $gpu = @(Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -match 'VEN_1002&DEV_13[0-9A-F]{2}' })
   $desk = @(Get-Process explorer -ErrorAction SilentlyContinue).Count -gt 0
   $old = (Get-ItemProperty $d -ErrorAction SilentlyContinue).UnconfirmedStarts
-  if ($desk -or ($gpu.Count -and $gpu[0].Status -eq 'OK')) { New-ItemProperty $d -Name UnconfirmedStarts -PropertyType DWord -Value 0 -Force | Out-Null }
-  # v1.3.3 (GitHub #58): if bc250kmd was stopped by BootLoopGuard (Code 43 / CM_PROB_FAILED_POST_START after quick reboots
-  # before boot-confirm ran), clear UnconfirmedStarts=0 and restart the GPU ONCE per boot (kernel-volatile guard prevents loops).
-  elseif ($gpu.Count -and $gpu[0].Status -ne 'OK') {
+  if ($gpu.Count -and $gpu[0].Status -eq 'OK') { New-ItemProperty $d -Name UnconfirmedStarts -PropertyType DWord -Value 0 -Force | Out-Null }
+  elseif ($desk -and -not $gpu.Count) { New-ItemProperty $d -Name UnconfirmedStarts -PropertyType DWord -Value 0 -Force | Out-Null }
+  # v1.3.31 (GitHub #58): if bc250kmd was stopped by BootLoopGuard (Code 43 / CM_PROB_FAILED_POST_START after quick reboots
+  # or driver updates before boot-confirm ran), clear UnconfirmedStarts=0 and restart the GPU ONCE per boot (even when desktop=True;
+  # kernel-volatile guard prevents loops).
+  if ($gpu.Count -and $gpu[0].Status -ne 'OK') {
     $srStep = [string](Get-ItemProperty "$d\StartRecord" -Name Step -ErrorAction SilentlyContinue).Step
     if ($srStep -eq 'BootLoopGuard' -or $old -ge 2) {
       $vPath = 'SOFTWARE\PSWloader\VolatileBootGuardRecovery'
@@ -65,7 +67,7 @@ try {
           if ($bk) { $vk = $bk.CreateSubKey('VolatileBootGuardRecovery', $true, [Microsoft.Win32.RegistryOptions]::Volatile); if ($vk) { $vk.Close() }; $bk.Close() }
           New-ItemProperty $d -Name UnconfirmedStarts -PropertyType DWord -Value 0 -Force | Out-Null
           & pnputil.exe /restart-device "$($gpu[0].InstanceId)" 2>&1 | Out-Null
-          L "gpu-bootguard: cleared BootLoopGuard (unconfirmed $old->0, step=$srStep) and restarted $($gpu[0].InstanceId) (exit $LASTEXITCODE)"
+          L "gpu-bootguard: cleared BootLoopGuard (unconfirmed $old->0, step=$srStep, desktop=$desk) and restarted $($gpu[0].InstanceId) (exit $LASTEXITCODE)"
         } catch { L "gpu-bootguard: ERROR $($_.Exception.Message)" }
       }
     }

@@ -45,59 +45,67 @@ int ps5_pci_profile_mismatch(const uint8_t *sony, const uint8_t *amd, size_t con
     };
     if (!sony || !amd || config_size < 64 || !bridge || !offset
             || !actual || !expected || !mask) return -1;
+    uint32_t io_b[2] = {0, 0}, io_l[2] = {0, 0};
+    int io_dis[2] = {1, 1};
+    uint64_t pf_b[2] = {0, 0}, pf_l[2] = {0, 0};
+    int pf_dis[2] = {1, 1};
     for (unsigned b = 0; b < 2; b++) {
         const uint8_t *p = b ? amd : sony;
-        /* Decode the entire 32-bit I/O window before deciding it is disabled.
+        /* Decode the I/O window (16-bit type 0 or 32-bit type 1) before deciding it is disabled.
          * Firmware may use a high-base sentinel with nonzero upper words. */
-        uint32_t io_base = ((uint32_t)r16(p + 0x30) << 16)
+        uint8_t io_t0 = p[0x1c] & 0x0f, io_t1 = p[0x1d] & 0x0f;
+        int io_type_ok = (io_t0 == io_t1 && io_t0 <= 1);
+        uint32_t io_base = (io_t0 == 1 ? ((uint32_t)r16(p + 0x30) << 16) : 0u)
             | ((uint32_t)(p[0x1c] & 0xf0) << 8);
-        uint32_t io_limit = ((uint32_t)r16(p + 0x32) << 16)
+        uint32_t io_limit = (io_t1 == 1 ? ((uint32_t)r16(p + 0x32) << 16) : 0u)
             | ((uint32_t)(p[0x1d] & 0xf0) << 8) | 0xfff;
         int io_disabled = io_base > io_limit;
-        uint64_t prefetch_base = ((uint64_t)r32(p + 0x28) << 32)
+        int io_inside = io_type_ok && !io_disabled && io_base >= 0x1000u && io_limit <= 0xffffu
+            && (io_t0 == 0 || (r16(p + 0x30) == 0 && r16(p + 0x32) == 0));
+        io_b[b] = io_base; io_l[b] = io_limit; io_dis[b] = io_disabled;
+        uint8_t pf_t0 = p[0x24] & 0x0f, pf_t1 = p[0x26] & 0x0f;
+        int pf_type_ok = (pf_t0 == pf_t1 && pf_t0 <= 1);
+        uint64_t prefetch_base = (pf_t0 == 1 ? ((uint64_t)r32(p + 0x28) << 32) : 0ULL)
             | ((uint64_t)(r16(p + 0x24) & 0xfff0) << 16);
-        uint64_t prefetch_limit = ((uint64_t)r32(p + 0x2c) << 32)
+        uint64_t prefetch_limit = (pf_t1 == 1 ? ((uint64_t)r32(p + 0x2c) << 32) : 0ULL)
             | ((uint64_t)(r16(p + 0x26) & 0xfff0) << 16) | 0xfffff;
         int prefetch_disabled = prefetch_base > prefetch_limit;
-        /* r5.26.7 (version independence; r5.25.24 only accepted windows inside the 13.60 ones): any active
-         * 32-bit memory window between 2 GiB and the ECAM at f0000000 is accepted - the HOB and ACPI apertures are built
-         * from it (ps5_pci_windows); the windows of both ports must not overlap (checked below). Sony may have any active
-         * 64-bit prefetch window between 4 GiB and 1 TiB; AMD's stays disabled. Bus numbers: primary 0, then any
-         * secondary/subordinate range inside the ECAM buses 01..7f, the two ranges disjoint. */
+        pf_b[b] = prefetch_base; pf_l[b] = prefetch_limit; pf_dis[b] = prefetch_disabled;
+        /* r5.26.7 + r6.2.15 (generic Oberon + PS5 Pro Viola, 1:1 ps5-linux): any active 32-bit memory window
+         * between 2 GiB and ECAM (f0000000) is accepted; EITHER root port may have an active 64-bit prefetch window
+         * between 4 GiB and 16 TiB (1<<44) or a disabled 32/64-bit prefetch window; I/O windows may be disabled
+         * (16- or 32-bit) or active in 0x1000..0xffff. Windows across both ports must be disjoint (checked below). */
         uint32_t mem_base = (uint32_t)(r16(p + 0x20) & 0xfff0) << 16;
         uint32_t mem_limit = ((uint32_t)(r16(p + 0x22) & 0xfff0) << 16) | 0xfffff;
         int mem_inside = mem_base <= mem_limit && mem_base >= 0x80000000u && mem_limit < 0xf0000000u
             && (p[0x20] & 0x0f) == 0 && (p[0x22] & 0x0f) == 0;
-        int pf_inside = !b && !prefetch_disabled && (p[0x24] & 0x0f) == 1 && (p[0x26] & 0x0f) == 1
-            && prefetch_base >= UINT64_C(0x100000000) && prefetch_limit < (UINT64_C(1) << 40);
+        int pf_inside = pf_type_ok && !prefetch_disabled && pf_t0 == 1
+            && prefetch_base >= UINT64_C(0x100000000) && prefetch_limit < (UINT64_C(1) << 44);
         uint16_t dev_id = r16(p + 0x02);
         int dev_ok = (dev_id != 0x0000u && dev_id != 0xffffu);   /* r6.2.14: accept Oberon (13DF/13E5) and PS5 Pro Viola AMD root ports */
         int bus_ok = p[0x19] >= 1 && p[0x19] <= p[0x1a] && p[0x1a] <= 0x7f;
         for (unsigned i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
             uint8_t required = fields[i].expected[b], bits = fields[i].mask;
             if (fields[i].offset == 0x1c || fields[i].offset == 0x1d) {
-                /* Type is always checked. Active windows must be exactly
-                 * the assigned 4KiB range, including zero upper words below. */
+                if (io_type_ok && (io_disabled || io_inside)) continue;
                 required = 1; bits = 0x0f;
-                if (!io_disabled && (p[0x1c] & 0x0f) == 1
-                        && (p[0x1d] & 0x0f) == 1) {
+                if (io_type_ok && !io_disabled) {
                     required = b ? 0x21 : 0x11; bits = 0xff;
                 }
             }
             if (fields[i].offset >= 0x24 && fields[i].offset <= 0x2f) {
+                if (pf_type_ok && prefetch_disabled) continue;
+                if (pf_inside) continue;
                 if (fields[i].offset == 0x24 || fields[i].offset == 0x26) {
-                    /* 64-bit type is required even for a disabled window. */
-                    if (prefetch_disabled || (p[0x24] & 0x0f) != 1
-                            || (p[0x26] & 0x0f) != 1) {
+                    if (prefetch_disabled || !pf_type_ok) {
                         required = 1; bits = 0x0f;
                     }
                 } else if (prefetch_disabled) continue;
             }
-            if (fields[i].offset >= 0x30 && io_disabled) continue;
+            if (fields[i].offset >= 0x30 && (io_disabled || io_t0 == 0)) continue;
             if ((fields[i].offset == 0x02 || fields[i].offset == 0x03) && dev_ok) continue;
             if ((fields[i].offset == 0x19 || fields[i].offset == 0x1a) && bus_ok) continue;
             if (fields[i].offset >= 0x20 && fields[i].offset <= 0x23 && mem_inside) continue;
-            if (fields[i].offset >= 0x24 && fields[i].offset <= 0x2f && pf_inside) continue;
             if ((p[fields[i].offset] & bits) != required) {
                 *bridge = b; *offset = fields[i].offset;
                 *actual = p[fields[i].offset]; *expected = required;
@@ -106,7 +114,7 @@ int ps5_pci_profile_mismatch(const uint8_t *sony, const uint8_t *amd, size_t con
             }
         }
     }
-    /* r5.26.7: the two ports must not share buses or memory */
+    /* r5.26.7 + r6.2.15: the two ports must not share buses, memory, active I/O, or active 64-bit prefetch */
     if (!(amd[0x1a] < sony[0x19] || sony[0x1a] < amd[0x19])) {
         *bridge = 1; *offset = 0x19; *actual = amd[0x19]; *expected = 0; *mask = 0; return 1;
     }
@@ -114,6 +122,12 @@ int ps5_pci_profile_mismatch(const uint8_t *sony, const uint8_t *amd, size_t con
     uint64_t ab = (uint64_t)(r16(amd + 0x20) & 0xfff0) << 16, al = (((uint64_t)(r16(amd + 0x22) & 0xfff0) << 16) | 0xfffff) + 1;
     if (overlaps(sb,sl,ab,al)) {
         *bridge = 1; *offset = 0x20; *actual = amd[0x20]; *expected = 0; *mask = 0; return 1;
+    }
+    if (!io_dis[0] && !io_dis[1] && overlaps(io_b[0], (uint64_t)io_l[0] + 1, io_b[1], (uint64_t)io_l[1] + 1)) {
+        *bridge = 1; *offset = 0x1c; *actual = amd[0x1c]; *expected = 0; *mask = 0; return 1;
+    }
+    if (!pf_dis[0] && !pf_dis[1] && overlaps(pf_b[0], pf_l[0] + 1, pf_b[1], pf_l[1] + 1)) {
+        *bridge = 1; *offset = 0x24; *actual = amd[0x24]; *expected = 0; *mask = 0; return 1;
     }
     return 0;
 }
@@ -126,9 +140,19 @@ int ps5_pci_windows(const uint8_t *sony, const uint8_t *amd, size_t config_size,
     uint64_t ab = (uint64_t)(r16(amd + 0x20) & 0xfff0) << 16, al = (((uint64_t)(r16(amd + 0x22) & 0xfff0) << 16) | 0xfffff) + 1;
     if (sb < ab) { w->cut[0] = sb; w->cut[1] = sl; w->cut[2] = ab; w->cut[3] = al; }
     else { w->cut[0] = ab; w->cut[1] = al; w->cut[2] = sb; w->cut[3] = sl; }
-    uint64_t pb = ((uint64_t)r32(sony + 0x28) << 32) | ((uint64_t)(r16(sony + 0x24) & 0xfff0) << 16);
-    uint64_t pl = ((uint64_t)r32(sony + 0x2c) << 32) | ((uint64_t)(r16(sony + 0x26) & 0xfff0) << 16) | 0xfffff;
-    if (pb <= pl) { w->cut[4] = pb; w->cut[5] = pl + 1; }
+    /* Collect active 64-bit prefetch windows from both root ports (Sony and AMD/Viola). */
+    uint64_t pf_lo = UINT64_MAX, pf_hi = 0;
+    for (unsigned b = 0; b < 2; b++) {
+        const uint8_t *p = b ? amd : sony;
+        if ((p[0x24] & 0x0f) != 1 || (p[0x26] & 0x0f) != 1) continue;
+        uint64_t pb = ((uint64_t)r32(p + 0x28) << 32) | ((uint64_t)(r16(p + 0x24) & 0xfff0) << 16);
+        uint64_t pl = ((uint64_t)r32(p + 0x2c) << 32) | ((uint64_t)(r16(p + 0x26) & 0xfff0) << 16) | 0xfffff;
+        if (pb <= pl) {
+            if (pb < pf_lo) pf_lo = pb;
+            if (pl + 1 > pf_hi) pf_hi = pl + 1;
+        }
+    }
+    if (pf_lo < pf_hi) { w->cut[4] = pf_lo; w->cut[5] = pf_hi; }
     else { w->cut[4] = UINT64_C(0x980000000); w->cut[5] = UINT64_C(0x9a0000000); }   /* disabled: the 13.60 aperture as before */
     return 0;
 }
@@ -235,8 +259,19 @@ int ps5_add_pci_handoff(const uint8_t *input, size_t input_size,
     // Segment0, no legacy attributes, DMA buffers below4GiB, extended config.
     w64(root + 22,3); // Combine below-4G MEM/PMEM, support 64-bit MMIO decode.
     for (unsigned i = 0; i < 6; i++) w64(root + 30 + i * 24,UINT64_MAX);
+    uint64_t io_lo = 0x1000, io_hi = 0x2fff;
+    for (unsigned b = 0; b < 2; b++) {
+        const uint8_t *p = b ? amd : sony;
+        uint8_t t0 = p[0x1c] & 0x0f, t1 = p[0x1d] & 0x0f;
+        uint32_t ib = (t0 == 1 ? ((uint32_t)r16(p + 0x30) << 16) : 0u) | ((uint32_t)(p[0x1c] & 0xf0) << 8);
+        uint32_t il = (t1 == 1 ? ((uint32_t)r16(p + 0x32) << 16) : 0u) | ((uint32_t)(p[0x1d] & 0xf0) << 8) | 0xfff;
+        if (ib <= il && ib >= 0x1000u && il <= 0xffffu) {
+            if (ib < io_lo) io_lo = ib;
+            if (il > io_hi) io_hi = il;
+        }
+    }
     w64(root + 30,0); w64(root + 38,0x7f);
-    w64(root + 54,0x1000); w64(root + 62,0x2fff);
+    w64(root + 54,io_lo); w64(root + 62,io_hi);
     w64(root + 78,cuts[0]); w64(root + 86,cuts[3] - 1);
     w64(root + 150,cuts[4]); w64(root + 158,cuts[5] - 1);
     w32(root + 174,0x0a0341d0); // PNP0A03, UID0, matching current DSDT.

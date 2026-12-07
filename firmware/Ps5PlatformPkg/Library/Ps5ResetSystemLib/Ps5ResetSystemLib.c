@@ -61,9 +61,31 @@ STATIC VOID EFIAPI ConvertRuntimePointers (EFI_EVENT Event, VOID *Context) {
   if (EFI_ERROR (A) || EFI_ERROR (B)) mAvailable = FALSE;
   mPrivateRt->ConvertPointer (0, (VOID **)&mPrivateRt);
 }
+STATIC UINTN Ps5FindSalinaDevice (VOID) {
+  if (PciExpressRead32 (0x04005000) == 0x9107104D) return 0x04005000;
+  for (UINTN Dev = 0; Dev < 32; Dev++) {
+    UINTN F0 = Dev << 15;
+    if ((PciExpressRead32 (F0) & 0xFFFFu) == 0xFFFFu) continue;
+    UINTN MaxFn = ((PciExpressRead32 (F0 + 0x0C) >> 16) & 0x80u) ? 8 : 1;
+    for (UINTN Fn = 0; Fn < MaxFn; Fn++) {
+      UINTN Br = F0 | (Fn << 12);
+      UINT32 Id = PciExpressRead32 (Br);
+      if ((Id & 0xFFFFu) != 0x1022u || ((PciExpressRead32 (Br + 0x0C) >> 16) & 0x7Fu) != 1u) continue;
+      UINTN Sec = (PciExpressRead32 (Br + 0x18) >> 8) & 0xFFu;
+      if (Sec < 1 || Sec > 0x7F) continue;
+      UINTN Cand = (Sec << 20) | 0x5000;
+      if (PciExpressRead32 (Cand) == 0x9107104D) return Cand;
+      for (UINTN Sf = 0; Sf < 8; Sf++) {
+        UINTN Alt = (Sec << 20) | (Sf << 12);
+        if (PciExpressRead32 (Alt) == 0x9107104D) return Alt;
+      }
+    }
+  }
+  return 0x04005000;
+}
 RETURN_STATUS EFIAPI Ps5ResetConstructor (EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable) {
   mPrivateRt = gRT; // Isolate this callback from other libraries converting gRT.
-  UINTN Device = 0x04005000;
+  UINTN Device = Ps5FindSalinaDevice ();
   /* r5.25.15: mailbox/doorbell from the Salina BARs (BAR4, BAR2 + 0x108000) like PS5 Linux - not only the 13.60 values */
   UINT64 Bar2 = ((UINT64)PciExpressRead32 (Device + 0x1C) << 32) | (PciExpressRead32 (Device + 0x18) & ~0xFU);
   UINT64 Bar4 = ((UINT64)PciExpressRead32 (Device + 0x24) << 32) | (PciExpressRead32 (Device + 0x20) & ~0xFU);

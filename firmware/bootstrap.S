@@ -107,7 +107,7 @@ ps5_pds:
     /* First 64 GiB identity mapped with 2 MiB leaves. PCI/MMIO 2..4 GiB
        uses PCD; RAM uses the existing MTRR/PAT environment. */
     .if (ps5_pa >= 0x80000000) && (ps5_pa < 0x100000000)
-#if defined(PS5_AUDIBLE_CHECKPOINTS) || defined(PS5_POWER_TELEMETRY)
+#if defined(PS5_AUDIBLE_CHECKPOINTS) || defined(PS5_POWER_TELEMETRY) || defined(PS5_REBOOT_ON_ERROR)
         /* Signal candidate requires inherited PAT entry 3 to be UC. */
         .quad ps5_pa + 0x9b
 #else

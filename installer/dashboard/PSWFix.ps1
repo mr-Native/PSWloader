@@ -500,6 +500,116 @@ function Fix-ServiceCrashes($c) {
   }
 }
 
+function Fix-BootPart {
+  $espType = '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}'
+  $sysLetter = $env:SystemDrive.TrimEnd(':')
+  try { $sysPart = Get-Partition -DriveLetter $sysLetter -ErrorAction Stop }
+  catch { return New-FixResult 'Windows boot partition lookup failed' $_.Exception.Message 'failed' $NextZip }
+  $dn = $sysPart.DiskNumber
+  $diskObj = Get-Disk -Number $dn -ErrorAction SilentlyContinue
+  if ($diskObj -and $diskObj.PartitionStyle -ne 'GPT') {
+    return New-FixResult "disk $dn uses $($diskObj.PartitionStyle) instead of GPT" 'nothing changed' 'manual' 'Convert the Windows disk to GPT or reinstall Windows in UEFI GPT mode.'
+  }
+  $dp = Join-Path $env:TEMP "psw-fix-esp-$PID.txt"
+  $own = Get-Partition -DiskNumber $dn -ErrorAction SilentlyContinue | Where-Object { $_.GptType -eq $espType } | Select-Object -First 1
+  if (-not $own) {
+    $candFat = Get-Partition -DiskNumber $dn -ErrorAction SilentlyContinue | Where-Object { $_.Size -ge 100MB -and $_.Size -le 2GB } | Where-Object {
+      $v = ($_.AccessPaths | Where-Object { $_ -like '\\?\Volume*' } | Select-Object -First 1)
+      $v -and (Test-Path -LiteralPath (Join-Path $v 'EFI\Microsoft\Boot\BCD'))
+    } | Select-Object -First 1
+    if ($candFat) { $own = $candFat }
+  }
+  if (-not $own) {
+    $freeMB = if ($diskObj) { [int][math]::Floor($diskObj.LargestFreeExtent / 1MB) } else { 0 }
+    if ($freeMB -lt 260) {
+      Set-Content -Path $dp -Encoding ascii -Value @("select volume $sysLetter", 'shrink desired=300 minimum=150')
+      $so = (& diskpart /s $dp 2>&1) -join ' | '; L "Fix-BootPart shrink: $so"
+      $diskObj = Get-Disk -Number $dn -ErrorAction SilentlyContinue
+      $freeMB = if ($diskObj) { [int][math]::Floor($diskObj.LargestFreeExtent / 1MB) } else { 0 }
+      if ($freeMB -lt 200) {
+        try {
+          $sup = Get-PartitionSupportedSize -DiskNumber $dn -PartitionNumber $sysPart.PartitionNumber -ErrorAction Stop
+          $wantSz = $sysPart.Size - 300MB; if ($wantSz -lt $sup.SizeMin) { $wantSz = $sysPart.Size - 200MB }
+          if ($wantSz -ge $sup.SizeMin -and $wantSz -lt $sysPart.Size) {
+            Resize-Partition -DiskNumber $dn -PartitionNumber $sysPart.PartitionNumber -Size $wantSz -ErrorAction Stop
+          }
+        } catch { L "Fix-BootPart Resize-Partition: $($_.Exception.Message)" }
+      }
+    }
+    Set-Content -Path $dp -Encoding ascii -Value @("select disk $dn", 'create partition efi size=300', 'format quick fs=fat32 label=System')
+    $o = (& diskpart /s $dp 2>&1) -join ' | '; L "Fix-BootPart diskpart efi: $o"
+    $own = Get-Partition -DiskNumber $dn -ErrorAction SilentlyContinue | Where-Object { $_.GptType -eq $espType } | Select-Object -First 1
+    if (-not $own) {
+      try {
+        $np = New-Partition -DiskNumber $dn -Size 300MB -GptType $espType -ErrorAction Stop
+        Format-Volume -Partition $np -FileSystem FAT32 -NewFileSystemLabel 'System' -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
+        $own = Get-Partition -DiskNumber $dn -ErrorAction SilentlyContinue | Where-Object { $_.GptType -eq $espType } | Select-Object -First 1
+      } catch { L "Fix-BootPart New-Partition: $($_.Exception.Message)" }
+    }
+    if (-not $own) {
+      $beforeP = @(Get-Partition -DiskNumber $dn -ErrorAction SilentlyContinue | ForEach-Object PartitionNumber)
+      Set-Content -Path $dp -Encoding ascii -Value @("select disk $dn", 'create partition primary size=300', 'format quick fs=fat32 label=System')
+      $o1 = (& diskpart /s $dp 2>&1) -join ' | '; L "Fix-BootPart primary: $o1"
+      $candP = Get-Partition -DiskNumber $dn -ErrorAction SilentlyContinue | Where-Object { $_.PartitionNumber -notin $beforeP } | Sort-Object Offset -Descending | Select-Object -First 1
+      if (-not $candP) {
+        Set-Content -Path $dp -Encoding ascii -Value @("select disk $dn", 'create partition primary', 'format quick fs=fat32 label=System')
+        $o2 = (& diskpart /s $dp 2>&1) -join ' | '; L "Fix-BootPart primary max: $o2"
+        $candP = Get-Partition -DiskNumber $dn -ErrorAction SilentlyContinue | Where-Object { $_.PartitionNumber -notin $beforeP } | Sort-Object Offset -Descending | Select-Object -First 1
+      }
+      if ($candP) {
+        try { Set-Partition -DiskNumber $dn -PartitionNumber $candP.PartitionNumber -GptType $espType -ErrorAction Stop }
+        catch {
+          Set-Content -Path $dp -Encoding ascii -Value @("select disk $dn", "select partition $($candP.PartitionNumber)", 'set id=c12a7328-f81f-11d2-ba4b-00a0c93ec93b override', 'gpt attributes=0x8000000000000000')
+          $o3 = (& diskpart /s $dp 2>&1) -join ' | '; L "Fix-BootPart set id override: $o3"
+        }
+        $own = Get-Partition -DiskNumber $dn -ErrorAction SilentlyContinue | Where-Object { $_.GptType -eq $espType } | Select-Object -First 1
+        if (-not $own) {
+          $candP = Get-Partition -DiskNumber $dn -PartitionNumber $candP.PartitionNumber -ErrorAction SilentlyContinue
+          if ($candP) {
+            try { $vol = Get-Volume -Partition $candP -ErrorAction SilentlyContinue; if (-not $vol -or $vol.FileSystem -ne 'FAT32') { Format-Volume -Partition $candP -FileSystem FAT32 -NewFileSystemLabel 'System' -Confirm:$false -ErrorAction SilentlyContinue | Out-Null } } catch { }
+            $own = $candP
+          }
+        }
+      }
+    }
+  }
+  Remove-Item $dp -Force -ErrorAction SilentlyContinue
+  if (-not $own) {
+    return New-FixResult "Windows disk $dn has no EFI partition and shrinking/partitioning did not create one" 'nothing changed' 'failed' $NextZip
+  }
+  $addedLetter = $false
+  if (-not $own.DriveLetter) {
+    Add-PartitionAccessPath -InputObject $own -AssignDriveLetter -ErrorAction SilentlyContinue
+    $own = Get-Partition -DiskNumber $own.DiskNumber -PartitionNumber $own.PartitionNumber
+    if ($own.DriveLetter) { $addedLetter = $true }
+  }
+  if (-not $own.DriveLetter) {
+    return New-FixResult "could not assign a temporary drive letter to disk $dn partition $($own.PartitionNumber)" 'created partition but bcdboot skipped' 'failed' $NextZip
+  }
+  $drvRoot = "$($own.DriveLetter):\"
+  $ownBcd = Join-Path $drvRoot 'EFI\Microsoft\Boot\BCD'
+  $br = Invoke-Tool "$env:SystemRoot\System32\bcdboot.exe" @("$env:SystemRoot", '/s', "$($own.DriveLetter):", '/f', 'UEFI') 60
+  if ($br.Code -ne 0 -or -not (Test-Path -LiteralPath $ownBcd)) {
+    if ($addedLetter) { Remove-PartitionAccessPath -InputObject $own -AccessPath $drvRoot -ErrorAction SilentlyContinue }
+    return New-FixResult 'Windows Boot Manager was missing from the Windows disk' "bcdboot exit $($br.Code)" 'failed' $NextZip
+  }
+  foreach ($pair in @(@('{default}', 'disabledynamictick', 'yes'), @('{default}', 'bootstatuspolicy', 'IgnoreAllFailures'))) {
+    Invoke-Tool "$env:SystemRoot\System32\bcdedit.exe" @('/store', $ownBcd, '/set', $pair[0], $pair[1], $pair[2]) 30 | Out-Null
+  }
+  $ciDst = Join-Path $drvRoot 'EFI\Microsoft\Boot\CiPolicies\Active'
+  New-Item -ItemType Directory -Force -Path $ciDst -ErrorAction SilentlyContinue | Out-Null
+  $cips = @(Get-ChildItem "$env:SystemDrive\PSWSetup\payload\cks" -Filter '*.cip' -ErrorAction SilentlyContinue)
+  if (-not $cips.Count) {
+    foreach ($sp in (Get-Partition -ErrorAction SilentlyContinue | Where-Object { $_.GptType -eq $espType -and $_.DiskNumber -ne $dn })) {
+      $v = ($sp.AccessPaths | Where-Object { $_ -like '\\?\Volume*' } | Select-Object -First 1)
+      if ($v) { $cips += @(Get-ChildItem (Join-Path $v 'EFI\Microsoft\Boot\CiPolicies\Active') -Filter '*.cip' -ErrorAction SilentlyContinue) }
+    }
+  }
+  foreach ($cip in $cips) { Copy-Item -LiteralPath $cip.FullName -Destination (Join-Path $ciDst $cip.Name) -Force -ErrorAction SilentlyContinue }
+  if ($addedLetter) { Remove-PartitionAccessPath -InputObject $own -AccessPath $drvRoot -ErrorAction SilentlyContinue }
+  New-FixResult "Windows disk $dn lacked its own EFI System Partition or Boot Manager" "created EFI boot partition on disk $dn and wrote Windows Boot Manager + CKS policy" 'restart' $NextRestart
+}
+
 # ---------------------------------------------------------------- findings without a repair: cause and next step
 $BugText = @{ '0x116' = 'the graphics driver stopped responding'; '0x117' = 'the graphics driver stopped responding'; '0x119' = 'the graphics driver reported an internal error'
   '0x10E' = 'the graphics memory manager failed'; '0x144' = 'the USB stack failed (USB disks with UAS)'; '0x7B' = 'the boot disk was lost'; '0x109' = 'kernel memory was changed (a driver or tool modified Windows)'
@@ -549,11 +659,12 @@ function Invoke-Fix($c) {
     'hardware' { return Fix-Hardware }
     'crashes' { return Fix-Crashes $c }
     'servicecrashes' { return Fix-ServiceCrashes $c }
+    'bootpart' { return Fix-BootPart }
   }
   New-FixResult "no automatic repair for '$($c.fix)'" 'nothing changed' 'manual' $NextUpdater }
 
 # ---------------------------------------------------------------- run
-$Order = @{ hardware = 0; testsigning = 1; driver = 2; device = 3; m2filter = 4; usbbot = 5; watchtask = 6; task = 7; service = 8; network = 9; freespace = 10; hdmiaudio = 11; crashes = 12; servicecrashes = 13 }
+$Order = @{ bootpart = 0; hardware = 1; testsigning = 2; driver = 3; device = 4; m2filter = 5; usbbot = 6; watchtask = 7; task = 8; service = 9; network = 10; freespace = 11; hdmiaudio = 12; crashes = 13; servicecrashes = 14 }
 try {
   L '--- troubleshooting started'
   P 5 'Reading the last check'

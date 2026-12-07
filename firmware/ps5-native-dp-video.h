@@ -256,11 +256,12 @@ STATIC VOID Ps5NativeDpCrcProbe(EFI_PCI_IO_PROTOCOL *Pci) {
 #include "ps5-native-gop.h"
 /* aperture-helper begin (VRAM-size draft): MMHUB system aperture from MMMC_VM_FB_LOCATION_BASE/TOP (16 MiB units),
  * mmhub_v2_0_init_system_aperture_regs: low = fb_start>>18, high = fb_end>>18. Plausible = base 0xF400 (the loader's
- * FB_BASE), 512 MiB..4 GiB; anything else keeps the former 512 MiB constants. */
+ * FB_BASE), 512 MiB..8 GiB (covers 1 GiB unified default and 4..6 GiB vram.txt / PS5 Pro carve-outs); anything else
+ * keeps the former 512 MiB constants. */
 STATIC VOID Ps5MmhubAperture(UINT32 FbBase,UINT32 FbTop,UINT32 *Low,UINT32 *High) {
  FbBase&=0xffffff;FbTop&=0xffffff;
  *Low=0x3d0000;*High=0x3d07ff;
- if(FbBase==0xf400 && FbTop>=0xf41f && FbTop<=0xf4ff){*Low=FbBase<<6;*High=(FbTop<<6)|0x3f;}
+ if(FbBase==0xf400 && FbTop>=0xf41f && FbTop<=0xf5ff){*Low=FbBase<<6;*High=(FbTop<<6)|0x3f;}
 }
 /* aperture-helper end */
 STATIC BOOLEAN Ps5NativeScanout(EFI_PCI_IO_PROTOCOL *Pci) {

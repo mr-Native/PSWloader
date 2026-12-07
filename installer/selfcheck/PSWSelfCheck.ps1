@@ -363,6 +363,23 @@ Step 'pswloader check' {
   elseif ($have -and $have -gt (& $rev 'r5.28.15')) {
     Chk 0 'Firmware' "$bios (testing - newer than v1.2.2 r5.28.15)" }
   else { Chk 0 'Firmware' "$bios" }
+  try {
+    $cPart = Get-Partition -DriveLetter ($env:SystemDrive.TrimEnd(':')) -ErrorAction SilentlyContinue
+    if ($cPart) {
+      $cParts = @(Get-Partition -DiskNumber $cPart.DiskNumber -ErrorAction SilentlyContinue)
+      $cEsp = @($cParts | Where-Object { $_.GptType -eq '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' })
+      $hasOwnBoot = $false
+      foreach ($p in @($cEsp + @($cParts | Where-Object { $_.GptType -ne '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' -and $_.Size -ge 100MB -and $_.Size -le 2GB }))) {
+        $v = ($p.AccessPaths | Where-Object { $_ -like '\\?\Volume*' } | Select-Object -First 1)
+        if ($v -and (Test-Path -LiteralPath (Join-Path $v 'EFI\Microsoft\Boot\BCD'))) { $hasOwnBoot = $true; break }
+      }
+      if (-not $cEsp.Count -and -not $hasOwnBoot) {
+        Chk 2 'Boot partition' "Windows disk $($cPart.DiskNumber) has no EFI System Partition (boot files may sit on another stick). Run Troubleshoot to create it." 'bootpart'
+      } elseif (-not $hasOwnBoot) {
+        Chk 2 'Boot partition' "The EFI partition on Windows disk $($cPart.DiskNumber) has no Windows Boot Manager (EFI\Microsoft\Boot\BCD). Run Troubleshoot to repair it." 'bootpart'
+      }
+    }
+  } catch { }
   $ts = ((bcdedit /enum '{current}' 2>$null | Select-String -Pattern 'testsigning') -join ' ')
   if ($ts -match 'Yes') { Chk 0 'Test signing' 'On (needed for the PS5 drivers).' } else { Chk 2 'Test signing' 'Off - the PS5 drivers cannot load.' 'testsigning' }
   # PS5 drivers by service; expected versions for PSWloader v1.2.2 (older = note, newer = recognized as testing)

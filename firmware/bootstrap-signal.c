@@ -48,34 +48,67 @@ static int ari;
 static int config(uint32_t a,unsigned w,uint32_t *v) {
     return ps5_pci_access(&pci,a,w,ari,0,v);
 }
+static int check_salina_bridge(uint32_t rp_off, uint32_t *salina_base_out) {
+    uint32_t id=raw_read(ECAM+rp_off,4);
+    if((id&0xffffu)!=0x1022u || (id>>16)==0u || (id>>16)==0xffffu)return 0;
+    uint8_t sec=(uint8_t)raw_read(ECAM+rp_off+0x19u,1);
+#ifdef PS5_SIGNAL_TEST
+    if(sec!=0x40u)return 0;
+#else
+    if(sec<1u || sec>0x7fu)return 0;
+#endif
+    ari=0;
+    if(raw_read(ECAM+rp_off+6u,2)&16) {
+        unsigned cap=raw_read(ECAM+rp_off+0x34u,1)&0xfc,count=0;
+        for(;count<48 && cap>=0x40 && cap<=0xfc;count++) {
+            if(raw_read(ECAM+rp_off+cap,1)==0x10) {
+                unsigned flags=raw_read(ECAM+rp_off+cap+2u,2);
+                if((flags&15)<2 || ((flags>>4)&15)!=4 || cap>0xd4)return 0;
+                ari=(raw_read(ECAM+rp_off+cap+0x28u,2)&32)!=0;
+                break;
+            }
+            cap=raw_read(ECAM+rp_off+cap+1u,1)&0xfc;
+        }
+        if(count==48)return 0;
+    }
+    uint32_t sbase=((uint32_t)sec<<20)|0x5000u;
+    uint32_t v;
+    if(config(sbase,4,&v) || v!=0x9107104du)return 0;
+    *salina_base_out=sbase;
+    return 1;
+}
 static int available(void) {
     /* PCD=1,PWT=1,PAT=0 in bootstrap's 2 MiB MMIO leaves -> PAT entry 3. */
     unsigned type=(unsigned)(pat()>>24)&255;
     if(type!=0)return 0;
-    uint32_t id=raw_read(ECAM+0x9000,4);
-    if((id&0xffffu)!=0x1022u || (id>>16)==0u || (id>>16)==0xffffu || raw_read(ECAM+0x9019,1)!=0x40)return 0;
-    ari=0;
-    if(raw_read(ECAM+0x9006,2)&16) {
-        unsigned cap=raw_read(ECAM+0x9034,1)&0xfc,count=0;
-        for(;count<48 && cap>=0x40 && cap<=0xfc;count++) {
-            if(raw_read(ECAM+0x9000+cap,1)==0x10) {
-                unsigned flags=raw_read(ECAM+0x9000+cap+2,2);
-                if((flags&15)<2 || ((flags>>4)&15)!=4 || cap>0xd4)return 0;
-                ari=(raw_read(ECAM+0x9000+cap+0x28,2)&32)!=0;
-                break;
+    uint32_t sbase=0;
+    if(!check_salina_bridge(0x9000u,&sbase)) {
+#ifndef PS5_SIGNAL_TEST
+        int found=0;
+        for(unsigned dev=0;dev<32 && !found;dev++) {
+            uint32_t f0=dev<<15;
+            uint32_t f0id=raw_read(ECAM+f0,4);
+            if((f0id&0xffffu)==0xffffu)continue;
+            unsigned max_fn=(raw_read(ECAM+f0+0x0eu,1)&0x80u)?8u:1u;
+            for(unsigned fn=0;fn<max_fn && !found;fn++) {
+                uint32_t off=f0|(fn<<12);
+                if(off==0x9000u)continue;
+                if((raw_read(ECAM+off+0x0eu,1)&0x7fu)!=1u)continue;
+                if(check_salina_bridge(off,&sbase)) found=1;
             }
-            cap=raw_read(ECAM+0x9000+cap+1,1)&0xfc;
         }
-        if(count==48)return 0;
+        if(!found) return 0;
+#else
+        return 0;
+#endif
     }
     uint32_t v,b2l,b2h,b4l,b4h;
-    if(config(0x04005000,4,&v) || v!=0x9107104d)return 0;
-    if(config(0x04005018,4,&b2l) || config(0x0400501c,4,&b2h) || config(0x04005020,4,&b4l) || config(0x04005024,4,&b4h))return 0;
+    if(config(sbase+0x18u,4,&b2l) || config(sbase+0x1cu,4,&b2h) || config(sbase+0x20u,4,&b4l) || config(sbase+0x24u,4,&b4h))return 0;
     uint64_t b2=((uint64_t)b2h<<32)|(b2l&~0xfu),b4=((uint64_t)b4h<<32)|(b4l&~0xfu);
     /* only inside the 32-bit MMIO window the bootstrap maps uncached (0x8000_0000..0xFFFF_FFFF) */
     if(b2<0x80000000ULL || b4<0x80000000ULL || b2+0x110000>0x100000000ULL || b4+0x1000>0x100000000ULL)return 0;
     mailbox=b4;doorbell=b2+0x108000;
-    return !config(0x04005004,2,&v) && (v&2);
+    return !config(sbase+4u,2,&v) && (v&2);
 }
 static uint32_t icc_read(void *c,unsigned region,unsigned offset,unsigned width) {
     (void)c;return raw_read((region?DOORBELL:MAILBOX)+offset,width);

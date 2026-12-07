@@ -103,7 +103,7 @@ index f158a51..2b26c01 100644
    return 0;
  }
 diff --git a/source/loader.c b/source/loader.c
-index 4f5d799..ac0e272 100644
+index 4f5d799..2903bf0 100644
 --- a/source/loader.c
 +++ b/source/loader.c
 @@ -1,5 +1,4 @@
@@ -202,7 +202,7 @@ index 4f5d799..ac0e272 100644
  }
  
  /* Some USB bridges/FAT paths report st_size == 0 for a valid file. The old code
-@@ -157,90 +132,241 @@ void trim_newline(char *s) {
+@@ -157,90 +132,243 @@ void trim_newline(char *s) {
    }
  }
  
@@ -474,12 +474,13 @@ index 4f5d799..ac0e272 100644
 -    notify("Could not export Bluetooth pairings - Continuing\n");
 -
 -  size_t vram_size;
-+  /* PSWloader v1.3.3: Windows default carve-out 4 GiB on all consoles including PS5 Pro (16 GB GDDR6).
-+   * Together with bc250kmd WDDM 2.0 UMA unified budget + Windows MemoryCompression this gives 4 GiB guaranteed
-+   * dedicated VRAM + 10.67 GiB Windows RAM (5.33 GiB shared VRAM = 9.33 GiB GPU pool) with full DWM stability
-+   * in heavy DX12 games (Overwatch, GTA V, Time Spy). fit_vram_below_tmrs() auto-clamps safely above TMRs on
-+   * 5.xx-7.xx. vram.txt (hex bytes) still overrides (512 MiB..6 GiB in 16 MiB steps, e.g. 180000000 = 6 GiB). */
-+  size_t vram_default = (4ULL << 30);
++  /* PSWloader v1.3.31: default 6 GiB dedicated VRAM carve-out (~8.67 GiB Windows RAM +
++   * ~4.33 GiB shared GPU memory = ~10.33 GiB total GPU pool) on FW 8.xx+,
++   * and conservative 3 GiB on FW < 8.00 (legacy HV firmwares 5.xx-7.61 have
++   * undocumented reservations above 0x2F0000000 outside SceSblHvShm->tmrPtStates).
++   * fit_vram_below_tmrs() still auto-clamps safely above TMRs.
++   * vram.txt (hex bytes) cleanly overrides (512 MiB..6 GiB in 16 MiB steps, e.g. 180000000 = 6 GiB). */
++  size_t vram_default = (fw < 0x0800) ? (3ULL << 30) : (6ULL << 30);
 +  size_t vram_size = vram_default;
 +  const char *vram_from = "default";
    char buf_vram[16] = {};
@@ -508,7 +509,7 @@ index 4f5d799..ac0e272 100644
  
    char cmdline[2048] = {};
    ret = find_and_read_file("cmdline.txt", cmdline, sizeof(cmdline) - 1);
-@@ -269,10 +395,10 @@ int fetch_linux(struct linux_info *info) {
+@@ -269,10 +397,10 @@ int fetch_linux(struct linux_info *info) {
          ALIGN_UP(initrd_size, PAGE_SIZE));
      if (staged) {
        if (staged == STAGING_REBOOT_FIRST_1160)
@@ -565,12 +566,12 @@ index 66d5d88..15e3e43 100644
             overwritten, first_overwritten,
             (unsigned long long)pages[first_overwritten].source_pa);
 diff --git a/source/main.c b/source/main.c
-index b6e1372..977bb59 100644
+index b6e1372..e6ca444 100644
 --- a/source/main.c
 +++ b/source/main.c
 @@ -1,3 +1,15 @@
 +#ifndef PSW_RELEASE_DATE
-+#define PSW_RELEASE_DATE "2026-12-03"
++#define PSW_RELEASE_DATE "2026-12-07"
 +#endif
 +#include <stdio.h>   /* v1.2: snprintf in report_previous_start */
 +#include <ctype.h>
@@ -584,7 +585,7 @@ index b6e1372..977bb59 100644
  #include "hv_defeat_0304.h"
  #include "hv_defeat_0506.h"
  #include "hv_defeat_0607.h"
-@@ -13,57 +25,207 @@
+@@ -13,57 +25,236 @@
  // files are staged, so it must not exit after that.
  static int fail_after_staging(void) {
    if (PS5_FW_IS_11XX(fw)) {
@@ -605,12 +606,36 @@ index b6e1372..977bb59 100644
 +  uint64_t b[5] = {0}, g[12] = {0};
 +  kread(dmap + 0x111000000ULL, b, sizeof(b));
 +  kread(dmap + 0x111000400ULL, g, sizeof(g));
-+  if (b[0] == 0x31544f4f42575350ULL)
-+    psw_log("previous start: bootstrap breadcrumb 0x%llx (1 entered, 2 handoff ready, 3 UEFI started, other = stop code), "
++  if (b[0] == 0x31544f4f42575350ULL) {
++    psw_log("previous start: bootstrap breadcrumb 0x%llx (1 entered, 2 handoff ready, 3 UEFI started, 0x8xx UEFI fault, other = stop code), "
 +            "error 0x%llx rip 0x%llx cr2 0x%llx\n", (unsigned long long)b[1], (unsigned long long)b[2],
 +            (unsigned long long)b[3], (unsigned long long)b[4]);
-+  else
++    rescue_log("Previous start PSWBOOT1: code=0x%llx err=0x%llx rip=0x%llx cr2=0x%llx",
++               (unsigned long long)b[1], (unsigned long long)b[2],
++               (unsigned long long)b[3], (unsigned long long)b[4]);
++    if (b[1] == 0x502ULL) {
++      psw_log("previous start: PCI mismatch bridge=%llu off=0x%02llx actual=0x%02llx expected=0x%02llx mask=0x%02llx sony_id=0x%08llx amd_id=0x%08llx\n",
++              (unsigned long long)((b[2] >> 24) & 0xff), (unsigned long long)((b[2] >> 16) & 0xff),
++              (unsigned long long)((b[2] >> 8) & 0xff), (unsigned long long)(b[2] & 0xff),
++              (unsigned long long)(b[4] & 0xff), (unsigned long long)(b[3] & 0xffffffffULL),
++              (unsigned long long)((b[3] >> 32) & 0xffffffffULL));
++      rescue_log("Previous start PCI mismatch: bridge=%llu off=0x%02llx actual=0x%02llx expected=0x%02llx mask=0x%02llx sony_id=0x%08llx amd_id=0x%08llx",
++                 (unsigned long long)((b[2] >> 24) & 0xff), (unsigned long long)((b[2] >> 16) & 0xff),
++                 (unsigned long long)((b[2] >> 8) & 0xff), (unsigned long long)(b[2] & 0xff),
++                 (unsigned long long)(b[4] & 0xff), (unsigned long long)(b[3] & 0xffffffffULL),
++                 (unsigned long long)((b[3] >> 32) & 0xffffffffULL));
++    } else if ((b[1] >> 8) == 0x8ULL) {
++      psw_log("previous start: UEFI CPU exception vector=0x%02llx err=0x%llx rip=0x%llx cr2=0x%llx\n",
++              (unsigned long long)(b[1] & 0xff), (unsigned long long)b[2],
++              (unsigned long long)b[3], (unsigned long long)b[4]);
++      rescue_log("Previous start UEFI CPU exception: vector=0x%02llx err=0x%llx rip=0x%llx cr2=0x%llx",
++                 (unsigned long long)(b[1] & 0xff), (unsigned long long)b[2],
++                 (unsigned long long)b[3], (unsigned long long)b[4]);
++    }
++  } else {
 +    psw_log("previous start: no bootstrap breadcrumb in RAM\n");
++    rescue_log("Previous start PSWBOOT1: none");
++  }
 +  if (g[0] == 0x31474f5250575350ULL) {
 +    unsigned long long n = g[2] < 8 ? g[2] : 8;
 +    char ring[8 * 8 + 1] = {0};
@@ -619,6 +644,8 @@ index b6e1372..977bb59 100644
 +      at += snprintf(ring + at, sizeof(ring) - (size_t)at, " %llx", (unsigned long long)g[4 + ((g[2] - n + i) & 7)]);
 +    psw_log("previous start: firmware progress 0x%llx after %llu step(s), last steps:%s\n", (unsigned long long)g[1],
 +            (unsigned long long)g[2], ring);
++    rescue_log("Previous start PSWPROG1: last=0x%llx steps=%llu ring:%s",
++               (unsigned long long)g[1], (unsigned long long)g[2], ring);
 +  } else
 +    psw_log("previous start: no firmware progress cell in RAM\n");
 +  /* The hypervisor shellcode fits the VRAM carve-out below the TMRs and leaves "PSWVRAM1" at 0x111000800. */
@@ -632,6 +659,9 @@ index b6e1372..977bb59 100644
 +                     (unsigned long long)v[5 + 2 * i]);
 +    psw_log("previous start: VRAM %llu MiB asked, %llu MiB used, %llu TMR(s):%s\n", (unsigned long long)(v[1] >> 20),
 +            (unsigned long long)(v[2] >> 20), (unsigned long long)v[3], t);
++    rescue_log("Previous start PSWVRAM1: asked=%llu MiB used=%llu MiB tmrs=%llu:%s",
++               (unsigned long long)(v[1] >> 20), (unsigned long long)(v[2] >> 20),
++               (unsigned long long)v[3], t);
 +  }
 +  kwrite64(dmap + 0x111000000ULL, 0);
 +  kwrite64(dmap + 0x111000400ULL, 0);
@@ -800,7 +830,7 @@ index b6e1372..977bb59 100644
    enter_rest_mode();
  
    while (1) {
-@@ -73,6 +235,7 @@ int main(void) {
+@@ -73,6 +264,7 @@ int main(void) {
    return 0;
  
  err:
@@ -808,6 +838,63 @@ index b6e1372..977bb59 100644
    notify("Something went wrong while defeating Hypervisor.\nPlease make sure "
           "your fw is supported.");
    return fail_after_staging();
+diff --git a/source/prepare_resume.c b/source/prepare_resume.c
+index d57b823..7ae38c7 100644
+--- a/source/prepare_resume.c
++++ b/source/prepare_resume.c
+@@ -158,23 +158,30 @@ int prepare_resume(void **shellcode_kernel, size_t *shellcode_kernel_len) {
+ 
+   const uint8_t *shellcode_src = shellcode_kernel_bin;
+   size_t shellcode_len = shellcode_kernel_bin_len;
++  const char *shellcode_name = "shellcode_kernel";
+   if (PS5_FW_IS_12XX(fw) || fw == 0x1300 || fw == 0x1320 || fw == 0x1340 ||
+-      fw == 0x1342) {
++      fw == 0x1342 || (fw == 0x1360 && linux_i.kit_type == KIT_RETAIL_PRO)) {
+     shellcode_src = shellcode_kernel_13xx_bin;
+     shellcode_len = shellcode_kernel_13xx_bin_len;
++    shellcode_name = "shellcode_kernel_13xx";
+   } else if (fw == 0x1360 && linux_i.kit_type != KIT_RETAIL_PRO) {
+     shellcode_src = stock_shellcode_kernel_1360;
+     shellcode_len = stock_shellcode_kernel_1360_len;
++    shellcode_name = "stock_shellcode_kernel_1360";
+   } else if (PS5_FW_IS_11XX(fw)) {
+     shellcode_src = shellcode_kernel_1160_bin;
+     shellcode_len = shellcode_kernel_1160_bin_len;
++    shellcode_name = "shellcode_kernel_1160";
+   }
+ 
+-  if ((PS5_FW_IS_12XX(fw) || fw == 0x1300 || fw == 0x1320) &&
++  if ((PS5_FW_IS_12XX(fw) || fw == 0x1300 || fw == 0x1320 || fw == 0x1340 ||
++       fw == 0x1342 || (fw == 0x1360 && linux_i.kit_type == KIT_RETAIL_PRO)) &&
+       shellcode_len > 0x3910)
+     return -1;
+   if (PS5_FW_IS_11XX(fw) && shellcode_len > 0x5000)
+     return -1;
++  psw_log("resume shellcode: %s (%zu bytes)\n", shellcode_name, shellcode_len);
++  rescue_log("Resume shellcode: %s (%zu bytes)", shellcode_name, shellcode_len);
+ 
+   *shellcode_kernel =
+       mmap(NULL, ALIGN_UP(shellcode_len, PAGE_SIZE),
+@@ -261,10 +268,18 @@ uint64_t prepare_sck_args(void) {
+   if ((PS5_FW_IS_11XX(fw) || PS5_FW_IS_12XX(fw) || fw == 0x1300 ||
+        fw == 0x1320 || fw == 0x1340 || fw == 0x1342 || fw == 0x1360) &&
+       linux_i.kit_type == KIT_RETAIL_PRO) {
+-    uint64_t pro_base = derive_h() + HV_CODE_OFFSET_PRO;
++    uint64_t hv_reg = derive_h();
++    uint64_t pro_base = hv_reg + HV_CODE_OFFSET_PRO;
+     uint64_t hv_offset = pro_base - HV_BASE_REGULAR;
+     args.hv_handle_vmexit_pa += hv_offset;
+     args.hv_code_cave_pa += hv_offset;
++    psw_log("PS5 Pro HV remap: hv_region=0x%llx pro_base=0x%llx vmexit_pa=0x%llx cave_pa=0x%llx\n",
++            (unsigned long long)hv_reg, (unsigned long long)pro_base,
++            (unsigned long long)args.hv_handle_vmexit_pa, (unsigned long long)args.hv_code_cave_pa);
++  } else {
++    psw_log("HV targets: vmexit_pa=0x%llx cave_pa=0x%llx linux_info=0x%llx\n",
++            (unsigned long long)args.hv_handle_vmexit_pa, (unsigned long long)args.hv_code_cave_pa,
++            (unsigned long long)linux_i.linux_info);
+   }
+ 
+   args.linux_info_va = linux_i.linux_info;
 diff --git a/source/utils.c b/source/utils.c
 index 5b8c02e..a906ffa 100644
 --- a/source/utils.c

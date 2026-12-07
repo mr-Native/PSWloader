@@ -16,7 +16,7 @@ if (-not (Get-Command L -ErrorAction SilentlyContinue)) { function L([string]$s)
 if (-not (Get-Command Translate-PswTree -ErrorAction SilentlyContinue)) { function Translate-PswTree($e) { } }
 if (-not (Get-Command Test-PswLangChosen -ErrorAction SilentlyContinue)) { function Test-PswLangChosen { $true } }
 if (-not (Get-Command Set-PswLangCode -ErrorAction SilentlyContinue)) { function Set-PswLangCode([string]$c) { } }
-$Version = 'v1.3.3'   # v1.10: fallback only - the installed version (version.json, written by the installer and the updater) wins
+$Version = 'v1.3.31'   # v1.10: fallback only - the installed version (version.json, written by the installer and the updater) wins
 try { $vjNow = Get-Content "$env:ProgramData\PSWloader\version.json" -Raw -ErrorAction Stop | ConvertFrom-Json; if ($vjNow.version) { $Version = [string]$vjNow.version } } catch { }
 $PreRelease = $Version -match '-'                   # v1.10: v1.3.1-beta and the like
 $Url = 'https://buymeacoffee.com/mrnative'
@@ -203,13 +203,18 @@ $NewsByVer['v1.3.2'] = @(
   @([char]0xE7F4, 'Picture Fixes & Power Button Gestures', 'Fixes 4K TV / PS5 Slim black screens. Power button: 1x = Reboot, hold 2 s = Shutdown, 3x/5 s = Display Rescue, 5x/5 s = UEFI Boot Manager.'),
   @([char]0xE895, 'Updates in the Dashboard', 'Check, download and install updates right in the Dashboard with live speed/ETA progress, without an administrator prompt.')
 )
+$NewsByVer['v1.3.31'] = @(
+  @([char]0xE7E8, 'PS5 Pro Wake/Sleep & Legacy 7.xx Stability', 'Fixes PS5 Pro FW 13.20/13.60 purple/white LED wake freeze, dynamic PCIe root-port recovery, and restores 3 GB safe VRAM default on legacy FW 5.xx-7.61 (#65, #54, #32, #36).'),
+  @([char]0xE7F4, 'Generic Resolutions & 4K Boot Fix', 'Full PS5 Linux parity for EDID DTDs, DisplayID, all progressive CTA VICs, Standard & Established timings, plus fix for 4K black screen on boot and HDMI audio across mode switches (#63, #60).'),
+  @([char]0xE90F, '6 GB VRAM, DX11/Vulkan CS2, VR & USB-SSD ESP Fixes', 'Rock-solid 6 GB default VRAM with coherent DX11/DX12/Vulkan budget management, UMD 40.7.216.1249 version stamping, SteamVR shared constant buffers (#61), fresh-install GPU/audio staging (#64, #45), and generic USB-SSD EFI partition creation (#69).')
+)
 $NewsByVer['v1.3.3'] = @(
   @([char]0xE7FC, '6 GB Default VRAM & DWM DX12 Stability', 'Default VRAM carve-out raised to 6 GB (10.33 GB GPU pool) with DWM MPO/DirectFlip fixes for flicker-free DirectX 12 & 11 gaming.'),
   @([char]0xE950, 'Memory Compression & Smart Swap', 'Real Windows Memory Compression, dynamic NVMe/USB pagefile sizing, and true CPU idle downclocking for lower temperatures and more free RAM.'),
   @([char]0xEC7A, 'Full Generic PCVR / VR Support', 'Registered x64/WoW64 Vulkan ICDs, ADL & H.264 hardware encoder, real-time VR MMCSS scheduling, and VR-aware thermal management.'),
   @([char]0xE775, 'Multi-Language UI & USB Boot Fixes', 'Full English, German, Spanish, French, and Simplified Chinese localization, plus USB SSD 0x7B first-boot and Salina Bluetooth recovery fixes.')
 )
-$NewsOrder = @('v1.3.3', 'v1.3.2') + $NewsOrder
+$NewsOrder = @('v1.3.31', 'v1.3.3', 'v1.3.2') + $NewsOrder
 function Parse-PswVer([string]$V) {
   if ($V -match '(\d+)\.(\d+)(?:\.(\d+))?') {
     return [int]$Matches[1] * 10000 + [int]$Matches[2] * 100 + $(if ($Matches[3]) { [int]$Matches[3] } else { 0 })

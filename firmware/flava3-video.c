@@ -14,7 +14,8 @@ int ps5_flava3_video_stage_mode(const struct ps5_hdmi_config *c,unsigned stage,
 int ps5_flava3_video_stage_modex(const struct ps5_hdmi_config *c,unsigned stage,
                                  const struct ps5_flava3_mode_x *modex,struct ps5_hdmi_commands *out) {
     const struct ps5_flava3_mode *mode=modex?&modex->m:0;
-    const int manual=modex && modex->manual;
+    const int manual=modex && modex->manual==1;
+    const int write_manual=modex && modex->manual!=0;
     if(!out || (stage>7 && stage!=11 && stage!=12 && stage!=13 && stage!=14))return -1;
     if(stage==14 && (!mode || !mode->uw_geometry))return -1;
     const int high=mode && mode->high_tmds;
@@ -155,7 +156,7 @@ int ps5_flava3_video_stage_modex(const struct ps5_hdmi_config *c,unsigned stage,
         W(0x70c2,0);W(0x70fe,2);W(0x70c3,0);W(0x7018,c->tmds_polarity<<1);
         if(c->tmds_swap){END();M(0x701a,0xb1,0xff);BEGIN();}
         W(0x10e7,0xff);W(0x7202,0x20);
-        if(manual){WA(0x7042,modex->m7042,8);W(0x704f,0x12);WA(0x7063,modex->m7063,11);WA(0x7078,modex->m7078,2);}   /* r5.13: setManualTimingFlava3 */
+        if(write_manual){WA(0x7042,modex->m7042,8);W(0x704f,0x12);WA(0x7063,modex->m7063,11);WA(0x7078,modex->m7078,2);}   /* setManualTimingFlava3 (also refreshes 1440p stock after manual) */
         if(high){W(0x7072,0x01);W(0x7074,0x07);W(0x7206,0x80);W(0x7203,0x60);W(0x7011,0xff);}
         else {W(0x7203,0x60);W(0x7011,0xd5);}
         END();

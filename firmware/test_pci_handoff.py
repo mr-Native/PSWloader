@@ -140,29 +140,31 @@ class PciHandoffTests(unittest.TestCase):
                 self.assertEqual(self.augment(raw2,res2,**{bridge:cfg})[0],-2)
 
     def test_sony_bounded_io_windows(self):
-        for base,limit in ((0xf1,0x01),(0x11,0x01),(0x11,0x11),(0x21,0x11)):
+        # r6.2.15 (generic PS5 Fat/Slim/Pro): disabled (16/32-bit) or any active I/O in 0x1000..0xffff disjoint from AMD
+        for base,limit in ((0xf1,0x01),(0x11,0x01),(0x11,0x11),(0x21,0x11),(0xf0,0x00),(0x31,0x31),(0x30,0x40)):
             with self.subTest(base=base,limit=limit):
                 config=bytearray(self.sony);config[0x1c]=base;config[0x1d]=limit
                 self.assertEqual(self.mismatch(sony=config)[0],0)
                 raw,result=self.prepared()
                 self.assertEqual(self.augment(raw,result,sony=config)[0],0)
-        # Exhaust the 4-bit window bounds: only disabled or the assigned
-        # single 4KiB window may pass, including disabled bounds above AMD.
+        # Exhaust the 4-bit window bounds against live AMD I/O [0x2000..0x2fff]:
+        # accepted iff disabled (base > limit) or active in 0x1000..0xffff not overlapping 0x2000..0x2fff.
         for base in range(16):
             for limit in range(16):
                 config=bytearray(self.sony)
                 config[0x1c]=(base << 4) | 1;config[0x1d]=(limit << 4) | 1
-                self.assertEqual(self.mismatch(sony=config)[0],
-                    0 if base > limit or base == limit == 1 else 1)
-        for base,limit,offset,expected,mask in (
-                (0x10,0x11,0x1c,1,0x0f),(0x11,0x10,0x1d,1,0x0f),
-                (0x11,0x21,0x1d,0x11,0xff),(0x21,0x21,0x1c,0x11,0xff),
-                (0x01,0x01,0x1c,0x11,0xff),(0x01,0x11,0x1c,0x11,0xff),
-                (0xf1,0xf1,0x1c,0x11,0xff)):
+                overlaps_amd = base <= 2 <= limit
+                ok = base > limit or (base >= 1 and not overlaps_amd)
+                self.assertEqual(self.mismatch(sony=config)[0], 0 if ok else 1)
+        for base,limit,bridge,offset in (
+                (0x10,0x11,0,0x1c),(0x11,0x10,0,0x1d),
+                (0x11,0x21,1,0x1c),(0x21,0x21,1,0x1c),
+                (0x01,0x01,0,0x1c),(0x01,0x11,0,0x1c)):
             with self.subTest(base=base,limit=limit):
                 config=bytearray(self.sony);config[0x1c]=base;config[0x1d]=limit
-                self.assertEqual(self.mismatch(sony=config),
-                    (1,(0,offset,config[offset],expected,mask)))
+                st,info=self.mismatch(sony=config)
+                self.assertEqual(st,1)
+                self.assertEqual(info[:2],(bridge,offset))
                 raw,result=self.prepared()
                 self.assertEqual(self.augment(raw,result,sony=config)[0],-2)
     def test_sony_full_32bit_io_window(self):
@@ -192,13 +194,15 @@ class PciHandoffTests(unittest.TestCase):
             self.assertEqual(self.mismatch(sony=broken),(1,(0,offset,broken[offset],1,0x0f)))
 
     def test_amd_full_32bit_io_window(self):
-        cases=[(0x21,0x21,0,0,True),(0xf1,0x01,0,0,True),
+        # Live Sony I/O is disabled (0xf1/0x01), so any AMD I/O in 0x1000..0xffff (or disabled) passes;
+        # active windows with base < 0x1000 or non-zero upper 16-bit I/O words fail.
+        cases=[(0x21,0x21,0,0,True),(0xf1,0x01,0,0,True),(0xf0,0x00,0,0,True),
                (0x21,0x11,0,0,True),(0x21,0x21,0xffff,0,True),
                (0xf1,0x01,0xffff,0xffff,True),
                (0x21,0x21,0xffff,0xffff,False),
-               (0xf1,0x01,0,1,False),(0x11,0x11,0,0,False),
-               (0x11,0x21,0,0,False),(0x21,0x31,0,0,False),
-               (0x31,0x31,0,0,False)]
+               (0xf1,0x01,0,1,False),(0x11,0x11,0,0,True),
+               (0x11,0x21,0,0,True),(0x21,0x31,0,0,True),
+               (0x31,0x31,0,0,True),(0x01,0x01,0,0,False),(0x01,0x21,0,0,False)]
         for base,limit,upper_base,upper_limit,accepted in cases:
             with self.subTest(base=base,limit=limit,upper_base=upper_base,upper_limit=upper_limit):
                 config=bytearray(self.amd);config[0x1c]=base;config[0x1d]=limit
@@ -206,26 +210,35 @@ class PciHandoffTests(unittest.TestCase):
                 self.assertEqual(self.mismatch(amd=config)[0],0 if accepted else 1)
                 raw,result=self.prepared()
                 self.assertEqual(self.augment(raw,result,amd=config)[0],0 if accepted else -2)
+        # Expanding root bridge I/O HOB when an active bridge window sits above 0x2fff (e.g. PS5 Pro Viola)
+        amd_hi=bytearray(self.amd);amd_hi[0x1c]=0x31;amd_hi[0x1d]=0x41
+        raw,result=self.prepared()
+        status,out=self.augment(raw,result,amd=amd_hi)
+        self.assertEqual(status,0)
+        root=[h for k,h,_ in self.hobs(out) if k==4 and h[8:24]==GUID][0]
+        self.assertEqual(struct.unpack_from('<QQQ',root,30+54),(0x1000,0x4fff,0))
+        # Mismatched 16/32-bit I/O capability nibbles still fail closed
         for offset in (0x1c,0x1d):
-            config=bytearray(self.amd);config[offset]=0x11 if offset==0x1c else 0x31
-            self.assertEqual(self.mismatch(amd=config),(1,(1,offset,config[offset],0x21,0xff)))
             config=bytearray(self.amd);struct.pack_into('<HH',config,0x30,0xffff,0)
             config[offset]&=0xf0
             self.assertEqual(self.mismatch(amd=config),(1,(1,offset,config[offset],1,0x0f)))
 
     def test_full_64bit_prefetch_windows(self):
+        # r6.2.15: both Sony and AMD (PS5 Pro Viola) may have active 64-bit prefetch in 4 GiB..16 TiB,
+        # provided they do not overlap each other; disabled 32/64-bit prefetch also passes.
         cases=[
             ('sony',0x980000000,0x99fffffff,True),
             ('sony',0xfffffffffff00000,0xfffff,True),
             ('amd',0xfffffffffff00000,0xfffff,True),
             ('amd',0xfffffffffff00000,0xffffffff000fffff,True),
             ('amd',0xfff00000,0x1000fffff,False),
-            ('amd',0x980000000,0x99fffffff,False),
-            ('sony',0x970000000,0x99fffffff,True),    # r5.26.7: any window between 4 GiB and 1 TiB
+            ('amd',0x980000000,0x99fffffff,False),    # overlaps live Sony 0x980000000..0x99fffffff
+            ('amd',0xa00000000,0xa1fffffff,True),     # PS5 Pro Viola active 64-bit prefetch on AMD root port
+            ('sony',0x970000000,0x99fffffff,True),    # r5.26.7: any window between 4 GiB and 16 TiB
             ('sony',0x980000000,0x9a00fffff,True),
             ('sony',0x10000000,0x100fffff,False),
             ('sony',0xfff00000,0x1000fffff,False),
-            ('sony',0x10000000000,0x100000fffff,False),
+            ('sony',0x100000000000,0x1000000fffff,False),  # >= 16 TiB (1<<44) rejected
         ]
         for bridge,base,limit,accepted in cases:
             with self.subTest(bridge=bridge,base=base,limit=limit):
@@ -238,17 +251,25 @@ class PciHandoffTests(unittest.TestCase):
                 if accepted:
                     for offset in (0x24,0x26):
                         broken=bytearray(config);broken[offset]&=0xf0
-                        if bridge=='sony' and base!=0x980000000:   # r5.26.7: the report then names the first byte off the 13.60 profile
+                        if (bridge=='sony' and base!=0x980000000) or (bridge=='amd' and base==0xa00000000):
                             self.assertEqual(self.mismatch(**{bridge:broken})[0],1);continue
                         self.assertEqual(self.mismatch(**{bridge:broken}),
                             (1,(0 if bridge=='sony' else 1,offset,broken[offset],1,0x0f)))
+        # Disabled 32-bit prefetch window (type nibble 0 on both base & limit) is accepted
+        amd_pf32=bytearray(self.amd);struct.pack_into('<HHII',amd_pf32,0x24,0xfff0,0x0000,0,0)
+        self.assertEqual(self.mismatch(amd=amd_pf32)[0],0)
+        # Active 64-bit prefetch on BOTH ports unions cleanly in ps5_pci_handoff_windows
+        amd_pf=bytearray(self.amd)
+        struct.pack_into('<HHII',amd_pf,0x24,0x0001,0xfff1,0x0a,0x0a)  # 0xa00000000..0xaffffffff
+        raw,result=self.prepared()
+        self.assertEqual(self.windows(raw,amd=amd_pf),(0,(0x80000000,0xc4400000,0xd0000000,0xe0700000,0x980000000,0xb00000000)))
         for offset in range(0x24,0x30):
             config=bytearray(self.sony);config[offset]^=0x10 if offset in (0x24,0x26) else 2 if offset==0x2c else 1
             # A high base would disable the window; keep the upper limit equal.
             if offset in (0x29,0x2a,0x2b):config[offset+4]=config[offset]
             base=(struct.unpack_from('<I',config,0x28)[0]<<32)|((struct.unpack_from('<H',config,0x24)[0]&0xfff0)<<16)
             limit=(struct.unpack_from('<I',config,0x2c)[0]<<32)|((struct.unpack_from('<H',config,0x26)[0]&0xfff0)<<16)|0xfffff
-            inside=base<=limit and base>=0x100000000 and limit<(1<<40)   # r5.26.7
+            inside=base<=limit and base>=0x100000000 and limit<(1<<44)
             self.assertEqual(self.mismatch(sony=config)[0],0 if inside else 1)
 
     def test_memory_window_inside_measured(self):

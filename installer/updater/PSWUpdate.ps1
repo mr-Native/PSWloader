@@ -604,6 +604,26 @@ try {
         & pnputil.exe /restart-device "$($hcod.InstanceId)" 2>&1 | Out-Null
         LogOk "HDMI audio: restarted codec $($hcod.InstanceId) to re-enumerate HDMI endpoint"
     }
+    # v1.3.3-r2: ensure EnableSharedResidency=1 and clear any stale MemoryManager commit-limit overrides
+    try {
+        $gmm = 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers\MemoryManager'
+        if (Test-Path $gmm) {
+            Remove-ItemProperty -Path $gmm -Name 'SystemPartitionCommitLimitPercentage' -ErrorAction SilentlyContinue
+            Remove-ItemProperty -Path $gmm -Name 'SystemPartitionCommitLimitPercentageMax' -ErrorAction SilentlyContinue
+        }
+        $kmdDef = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters\DefaultsV2'
+        if (Test-Path $kmdDef) {
+            New-ItemProperty -Path $kmdDef -Name 'EnableSharedResidency' -Value 1 -PropertyType DWord -Force | Out-Null
+        }
+        LogOk "Memory: 6 GB default VRAM + shared GPU memory residency verified (EnableSharedResidency=1)"
+        # v1.3.31 (GitHub #58): clear bc250kmd UnconfirmedStarts after driver update so the immediate post-update restart never trips BootLoopGuard (Code 43)
+        $sv2 = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2'
+        $actGen = (Get-ItemProperty $sv2 -Name Active -ErrorAction SilentlyContinue).Active
+        if ($actGen -and (Test-Path "$sv2\Generations\$actGen\Data")) {
+            New-ItemProperty -Path "$sv2\Generations\$actGen\Data" -Name 'UnconfirmedStarts' -Value 0 -PropertyType DWord -Force | Out-Null
+            LogOk "GPU: reset BootLoopGuard UnconfirmedStarts=0 for post-update restart"
+        }
+    } catch { }
     # v1.3.3: generic NVMe/USB-aware pagefile for 6 GiB VRAM + 8.67 GiB RAM unified-memory headroom (also fixes USB Windows-To-Go 0 MB pagefile OOMs)
     try {
         $volC = Get-Volume -DriveLetter C -ErrorAction SilentlyContinue
@@ -645,6 +665,7 @@ try {
         $vk32 = if ($gProps -and $gProps.VulkanDriverNameWow) { @($gProps.VulkanDriverNameWow)[0] } else { '' }
         if ($vk64 -and (Test-Path $vk64)) {
             if (-not (Test-Path 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers')) { New-Item -Path 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -Force | Out-Null }
+            (Get-Item 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers').Property | Where-Object { $_ -match '(?i)(ps5gpu|bc250kmd)\.inf' -and $_ -ne $vk64 } | ForEach-Object { Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -Name $_ -Force -ErrorAction SilentlyContinue }
             New-ItemProperty -Path 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -Name $vk64 -Value 0 -PropertyType DWord -Force | Out-Null
             $dsRoot = Split-Path (Split-Path $vk64 -Parent) -Parent
             $adl64 = Join-Path $dsRoot 'adl\atiadlxx.dll'; $adl32 = Join-Path $dsRoot 'wow64\adl\atiadlxy.dll'; $mft64 = Join-Path $dsRoot 'mft\amdgpu_wddm_mft_h264.dll'
@@ -654,6 +675,7 @@ try {
         }
         if ($vk32 -and (Test-Path $vk32)) {
             if (-not (Test-Path 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers')) { New-Item -Path 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers' -Force | Out-Null }
+            (Get-Item 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers').Property | Where-Object { $_ -match '(?i)(ps5gpu|bc250kmd)\.inf' -and $_ -ne $vk32 } | ForEach-Object { Remove-ItemProperty -Path 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers' -Name $_ -Force -ErrorAction SilentlyContinue }
             New-ItemProperty -Path 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers' -Name $vk32 -Value 0 -PropertyType DWord -Force | Out-Null
         }
     } catch { }

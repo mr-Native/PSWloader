@@ -763,7 +763,7 @@ while ($true) {
       }
       elseif (-not $script:vrActive -and $bp -lt 150 -and $cpuPct -ge 60) {
         $gpuQuiet++
-        if (-not $gpuIdle -and $gpuQuiet -ge 2) {
+        if (-not $gpuIdle -and $gpuQuiet -ge 10) {
           $gpuIdle = $true
           W ([ordered]@{ event = 'gpu_dpm'; state = 'idle_cpu_load'; gfx_busy_permille = $bp; cpu_pct = [Math]::Round($cpuPct, 1); to = $IdleMhz })
         }

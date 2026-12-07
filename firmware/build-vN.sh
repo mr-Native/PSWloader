@@ -50,9 +50,7 @@ FLAGS=(
   --nvme-preinit probe
   --usb-mass-quiet
   --log-export
-  --exception-power-telemetry
-  --entry-power-telemetry
-  --entry-power-stage exception-only
+  --stray-irq-guard
   --warm-reentry
   --warm-hw-timer
 )

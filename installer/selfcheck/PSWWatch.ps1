@@ -271,6 +271,7 @@ try {
     if ($vk64 -and (Test-Path $vk64)) {
       $k64 = 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers'
       if (-not (Test-Path $k64)) { New-Item -Path $k64 -Force | Out-Null }
+      (Get-Item $k64).Property | Where-Object { $_ -match '(?i)(ps5gpu|bc250kmd)\.inf' -and $_ -ne $vk64 } | ForEach-Object { Remove-ItemProperty -Path $k64 -Name $_ -Force -ErrorAction SilentlyContinue }
       if ($null -eq (Get-ItemProperty $k64 -Name $vk64 -ErrorAction SilentlyContinue).$vk64) {
         New-ItemProperty -Path $k64 -Name $vk64 -Value 0 -PropertyType DWord -Force | Out-Null
         W "$(T $now) PCVR  registered Vulkan ICD x64: $vk64"
@@ -283,6 +284,7 @@ try {
     if ($vk32 -and (Test-Path $vk32)) {
       $k32 = 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers'
       if (-not (Test-Path $k32)) { New-Item -Path $k32 -Force | Out-Null }
+      (Get-Item $k32).Property | Where-Object { $_ -match '(?i)(ps5gpu|bc250kmd)\.inf' -and $_ -ne $vk32 } | ForEach-Object { Remove-ItemProperty -Path $k32 -Name $_ -Force -ErrorAction SilentlyContinue }
       if ($null -eq (Get-ItemProperty $k32 -Name $vk32 -ErrorAction SilentlyContinue).$vk32) {
         New-ItemProperty -Path $k32 -Name $vk32 -Value 0 -PropertyType DWord -Force | Out-Null
         W "$(T $now) PCVR  registered Vulkan ICD WoW64: $vk32"

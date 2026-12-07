@@ -178,6 +178,8 @@ int ps5_edid_parse(const uint8_t *edid, unsigned bytes, struct ps5_edid_info *ou
     out->valid = 1;
     out->blocks = 1u + b0[126];
     if (out->blocks > bytes / 128) out->blocks = bytes / 128;
+    for (unsigned i = 0; i < 3; i++) out->est_timings[i] = b0[35 + i];
+    for (unsigned i = 0; i < 16; i++) out->std_timings[i] = b0[38 + i];
     for (unsigned off = 54; off <= 108; off += 18) {
         unsigned before = out->dtd_count;
         add_dtd(out, b0 + off);
@@ -417,24 +419,82 @@ int ps5_flava3_modex_for(enum ps5_mode_id id, struct ps5_flava3_mode_x *o) {
 }
 
 /* ---- any timing (see ps5-display-mode.h) ------------------------------------------------- */
-static const struct { uint8_t vic; uint16_t h, v, ht, vt; uint32_t khz; } ps5_cea[] = {   /* CTA-861 progressive timings */
-    {1, 640, 480, 800, 525, 25175},     {2, 720, 480, 858, 525, 27000},      {4, 1280, 720, 1650, 750, 74250},
-    {16, 1920, 1080, 2200, 1125, 148500}, {17, 720, 576, 864, 625, 27000},   {19, 1280, 720, 1980, 750, 74250},
-    {31, 1920, 1080, 2640, 1125, 148500}, {32, 1920, 1080, 2750, 1125, 74250}, {33, 1920, 1080, 2640, 1125, 74250},
-    {34, 1920, 1080, 2200, 1125, 74250},  {60, 1280, 720, 3300, 750, 59400}, {61, 1280, 720, 3960, 750, 74250},
-    {62, 1280, 720, 3300, 750, 74250},    {63, 1920, 1080, 2200, 1125, 297000}, {64, 1920, 1080, 2640, 1125, 297000},
-    {93, 3840, 2160, 5500, 2250, 297000}, {94, 3840, 2160, 5280, 2250, 297000}, {95, 3840, 2160, 4400, 2250, 297000},
-    {96, 3840, 2160, 5280, 2250, 594000}, {97, 3840, 2160, 4400, 2250, 594000},
-    {117, 3840, 2160, 5280, 2250, 1188000}, {118, 3840, 2160, 4400, 2250, 1188000},
+/* CTA-861 progressive video formats (full timing geometry so every progressive VIC advertised in an EDID
+ * CTA Video Data Block can be expanded directly, matching Linux drm_edid.c edid_cea_modes_1[]). */
+static const struct { uint8_t vic; struct ps5_timing t; } ps5_cea[] = {
+    {  1, {  25175,  640,  656,  752,  800,  480,  490,  492,  525, 0, 0} },
+    {  2, {  27000,  720,  736,  798,  858,  480,  489,  495,  525, 0, 0} },
+    {  3, {  27000,  720,  736,  798,  858,  480,  489,  495,  525, 0, 0} },
+    {  4, {  74250, 1280, 1390, 1430, 1650,  720,  725,  730,  750, 1, 1} },
+    { 16, { 148500, 1920, 2008, 2052, 2200, 1080, 1084, 1089, 1125, 1, 1} },
+    { 17, {  27000,  720,  732,  796,  864,  576,  581,  586,  625, 0, 0} },
+    { 18, {  27000,  720,  732,  796,  864,  576,  581,  586,  625, 0, 0} },
+    { 19, {  74250, 1280, 1720, 1760, 1980,  720,  725,  730,  750, 1, 1} },
+    { 31, { 148500, 1920, 2448, 2492, 2640, 1080, 1084, 1089, 1125, 1, 1} },
+    { 32, {  74250, 1920, 2558, 2602, 2750, 1080, 1084, 1089, 1125, 1, 1} },
+    { 33, {  74250, 1920, 2448, 2492, 2640, 1080, 1084, 1089, 1125, 1, 1} },
+    { 34, {  74250, 1920, 2008, 2052, 2200, 1080, 1084, 1089, 1125, 1, 1} },
+    { 41, { 148500, 1280, 1720, 1760, 1980,  720,  725,  730,  750, 1, 1} },
+    { 47, { 148500, 1280, 1390, 1430, 1650,  720,  725,  730,  750, 1, 1} },
+    { 60, {  59400, 1280, 3040, 3080, 3300,  720,  725,  730,  750, 1, 1} },
+    { 61, {  74250, 1280, 3700, 3740, 3960,  720,  725,  730,  750, 1, 1} },
+    { 62, {  74250, 1280, 3040, 3080, 3300,  720,  725,  730,  750, 1, 1} },
+    { 63, { 297000, 1920, 2008, 2052, 2200, 1080, 1084, 1089, 1125, 1, 1} },
+    { 64, { 297000, 1920, 2448, 2492, 2640, 1080, 1084, 1089, 1125, 1, 1} },
+    { 93, { 297000, 3840, 5116, 5204, 5500, 2160, 2168, 2178, 2250, 1, 1} },
+    { 94, { 297000, 3840, 4896, 4984, 5280, 2160, 2168, 2178, 2250, 1, 1} },
+    { 95, { 297000, 3840, 4016, 4104, 4400, 2160, 2168, 2178, 2250, 1, 1} },
+    { 96, { 594000, 3840, 4896, 4984, 5280, 2160, 2168, 2178, 2250, 1, 1} },
+    { 97, { 594000, 3840, 4016, 4104, 4400, 2160, 2168, 2178, 2250, 1, 1} },
+    {117, {1188000, 3840, 4896, 4984, 5280, 2160, 2168, 2178, 2250, 1, 1} },
+    {118, {1188000, 3840, 4016, 4104, 4400, 2160, 2168, 2178, 2250, 1, 1} },
+    {119, {1188000, 3840, 4896, 4984, 5280, 2160, 2168, 2178, 2250, 1, 1} },
+    {120, {1188000, 3840, 4016, 4104, 4400, 2160, 2168, 2178, 2250, 1, 1} },
 };
 uint8_t ps5_cea_vic_of(const struct ps5_timing *t) {
     if (!t) return 0;
     for (unsigned i = 0; i < sizeof(ps5_cea) / sizeof(ps5_cea[0]); i++) {
-        uint32_t k = ps5_cea[i].khz, d = t->clock_khz > k ? t->clock_khz - k : k - t->clock_khz;
-        if (t->h == ps5_cea[i].h && t->v == ps5_cea[i].v && t->ht == ps5_cea[i].ht && t->vt == ps5_cea[i].vt &&
+        uint32_t k = ps5_cea[i].t.clock_khz, d = t->clock_khz > k ? t->clock_khz - k : k - t->clock_khz;
+        if (t->h == ps5_cea[i].t.h && t->v == ps5_cea[i].t.v && t->ht == ps5_cea[i].t.ht && t->vt == ps5_cea[i].t.vt &&
             d * 500u <= k) return ps5_cea[i].vic;       /* within 0.2 %: the 1000/1001 rates count as the same VIC */
     }
     return 0;
+}
+
+static const struct ps5_timing *cea_timing_for_vic(uint8_t vic) {
+    for (unsigned i = 0; i < sizeof(ps5_cea) / sizeof(ps5_cea[0]); i++)
+        if (ps5_cea[i].vic == vic) return &ps5_cea[i].t;
+    return 0;
+}
+
+/* Pure-integer VESA CVT-RB v1 timing generator (matching Linux drm_cvt_mode(..., reduced=true)) for EDID Base
+ * Standard Timings (bytes 38..53). Produces +H/-V reduced-blanking timings accepted directly by FLAVA3 manual mode. */
+static int cvt_rb_timing(uint16_t h, uint16_t v, uint16_t hz, struct ps5_timing *t) {
+    if (h < 640u || h > 3840u || (h & 7u) || v < 480u || v > 2160u || hz < 50u || hz > 240u) return 0;
+    unsigned vsync = 10u;
+    if ((uint32_t)v * 4u == (uint32_t)h * 3u) vsync = 4u;          /* 4:3  */
+    else if ((uint32_t)v * 16u == (uint32_t)h * 9u) vsync = 5u;    /* 16:9 */
+    else if ((uint32_t)v * 16u == (uint32_t)h * 10u) vsync = 6u;   /* 16:10 */
+    else if ((uint32_t)v * 5u == (uint32_t)h * 4u) vsync = 7u;     /* 5:4  */
+    else if ((uint32_t)v * 15u == (uint32_t)h * 9u) vsync = 7u;    /* 15:9 */
+    /* Min vertical blank >= 460 us: hperiod_est_ns = (1e9 / hz - 460000) / v; vbi = ceil(460000 / hperiod_est_ns) */
+    uint64_t frame_ns = 1000000000ull / hz;
+    if (frame_ns <= 460000ull) return 0;
+    uint64_t hperiod_ns = (frame_ns - 460000ull) / v;
+    if (!hperiod_ns) return 0;
+    unsigned vbi = (unsigned)((460000ull + hperiod_ns - 1ull) / hperiod_ns);
+    if (vbi < vsync + 9u) vbi = vsync + 9u;                        /* 3 front porch + vsync + >=6 back porch */
+    unsigned vt = (unsigned)v + vbi;
+    unsigned ht = (unsigned)h + 160u;                              /* CVT-RB fixed 160 px HBlank (48 FP, 32 sync, 80 BP) */
+    /* Pixel clock rounded down to 250 kHz step as specified by VESA CVT 1.1 */
+    uint64_t clk_khz = ((uint64_t)ht * vt * hz) / 1000ull;
+    clk_khz = (clk_khz / 250ull) * 250ull;
+    if (clk_khz < 25000ull || clk_khz > 600000ull || ht > 0x8000u || vt > 0x8000u) return 0;
+    t->clock_khz = (uint32_t)clk_khz;
+    t->h = h; t->hs = (uint16_t)(h + 48u); t->he = (uint16_t)(h + 80u); t->ht = (uint16_t)ht;
+    t->v = v; t->vs = (uint16_t)(v + 3u); t->ve = (uint16_t)(v + 3u + vsync); t->vt = (uint16_t)vt;
+    t->hpos = 1; t->vpos = 0;
+    return 1;
 }
 
 uint8_t ps5_hdmi_frl_selector(const struct ps5_timing *t) {
@@ -513,29 +573,59 @@ static int sink_allows(const struct ps5_edid_info *e, uint32_t khz) {   /* the T
 
 unsigned ps5_edid_candidates_ex(const struct ps5_edid_info *e, struct ps5_mode_candidate *out, unsigned max,
                                 unsigned bridge, uint8_t trained_frl_rate) {
-    static const struct ps5_timing vic64  = {297000,  1920, 2448, 2492, 2640, 1080, 1084, 1089, 1125, 1, 1};
-    static const struct ps5_timing vic96  = {594000,  3840, 4896, 4984, 5280, 2160, 2168, 2178, 2250, 1, 1};
-    static const struct ps5_timing vic117 = {1188000, 3840, 4896, 4984, 5280, 2160, 2168, 2178, 2250, 1, 1};
-    static const struct ps5_timing vic118 = {1188000, 3840, 4016, 4104, 4400, 2160, 2168, 2178, 2250, 1, 1};
-    struct ps5_timing src[PS5_EDID_INFO_MAX_DTD + 7];
+    /* VESA DMT Established Timings I/II (EDID base bytes 35..36) matching Linux drm_edid.c edid_est_modes[]. */
+    static const struct { uint8_t byte, mask; struct ps5_timing t; } est_dmt[] = {
+        {1, 0x01, {135000, 1280, 1296, 1440, 1688, 1024, 1025, 1028, 1066, 1, 1}}, /* 1280x1024@75 */
+        {1, 0x02, { 78750, 1024, 1040, 1136, 1312,  768,  769,  772,  800, 1, 1}}, /* 1024x768@75  */
+        {1, 0x04, { 75000, 1024, 1048, 1184, 1328,  768,  771,  777,  806, 0, 0}}, /* 1024x768@70  */
+        {1, 0x08, { 65000, 1024, 1048, 1184, 1344,  768,  771,  777,  806, 0, 0}}, /* 1024x768@60  */
+        {1, 0x40, { 49500,  800,  816,  896, 1056,  600,  601,  604,  625, 1, 1}}, /* 800x600@75   */
+        {1, 0x80, { 50000,  800,  856,  976, 1040,  600,  637,  643,  666, 1, 1}}, /* 800x600@72   */
+        {0, 0x01, { 40000,  800,  840,  968, 1056,  600,  601,  605,  628, 1, 1}}, /* 800x600@60   */
+        {0, 0x04, { 31500,  640,  656,  720,  840,  480,  481,  484,  500, 0, 0}}, /* 640x480@75   */
+        {0, 0x08, { 31500,  640,  664,  704,  832,  480,  489,  492,  520, 0, 0}}, /* 640x480@72   */
+        {0, 0x20, { 25175,  640,  656,  752,  800,  480,  490,  492,  525, 0, 0}}, /* 640x480@60   */
+    };
+    struct ps5_timing src[64];
+    uint8_t src_synth[64];
     unsigned ns = 0, n = 0, best = 0;
     int frl_ok = (bridge != PS5_BRIDGE_VERDE) && ps5_hdmi_frl_supported(e, trained_frl_rate);
     if (!e || !e->valid || !out) return 0;
-    for (unsigned i = 0; i < e->dtd_count && ns < PS5_EDID_INFO_MAX_DTD; i++) src[ns++] = e->dtd[i];
-    for (unsigned i = 0; i < e->vic_count; i++) {      /* stock, high-refresh TMDS, and FRL CTA VICs */
-        if (ns >= sizeof(src) / sizeof(src[0])) break;
-        if (e->vic[i] == 16) src[ns++] = ps5_display_modes[PS5_MODE_1080P60].t;
-        else if (e->vic[i] == 63) src[ns++] = ps5_display_modes[PS5_MODE_1080P120].t;
-        else if (e->vic[i] == 64) src[ns++] = vic64;
-        else if (e->vic[i] == 96) src[ns++] = vic96;
-        else if (e->vic[i] == 97) src[ns++] = ps5_display_modes[PS5_MODE_2160P60].t;
-        else if (frl_ok && (e->vic[i] == 117 || e->vic[i] == 119)) src[ns++] = vic117;
-        else if (frl_ok && (e->vic[i] == 118 || e->vic[i] == 120)) src[ns++] = vic118;
+    /* 1) EDID Base/CTA DTDs + DisplayID 1.3/2.0 timings (highest fidelity: panel's exact timings) */
+    for (unsigned i = 0; i < e->dtd_count && ns < 64u; i++) { src[ns] = e->dtd[i]; src_synth[ns] = 0; ns++; }
+    /* 2) All progressive CTA-861 VICs from Video Data Blocks (stock, TMDS, and FRL 4K100/4K120) */
+    for (unsigned i = 0; i < e->vic_count && ns < 64u; i++) {
+        uint8_t vic = e->vic[i];
+        const struct ps5_timing *ct;
+        if ((vic == 117 || vic == 118 || vic == 119 || vic == 120) && !frl_ok) continue;
+        ct = cea_timing_for_vic(vic);
+        if (ct) { src[ns] = *ct; src_synth[ns] = 0; ns++; }
+    }
+    /* 3) EDID Base Standard Timings (bytes 38..53 -> VESA CVT-RB, matching Linux drm_edid.c) */
+    for (unsigned i = 0; i < 8u && ns < 64u; i++) {
+        uint8_t b0 = e->std_timings[i * 2u], b1 = e->std_timings[i * 2u + 1u];
+        uint16_t h, v, hz;
+        struct ps5_timing st;
+        if ((b0 == 0x01 && b1 == 0x01) || (b0 == 0x00 && b1 == 0x00) || (b0 == 0x20 && b1 == 0x20)) continue;
+        h = (uint16_t)(((unsigned)b0 + 31u) * 8u);
+        hz = (uint16_t)((b1 & 0x3fu) + 60u);
+        switch (b1 >> 6) {
+        case 0: v = (uint16_t)((h * 10u) / 16u); break;            /* 16:10 (EDID 1.3+) */
+        case 1: v = (uint16_t)((h * 3u) / 4u); break;              /* 4:3 */
+        case 2: v = (uint16_t)((h * 4u) / 5u); break;              /* 5:4 */
+        default: v = (uint16_t)((h * 9u) / 16u); break;            /* 16:9 */
+        }
+        if (cvt_rb_timing(h, v, hz, &st)) { src[ns] = st; src_synth[ns] = 1; ns++; }
+    }
+    /* 4) EDID Base Established Timings (bytes 35..36 -> standard VESA DMT) */
+    for (unsigned i = 0; i < sizeof(est_dmt) / sizeof(est_dmt[0]) && ns < 64u; i++) {
+        if (e->est_timings[est_dmt[i].byte] & est_dmt[i].mask) { src[ns] = est_dmt[i].t; src_synth[ns] = 1; ns++; }
     }
     for (unsigned i = 0; i < ns && n < max; i++) {
         struct ps5_timing d; struct ps5_flava3_mode_x fx; int dup = 0;
         const struct ps5_timing *t = &src[i];
         int is_frl = frl_ok && ps5_hdmi_frl_selector(t) != 0;
+        uint16_t hz;
         if ((t->h & 1u) || t->clock_khz == 0 || t->ht > 0x8000u || t->vt > 0x8000u) continue;
         if (!is_frl && t->clock_khz > 600000u) continue;
         if (is_frl && t->clock_khz > 1200000u) continue;
@@ -544,11 +634,16 @@ unsigned ps5_edid_candidates_ex(const struct ps5_edid_info *e, struct ps5_mode_c
             if (!sink_allows(e, t->clock_khz) || (bridge != PS5_BRIDGE_VERDE && ps5_flava3_modex_for_timing(t, &fx))) continue;
         }
         ps5_drive_timing(t, &d);
-        for (unsigned k = 0; k < n && !dup; k++) dup = same_timing(&out[k].t, &d) && out[k].t.hpos == d.hpos && out[k].t.vpos == d.vpos;
+        hz = (uint16_t)(((unsigned long long)t->clock_khz * 1000ull + (unsigned long long)t->ht * t->vt / 2u) /
+                        ((unsigned long long)t->ht * t->vt));
+        for (unsigned k = 0; k < n && !dup; k++) {
+            if (same_timing(&out[k].t, &d) && out[k].t.hpos == d.hpos && out[k].t.vpos == d.vpos) dup = 1;
+            else if (src_synth[i] && out[k].t.h == d.h && out[k].t.v == d.v &&
+                     (unsigned)(out[k].refresh_hz > hz ? out[k].refresh_hz - hz : hz - out[k].refresh_hz) <= 1u) dup = 1;
+        }
         if (dup) continue;
         out[n].t = d; out[n].vic = ps5_cea_vic_of(t); out[n].preferred = 0;
-        out[n].refresh_hz = (uint16_t)(((unsigned long long)t->clock_khz * 1000ull + (unsigned long long)t->ht * t->vt / 2u) /
-                                       ((unsigned long long)t->ht * t->vt));
+        out[n].refresh_hz = hz;
         n++;
     }
     /* Sort descending by: native resolution first, then area, then refresh_hz so the highest-refresh

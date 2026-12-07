@@ -124,11 +124,13 @@ def _madt_phantom_contract(arena, base=0x40200000):
     return ioapics == [(0x10, 0xfee003f0, 24)]
 
 
-def build(output, pci_fixture=None, acpi_arena=None, audible_checkpoints=False, power_telemetry=False, defer_success_report=False, defer_power_calibration=False, ioapic_scratch=False, ioapic_phantom=False):
+def build(output, pci_fixture=None, acpi_arena=None, audible_checkpoints=False, power_telemetry=False, defer_success_report=False, defer_power_calibration=False, ioapic_scratch=False, ioapic_phantom=False, reboot_on_error=False):
     if defer_power_calibration and not (power_telemetry and defer_success_report):
         raise ValueError('Deferred calibration requires power telemetry and deferred normal success report')
     if defer_success_report and not power_telemetry:
         raise ValueError('Deferred success report requires power telemetry')
+    if reboot_on_error and (power_telemetry or pci_fixture):
+        raise ValueError('Reboot-on-error cannot mix with power telemetry or captured PCI paths')
     if ioapic_scratch and ioapic_phantom:
         raise ValueError('IO-APIC scratch and IO-APIC phantom contracts are mutually exclusive')
     if ioapic_scratch and not acpi_arena:
@@ -188,6 +190,10 @@ def build(output, pci_fixture=None, acpi_arena=None, audible_checkpoints=False, 
                 raise ValueError("Audible hardware checkpoints cannot use a captured PCI fixture")
             flags += ["-DPS5_AUDIBLE_CHECKPOINTS"]
             extra = ["bootstrap-signal.c", "icc-power.c", "pci-transport.c"]
+        if reboot_on_error:
+            flags += ["-DPS5_REBOOT_ON_ERROR"]
+            if not extra:
+                extra = ["bootstrap-signal.c", "icc-power.c", "pci-transport.c"]
         for name in (*extra, "bootstrap.S", "bootstrap.c", "handoff.c", "pci-handoff.c", "acpi-handoff.c", "acpi-validate.c"):
             obj = work / (name + ".o")
             run(["gcc", *flags, "-c", SOURCE / name, "-o", obj])
@@ -229,6 +235,7 @@ def build(output, pci_fixture=None, acpi_arena=None, audible_checkpoints=False, 
             "acpi_arena_sha256": hashlib.sha256(Path(acpi_arena).read_bytes()).hexdigest() if acpi_arena else None,
             "audible_checkpoints": bool(audible_checkpoints),
             "power_telemetry": bool(power_telemetry),
+            "reboot_on_error": bool(reboot_on_error),
             "defer_success_report": bool(defer_success_report),
             "defer_power_calibration": bool(defer_power_calibration),
             "ioapic_scratch": bool(ioapic_scratch),
@@ -241,7 +248,7 @@ def build(output, pci_fixture=None, acpi_arena=None, audible_checkpoints=False, 
             "body_bytes": len(body), "symbols": symbols,
             "compiler": run(["gcc", "--version"]).decode().splitlines()[0],
             "sources_sha256": {name: hashlib.sha256((SOURCE / name).read_bytes()).hexdigest()
-                               for name in (*extra, *(["icc-power.h", "pci-transport.h"] if (audible_checkpoints or power_telemetry) else []), "bootstrap.S", "bootstrap.c", "bootstrap.ld", "handoff.c", "handoff.h", "pci-handoff.c", "pci-handoff.h", "acpi-handoff.c", "acpi-handoff.h", "acpi-validate.c", "acpi-validate.h")},
+                               for name in (*extra, *(["icc-power.h", "pci-transport.h"] if (audible_checkpoints or power_telemetry or reboot_on_error) else []), "bootstrap.S", "bootstrap.c", "bootstrap.ld", "handoff.c", "handoff.h", "pci-handoff.c", "pci-handoff.h", "acpi-handoff.c", "acpi-handoff.h", "acpi-validate.c", "acpi-validate.h")},
             "files": {name: {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
                       for name, data in files.items()},
         }
@@ -258,8 +265,9 @@ if __name__ == "__main__":
     parser.add_argument("--audible-checkpoints", action="store_true", help="Opt-in guarded ICC milestone tones before UEFI")
     parser.add_argument('--defer-success-report', action='store_true', help='Skip only bootstrap success packet; requires power telemetry')
     parser.add_argument('--power-telemetry', action='store_true', help='Experimental meter calibration and Manchester packet output')
+    parser.add_argument('--reboot-on-error', action='store_true', help='Flush PSWBOOT1 breadcrumb and reboot via ICC on Stage-1 abort without power-meter spin')
     parser.add_argument('--defer-power-calibration',action='store_true',help='Skip 64-second calibration on normal boot; retain it on bootstrap errors')
     parser.add_argument('--ioapic-scratch',action='store_true',help='Reserve a dedicated EfiReserved page after the (1-page) arena for a firmware IO-APIC; requires --acpi-arena')
     parser.add_argument('--ioapic-phantom',action='store_true',help='Enforce the v386 Phantom IO-APIC contract (0xFEE003F0, ID 0x10, GSI 24) without Type-0 scratch reservation; requires --acpi-arena')
     args = parser.parse_args()
-    print(json.dumps(build(args.output, acpi_arena=args.acpi_arena, audible_checkpoints=args.audible_checkpoints, power_telemetry=args.power_telemetry, defer_success_report=args.defer_success_report, defer_power_calibration=args.defer_power_calibration, ioapic_scratch=args.ioapic_scratch, ioapic_phantom=args.ioapic_phantom), indent=2))
+    print(json.dumps(build(args.output, acpi_arena=args.acpi_arena, audible_checkpoints=args.audible_checkpoints, power_telemetry=args.power_telemetry, defer_success_report=args.defer_success_report, defer_power_calibration=args.defer_power_calibration, ioapic_scratch=args.ioapic_scratch, ioapic_phantom=args.ioapic_phantom, reboot_on_error=args.reboot_on_error), indent=2))

@@ -809,8 +809,30 @@ STATIC VOID Ps5EdidPhaseFromVideo(UINTN Stage) {
   EdidFlush();
 }
 #endif
+STATIC UINTN Ps5FindSalinaDevice(VOID) {
+  if(PciExpressRead32(0x04005000)==0x9107104D) return 0x04005000;
+  for(UINTN Dev=0;Dev<32;Dev++) {
+    UINTN F0=Dev<<15;
+    if((PciExpressRead32(F0)&0xFFFFu)==0xFFFFu) continue;
+    UINTN MaxFn=((PciExpressRead32(F0+0x0C)>>16)&0x80u)?8:1;
+    for(UINTN Fn=0;Fn<MaxFn;Fn++) {
+      UINTN Br=F0|(Fn<<12);
+      UINT32 Id=PciExpressRead32(Br);
+      if((Id&0xFFFFu)!=0x1022u || ((PciExpressRead32(Br+0x0C)>>16)&0x7Fu)!=1u) continue;
+      UINTN Sec=(PciExpressRead32(Br+0x18)>>8)&0xFFu;
+      if(Sec<1 || Sec>0x7F) continue;
+      UINTN Cand=(Sec<<20)|0x5000;
+      if(PciExpressRead32(Cand)==0x9107104D) return Cand;
+      for(UINTN Sf=0;Sf<8;Sf++) {
+        UINTN Alt=(Sec<<20)|(Sf<<12);
+        if(PciExpressRead32(Alt)==0x9107104D) return Alt;
+      }
+    }
+  }
+  return 0x04005000;
+}
 EFI_STATUS EFIAPI Ps5HdmiProbeEntry(EFI_HANDLE ImageHandle,EFI_SYSTEM_TABLE *SystemTable) {
-  UINTN Device=0x04005000;
+  UINTN Device=Ps5FindSalinaDevice();
   UINT64 Bar2=((UINT64)PciExpressRead32(Device+0x1C)<<32)|(PciExpressRead32(Device+0x18)&~0xFU);
   UINT64 Bar4=((UINT64)PciExpressRead32(Device+0x24)<<32)|(PciExpressRead32(Device+0x20)&~0xFU);
   if(PciExpressRead32(Device)!=0x9107104D || !(PciExpressRead16(Device+4)&BIT1) || Bar2==0 || Bar4==0 ||

@@ -647,6 +647,7 @@ def main():
     parser.add_argument('--log-export', action='store_true', help='Write ReadyToBoot ring to preprovisioned slot on pinned Windows ESP')
     parser.add_argument('--experimental-no-image-protection', action='store_true', help='Diagnostic comparison only: omit DXE image protection; not a final platform configuration')
     parser.add_argument('--exception-power-telemetry', action='store_true', help='Report unhandled DXE vectors before the normal fatal UART dump; registered IRQ handlers remain unchanged')
+    parser.add_argument('--stray-irq-guard', action='store_true', help='Install r5.25.5 stray-IRQ EOI/IER guard and retained-RAM PSWBOOT1 fault breadcrumb without 448s power-meter spin')
     parser.add_argument('--entry-short-marker', action='store_true', help='Diagnostic only: 48s load marker at entry then halt; never boots Windows')
     parser.add_argument('--entry-short-marker-stage', choices=SHORT_MARKER_STAGES,
                         help='Terminal marker placement (default: entry); requires --entry-short-marker')
@@ -666,6 +667,8 @@ def main():
     if args.display_force and args.display_force not in args.display_replay:parser.error("display-force needs --display-replay of the same mode")
     for mode in args.display_replay:
         if not (HERE/f'dcn201-pipe-replay-{mode}.h').exists():parser.error(f'dcn201-pipe-replay-{mode}.h missing (tools/gen-pipe-replay.py gen ...)')
+    if args.exception_power_telemetry and args.stray_irq_guard:
+        parser.error('exception-power-telemetry and stray-irq-guard are mutually exclusive')
     if args.exception_power_telemetry and not args.entry_power_telemetry:
         parser.error('Exception power telemetry requires calibrated entry telemetry')
     if args.entry_power_stage == 'exception-only' and not args.exception_power_telemetry:
@@ -805,7 +808,7 @@ STATIC VOID Ps5WarmBar (UINTN N, UINT32 Color) {
                     boot.write_text('#define PS5_DIAG_GRAPHICS 1\n'+boot.read_text())
                 atom_inf.write_text(atom_inf.read_text().replace('  dcn201-link.c\n','  dcn201-link.c\n  dcn201-stream.c\n  dcn201-timing.c\n  dcn201-test-pattern.c\n  dcn201-aux.c\n  ps5-display-mode.c\n'))
 
-    prepare_exception_power(root, args.exception_power_telemetry, (HERE / 'bootstrap-power.c').read_text())
+    prepare_exception_power(root, args.exception_power_telemetry, (HERE / 'bootstrap-power.c').read_text(), stray_irq_guard=args.stray_irq_guard)
     if args.warm_reset_test:   # debug: an unhandled exception during a warm re-entry paints its vector and RIP as bit rows
         ex = root / 'UefiCpuPkg/Library/CpuExceptionHandlerLib/DxeException.c'; t = ex.read_text()
         a = '  if (((UINTN)ExceptionType < X86_CPU_INTERRUPT_NUM) &&' if args.exception_power_telemetry else '  CommonExceptionHandlerWorker (ExceptionType, SystemContext, &mExceptionHandlerData);'   # before the telemetry dead loop
@@ -1229,7 +1232,7 @@ STATIC VOID Ps5ProbeOffNow (VOID) { *(volatile UINT64 *)(UINTN)0x111806040ULL = 
         raise RuntimeError('Generated display build inputs changed during the EDK2 build')
     binary = args.output / 'UniversalPayload.elf'
     shutil.copy2(root / 'Build/UefiPayloadPkgX64/UniversalPayload.elf', binary)
-    manifest = dict(usb_mass_quiet=args.usb_mass_quiet, boot_ts=args.boot_ts, lvgl_ui=args.lvgl_ui, diag_graphics=args.diag_graphics, native_dp_video_enabled=args.native_dp_video, native_dp_video_hashes={name:hashlib.sha256((HERE/name).read_bytes()).hexdigest() for name in ("ps5-native-dp-video.h","ps5-hdmi-video-protocol.h","dcn201-stream.h","dcn201-stream.c","dcn201-timing.h","dcn201-timing.c","dcn201-test-pattern.c","dcn201-aux.h","dcn201-aux.c","dcn201-pipe-replay.h","ps5-native-gop.h")} if args.native_dp_video else {}, native_dp_source_enabled=args.native_dp_source, native_dp_source_hashes={name:hashlib.sha256((HERE/name).read_bytes()).hexdigest() for name in ("ps5-native-dp-source.h","dcn201-link.h","dcn201-link.c","dcn201-test-pattern.h")} if args.native_dp_source else {}, native_atom_library_enabled=args.native_atom_library, native_atom_source_hashes={name:hashlib.sha256((HERE/"atom-host"/name).read_bytes()).hexdigest() for name in ("atom-host.c","atom-context.h","atom-bits.h","atom-native.h","uefi-compat.h","uefi-main.h")} if args.native_atom_library else {}, exception_power_telemetry=args.exception_power_telemetry, experimental_no_image_protection=args.experimental_no_image_protection, edk2_revision=revision, command=command, hdmi_probe_enabled=args.hdmi_probe, hdmi_prepare_enabled=args.hdmi_prepare, log_export_enabled=args.log_export, entry_power_telemetry=args.entry_power_telemetry, entry_power_stage=args.entry_power_stage if args.entry_power_telemetry else None, legacy_pic_ports_disabled=True, preserve_mmio_pat3=True,
+    manifest = dict(usb_mass_quiet=args.usb_mass_quiet, boot_ts=args.boot_ts, lvgl_ui=args.lvgl_ui, diag_graphics=args.diag_graphics, native_dp_video_enabled=args.native_dp_video, native_dp_video_hashes={name:hashlib.sha256((HERE/name).read_bytes()).hexdigest() for name in ("ps5-native-dp-video.h","ps5-hdmi-video-protocol.h","dcn201-stream.h","dcn201-stream.c","dcn201-timing.h","dcn201-timing.c","dcn201-test-pattern.c","dcn201-aux.h","dcn201-aux.c","dcn201-pipe-replay.h","ps5-native-gop.h")} if args.native_dp_video else {}, native_dp_source_enabled=args.native_dp_source, native_dp_source_hashes={name:hashlib.sha256((HERE/name).read_bytes()).hexdigest() for name in ("ps5-native-dp-source.h","dcn201-link.h","dcn201-link.c","dcn201-test-pattern.h")} if args.native_dp_source else {}, native_atom_library_enabled=args.native_atom_library, native_atom_source_hashes={name:hashlib.sha256((HERE/"atom-host"/name).read_bytes()).hexdigest() for name in ("atom-host.c","atom-context.h","atom-bits.h","atom-native.h","uefi-compat.h","uefi-main.h")} if args.native_atom_library else {}, exception_power_telemetry=args.exception_power_telemetry, stray_irq_guard=args.stray_irq_guard, experimental_no_image_protection=args.experimental_no_image_protection, edk2_revision=revision, command=command, hdmi_probe_enabled=args.hdmi_probe, hdmi_prepare_enabled=args.hdmi_prepare, log_export_enabled=args.log_export, entry_power_telemetry=args.entry_power_telemetry, entry_power_stage=args.entry_power_stage if args.entry_power_telemetry else None, legacy_pic_ports_disabled=True, preserve_mmio_pat3=True,
                     sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
                     bytes=binary.stat().st_size, ps5_hardware_boot_verified=False,
                     windows_boot_verified=False,

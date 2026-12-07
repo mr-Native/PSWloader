@@ -1,0 +1,55 @@
+diff --git a/driver/umd/dxvk/ddi-resource.cpp b/driver/umd/dxvk/ddi-resource.cpp
+index 6d2f98c3..cd68892f 100644
+--- a/driver/umd/dxvk/ddi-resource.cpp
++++ b/driver/umd/dxvk/ddi-resource.cpp
+@@ -43,10 +43,12 @@ void scanout_primary_note(const ScanoutPrimaryDecision &decision,const ScanoutSo
+ }
+ }
+ HRESULT convert_resource(const D3D11DDIARG_CREATERESOURCE &s,ResourceDescription &out) {
+-    // Shared/primary ownership belongs to the runtime allocation/import path.
+-    // Never silently create an engine-private replacement for these resources.
++    // Shared/primary textures belong to the runtime allocation/import path.
++    // Shared buffers (e.g. SteamVR vrcompositor SharedFrameInfoConstantBuffer, GitHub #61) have no
++    // LB7A 2D surface representation and are backed by an engine buffer with the shared misc flags stripped.
++    const bool isBuffer=s.ResourceDimension==D3D10DDIRESOURCE_BUFFER || s.ResourceDimension==D3D11DDIRESOURCE_BUFFEREX;
+     if (s.pPrimaryDesc || (s.BindFlags & D3D10_DDI_BIND_PRESENT) ||
+-        (s.MiscFlags & (D3D10_DDI_RESOURCE_MISC_SHARED|D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE))) return E_NOTIMPL;
++        (!isBuffer && (s.MiscFlags & (D3D10_DDI_RESOURCE_MISC_SHARED|D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE)))) return E_NOTIMPL;
+     if (!s.pMipInfoList || !s.MipLevels || !s.ArraySize) return E_INVALIDARG;
+     D3D11_USAGE usage;
+     switch(s.Usage) {
+@@ -99,6 +101,9 @@ HRESULT convert_resource(const D3D11DDIARG_CREATERESOURCE &s,ResourceDescription
+     // Tiled resources (WDDM 1.3 flags, sent only once an FL12 adapter reports tiled tiers).
+     MISC(D3DWDDM1_3DDI_RESOURCE_MISC_TILED,D3D11_RESOURCE_MISC_TILED);
+     MISC(D3DWDDM1_3DDI_RESOURCE_MISC_TILE_POOL,D3D11_RESOURCE_MISC_TILE_POOL);
++    if (isBuffer) {
++        MISC(D3D10_DDI_RESOURCE_MISC_SHARED,0u);
++    }
+ #undef MISC
+     if (remaining) return DXGI_DDI_ERR_UNSUPPORTED;
+     ResourceDescription d; d.dimension=s.ResourceDimension;
+@@ -259,6 +264,13 @@ HRESULT decode_open_resource(const D3D10DDIARG_OPENRESOURCE &input,BC250_WDDM_AL
+     const auto &a=input.pOpenAllocationInfo2[0];
+     if (!a.hAllocation) return E_INVALIDARG;
+     if (!input.PrivateDriverDataSize) return decode_bare_allocation(a,metadata,desc);
++    // Support E26R v1 (12B) / v2 (16B) records from CPU/legacy UMDs via the LB7A allocation blob.
++    if (input.pPrivateDriverData && (input.PrivateDriverDataSize==12 || input.PrivateDriverDataSize==16)) {
++        unsigned long hdr[2]{};
++        std::memcpy(hdr,input.pPrivateDriverData,sizeof(hdr));
++        if (hdr[0]==BC250_SURFACE_RESOURCE_MAGIC && (hdr[1]==1 || hdr[1]==2))
++            return decode_bare_allocation(a,metadata,desc);
++    }
+     BC250_SHARED_SURFACE_ADMIT admit{};
+     admit.RequireShared=0;
+     admit.AccessMask=BC250_SURFACE_RESOURCE_ACCESS_MASK;
+@@ -333,8 +345,9 @@ void APIENTRY create(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATERESOURCE *desc,
+     enter_context(h,[&](ID3D11DeviceContext4 &) {
+         auto &owner=*static_cast<DdiDeviceHandle *>(h.pDrvPrivate)->owner;
+         if (!s || !desc || !owner.device()) { report_ddi_error(owner,D3DDDIERR_DEVICEREMOVED,DdiErrorClass::unsupported); return; }
++        const bool isBuffer=desc->ResourceDimension==D3D10DDIRESOURCE_BUFFER || desc->ResourceDimension==D3D11DDIRESOURCE_BUFFEREX;
+         if (desc->pPrimaryDesc || (desc->BindFlags&D3D10_DDI_BIND_PRESENT) ||
+-            (desc->MiscFlags&(D3D10_DDI_RESOURCE_MISC_SHARED|D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE))) {
++            (!isBuffer && (desc->MiscFlags&(D3D10_DDI_RESOURCE_MISC_SHARED|D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE)))) {
+             RuntimeSurfaceRequest request{}; D3D11_TEXTURE2D_DESC1 texture{};
+             HRESULT hr=convert_runtime_resource(*desc,reinterpret_cast<HANDLE>(runtimeHandle.handle),request,texture,
+                 &owner.scanout());

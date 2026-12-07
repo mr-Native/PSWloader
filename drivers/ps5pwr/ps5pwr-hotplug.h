@@ -156,6 +156,7 @@ struct ps5_hp {
     int redetect_unplug, redetect_edid;
     /* v1.35: native HDMI 2.1 FRL on FLAVA3 (4K100 VIC 117 / 4K120 VIC 118) */
     uint8_t frl_rate;                      /* trained FRL rate from EDID byte 0 bits 3:1 (0..6) */
+    uint8_t manual_used;                   /* 1 after any FLAVA3 manual mode: refresh 1440p stock counters (ps5-linux) */
     int frl_active;                        /* 1 while FLAVA3 is driving native FRL (needs SCDC 0x31=0 on TMDS exit) */
     void (*sleep_ms)(void *ctx, unsigned ms);
     void *sleep_ctx;

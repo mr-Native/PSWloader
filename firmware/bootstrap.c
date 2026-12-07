@@ -17,8 +17,10 @@ static void ps5_boot_signal(unsigned milestone) { (void)milestone; }
 static void ps5_boot_error(unsigned code) { (void)code; }
 #endif
 
-#ifdef PS5_POWER_TELEMETRY
+#if defined(PS5_POWER_TELEMETRY) || defined(PS5_REBOOT_ON_ERROR)
 int ps5_boot_reboot(void);
+#endif
+#ifdef PS5_POWER_TELEMETRY
 void ps5_power_calibrate(void);
 void ps5_power_report(unsigned code);
 void ps5_power_report_pci_byte(unsigned bridge,unsigned offset,uint8_t actual);
@@ -70,12 +72,13 @@ static void checkpoint(uint32_t code) {
 }
 static __attribute__((noreturn)) void stop(uint32_t code) {
     checkpoint(code);
+    __asm__ volatile("wbinvd" ::: "memory");
     ps5_boot_error(code);
 #ifdef PS5_DEFER_POWER_CALIBRATION
     ps5_power_calibrate();
 #endif
     ps5_power_report(code);
-#ifdef PS5_POWER_TELEMETRY
+#if defined(PS5_POWER_TELEMETRY) || defined(PS5_REBOOT_ON_ERROR)
     if((code>>8)==1 || (code>>8)==2 || (code>>8)==5 || (code>>8)==6)
         (void)ps5_boot_reboot();
 #endif
@@ -100,6 +103,66 @@ static void physical_copy(uint64_t to, const uint8_t *from, size_t bytes) {
 static void physical_zero(uint64_t to, size_t bytes) {
     volatile uint8_t *p = (volatile uint8_t *)(uintptr_t)to;
     while (bytes--) *p++ = 0;
+}
+#endif
+#ifndef PS5_PCI_CONFIG_TEST
+static uint32_t ecam_r32(uint32_t off) {
+    return *(volatile uint32_t *)(uintptr_t)(0xf0000000U + off);
+}
+static int is_amd_root_port(uint32_t off, uint8_t *sec_out, uint8_t *sub_out) {
+    uint32_t id = ecam_r32(off);
+    if ((id & 0xffffU) != 0x1022U || (id >> 16) == 0U || (id >> 16) == 0xffffU) return 0;
+    uint32_t hdr = ecam_r32(off + 0x0cU);
+    if (((hdr >> 16) & 0x7fU) != 1U) return 0;
+    uint32_t buses = ecam_r32(off + 0x18U);
+    uint8_t pri = (uint8_t)(buses & 0xffU);
+    uint8_t sec = (uint8_t)((buses >> 8) & 0xffU);
+    uint8_t sub = (uint8_t)((buses >> 16) & 0xffU);
+    if (pri != 0U || sec < 1U || sec > sub || sub > 0x7fU) return 0;
+    if (sec_out) *sec_out = sec;
+    if (sub_out) *sub_out = sub;
+    return 1;
+}
+static void discover_root_ports(uint32_t *sony_off, uint32_t *amd_off) {
+    uint8_t s_sec = 0, s_sub = 0, a_sec = 0, a_sub = 0;
+    *sony_off = 0x9000U;
+    *amd_off = 0x41000U;
+    /* Fast-path: Oberon / standard Viola root ports at 00:01.1 and 00:08.1. */
+    if (is_amd_root_port(0x9000U, &s_sec, &s_sub) && is_amd_root_port(0x41000U, &a_sec, &a_sub)
+            && (a_sub < s_sec || s_sub < a_sec))
+        return;
+    /* Fallback: scan Bus 0 dynamically (1:1 ps5-linux PCI enumeration) for PS5 Pro root-port BDF shifts. */
+    uint32_t found[8]; uint8_t fsec[8]; unsigned nfound = 0;
+    for (unsigned dev = 0; dev < 32 && nfound < 8; dev++) {
+        uint32_t f0_off = dev << 15;
+        uint32_t f0_id = ecam_r32(f0_off);
+        if ((f0_id & 0xffffU) == 0xffffU) continue;
+        unsigned max_fn = ((ecam_r32(f0_off + 0x0cU) >> 16) & 0x80U) ? 8U : 1U;
+        for (unsigned fn = 0; fn < max_fn && nfound < 8; fn++) {
+            uint32_t off = f0_off | (fn << 12);
+            uint8_t sec = 0, sub = 0;
+            if (is_amd_root_port(off, &sec, &sub)) {
+                found[nfound] = off;
+                fsec[nfound] = sec;
+                nfound++;
+            }
+        }
+    }
+    uint32_t s_cand = 0, a_cand = 0;
+    for (unsigned i = 0; i < nfound; i++) {
+        uint32_t bus_base = (uint32_t)fsec[i] << 20;
+        uint16_t v0 = (uint16_t)(ecam_r32(bus_base) & 0xffffU);
+        uint16_t v5 = (uint16_t)(ecam_r32(bus_base + 0x5000U) & 0xffffU);
+        if (!s_cand && (v0 == 0x104dU || v5 == 0x104dU || fsec[i] == 0x40U)) s_cand = found[i];
+        else if (!a_cand && (v0 == 0x1002U || fsec[i] == 0x20U)) a_cand = found[i];
+    }
+    if (!s_cand && nfound >= 1) s_cand = found[0];
+    if (!a_cand) {
+        for (unsigned i = 0; i < nfound; i++)
+            if (found[i] != s_cand) { a_cand = found[i]; break; }
+    }
+    if (s_cand) *sony_off = s_cand;
+    if (a_cand) *amd_off = a_cand;
 }
 #endif
 void ps5_bootstrap_main(const uint8_t *bp) {
@@ -134,10 +197,12 @@ void ps5_bootstrap_main(const uint8_t *bp) {
 #ifdef PS5_PCI_CONFIG_TEST
     for (unsigned i = 0; i < 64; i++) { sony[i] = test_sony[i]; amd[i] = test_amd[i]; }
 #else
-    // Read the actual root ports; never use a stale captured profile on PS5.
+    // Read the actual root ports (00:01.1 / 00:08.1 fast-path, Bus-0 scan fallback for PS5 Pro).
+    uint32_t sony_off = 0x9000U, amd_off = 0x41000U;
+    discover_root_ports(&sony_off, &amd_off);
     for (unsigned i = 0; i < 64; i += 4) {
-        uint32_t s = *(volatile uint32_t *)(uintptr_t)(0xf0009000U + i);
-        uint32_t a = *(volatile uint32_t *)(uintptr_t)(0xf0041000U + i);
+        uint32_t s = ecam_r32(sony_off + i);
+        uint32_t a = ecam_r32(amd_off + i);
         for (unsigned j = 0; j < 4; j++) {
             sony[i + j] = (uint8_t)(s >> (j * 8));
             amd[i + j] = (uint8_t)(a >> (j * 8));
@@ -149,17 +214,6 @@ void ps5_bootstrap_main(const uint8_t *bp) {
 #endif
     status = ps5_add_pci_handoff(prepared_hobs, (size_t)result.hob_bytes,
                                   sony, amd, sizeof(sony), pci_hobs, sizeof(pci_hobs), &result);
-#ifdef PS5_POWER_TELEMETRY
-    if(status==-2) {
-        unsigned bridge,offset;uint8_t actual,expected,mask;
-        if(ps5_pci_profile_mismatch(sony,amd,sizeof(sony),&bridge,&offset,&actual,&expected,&mask)==1) {
-            checkpoint(0x502);
-            ps5_power_report_pci_byte(bridge,offset,actual);
-            (void)ps5_boot_reboot();
-            for(;;) __asm__ volatile("cli; hlt");
-        }
-    }
-#endif
     if (status == -2) {
         unsigned bridge = 0, offset = 0; uint8_t actual = 0, expected = 0, mask = 0;
         if (ps5_pci_profile_mismatch(sony, amd, sizeof(sony), &bridge, &offset, &actual, &expected, &mask) == 1) {
@@ -167,6 +221,14 @@ void ps5_bootstrap_main(const uint8_t *bp) {
             p[2] = ((uint64_t)bridge << 24) | ((uint64_t)offset << 16) | ((uint64_t)actual << 8) | (uint64_t)expected;
             p[3] = ((uint64_t)read32(amd) << 32) | (uint64_t)read32(sony);
             p[4] = (uint64_t)mask;
+            __asm__ volatile("wbinvd" ::: "memory");
+#ifdef PS5_POWER_TELEMETRY
+            checkpoint(0x502);
+            __asm__ volatile("wbinvd" ::: "memory");
+            ps5_power_report_pci_byte(bridge, offset, actual);
+            (void)ps5_boot_reboot();
+            for (;;) __asm__ volatile("cli; hlt");
+#endif
         }
     }
     if (status) stop(0x500U + (uint32_t)(-status));
