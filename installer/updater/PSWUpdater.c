@@ -422,8 +422,12 @@ int wmain(int argc, wchar_t **argv)
 
     /* v1.6: ALWAYS hand over to the Dashboard (even when started elevated/as admin, and even for unpublished local builds).
      * When already elevated (or via /stage-dashboard), stage the local package directly into ProgramData\PSWloader\update\pkg
-     * with status.json phase=ready so the Dashboard runs the exact same native update + full-screen cover flow as a public release. */
-    if (!legacy && !quiet) {
+     * with status.json phase=ready so the Dashboard runs the exact same native update + full-screen cover flow as a public release.
+     * Exception: v1.3.31's installed Dashboard lacked the 1.3.31 -> 1.3.3.1 SemVer normalization and treats 1.3.31 (patch 31)
+     * as newer than 1.3.4 (patch 4), disabling the install button. Bypass the old Dashboard when cur_ver is v1.3.31 and run
+     * the built-in elevated PSWUpdate.ps1 directly (which knows 1.3.31 == 1.3.3.1 and upgrades the Dashboard to the fixed version). */
+    int old_1331_dash = (cur_ver[0] && (_wcsicmp(cur_ver, L"v1.3.31") == 0 || _wcsicmp(cur_ver, L"1.3.31") == 0));
+    if (!legacy && !quiet && !old_1331_dash) {
         wchar_t dash[MAX_PATH], self[MAX_PATH];
         if (dashboard_ready(dash, MAX_PATH)) {
             GetModuleFileNameW(NULL, self, MAX_PATH);
