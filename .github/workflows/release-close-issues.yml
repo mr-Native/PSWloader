@@ -1,0 +1,64 @@
+name: Notify and close issues fixed in release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag (e.g. v1.3.31)'
+        required: true
+        default: 'v1.3.31'
+      issues:
+        description: 'Comma-separated issue numbers to notify and close'
+        required: true
+        default: '69,68,67,65,64,63,62,61,60,56,50,45,44,36'
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/release-close-issues.yml'
+
+permissions:
+  issues: write
+
+jobs:
+  notify-and-close:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Comment and close fixed issues
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const tag = (context.payload.inputs && context.payload.inputs.release_tag) || 'v1.3.31';
+            const rawIssues = (context.payload.inputs && context.payload.inputs.issues) || '69,68,67,65,64,63,62,61,60,56,50,45,44,36';
+            const nums = rawIssues.split(',').map(s => parseInt(s.trim(), 10)).filter(n => Number.isInteger(n) && n > 0);
+            const url = `https://github.com/${owner}/${repo}/releases/tag/${tag}`;
+            const genericMsg =
+              `This issue should be resolved in PSWloader ${tag}: ${url}\n\n` +
+              `Please update to ${tag} (and make sure to replace PSWloader.elf in your PS5 Payload Manager as well) and test again. ` +
+              `If the problem still occurs or anything else comes up, please open a new issue with fresh logs so we can keep everything clean and easy to track. ` +
+              `Closing this issue for now.`;
+            const msg62 =
+              `The FW 5.10 fresh-install GPU/HDMI driver issue and legacy firmware VRAM boot issue should be resolved in PSWloader ${tag}: ${url}\n\n` +
+              `For the BenQ XL2411Z/P, the logs show HDMI audio is already active and running normally on Windows, but that monitor has no built-in speakers (audio is only output through the monitor's 3.5mm headphone jack).\n\n` +
+              `Please update to ${tag} (and make sure to replace PSWloader.elf in your PS5 Payload Manager as well) and test again. ` +
+              `If the problem still occurs or anything else comes up, please open a new issue with fresh logs so we can keep everything clean and easy to track. ` +
+              `Closing this issue for now.`;
+
+            for (const issue_number of nums) {
+              const { data: issue } = await github.rest.issues.get({ owner, repo, issue_number });
+              if (issue.state !== 'open') {
+                core.info(`#${issue_number} already closed, skipping.`);
+                continue;
+              }
+              const body = (issue_number === 62 && tag === 'v1.3.31') ? msg62 : genericMsg;
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+              await github.rest.issues.update({
+                owner,
+                repo,
+                issue_number,
+                state: 'closed',
+                state_reason: 'completed',
+              });
+              core.info(`Notified and closed #${issue_number}`);
+            }
