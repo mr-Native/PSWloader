@@ -301,7 +301,7 @@ typedef struct { PS5PWR_GFXCLK_OUT b; ULONG query_mhz, freq_mhz; } PS5PWR_GFXCLK
 typedef struct { ULONG size, major, minor, patch, caps; } PS5PWR_VERSION_OUT;
 #define PS5PWR_VER_MAJOR 1u
 #define PS5PWR_VER_MINOR 36u
-#define PS5PWR_VER_PATCH 4u
+#define PS5PWR_VER_PATCH 5u
 #define PS5PWR_CAPS (0x10000000u | 0x8000000u | 0x4000000u | 0x2000000u | 0x1000000u | 0x800000u | 0x400000u | 0x200000u | 0x100000u | 0x08u | 0x10u | 0x20u | 0x40u | 0x80u | 0x100u | 0x200u | 0x400u | 0x800u | 0x1000u | 0x2000u | 0x4000u | 0x8000u | 0x10000u | 0x20000u | 0x40000u | 0x80000u)   /* v1.36.0: 0x1000000 per-core MP1 CPU P-states 0x0B/0x0C, 0x2000000 read-only PS5 hardware RTC, 0x4000000 VERDE HDR EDID strip, 0x8000000 PS5 hardware buzzer IOCTL, 0x10000000 VERDE hotplug storm guard */   /* v1.35.0: 0x800000 FLAVA3 native FRL 4K100/120 + high-refresh TMDS */   /* v1.27.0: 0x80000 GPU_FW (Viola WGPs / SMU block) */   /* v1.24.0: 0x40000 own LED mix (Led\Mix) */   /* v1.23.0: 0x20000 LED colour + brightness */   /* v1.22.0: 0x10000 CPU clock bridge */   /* v1.21.0: 0x8000 CpbDis cleared at start */   /* v1.18.0: 0x4000 hotplug FLAVA3+VERDE, on by default */   /* v1.17.0: 0x2000 PS5 Linux fan curve in the driver */   /* v1.16.0: 0x1000 warm restart left to the firmware */   /* v1.15.0: 0x400 op 21 boost window ceiling, 0x800 BAPM op 3 GFX CAC scale */   /* v1.14.0: 0x200 OC ops 7..20 */   /* v1.13: 0x100 hotplug pick + program */
 #define IOCTL_PS5PWR_RTC_READ     CTL_CODE(0x8002, 0x913, METHOD_BUFFERED, FILE_READ_ACCESS)  /* v1.36.0: read-only PS5 hardware RTC = 0x8002644c */
 #define IOCTL_PS5PWR_CORE_PSTATE  CTL_CODE(0x8002, 0x914, METHOD_BUFFERED, FILE_READ_ACCESS)  /* v1.36.0: live per-core MP1 P-state query = 0x80026450 */
@@ -410,6 +410,8 @@ typedef struct _EXT {
     LONG fc_bug_reg;
     UCHAR fc_original[PS5_FC_SERVO_SIZE], fc_backup[PS5_FC_SERVO_SIZE];
     UCHAR fc_fw_original[PS5_FC_SERVO_SIZE]; BOOLEAN fc_fw_original_ok;   /* v1.17.2: PswFanOriginal (firmware r5.26.2+) */
+    const uint8_t *fc_board_table;                                       /* v1.36.5 (#94): compiled-in stock GameOS board table fallback */
+    LONG shutdown_reg;                                                   /* v1.36.5 (#94): IoRegisterShutdownNotification active */
     UCHAR fc_req[4 + PS5_FC_SERVO_SIZE], fc_io[0x7e4];
     /* v1.36 (ps5-linux b33e7c53): read-only PS5 hardware RTC (Salina counter + NVS part 4 correction) */
     LONG rtc_inited, rtc_valid;
@@ -1587,6 +1589,7 @@ static void btn_config(PEXT e)
  *  - 5x short within 5 s (immediate)     -> Ps5PowerButtonBootMgr (reboot to UEFI Boot Manager)
  *  - 3x (or 4x) short within 5 s         -> Ps5PowerButtonLong (display rescue)
  *  - 1x short                            -> Ps5PowerButton (clean reboot) */
+static void fc_stop(PEXT e, const char *why, int keep_quiet);
 static void btn_tick(PEXT e)
 {
     struct ps5_icc_io io; ULONG presses = 0, longs = 0, holds = 0, bootmgrs = 0, doubles = 0;
@@ -1621,6 +1624,7 @@ static void btn_tick(PEXT e)
     if (doubles) { e->btn_double += doubles; ps5_hp_log(e, "button: %lu double press(es) ignored", doubles); }
     if (holds) {
         e->btn_holds += holds;
+        fc_stop(e, "power button hold", 0);         /* v1.36.5 (#94): restore EMC AUTO + GameOS table before user can hold 10-15s for hard cut */
         if (e->btn_event_hold) {
             KeSetEvent(e->btn_event_hold, IO_NO_INCREMENT, FALSE);
             e->btn_hold_ms = now ? now : 1;
@@ -1760,13 +1764,32 @@ static NTSTATUS fc_tick(PEXT e)                               /* ps5_fan_update_
     fc_fallback(e);
     return st;
 }
-static VOID fc_bugcheck(PVOID buf, ULONG len)                /* HIGH_LEVEL: leave the fan to the EMC (backup table) */
+static VOID fc_bugcheck(PVOID buf, ULONG len)                /* HIGH_LEVEL: restore EMC AUTO + GameOS table on BSOD (#94) */
 {
     PEXT e = buf; struct ps5_icc_io io; const uint8_t req[4] = { 0, PS5_FC_MODE_AUTO, 0, 0 };
+    const uint8_t *restore; int r;
     UNREFERENCED_PARAMETER(len);
-    if (!e || e->fc_phase != FC_RUNNING || !e->mbox || !e->bell || e->icc_owner) return;
-    icc_io(e, &io, 200);
-    (void)ps5_icc_query_events(&io, PS5_FC_SERVICE, 2, req, sizeof(req), NULL, 0, NULL, btn_drop, NULL);
+    if (!e || e->fc_phase != FC_RUNNING || !e->mbox || !e->bell) return;
+    /* All other CPUs are frozen during a bugcheck; never skip if e->icc_owner was 1 — reset wedged mailbox latches instead. */
+    if (icc_read(e, 0, 0x7f4, 2) != 1 || icc_read(e, 0, 0x7f0, 2) != 0) {
+        icc_write(e, 1, 0x14, 4, 3);
+        icc_write(e, 0, 0x7f0, 2, 0);
+        icc_write(e, 0, 0x7f4, 2, 1);
+    }
+    icc_io(e, &io, 500);
+    /* First guarantee EMC exits MANUAL 10% immediately so GameOS can never overheat even if table upload times out. */
+    r = ps5_icc_query_events(&io, PS5_FC_SERVICE, 2, req, sizeof(req), NULL, 0, NULL, btn_drop, NULL);
+    if (r == -2 || r == -3) {
+        icc_write(e, 1, 0x14, 4, 3); icc_write(e, 0, 0x7f0, 2, 0); icc_write(e, 0, 0x7f4, 2, 1);
+        (void)ps5_icc_query_events(&io, PS5_FC_SERVICE, 2, req, sizeof(req), NULL, 0, NULL, btn_drop, NULL);
+    }
+    restore = e->fc_original_ok ? e->fc_original : e->fc_board_table;
+    if (restore) {
+        RtlZeroMemory(e->fc_req, 4);
+        RtlCopyMemory(e->fc_req + 4, restore, PS5_FC_SERVO_SIZE);
+        icc_io(e, &io, 2000);
+        (void)ps5_icc_query_events(&io, PS5_FC_SERVICE, 0x0e, e->fc_req, sizeof(e->fc_req), NULL, 0, NULL, btn_drop, NULL);
+    }
 }
 /* PASSIVE, no lock: board/GDDR6 ids from the GameOS boot parameters (reserved, not Windows RAM) like PS5 Linux */
 static const uint8_t *fc_board(PEXT e)
@@ -1787,6 +1810,7 @@ static const uint8_t *fc_board(PEXT e)
 static NTSTATUS fc_start(PEXT e, const uint8_t *table)
 {
     NTSTATUS st; int t; unsigned duty; UCHAR mode = 0;
+    e->fc_board_table = table;
     if (table && !NT_SUCCESS(st = fc_upload(e, table))) { ps5_hp_log(e, "fan: EMC rejected board table 0x%08lx", st); return st; }
     st = fc_read_temp(e, 0, &t);
     if (!NT_SUCCESS(st)) { ps5_hp_log(e, "fan: MainSoC temperature unavailable 0x%08lx", st); return st; }
@@ -1828,10 +1852,10 @@ static void fc_stop_locked(PEXT e, const char *why, int keep_quiet)
 {
     if (e->fc_phase != FC_RUNNING) return;
     e->fc_phase = FC_IDLE;
-    /* v1.19.2 (otherwise the fan goes up for a moment at every restart): a restart through the PSWloader warm re-entry stays on
-     * the quiet backup table under EMC auto - the GameOS table came back here and drove the fan up until the firmware put up its
-     * quiet table again. The GameOS table only comes back when the console really powers off (GameOS starts next). */
-    NTSTATUS st = keep_quiet ? fc_upload(e, e->fc_backup) : e->fc_original_ok ? fc_upload(e, e->fc_original) : STATUS_SUCCESS;
+    /* v1.36.5 (#94): restore GameOS 4-zone table (PswFanOriginal or compiled-in board table fallback) and force EMC AUTO
+     * so neither GameOS nor an interrupted restart can ever inherit MANUAL 10% PWM or a 1-zone backup table. */
+    const UCHAR *restore = e->fc_original_ok ? e->fc_original : e->fc_board_table;
+    NTSTATUS st = keep_quiet ? fc_upload(e, e->fc_backup) : restore ? fc_upload(e, restore) : STATUS_SUCCESS;
     e->fc_wire_mode = -1;
     NTSTATUS st2 = fc_set_mode(e, PS5_FC_MODE_AUTO);
     ps5_hp_log(e, "fan: curve off (%s): table 0x%08lx, auto 0x%08lx", why, st, st2);
@@ -2107,6 +2131,8 @@ static NTSTATUS dispatch_pnp(PDEVICE_OBJECT d, PIRP irp)
                 led_start(e);                          /* v1.23.0: console light follows Parameters\Led in real time */
                 if (!e->btn_bug_reg)                   /* v1.10: F20 also after a bugcheck (notifications off) */
                     e->btn_bug_reg = KeRegisterBugCheckCallback(&e->btn_bug, btn_bugcheck, e, sizeof(*e), (PUCHAR)"ps5pwr");
+                if (!e->shutdown_reg && NT_SUCCESS(IoRegisterShutdownNotification(d)))
+                    e->shutdown_reg = 1;               /* v1.36.5 (#94): restore EMC AUTO + GameOS table early on shutdown */
             }
         }
         irp->IoStatus.Status = st;
@@ -2116,6 +2142,7 @@ static NTSTATUS dispatch_pnp(PDEVICE_OBJECT d, PIRP irp)
         oc_safe_reset("remove");                       /* v1.14.0 */
         hp_halt(e);                                    /* v1.10: the thread switches the button off on its way out */
         btn_off(e, "remove");
+        if (InterlockedExchange(&e->shutdown_reg, 0)) IoUnregisterShutdownNotification(d);
         if (e->btn_bug_reg) { KeDeregisterBugCheckCallback(&e->btn_bug); e->btn_bug_reg = 0; }
         if (e->fc_bug_reg) { KeDeregisterBugCheckCallback(&e->fc_bug); e->fc_bug_reg = 0; }   /* v1.17 */
         btn_event_close(e);
@@ -2180,10 +2207,7 @@ static NTSTATUS dispatch_power(PDEVICE_OBJECT d, PIRP irp)
             InterlockedExchange(&e->btn_sx, 1);
             if (KeGetCurrentIrql() == PASSIVE_LEVEL) {
                 btn_off(e, s->Parameters.Power.State.SystemState == PowerSystemShutdown ? "S5" : "Sx");
-                UCHAR wr = 0; ULONG wl = sizeof(wr);   /* v1.19.2: restart through the PSWloader warm re-entry -> stay quiet */
-                int warm = s->Parameters.Power.State.SystemState == PowerSystemShutdown && s->Parameters.Power.ShutdownType == PowerActionShutdownReset &&
-                           NT_SUCCESS(fw_var(L"PswWarmReentry", &wr, &wl)) && wr == 1;
-                fc_stop(e, warm ? "restart (quiet table kept)" : s->Parameters.Power.State.SystemState == PowerSystemShutdown ? "S5" : "Sx", warm);   /* v1.17 */
+                fc_stop(e, s->Parameters.Power.State.SystemState == PowerSystemShutdown ? "S5" : "Sx", 0);   /* v1.36.5 (#94): always restore GameOS 4-zone table + AUTO */
             }
         }
     }
@@ -2244,6 +2268,7 @@ static NTSTATUS dispatch_ctl(PDEVICE_OBJECT d, PIRP irp)
         ULONG what = *(ULONG *)irp->AssociatedIrp.SystemBuffer;
         if (what > 1) return complete(irp, STATUS_INVALID_PARAMETER, 0);
         icc_acquire(e);
+        fc_stop_locked(e, "IOCTL power", 0);           /* v1.36.5 (#94): never cut power/reboot to GameOS while EMC is in MANUAL */
         btn_off_locked(e, "IOCTL power");              /* v1.10: F20 on the direct path as well */
         e->power_result = icc_power_robust(e, (int)what);
         icc_release(e);
@@ -2533,6 +2558,16 @@ static NTSTATUS dispatch_ctl(PDEVICE_OBJECT d, PIRP irp)
     return complete(irp, STATUS_INVALID_DEVICE_REQUEST, 0);
 }
 
+static NTSTATUS dispatch_shutdown(PDEVICE_OBJECT d, PIRP irp)
+{
+    if (d != g_ctl) {
+        PEXT e = d->DeviceExtension;
+        if (e && e->started && KeGetCurrentIrql() == PASSIVE_LEVEL)
+            fc_stop(e, "IRP_MJ_SHUTDOWN", 0);          /* v1.36.5 (#94): restore EMC AUTO + GameOS table early */
+    }
+    return complete(irp, STATUS_SUCCESS, 0);
+}
+
 static NTSTATUS dispatch_pass(PDEVICE_OBJECT d, PIRP irp)
 {
     if (d == g_ctl) return dispatch_ctl(d, irp);
@@ -2591,6 +2626,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT drv, PUNICODE_STRING reg)
     for (int i = 0; i <= IRP_MJ_MAXIMUM_FUNCTION; i++) drv->MajorFunction[i] = dispatch_pass;
     drv->MajorFunction[IRP_MJ_PNP] = dispatch_pnp;
     drv->MajorFunction[IRP_MJ_POWER] = dispatch_power;
+    drv->MajorFunction[IRP_MJ_SHUTDOWN] = dispatch_shutdown;
     drv->DriverExtension->AddDevice = add_device;
     drv->DriverUnload = unload;
     {   /* v1.1 control device, admins + SYSTEM only */

@@ -247,9 +247,18 @@ STATIC EFI_STATUS EFIAPI VideoFanQuiet(UINT8 *Original,UINTN OriginalSize,UINT32
       (void)ps5_icc_query_events(&Io,PS5_FAN_SERVICE,0x0e,mFcReq,sizeof(mFcReq),Reply,sizeof(Reply),&Bytes,ps5_edid_notification,&mEdid);
     } else *Flags|=4;
   }
+  /* #94: always return MainSoC zone 0 to hardware AUTO if an earlier crash left it in MANUAL, even when table update is skipped. */
   if(!R) { R=ps5_icc_query_events(&Io,PS5_FAN_SERVICE,2,Mode,sizeof(Mode),Reply,sizeof(Reply),&Bytes,ps5_edid_notification,&mEdid);
            if(!R && Bytes>=2 && (Reply[0]|Reply[1]))R=-8;
            if(!R)*Flags|=8; }
+  else {
+    UINT8 Z0r[4]={0,0,0,0},Z0m[8];unsigned Z0b=0;
+    if(!ps5_icc_query_events(&Io,PS5_FAN_SERVICE,3,Z0r,sizeof(Z0r),Z0m,sizeof(Z0m),&Z0b,ps5_edid_notification,&mEdid) &&
+       Z0b>=3 && Z0m[2]!=PS5_FQ_MODE_AUTO) {
+      (void)ps5_icc_query_events(&Io,PS5_FAN_SERVICE,2,Mode,sizeof(Mode),Reply,sizeof(Reply),&Bytes,ps5_edid_notification,&mEdid);
+      *Flags|=8;
+    }
+  }
   if(!ps5_icc_query_events(&Io,PS5_FAN_SERVICE,1,NULL,0,Reply,sizeof(Reply),&Bytes,ps5_edid_notification,&mEdid) &&
      !ps5_fan_duty(Reply,Bytes,&Duty))D1=Duty;
   SetInterruptState(Interrupts);gBS->RestoreTPL(OldTpl);mVideoBusy=FALSE;

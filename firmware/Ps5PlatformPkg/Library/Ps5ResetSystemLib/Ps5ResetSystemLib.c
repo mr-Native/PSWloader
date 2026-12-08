@@ -163,6 +163,12 @@ STATIC VOID Power (BOOLEAN Reboot) {
   // virtual address, rather than stale pointers captured before SetVA.
   struct ps5_icc_io Io = {NULL, ReadIcc, WriteIcc, Ticks, Relax, 1596300000ULL * 12};
   IccPrepare (&Io);
+  { /* #94: always return EMC MainSoC fan to hardware AUTO before power-off / cold reboot to GameOS */
+    const uint8_t AutoMode[4] = { 0, 1, 0, 0 };
+    struct ps5_icc_io FanIo = Io;
+    FanIo.timeout_ticks = 1596300000ULL * 2;
+    (void)ps5_icc_query_events (&FanIo, 0x0a, 2, AutoMode, sizeof (AutoMode), NULL, 0, NULL, IccDrop, NULL);
+  }
   mLastResult = ps5_icc_power (&Io, Reboot ? 1 : 0);
   if (mLastResult == -2 || mLastResult == -3) { IccPrepare (&Io); mLastResult = ps5_icc_power (&Io, Reboot ? 1 : 0); }
   Stop ();
