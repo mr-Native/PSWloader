@@ -16,7 +16,7 @@ if (-not (Get-Command L -ErrorAction SilentlyContinue)) { function L([string]$s)
 if (-not (Get-Command Translate-PswTree -ErrorAction SilentlyContinue)) { function Translate-PswTree($e) { } }
 if (-not (Get-Command Test-PswLangChosen -ErrorAction SilentlyContinue)) { function Test-PswLangChosen { $true } }
 if (-not (Get-Command Set-PswLangCode -ErrorAction SilentlyContinue)) { function Set-PswLangCode([string]$c) { } }
-$Version = 'v1.3.4-beta-r5'   # v1.10: fallback only - the installed version (version.json, written by the installer and the updater) wins
+$Version = 'v1.3.4-beta-r6'   # v1.10: fallback only - the installed version (version.json, written by the installer and the updater) wins
 try { $vjNow = Get-Content "$env:ProgramData\PSWloader\version.json" -Raw -ErrorAction Stop | ConvertFrom-Json; if ($vjNow.version) { $Version = [string]$vjNow.version } } catch { }
 $PreRelease = $Version -match '-'                   # v1.10: v1.3.1-beta and the like
 $Url = 'https://buymeacoffee.com/mrnative'
@@ -203,6 +203,11 @@ $NewsByVer['v1.3.2'] = @(
   @([char]0xE7F4, 'Picture Fixes & Power Button Gestures', 'Fixes 4K TV / PS5 Slim black screens. Power button: 1x = Reboot, hold 2 s = Shutdown, 3x/5 s = Display Rescue, 5x/5 s = UEFI Boot Manager.'),
   @([char]0xE895, 'Updates in the Dashboard', 'Check, download and install updates right in the Dashboard with live speed/ETA progress, without an administrator prompt.')
 )
+$NewsByVer['v1.3.4-beta-r6'] = @(
+  @([char]0xE7F4, 'Exclusive Fullscreen Mode-Switch Fix (bc250kmd 0.7.216.1253)', 'Fixes black screen when switching to exclusive fullscreen (e.g. 1440p from 4K desktop) by clearing the mode-change black pattern on deposited flips, retrying while black is pending, and letting DWM compose incompatible DirectFlip formats/pitches (#99).'),
+  @([char]0xE702, 'Salina Bluetooth EP0 & Recovery Fix (ps5btx 0.10.2.0)', 'Adds EP0 Stop/Dequeue reset, Salina xHCI + MT7961/IW620 controller recovery on command/port stalls, and D0Entry/D0Exit sleep/wake reinitialization to prevent Bluetooth Radio Code 43 (#96).'),
+  @([char]0xE88E, 'Multi-USB Drive & Composite Hub Setup Fix', 'Fixes WinPE USB-NVMe / multi-drive Setup freezes and double port-cycling (usbcycle + usbwatch + stickdisk without premature VDS probing), composite &MI_ devnode resolution, and UEFI hub root-port power protection (#95).')
+)
 $NewsByVer['v1.3.4-beta-r5'] = @(
   @([char]0xE7E8, 'PS5 Pro Windows Boot & Low-1 GB DMA Fix', 'Generically reserves the PS5 low-1 GB DMA exclusion (16 MB-1 GB) and 8 MB MP4 region in Stage-1 UEFI handoff across Fat, Slim, and PS5 Pro so Windows boot/WinPE/32-bit DMA buffers never hang after the boot spinner, plus GOP split page-table hardening.'),
   @([char]0xE702, 'GameOS Bluetooth Sync & IW620 BT Fixes', 'Automatically transfers GameOS DualSense/headset pairings into Windows via RAM handoff (ps5-bt-sync), and fixes IW620 Bluetooth LE Privacy/Extended-Adv and Just Works link-key bugs (ps5btx 0.10.1.0).'),
@@ -219,7 +224,7 @@ $NewsByVer['v1.3.3'] = @(
   @([char]0xEC7A, 'Full Generic PCVR / VR Support', 'Registered x64/WoW64 Vulkan ICDs, ADL & H.264 hardware encoder, real-time VR MMCSS scheduling, and VR-aware thermal management.'),
   @([char]0xE775, 'Multi-Language UI & USB Boot Fixes', 'Full English, German, Spanish, French, and Simplified Chinese localization, plus USB SSD 0x7B first-boot and Salina Bluetooth recovery fixes.')
 )
-$NewsOrder = @('v1.3.4-beta-r5', 'v1.3.31', 'v1.3.3', 'v1.3.2') + $NewsOrder
+$NewsOrder = @('v1.3.4-beta-r6', 'v1.3.4-beta-r5', 'v1.3.31', 'v1.3.3', 'v1.3.2') + $NewsOrder
 function Parse-PswVer([string]$V) {
   if ($V -match '(\d+)\.(\d+)(?:\.(\d+))?(?:\.(\d+))?') {
     $a = [int]$Matches[1]; $b = [int]$Matches[2]; $c = if ($Matches[3]) { [int]$Matches[3] } else { 0 }; $d = if ($Matches[4]) { [int]$Matches[4] } else { 0 }

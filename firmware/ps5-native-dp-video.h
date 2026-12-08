@@ -521,6 +521,26 @@ STATIC VOID Ps5HdmiRelink(VOID) {
  mPs5RelinkVideo=NULL;
 }
 #endif
+STATIC BOOLEAN mPs5Flava3Geometry=FALSE;
+/* r6.2.23 (#103): if a monitor pulses HPD / re-syncs during the start screen or UEFI menu, the EMC can
+ * silently re-mute FLAVA3 video (0x705f bit 7 = 0x80) before Windows Setup / bootmgr launches (where ps5pwr
+ * is not running yet -> permanent black screen). Check 0x705f right before OS handoff; on FLAVA3 only
+ * (VERDE returns unsupported on Read), if bit 7 is set, replay output + unmute (0..5, [14], 11..13). */
+STATIC VOID Ps5HdmiEnsureUnmuted(CONST CHAR8 *When) {
+ PS5_HDMI_VIDEO_PROTOCOL *Video=NULL;
+ UINT8 Before=0,After=0;
+ if(EFI_ERROR(gBS->LocateProtocol(&mPs5HdmiVideoGuid,NULL,(VOID **)&Video)) || !Video || !Video->Read || !Video->Stage)return;
+ if(EFI_ERROR(Video->Read(0x705f,1,&Before)) || !(Before&0x80))return;
+ CONST UINTN St[]={0,1,2,3,4,5,14,11,12,13};
+ EFI_STATUS Status=EFI_SUCCESS;UINTN Done=0;
+ for(UINTN I=0;I<sizeof(St)/sizeof(St[0]);I++) {
+  if(St[I]==14 && !mPs5Flava3Geometry)continue;
+  Status=Video->Stage(St[I]);if(EFI_ERROR(Status))break;Done++;
+ }
+ (VOID)Video->Read(0x705f,1,&After);
+ DEBUG((DEBUG_ERROR,"PS5 display: FLAVA3 re-muted (%a, 705f=%02x) -> replay %r (%u stages, 705f=%02x)\n",
+   When?When:"?",Before,Status,(UINT32)Done,After));
+}
 STATIC EFI_STATUS Ps5NativeDpVideo(EFI_PCI_IO_PROTOCOL *Pci,CONST UINT8 *Rom,unsigned Phy) {
  (VOID)Rom;
  if(Phy>1)return EFI_UNSUPPORTED;
@@ -546,6 +566,7 @@ STATIC EFI_STATUS Ps5NativeDpVideo(EFI_PCI_IO_PROTOCOL *Pci,CONST UINT8 *Rom,uns
     X.m7042[0],X.m7042[1],X.m7042[2],X.m7042[3],X.m7042[4],X.m7042[5],X.m7042[6],X.m7042[7],X.m7063[0],X.m7063[1],X.m7078[0],X.m7078[1]));
   Geometry=F.uw_geometry!=0;
  } else if(Video->SetMode)Video->SetMode(NULL,0);
+ mPs5Flava3Geometry=Geometry;
  Ps5PublishHdmiMode(mPs5ModeId,mPs5ModeId!=PS5_MODE_1080P60?&F:NULL);   /* hotplug proposal */
  struct ps5_dcn201_mmio Io={Pci,VideoRead,VideoWrite,VideoDelay};
  uint32_t Msa[4];ps5_dp_msa(&M->t,Msa);

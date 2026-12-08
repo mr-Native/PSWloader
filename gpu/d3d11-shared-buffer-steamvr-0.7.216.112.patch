@@ -27,7 +27,7 @@ index 88c57a8b..0adc980d 100644
      return 0;
  }
 diff --git a/driver/umd/dxvk/ddi-resource.cpp b/driver/umd/dxvk/ddi-resource.cpp
-index 6d2f98c3..ce5c8025 100644
+index 6d2f98c3..521a2c87 100644
 --- a/driver/umd/dxvk/ddi-resource.cpp
 +++ b/driver/umd/dxvk/ddi-resource.cpp
 @@ -1,6 +1,7 @@
@@ -161,7 +161,19 @@ index 6d2f98c3..ce5c8025 100644
      BC250_SHARED_SURFACE_ADMIT admit{};
      admit.RequireShared=0;
      admit.AccessMask=BC250_SURFACE_RESOURCE_ACCESS_MASK;
-@@ -333,8 +409,9 @@ void APIENTRY create(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATERESOURCE *desc,
+@@ -271,8 +347,10 @@ HRESULT decode_open_resource(const D3D10DDIARG_OPENRESOURCE &input,BC250_WDDM_AL
+     }
+     BC250_WDDM_ALLOCATION_PRIVATE m{BC250_WDDM_ALLOCATION_PRIVATE_MAGIC,1,surface.Width,surface.Height,
+         surface.Pitch,surface.D3dDdiFormat,surface.Size};
++    // Always include SHADER_RESOURCE on opened shared textures so compositors (e.g. SteamVR vrcompositor
++    // ImportTextureFromNativeTexture, GitHub #70) can create SRVs even if the producer only set RENDER_TARGET.
+     D3D11_TEXTURE2D_DESC1 d{surface.Width,surface.Height,1,1,DXGI_FORMAT(surface.DxgiFormat),{1,0},
+-        D3D11_USAGE_DEFAULT,surface.BindFlags,0,surface.MiscFlags,D3D11_TEXTURE_LAYOUT_UNDEFINED};
++        D3D11_USAGE_DEFAULT,surface.BindFlags|D3D11_BIND_SHADER_RESOURCE,0,surface.MiscFlags,D3D11_TEXTURE_LAYOUT_UNDEFINED};
+     metadata=m; desc=d; return S_OK;
+ }
+ namespace {
+@@ -333,8 +411,9 @@ void APIENTRY create(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATERESOURCE *desc,
      enter_context(h,[&](ID3D11DeviceContext4 &) {
          auto &owner=*static_cast<DdiDeviceHandle *>(h.pDrvPrivate)->owner;
          if (!s || !desc || !owner.device()) { report_ddi_error(owner,D3DDDIERR_DEVICEREMOVED,DdiErrorClass::unsupported); return; }
@@ -172,7 +184,7 @@ index 6d2f98c3..ce5c8025 100644
              RuntimeSurfaceRequest request{}; D3D11_TEXTURE2D_DESC1 texture{};
              HRESULT hr=convert_runtime_resource(*desc,reinterpret_cast<HANDLE>(runtimeHandle.handle),request,texture,
                  &owner.scanout());
-@@ -392,7 +469,17 @@ void APIENTRY create(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATERESOURCE *desc,
+@@ -392,7 +471,17 @@ void APIENTRY create(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATERESOURCE *desc,
          const auto *initial=d.initial.empty() ? nullptr : d.initial.data();
          switch(d.dimension) {
          case D3D10DDIRESOURCE_BUFFER: case D3D11DDIRESOURCE_BUFFEREX: {
@@ -191,7 +203,7 @@ index 6d2f98c3..ce5c8025 100644
          }
          case D3D10DDIRESOURCE_TEXTURE1D: {
              ID3D11Texture1D *p=nullptr; hr=owner.device()->CreateTexture1D(&d.texture1d,initial,&p); s->object=p; break;
-@@ -420,6 +507,30 @@ void APIENTRY open(D3D10DDI_HDEVICE h,const D3D10DDIARG_OPENRESOURCE *args,
+@@ -420,6 +509,30 @@ void APIENTRY open(D3D10DDI_HDEVICE h,const D3D10DDIARG_OPENRESOURCE *args,
      enter_context(h,[&](ID3D11DeviceContext4 &) {
          auto &owner=*static_cast<DdiDeviceHandle *>(h.pDrvPrivate)->owner;
          if (!s || !args || !runtimeHandle.handle) { report_ddi_error(owner,D3DDDIERR_DEVICEREMOVED,DdiErrorClass::out_of_memory); return; }
@@ -222,7 +234,7 @@ index 6d2f98c3..ce5c8025 100644
          BC250_WDDM_ALLOCATION_PRIVATE metadata{}; D3D11_TEXTURE2D_DESC1 desc{};
          HRESULT hr=decode_open_resource(*args,metadata,desc);
  #ifdef AMDGPU_WDDM_LAB_FLAVOUR
-@@ -479,7 +590,14 @@ void APIENTRY destroy(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE handle) {
+@@ -479,7 +592,14 @@ void APIENTRY destroy(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE handle) {
              // unfinished cleanup independently of this DDI handle.
              *s={};
              if (ddi_device_status(hr)==D3DDDIERR_DEVICEREMOVED) report_ddi_error(owner,hr);
@@ -251,6 +263,314 @@ index 7a568c04..c3f2e7a2 100644
      // BD-309: the kernel allocations of an engine-private resource from its offer until its reclaim. The engine
      // names at most kEngineOfferCapacity memory objects; a resource with more stays an offer hint.
      static constexpr UINT kEngineOfferCapacity=8;
+diff --git a/driver/umd/dxvk/ddi-rtv.cpp b/driver/umd/dxvk/ddi-rtv.cpp
+index 50a6e993..be3ae0d3 100644
+--- a/driver/umd/dxvk/ddi-rtv.cpp
++++ b/driver/umd/dxvk/ddi-rtv.cpp
+@@ -78,7 +78,7 @@ void create_render_target_view(D3D10DDI_HDEVICE h,const D3D10DDIARG_CREATERENDER
+         auto *r=desc ? static_cast<DdiResource *>(desc->hDrvResource.pDrvPrivate) : nullptr;
+         const auto refuse=[&] { report_ddi_error(owner,D3DDDIERR_DEVICEREMOVED,DdiErrorClass::out_of_memory); };
+         if (!s || !r || !r->object || !owner.device()) { refuse(); return; }
+-        UINT layers=1,samples=1;
++        UINT layers=1,samples=1; DXGI_FORMAT texFmt=DXGI_FORMAT_UNKNOWN;
+         D3D11_RESOURCE_DIMENSION actual{}; r->object->GetType(&actual);
+         switch(desc->ResourceDimension) {
+         case D3D10DDIRESOURCE_BUFFER: case D3D11DDIRESOURCE_BUFFEREX:
+@@ -89,12 +89,19 @@ void create_render_target_view(D3D10DDI_HDEVICE h,const D3D10DDIARG_CREATERENDER
+         }
+         case D3D10DDIRESOURCE_TEXTURE2D: case D3D10DDIRESOURCE_TEXTURECUBE: {
+             if (actual!=D3D11_RESOURCE_DIMENSION_TEXTURE2D) { refuse(); return; }
+-            D3D11_TEXTURE2D_DESC d{}; static_cast<ID3D11Texture2D *>(r->object)->GetDesc(&d); layers=d.ArraySize; samples=d.SampleDesc.Count; break;
++            D3D11_TEXTURE2D_DESC d{}; static_cast<ID3D11Texture2D *>(r->object)->GetDesc(&d); layers=d.ArraySize; samples=d.SampleDesc.Count; texFmt=d.Format; break;
+         }
+         case D3D10DDIRESOURCE_TEXTURE3D:
+             if (actual!=D3D11_RESOURCE_DIMENSION_TEXTURE3D) { refuse(); return; } break;
+         default: refuse(); return;
+         }
++        auto concrete_fmt=[](DXGI_FORMAT f) -> DXGI_FORMAT {
++            if (f==DXGI_FORMAT_R8G8B8A8_TYPELESS) return DXGI_FORMAT_R8G8B8A8_UNORM;
++            if (f==DXGI_FORMAT_B8G8R8A8_TYPELESS || f==DXGI_FORMAT_B8G8R8X8_TYPELESS) return DXGI_FORMAT_B8G8R8A8_UNORM;
++            if (f==DXGI_FORMAT_R10G10B10A2_TYPELESS) return DXGI_FORMAT_R10G10B10A2_UNORM;
++            if (f==DXGI_FORMAT_R16G16B16A16_TYPELESS) return DXGI_FORMAT_R16G16B16A16_FLOAT;
++            return f;
++        };
+         RtvRequest request{};
+         HRESULT hr=plan_rtv(*desc,layers,samples,plane,request);
+         ID3D11RenderTargetView *view=nullptr;
+@@ -106,10 +113,26 @@ void create_render_target_view(D3D10DDI_HDEVICE h,const D3D10DDIARG_CREATERENDER
+                 hr=owner.device()->CreateRenderTargetView1(r->object,&request.desc1,&planar);
+                 view=planar;
+             }
++            if (FAILED(hr) && actual==D3D11_RESOURCE_DIMENSION_TEXTURE2D && r->runtime_surface) {
++                const DXGI_FORMAT fb=concrete_fmt(texFmt);
++                if (fb!=DXGI_FORMAT_UNKNOWN) {
++                    if (view) { view->Release(); view=nullptr; }
++                    if (request.derive_plane) {
++                        request.legacy.Format=fb;
++                        hr=owner.device()->CreateRenderTargetView(r->object,&request.legacy,&view);
++                    } else {
++                        request.desc1.Format=fb;
++                        ID3D11RenderTargetView1 *planar=nullptr;
++                        hr=owner.device()->CreateRenderTargetView1(r->object,&request.desc1,&planar);
++                        view=planar;
++                    }
++                }
++            }
+         }
+         if (FAILED(hr)) {
+             if (view) view->Release();
+-            report_ddi_error(owner,hr,DdiErrorClass::out_of_memory);
++            const HRESULT reported=ddi_device_status(hr)==D3DDDIERR_DEVICEREMOVED ? D3DDDIERR_DEVICEREMOVED : E_OUTOFMEMORY;
++            report_ddi_error(owner,reported,DdiErrorClass::out_of_memory);
+         } else if (!view) refuse();
+         else s->object=view;
+     },DdiErrorClass::out_of_memory);
+diff --git a/driver/umd/dxvk/ddi-shader.cpp b/driver/umd/dxvk/ddi-shader.cpp
+index 4d48ec56..327b69c3 100644
+--- a/driver/umd/dxvk/ddi-shader.cpp
++++ b/driver/umd/dxvk/ddi-shader.cpp
+@@ -45,6 +45,38 @@ void APIENTRY create_stream_output(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATEGE
+         if (SUCCEEDED(hr)) hr=copy_legacy_signature(signatures->pInputSignatureDeprecated,signatures->NumInputSignatureEntries,input);
+         if (SUCCEEDED(hr)) hr=copy_legacy_signature(signatures->pOutputSignatureDeprecated,signatures->NumOutputSignatureEntries,output);
+         if (FAILED(hr)) { report_ddi_error(owner,hr,DdiErrorClass::out_of_memory); return; }
++        // Generic D3D11 pass-through / stream-output signature completion:
++        // Windows d3d11.dll may invoke CreateGeometryShaderWithStreamOutput with an empty
++        // pOutputSignatureDeprecated (or omitting registers written to SO, e.g. VS/DS pass-through
++        // stream-out). Ensure every non-gap SO register is represented in the output signature
++        // before calling into the DXVK engine, preventing spurious E_INVALIDARG -> DEVICEREMOVED.
++        const bool isPassthrough=(args->pShaderCode==nullptr);
++        if (output.empty() && !input.empty()) output=input;
++        for (const auto &e : entries) {
++            if (e.RegisterIndex==~0u) continue;
++            const BYTE wantStream=static_cast<BYTE>(isPassthrough ? 0u : e.Stream);
++            const BYTE wantMask=static_cast<BYTE>(e.RegisterMask);
++            bool found=false;
++            for (auto &o : output) {
++                if (o.Register==e.RegisterIndex && o.Stream==wantStream) {
++                    o.Mask|=wantMask;
++                    found=true;
++                    break;
++                }
++            }
++            if (!found) {
++                BC250_DXVK_SIGNATURE_ENTRY synth{0u,e.RegisterIndex,wantMask,wantStream,3u,0u};
++                for (const auto &in : input) {
++                    if (in.Register==e.RegisterIndex) {
++                        synth=in;
++                        synth.Stream=wantStream;
++                        synth.Mask|=wantMask;
++                        break;
++                    }
++                }
++                output.push_back(synth);
++            }
++        }
+         BC250_DXVK_STREAM_OUTPUT so{entries.data(),args->NumEntries,args->BufferStridesInBytes,args->NumStrides,args->RasterizedStream};
+         BC250_DXVK_SHADER_DESC desc{}; desc.Size=sizeof(desc); desc.Code=args->pShaderCode;
+         desc.Input={input.data(),static_cast<UINT>(input.size())};
+diff --git a/driver/umd/dxvk/ddi-srv.cpp b/driver/umd/dxvk/ddi-srv.cpp
+index 1a7462c7..d8033227 100644
+--- a/driver/umd/dxvk/ddi-srv.cpp
++++ b/driver/umd/dxvk/ddi-srv.cpp
+@@ -102,7 +102,8 @@ void create_shader_resource_view(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATESHAD
+     enter_context(h,[&](ID3D11DeviceContext4 &) {
+         auto &o=owner(h); auto *r=desc ? static_cast<DdiResource *>(desc->hDrvResource.pDrvPrivate) : nullptr;
+         if (!s || !r || !r->object || !o.device()) { report_ddi_error(o,D3DDDIERR_DEVICEREMOVED,DdiErrorClass::out_of_memory); return; }
+-        UINT layers=1,samples=1; D3D11_RESOURCE_DIMENSION actual{}; r->object->GetType(&actual);
++        UINT layers=1,samples=1; DXGI_FORMAT texFmt=DXGI_FORMAT_UNKNOWN;
++        D3D11_RESOURCE_DIMENSION actual{}; r->object->GetType(&actual);
+         const auto refuse=[&] { report_ddi_error(o,D3DDDIERR_DEVICEREMOVED,DdiErrorClass::out_of_memory); };
+         switch(desc->ResourceDimension) {
+         case D3D10DDIRESOURCE_BUFFER: case D3D11DDIRESOURCE_BUFFEREX:
+@@ -115,12 +116,19 @@ void create_shader_resource_view(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATESHAD
+             if (actual!=D3D11_RESOURCE_DIMENSION_TEXTURE2D) { refuse(); return; }
+             D3D11_TEXTURE2D_DESC d{}; static_cast<ID3D11Texture2D *>(r->object)->GetDesc(&d);
+             if (desc->ResourceDimension==D3D10DDIRESOURCE_TEXTURECUBE && !(d.MiscFlags&D3D11_RESOURCE_MISC_TEXTURECUBE)) { refuse(); return; }
+-            layers=d.ArraySize; samples=d.SampleDesc.Count; break;
++            layers=d.ArraySize; samples=d.SampleDesc.Count; texFmt=d.Format; break;
+         }
+         case D3D10DDIRESOURCE_TEXTURE3D:
+             if (actual!=D3D11_RESOURCE_DIMENSION_TEXTURE3D) { refuse(); return; } break;
+         default: refuse(); return;
+         }
++        auto concrete_fmt=[](DXGI_FORMAT f) -> DXGI_FORMAT {
++            if (f==DXGI_FORMAT_R8G8B8A8_TYPELESS) return DXGI_FORMAT_R8G8B8A8_UNORM;
++            if (f==DXGI_FORMAT_B8G8R8A8_TYPELESS || f==DXGI_FORMAT_B8G8R8X8_TYPELESS) return DXGI_FORMAT_B8G8R8A8_UNORM;
++            if (f==DXGI_FORMAT_R10G10B10A2_TYPELESS) return DXGI_FORMAT_R10G10B10A2_UNORM;
++            if (f==DXGI_FORMAT_R16G16B16A16_TYPELESS) return DXGI_FORMAT_R16G16B16A16_FLOAT;
++            return f;
++        };
+         SrvRequest request{}; HRESULT hr=plan_srv(*desc,layers,samples,plane,request);
+         ID3D11ShaderResourceView *view=nullptr;
+         if (SUCCEEDED(hr)) {
+@@ -135,10 +143,29 @@ void create_shader_resource_view(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATESHAD
+                 hr=o.device()->CreateShaderResourceView1(r->object,&request.desc1,&planar);
+                 view=planar;
+             }
++            // GitHub #70 (SteamVR ImportTextureFromNativeTexture): shared textures opened as concrete UNORM
++            // may be sampled with an sRGB/sibling view format; retry with the texture's concrete format so
++            // DXVK does not fail with E_INVALIDARG and trigger D3DDDIERR_DEVICEREMOVED.
++            if (FAILED(hr) && actual==D3D11_RESOURCE_DIMENSION_TEXTURE2D && r->runtime_surface) {
++                const DXGI_FORMAT fb=concrete_fmt(texFmt);
++                if (fb!=DXGI_FORMAT_UNKNOWN) {
++                    if (view) { view->Release(); view=nullptr; }
++                    if (request.derive_plane) {
++                        request.legacy.Format=fb;
++                        hr=o.device()->CreateShaderResourceView(r->object,&request.legacy,&view);
++                    } else {
++                        request.desc1.Format=fb;
++                        ID3D11ShaderResourceView1 *planar=nullptr;
++                        hr=o.device()->CreateShaderResourceView1(r->object,&request.desc1,&planar);
++                        view=planar;
++                    }
++                }
++            }
+         }
+         if (FAILED(hr)) {
+             if (view) view->Release();
+-            report_ddi_error(o,hr,DdiErrorClass::out_of_memory);
++            const HRESULT reported=ddi_device_status(hr)==D3DDDIERR_DEVICEREMOVED ? D3DDDIERR_DEVICEREMOVED : E_OUTOFMEMORY;
++            report_ddi_error(o,reported,DdiErrorClass::out_of_memory);
+         } else if (!view) report_ddi_error(o,D3DDDIERR_DEVICEREMOVED,DdiErrorClass::out_of_memory);
+         else s->object=view;
+     },DdiErrorClass::out_of_memory);
+diff --git a/driver/umd/dxvk/engine-session.cpp b/driver/umd/dxvk/engine-session.cpp
+index cc05f662..c01f075f 100644
+--- a/driver/umd/dxvk/engine-session.cpp
++++ b/driver/umd/dxvk/engine-session.cpp
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: MIT
++#include <cstring>
+ #include "engine-abi.h"
+ #include "engine-session.h"
+ namespace bc250::umd {
+@@ -32,16 +33,43 @@ HRESULT EngineSession::open(const BC250_DXVK_ENGINE_FUNCS &funcs,
+     if (requirements_.Size<sizeof(requirements_) || !requirements_.Features ||
+         requirements_.Features->sType!=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 ||
+         (requirements_.ExtensionCount && !requirements_.ExtensionNames)) { close(); return E_INVALIDARG; }
++    enabled_extensions_.clear();
++    enabled_extensions_.reserve(requirements_.ExtensionCount + 1);
++    bool has_mem_budget=false;
++    for (UINT32 i=0; i<requirements_.ExtensionCount; ++i) {
++        enabled_extensions_.push_back(requirements_.ExtensionNames[i]);
++        if (requirements_.ExtensionNames[i] && std::strcmp(requirements_.ExtensionNames[i], VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)==0)
++            has_mem_budget=true;
++    }
++    if (!has_mem_budget) {
++        auto enum_exts=reinterpret_cast<PFN_vkEnumerateDeviceExtensionProperties>(get(instance_.Instance,"vkEnumerateDeviceExtensionProperties"));
++        if (enum_exts) {
++            uint32_t ext_count=0;
++            if (enum_exts(instance_.PhysicalDevice,nullptr,&ext_count,nullptr)==VK_SUCCESS && ext_count) {
++                std::vector<VkExtensionProperties> avail(ext_count);
++                if (enum_exts(instance_.PhysicalDevice,nullptr,&ext_count,avail.data())==VK_SUCCESS) {
++                    for (uint32_t i=0; i<ext_count; ++i) {
++                        if (std::strcmp(avail[i].extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)==0) {
++                            enabled_extensions_.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
++                            break;
++                        }
++                    }
++                }
++            }
++        }
++    }
+     const float priority=1.0f;
+     VkDeviceQueueCreateInfo q{}; q.sType=VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+     q.queueFamilyIndex=requirements_.QueueFamily; q.queueCount=1; q.pQueuePriorities=&priority;
+     VkDeviceCreateInfo ci{}; ci.sType=VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+     ci.pNext=requirements_.Features; ci.queueCreateInfoCount=1; ci.pQueueCreateInfos=&q;
+-    ci.enabledExtensionCount=requirements_.ExtensionCount; ci.ppEnabledExtensionNames=requirements_.ExtensionNames;
++    ci.enabledExtensionCount=static_cast<uint32_t>(enabled_extensions_.size());
++    ci.ppEnabledExtensionNames=enabled_extensions_.empty() ? nullptr : enabled_extensions_.data();
+     VkResult result=create(instance_.PhysicalDevice,&ci,nullptr,&device_.Device);
+     if (result!=VK_SUCCESS) { device_.Device=VK_NULL_HANDLE; close(); return vk_error(result); }
+     device_.Size=sizeof(device_); device_.QueueFamily=requirements_.QueueFamily;
+-    device_.ExtensionCount=requirements_.ExtensionCount; device_.ExtensionNames=requirements_.ExtensionNames;
++    device_.ExtensionCount=static_cast<UINT32>(enabled_extensions_.size());
++    device_.ExtensionNames=enabled_extensions_.empty() ? nullptr : enabled_extensions_.data();
+     device_.Features=requirements_.Features;
+     queue(device_.Device,device_.QueueFamily,0,&device_.Queue);
+     if (!device_.Queue) { close(); return E_FAIL; }
+@@ -61,6 +89,7 @@ HRESULT EngineSession::close() {
+     }
+     if (device_.Device) { destroy_(device_.Device,nullptr); device_={}; }
+     if (have_requirements_) { funcs_.FreeDeviceRequirements(&requirements_); have_requirements_=false; requirements_={}; }
++    enabled_extensions_.clear();
+     return S_OK;
+ }
+ }
+diff --git a/driver/umd/dxvk/engine-session.h b/driver/umd/dxvk/engine-session.h
+index cb34aa99..75653ce7 100644
+--- a/driver/umd/dxvk/engine-session.h
++++ b/driver/umd/dxvk/engine-session.h
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ #pragma once
++#include <vector>
+ #include "runtime-domain.h"
+ #include "ddi/bc250_dxvk_engine.h"
+ namespace bc250::umd {
+@@ -27,6 +28,7 @@ private:
+     BC250_DXVK_SHELL_SERVICES services_{};
+     IBc250DxvkDevice *engine_=nullptr;
+     PFN_vkDestroyDevice destroy_=nullptr;
++    std::vector<const char *> enabled_extensions_;
+     bool have_requirements_=false, leaked_=false;
+ };
+ }
+diff --git a/driver/umd/dxvk/runtime-bridge.cpp b/driver/umd/dxvk/runtime-bridge.cpp
+index e405f10f..8cc1cb6f 100644
+--- a/driver/umd/dxvk/runtime-bridge.cpp
++++ b/driver/umd/dxvk/runtime-bridge.cpp
+@@ -243,7 +243,17 @@ static HRESULT Bc250HostOperation(HostBridge *s, uint32_t op, void *argument)
+    }
+    case BC250_HOST_DestroyAllocation2: {
+       auto *a=(D3DKMT_DESTROYALLOCATION2 *)argument;
+-      if (a->hResource || a->Flags.Value) return E_NOTIMPL;
++      if (a->hResource) return E_NOTIMPL;
++      D3DDDICB_DESTROYALLOCATION2FLAGS only = {};
++      only.AssumeNotInUse = a->Flags.AssumeNotInUse;
++      if (a->Flags.Value != only.Value) return E_NOTIMPL;
++      if (cb.pfnDeallocate2Cb) {
++         D3DDDICB_DEALLOCATE2 b = {};
++         b.NumAllocations=a->AllocationCount; b.HandleList=a->phAllocationList;
++         b.Flags.AssumeNotInUse=a->Flags.AssumeNotInUse;
++         return HOST_CALL(Deallocate2, &b);
++      }
++      if (a->Flags.Value) return E_NOTIMPL;
+       D3DDDICB_DEALLOCATE b = {};
+       b.NumAllocations=a->AllocationCount; b.HandleList=a->phAllocationList;
+       return HOST_CALL(Deallocate, &b);
+@@ -444,7 +454,10 @@ bool worker_admits_call(uint32_t operation, const void *argument) noexcept
+    }
+    case BC250_HOST_DestroyAllocation2: {
+       const auto *a=static_cast<const D3DKMT_DESTROYALLOCATION2 *>(argument);
+-      return !a->hResource && !a->Flags.Value;
++      if (a->hResource) return false;
++      D3DDDICB_DESTROYALLOCATION2FLAGS only = {};
++      only.AssumeNotInUse = a->Flags.AssumeNotInUse;
++      return a->Flags.Value == only.Value;
+    }
+    case BC250_HOST_WaitForSynchronizationObjectFromCpu: {
+       // The paging fence wait of an allocation: one object, no event (the call returns when the fence reached it).
+@@ -453,7 +466,7 @@ bool worker_admits_call(uint32_t operation, const void *argument) noexcept
+    }
+    case BC250_HOST_ReserveGpuVirtualAddress: case BC250_HOST_MapGpuVirtualAddress:
+    case BC250_HOST_FreeGpuVirtualAddress: case BC250_HOST_MakeResident:
+-   case BC250_HOST_Lock2: case BC250_HOST_Unlock2:
++   case BC250_HOST_Evict: case BC250_HOST_Lock2: case BC250_HOST_Unlock2:
+       return true;
+    default: return false;
+    }
+@@ -554,7 +567,8 @@ static int32_t Bc250WorkerDispatch(HostBridge &s, uint32_t operation, void *argu
+ int32_t host_dispatch(void *userdata, uint32_t operation, void *argument)
+ {
+    auto *s=(HostBridge *)userdata;
+-   if (s && s->device && !s->device->domain.entered() && s->device->workers.bound())
++   if (s && s->device && !s->device->domain.entered() &&
++       (s->device->workers.bound() || worker_admits_call(operation,argument)))
+       return Bc250WorkerDispatch(*s,operation,argument);
+    if (!s || !s->device || !s->device->domain.entered()) {
+       note_refused_thread(operation);
 diff --git a/driver/umd/dxvk/runtime-surface-format.h b/driver/umd/dxvk/runtime-surface-format.h
 index 22260ff5..50d88c72 100644
 --- a/driver/umd/dxvk/runtime-surface-format.h

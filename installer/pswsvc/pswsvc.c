@@ -55,16 +55,27 @@ static const GUID PswHubIf = { 0xf18a0e88, 0xc30c, 0x11d0, { 0x88, 0x15, 0x00, 0
 #define PSW_IOCTL_USB_HUB_CYCLE_PORT CTL_CODE(0x22, 273, METHOD_BUFFERED, FILE_ANY_ACCESS)
 typedef struct { ULONG ConnectionIndex; ULONG StatusReturned; } PSW_USB_CYCLE_PORT_PARAMS;
 
-/* v1.2: walk up from the disk devnode to the USB device, then cycle that device's port on its parent hub */
-static int cycle_usb_port(DEVINST disk)
+/* r6.2.23: walk up from disk devnode to the actual USB\VID_ device (skipping composite &MI_xx interface nodes) */
+static int find_usb_devnode(DEVINST disk, DEVINST *out_dev, wchar_t *id, size_t cap)
 {
-    DEVINST cur = disk, parent; wchar_t id[512];
-    for (int depth = 0; depth < 4; depth++) {
-        if (CM_Get_Device_IDW(cur, id, 512, 0) == CR_SUCCESS && !wcsncmp(id, L"USB\\VID_", 8)) break;
+    DEVINST cur = disk, parent;
+    for (int depth = 0; depth < 8; depth++) {
+        if (CM_Get_Device_IDW(cur, id, (ULONG)cap, 0) == CR_SUCCESS &&
+            !wcsncmp(id, L"USB\\VID_", 8) && !wcsstr(id, L"&MI_")) {
+            *out_dev = cur;
+            return 0;
+        }
         if (CM_Get_Parent(&parent, cur, 0) != CR_SUCCESS) return -1;
         cur = parent;
     }
-    if (CM_Get_Device_IDW(cur, id, 512, 0) != CR_SUCCESS || wcsncmp(id, L"USB\\VID_", 8)) return -2;
+    return -2;
+}
+
+/* v1.2: walk up from the disk devnode to the USB device, then cycle that device's port on its parent hub */
+static int cycle_usb_port(DEVINST disk)
+{
+    DEVINST cur = 0; wchar_t id[512];
+    if (find_usb_devnode(disk, &cur, id, 512) != 0) return -2;
     ULONG port = 0, len = sizeof port;
     if (CM_Get_DevNode_Registry_PropertyW(cur, CM_DRP_ADDRESS, NULL, &port, &len, 0) != CR_SUCCESS || !port) return -3;
     DEVINST hub; wchar_t hubid[512];
@@ -115,13 +126,8 @@ static long disk_number(const wchar_t *path)
 /* v1.6: idle power-down off in the USB device node's Device Parameters (hardware key) */
 static int set_noidle(DEVINST disk)
 {
-    DEVINST cur = disk, parent; wchar_t id[512]; HKEY hk, wdf; DWORD zero = 0; int bad = 0;
-    for (int depth = 0; depth < 4; depth++) {
-        if (CM_Get_Device_IDW(cur, id, 512, 0) == CR_SUCCESS && !wcsncmp(id, L"USB\\VID_", 8)) break;
-        if (CM_Get_Parent(&parent, cur, 0) != CR_SUCCESS) return -1;
-        cur = parent;
-    }
-    if (CM_Get_Device_IDW(cur, id, 512, 0) != CR_SUCCESS || wcsncmp(id, L"USB\\VID_", 8)) return -2;
+    DEVINST cur = 0; wchar_t id[512]; HKEY hk, wdf; DWORD zero = 0; int bad = 0;
+    if (find_usb_devnode(disk, &cur, id, 512) != 0) return -2;
     if (CM_Open_DevNode_Key(cur, KEY_ALL_ACCESS, 0, RegDisposition_OpenAlways, &hk, CM_REGISTRY_HARDWARE) != CR_SUCCESS) return -3;
     static const wchar_t *v[] = { L"SelectiveSuspendEnabled", L"EnhancedPowerManagementEnabled", L"AllowIdleIrpInD3", L"DeviceSelectiveSuspended" };
     for (int i = 0; i < 4; i++) bad |= RegSetValueExW(hk, v[i], 0, REG_DWORD, (const BYTE *)&zero, sizeof zero) != ERROR_SUCCESS;
@@ -134,12 +140,44 @@ static int set_noidle(DEVINST disk)
     return bad ? -4 : 0;
 }
 
+/* r6.2.23: check if set_noidle already ran on this USB device (prevents usbwatch from double-cycling after usbcycle) */
+static int is_noidle_set(DEVINST disk)
+{
+    DEVINST cur = 0; wchar_t id[512]; HKEY hk; DWORD val = 1, sz = sizeof val, tp = 0;
+    if (find_usb_devnode(disk, &cur, id, 512) != 0) return 0;
+    if (CM_Open_DevNode_Key(cur, KEY_READ, 0, RegDisposition_OpenExisting, &hk, CM_REGISTRY_HARDWARE) != CR_SUCCESS) return 0;
+    LSTATUS st = RegQueryValueExW(hk, L"SelectiveSuspendEnabled", NULL, &tp, (BYTE *)&val, &sz);
+    RegCloseKey(hk);
+    return st == ERROR_SUCCESS && tp == REG_DWORD && val == 0;
+}
+
+static int count_cycled_ready(wchar_t ids[][512], int nids)
+{
+    int ready = 0;
+    HDEVINFO set = SetupDiGetClassDevsW(&PswDiskIf, NULL, NULL, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+    if (set == INVALID_HANDLE_VALUE) return 0;
+    SP_DEVICE_INTERFACE_DATA ifd; ZeroMemory(&ifd, sizeof ifd); ifd.cbSize = sizeof ifd;
+    for (DWORD i = 0; SetupDiEnumDeviceInterfaces(set, NULL, &PswDiskIf, i, &ifd); i++) {
+        BYTE dbuf[2048]; SP_DEVICE_INTERFACE_DETAIL_DATA_W *det = (SP_DEVICE_INTERFACE_DETAIL_DATA_W *)dbuf; det->cbSize = sizeof *det;
+        SP_DEVINFO_DATA dev; ZeroMemory(&dev, sizeof dev); dev.cbSize = sizeof dev;
+        if (!SetupDiGetDeviceInterfaceDetailW(set, &ifd, det, sizeof dbuf, NULL, &dev)) continue;
+        DEVINST udev = 0; wchar_t uid[512] = L"";
+        if (find_usb_devnode(dev.DevInst, &udev, uid, 512) != 0) continue;
+        int match = 0; for (int k = 0; k < nids; k++) if (!lstrcmpiW(ids[k], uid)) { match = 1; break; }
+        if (!match) continue;
+        STORAGE_BUS_TYPE bus; BOOLEAN rem;
+        if (disk_len(det->DevicePath, &bus, &rem) > 0) ready++;
+    }
+    SetupDiDestroyDeviceInfoList(set);
+    return ready;
+}
+
 static int usbcycle(long stick)
 {
     HDEVINFO set = SetupDiGetClassDevsW(&PswDiskIf, NULL, NULL, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
     if (set == INVALID_HANDLE_VALUE) { wprintf(L"pswsvc usbcycle: SetupDiGetClassDevs error %lu\n", GetLastError()); return (int)GetLastError(); }
     SP_DEVICE_INTERFACE_DATA ifd; ZeroMemory(&ifd, sizeof ifd); ifd.cbSize = sizeof ifd;
-    int cycled = 0;
+    int cycled = 0; wchar_t cids[16][512];
     for (DWORD i = 0; SetupDiEnumDeviceInterfaces(set, NULL, &PswDiskIf, i, &ifd); i++) {
         BYTE dbuf[2048]; SP_DEVICE_INTERFACE_DETAIL_DATA_W *det = (SP_DEVICE_INTERFACE_DETAIL_DATA_W *)dbuf; det->cbSize = sizeof *det;
         SP_DEVINFO_DATA dev; ZeroMemory(&dev, sizeof dev); dev.cbSize = sizeof dev;
@@ -150,11 +188,21 @@ static int usbcycle(long stick)
         if (bus != BusTypeUsb || len == 0 || num < 0 || num == stick) continue;
         wprintf(L"pswsvc usbcycle: disk %ld %ls size %llu\n", num, id, len);
         (void)set_noidle(dev.DevInst);   /* v1.6 */
+        DEVINST udev = 0; wchar_t uid[512] = L"";
+        int has_uid = (find_usb_devnode(dev.DevInst, &udev, uid, 512) == 0);
         int r = cycle_usb_port(dev.DevInst);
-        if (r) wprintf(L"pswsvc usbcycle:   port cycle not possible (%d)\n", r); else cycled++;
+        if (r) wprintf(L"pswsvc usbcycle:   port cycle not possible (%d)\n", r);
+        else { if (has_uid && cycled < 16) lstrcpynW(cids[cycled], uid, 512); cycled++; }
     }
     SetupDiDestroyDeviceInfoList(set);
-    if (cycled) Sleep(15000);   /* re-enumeration */
+    if (cycled) {
+        /* r6.2.23: wait for re-enumeration (3s min, up to 45s for slow USB-NVMe bridges) before diskpart/Setup scans */
+        Sleep(3000);
+        for (int s = 3; s < 45; s++) {
+            if (count_cycled_ready(cids, cycled < 16 ? cycled : 16) >= cycled) break;
+            Sleep(1000);
+        }
+    }
     wprintf(L"pswsvc usbcycle: %d port(s) cycled\n", cycled);
     return 0;
 }
@@ -187,7 +235,7 @@ static int usbwatch(long stick)
                 if (round > 0 && (bus != BusTypeUsb || len == 0)) continue;   /* not (yet) a USB disk with a size: look again later */
                 if (nseen < 64) lstrcpynW(seen[nseen++], id, 512);
                 if (round == 0) continue;   /* there at the start: usbcycle handled it */
-                if (num == stick) continue;
+                if (num == stick || is_noidle_set(dev.DevInst)) continue;   /* r6.2.23: never double-cycle a disk usbcycle already handled */
                 wprintf(L"pswsvc usbwatch: new USB disk %ld %ls size %llu - idle power-down off, port cycle\n", num, id, len); fflush(stdout);
                 (void)set_noidle(dev.DevInst);
                 int r = cycle_usb_port(dev.DevInst);
@@ -809,11 +857,34 @@ int wmain(int argc, wchar_t **argv)
     if (argc == 4 && !_wcsicmp(argv[1], L"nvmeinit")) return nvmeinit(argv[2], argv[3]);   /* v2.0 */
     if (argc == 2 && !_wcsicmp(argv[1], L"hidetestmode")) return hidetestmode();   /* v1.8 */
     if (argc == 4 && !_wcsicmp(argv[1], L"patchmui")) return patchmui(argv[2], argv[3]);   /* v1.9 */
+    if (argc == 3 && !_wcsicmp(argv[1], L"stickdisk")) {   /* r6.2.23: resolve PhysicalDrive number without starting vds.exe */
+        wchar_t vol[16]; swprintf(vol, 16, L"\\\\.\\%lc:", towupper(argv[2][0]));
+        long n = disk_number(vol);
+        if (n < 0) return 1;
+        wprintf(L"%ld\n", n);
+        return 0;
+    }
     if (argc == 2 && !_wcsicmp(argv[1], L"usbreset")) return usbreset();
     if (argc == 3 && !_wcsicmp(argv[1], L"keepawake")) {   /* v1.7 */
         wchar_t *e = NULL; long n = wcstol(argv[2], &e, 10);
         if (!e || *e || n < 0) { fwprintf(stderr, L"pswsvc keepawake: <disk> must be a disk number\n"); return 87; }
         return keepawake(n);
+    }
+    if (argc == 2 && !_wcsicmp(argv[1], L"reboot")) {   /* #98: forced WinPE reboot fallback when wpeutil reboot hangs */
+        HANDLE tok = NULL;
+        if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &tok)) {
+            TOKEN_PRIVILEGES tp; ZeroMemory(&tp, sizeof tp);
+            if (LookupPrivilegeValueW(NULL, SE_SHUTDOWN_NAME, &tp.Privileges[0].Luid)) {
+                tp.PrivilegeCount = 1;
+                tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+                AdjustTokenPrivileges(tok, FALSE, &tp, 0, NULL, NULL);
+            }
+            CloseHandle(tok);
+        }
+        BOOL ok = InitiateSystemShutdownExW(NULL, NULL, 0, TRUE, TRUE, 0);
+        if (!ok) ok = ExitWindowsEx(EWX_REBOOT | EWX_FORCE, 0);
+        wprintf(L"pswsvc: reboot %s (error %lu)\n", ok ? L"ok" : L"FAILED", ok ? 0UL : GetLastError());
+        return ok ? 0 : 1;
     }
     if (argc == 3 && !_wcsicmp(argv[1], L"usbwatch")) {   /* v1.12 */
         wchar_t *e = NULL; long n = wcstol(argv[2], &e, 10);

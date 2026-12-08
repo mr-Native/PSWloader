@@ -708,8 +708,9 @@ static BOOLEAN iw620_exec_cmd(PWIFI_ADAPTER a, USHORT cmd_id, const void *body, 
     if (a->cmd_stale) {
         BOOLEAN late = FALSE;
         if (KeGetCurrentIrql() == PASSIVE_LEVEL) {
-            for (ULONG i = 0; i < 50000 && !late; i++) {   /* 50000 x 100 us = 5 s */
-                if (r32(a, REG_HOST_INT_STATUS) & ADMA_INT_CMD_DONE) late = TRUE; else delay_us(100);
+            /* v1.0.34 (#105): yield via NdisMSleep(1000) instead of 5 s NdisStallExecution busy-spin */
+            for (ULONG i = 0; i < 2000 && !late && !a->halting; i++) {   /* 2000 x 1 ms = 2 s */
+                if (r32(a, REG_HOST_INT_STATUS) & ADMA_INT_CMD_DONE) late = TRUE; else NdisMSleep(1000);
             }
         }
         if (!late) {
@@ -736,10 +737,12 @@ static BOOLEAN iw620_exec_cmd(PWIFI_ADAPTER a, USHORT cmd_id, const void *body, 
     iw620_init_adma_q(a, ADMA_CHAN2_Q1, FALSE, FALSE, (ULONG64)a->cmdrsp_buf_pa.QuadPart, CMD_BUF_SIZE, FALSE);
     iw620_init_adma_q(a, ADMA_CHAN2_Q0, TRUE,  FALSE, (ULONG64)a->cmd_buf_pa.QuadPart, total_len, FALSE);
 
-    /* Poll for CMD_DONE */
+    /* Poll for CMD_DONE: spin 100 us for the first 2 ms (fast path), then yield via NdisMSleep(1000) at PASSIVE_LEVEL
+     * so a slow/timed-out firmware command never busy-stalls a CPU core for 1..5 s (v1.0.34, #105). */
     ULONG polls = timeout_ms * 10;
+    BOOLEAN passive = (KeGetCurrentIrql() == PASSIVE_LEVEL);
     BOOLEAN got = FALSE;
-    for (ULONG i = 0; i < polls; i++) {
+    for (ULONG i = 0; i < polls; ) {
         ULONG st = r32(a, REG_HOST_INT_STATUS);
         if (st & ADMA_INT_CMD_DONE) {
             w32(a, REG_HOST_INT_STATUS, ~st);
@@ -747,7 +750,13 @@ static BOOLEAN iw620_exec_cmd(PWIFI_ADAPTER a, USHORT cmd_id, const void *body, 
             got = TRUE;
             break;
         }
-        delay_us(100);
+        if (passive && i >= 20) {
+            NdisMSleep(1000);
+            i += 10;
+        } else {
+            delay_us(100);
+            i++;
+        }
     }
     if (!got) {
         a->last_err = 0x2000u | cmd_id;

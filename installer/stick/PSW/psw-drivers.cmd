@@ -119,9 +119,11 @@ if exist "%SRC%\PSW\pswsvc.exe" if exist "%SRC%\PSW\drivers\ps5nvmsi\ps5nvmsi.sy
       >> "%UI%" echo R
       echo restart needed - testsigning enabled, restarting with wpeutil >> %LOG%
       copy /y %LOG% "%SRC%\PSW\psw-drivers.log" > nul 2>&1 & copy /y %LOG% "!HIST!" > nul 2>&1
-      ping -n 8 127.0.0.1 > nul 2>&1
+      ping -n 4 127.0.0.1 > nul 2>&1
       wpeutil reboot >> %LOG% 2>&1
-      ping -n 30 127.0.0.1 > nul 2>&1
+      ping -n 6 127.0.0.1 > nul 2>&1
+      if exist "%SRC%\PSW\pswsvc.exe" "%SRC%\PSW\pswsvc.exe" reboot >> %LOG% 2>&1
+      ping -n 11 127.0.0.1 > nul 2>&1
     )
     echo no automatic restart ^(BCD changed: !BCDOK!, restarted before: see PSW\restarted-for-testsigning.txt^) >> %LOG%
     rem only when the restart could not be started: the old notice in the small window
@@ -140,18 +142,22 @@ rem v1.5: restart USB disks that report 0 bytes (stuck USB SSD bridges), before 
 if exist "%SRC%\PSW\pswsvc.exe" ( "%SRC%\PSW\pswsvc.exe" usbreset >> %LOG% 2>&1 )
 xcopy /e /i /y "%SRC%\PSW\drivers" X:\PSWDRV\ >> %LOG% 2>&1
 if exist X:\PSWDRV\pswdisk\pswdisk.sys (
-  rem the disk that holds this stick: the "*" row of "detail volume", same layout in every language: * Disk N
-  (echo select volume %SRC:~0,1%& echo detail volume) > X:\psw-vol.txt
-  diskpart /s X:\psw-vol.txt > X:\psw-vol.out 2>&1
   set "STICKDISK="
-  rem way A: the selected disk row starts with "*" - first token "*", third token the number (word 2 = the localized word for Disk - matches any localized diskpart output)
-  for /f "usebackq tokens=1-3" %%a in ("X:\psw-vol.out") do if "%%a"=="*" if not defined STICKDISK set "STICKDISK=%%c"
-  rem way B: findstr (not every Windows PE has it)
-  if not defined STICKDISK for /f "tokens=3" %%c in ('findstr /b /c:"* " X:\psw-vol.out 2^>nul') do if not defined STICKDISK set "STICKDISK=%%c"
-  rem only a plain number counts
-  if defined STICKDISK ( set /a "STICKNUM=STICKDISK" 2> nul & if not "!STICKNUM!"=="!STICKDISK!" ( echo setup stick: "!STICKDISK!" is not a disk number >> %LOG% & set "STICKDISK=" ) )
-  echo ---- detail volume of the stick: >> %LOG%
-  type X:\psw-vol.out >> %LOG%
+  if exist "%SRC%\PSW\pswsvc.exe" for /f %%n in ('"%SRC%\PSW\pswsvc.exe" stickdisk %SRC:~0,1% 2^>nul') do set "STICKDISK=%%n"
+  if defined STICKDISK ( set /a "STICKNUM=STICKDISK" 2> nul & if not "!STICKNUM!"=="!STICKDISK!" set "STICKDISK=" )
+  if not defined STICKDISK (
+    rem fallback: the disk that holds this stick: the "*" row of "detail volume", same layout in every language: * Disk N
+    (echo select volume %SRC:~0,1%& echo detail volume) > X:\psw-vol.txt
+    diskpart /s X:\psw-vol.txt > X:\psw-vol.out 2>&1
+    rem way A: the selected disk row starts with "*" - first token "*", third token the number (word 2 = the localized word for Disk - matches any localized diskpart output)
+    for /f "usebackq tokens=1-3" %%a in ("X:\psw-vol.out") do if "%%a"=="*" if not defined STICKDISK set "STICKDISK=%%c"
+    rem way B: findstr (not every Windows PE has it)
+    if not defined STICKDISK for /f "tokens=3" %%c in ('findstr /b /c:"* " X:\psw-vol.out 2^>nul') do if not defined STICKDISK set "STICKDISK=%%c"
+    rem only a plain number counts
+    if defined STICKDISK ( set /a "STICKNUM=STICKDISK" 2> nul & if not "!STICKNUM!"=="!STICKDISK!" ( echo setup stick: "!STICKDISK!" is not a disk number >> %LOG% & set "STICKDISK=" ) )
+    echo ---- detail volume of the stick: >> %LOG%
+    type X:\psw-vol.out >> %LOG%
+  )
   if defined STICKDISK (
     reg add HKLM\SYSTEM\CurrentControlSet\Services\pswdisk /v ExcludeDisk /t REG_DWORD /d !STICKDISK! /f >> %LOG% 2>&1
     echo setup stick = disk !STICKDISK! - left as USB disk >> %LOG%
@@ -177,19 +183,15 @@ if exist X:\PSWDRV\pswdisk\pswdisk.sys (
   copy /y %LOG% "%SRC%\PSW\psw-drivers.log" > nul 2>&1 & copy /y %LOG% "!HIST!" > nul 2>&1
 )
 >> "%UI%" echo SLooking for the disks
-(echo rescan) > X:\psw-rescan.txt
-diskpart /s X:\psw-rescan.txt >> %LOG% 2>&1
-rem v1.3: what Windows now reports (disk list with type column via list disk + list volume); no per-disk loop: detail
-rem disk on an empty card reader can block
+rem single diskpart call (rescan + list disk) to avoid 3x VDS startup delay on slow USB sticks
+(echo rescan& echo list disk) > X:\psw-ld.txt
+diskpart /s X:\psw-ld.txt > X:\psw-ld2.out 2>&1
+type X:\psw-ld2.out >> %LOG%
 copy /y %LOG% "%SRC%\PSW\psw-drivers.log" > nul 2>&1 & copy /y %LOG% "!HIST!" > nul 2>&1
-(echo list disk& echo list volume) > X:\psw-ld.txt
-diskpart /s X:\psw-ld.txt >> %LOG% 2>&1
 rem v2.5: the target must be a second disk - Windows cannot be installed onto the drive Setup runs from,
 rem and that drive stays a USB disk for Setup. Count the other disks of 1 GB or more and say so in the window when there
 rem is none. v2.6: the status can be two words and the unit is translated (Russian: "Disk 1  V seti  465 Gbait"),
 rem so the size is the first number whose next word starts with G or T (GB, Go, Gbait, TB, To ...), wherever it stands.
-(echo list disk) > X:\psw-ld2.txt
-diskpart /s X:\psw-ld2.txt > X:\psw-ld2.out 2>&1
 set "OTHER=0"
 for /f "usebackq tokens=1-9" %%a in ("X:\psw-ld2.out") do (
   set "DN=%%b" & set "DNUM=" & set /a "DNUM=DN" 2> nul

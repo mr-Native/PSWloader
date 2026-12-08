@@ -532,6 +532,7 @@ STATIC VOID Ps5UsbRecover (BOOLEAN PowerCycle, EFI_HANDLE Keep)
           }
           FreePool(Uh);
         }
+        ZeroMask&=~KeepMask;   /* r6.2.23: a root hub port carrying a working USB disk is never power-cut */
       } }
     if (PowerCycle && KeepPort) DEBUG((DEBUG_ERROR,"PS5 xHCI %u: port %u carries the chosen boot medium - stays powered\n",Id,KeepPort));
     /* r5.25.17 (a controller restart disturbed the RTL9210B kept on the same controller - BOT
@@ -1536,6 +1537,9 @@ STATIC EFI_STATUS Ps5LaunchWindows(EFI_HANDLE Selected)
 {
   EFI_STATUS Status;
   ps5_progress(PS5_PROG_LAUNCH);
+#ifdef PS5_NATIVE_DP_VIDEO
+  Ps5HdmiEnsureUnmuted("launch");
+#endif
 #ifndef PS5_LAB_BM_BOOT   /* diagnostic (--lab-bm-boot): behave like a start from the Boot Manager, which never had this call */
   Ps5WarmMsixUnmask();   /* r5.25.11 */
 #else
@@ -2684,6 +2688,9 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
         ConsoleSnapshot();CpuDeadLoop();
         return SetupStatus;
       }
+#ifdef PS5_NATIVE_DP_VIDEO
+      Ps5HdmiEnsureUnmuted("pre-windows-launch");
+#endif
       Ps5RescueLogWrite("pre-windows-launch",Selected,"Handing off to Windows EFI boot manager");
 #endif
       { EFI_STATUS Ls=Ps5LaunchWindows(Selected);

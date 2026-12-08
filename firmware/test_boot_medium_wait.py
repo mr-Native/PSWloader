@@ -62,6 +62,7 @@ class BootMediumWaitTests(unittest.TestCase):
     def test_usbpowercycle_keeps_the_boot_port_and_waits_quietly(self):   # r5.25.2
         recover = SOURCE[SOURCE.index('STATIC VOID Ps5UsbRecover (BOOLEAN PowerCycle, EFI_HANDLE Keep)'):SOURCE.index('STATIC VOID Ps5StartDisplay (VOID)')]
         self.assertIn('|| P+1==KeepPort ||', recover)   # r5.25.3: plus working USB disks kept
+        self.assertIn('ZeroMask&=~KeepMask;', recover)   # r6.2.23: hub port with a working disk is never cut
         self.assertIn('return (UINT32)((USB_DEVICE_PATH *)Nx)->ParentPortNumber+1;', SOURCE)   # r5.25.3: Ps5RootPortOf
         self.assertIn('KeepPort=Ps5RootPortOf(KeepDp,HcDp,HcLen);', recover)
         # r5.25.3: ports with a working USB device stay powered; no controller restart when nothing needs a cycle

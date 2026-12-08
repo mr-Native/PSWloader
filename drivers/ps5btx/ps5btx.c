@@ -227,6 +227,7 @@ static void Dispatch(TRB *e);
 static int WaitEvent(ULONG type, ULONG dci, ULONG ms, TRB *out)
 {
     for (ULONG i = 0; i < ms * 10; i++) {
+        if (gStop) return -1;
         TRB e;
         while (EvPeek(&e)) {
             ULONG t = (e.d[3] >> 10) & 0x3F;
@@ -246,6 +247,16 @@ static int Command(ULONG d0, ULONG d1, ULONG d2, ULONG d3, TRB *out)
     return 0;
 }
 static UCHAR *Ctx(UCHAR *base, ULONG i) { return base + i * (gCsz ? 64 : 32); }
+/* reset EP0 ring after a transfer timeout so stale TRBs never block subsequent HCI commands */
+static void ResetEp0(void)
+{
+    if (!gRunning || !gSlot || !gEp0.v) return;
+    (void)Command(0, 0, 0, (15UL << 10) | (1UL << 16) | ((ULONG)gSlot << 24), NULL);   /* Stop Endpoint (DCI=1) */
+    RtlZeroMemory(gEp0.v, PAGE_SIZE);
+    gEp0.idx = 0; gEp0.cyc = 1;
+    TRB *l = &gEp0.v[255]; l->d[0] = (ULONG)gEp0.p; l->d[1] = (ULONG)(gEp0.p >> 32); l->d[3] = (6 << 10) | 2;
+    (void)Command((ULONG)gEp0.p | 1, (ULONG)(gEp0.p >> 32), 0, (16UL << 10) | (1UL << 16) | ((ULONG)gSlot << 24), NULL);   /* Set TR Dequeue Pointer */
+}
 /* control transfer on EP0 with data in gBuf (IN) or src (OUT) */
 static int Control(UCHAR rt, UCHAR rq, USHORT val, USHORT idx, USHORT len, int in, const UCHAR *src, ULONG *got)
 {
@@ -258,7 +269,7 @@ static int Control(UCHAR rt, UCHAR rq, USHORT val, USHORT idx, USHORT len, int i
     KeMemoryBarrier(); XW(gDb + 4 * gSlot, 1);
     for (;;) {
         TRB e;
-        if (WaitEvent(32, 1, 1000, &e)) { LogF("control %02x/%02x: no transfer event", rt, rq); return -1; }
+        if (WaitEvent(32, 1, 2000, &e)) { LogF("control %02x/%02x: no transfer event", rt, rq); ResetEp0(); return -1; }
         ULONG cc = e.d[2] >> 24; ULONGLONG ptr = (ULONGLONG)e.d[0] | (ULONGLONG)e.d[1] << 32;
         if (cc == 13) { if (got) *got = len - (e.d[2] & 0xFFFFFF); if (ptr != st) continue; }
         if (cc != 1 && cc != 13) { LogF("control %02x/%02x: completion code %u", rt, rq, cc); gNErr++; return -1; }
@@ -580,6 +591,30 @@ static void Dispatch(TRB *e)
         } else { gNErr++; gAclAsmLen = 0; }
     }
 }
+static void FreeRings(void)
+{
+    Halt();
+    for (ULONG i = 0; i < gNPages; i++) MmFreeContiguousMemorySpecifyCache(gPages[i], PAGE_SIZE, MmNonCached);
+    gNPages = 0;
+    gEvArmed = gAclArmed = 0;
+    gEvAsmLen = gAclAsmLen = 0;
+    gSlot = gPort = 0;
+}
+static int RecoverController(const char *why)
+{
+    if (gStop) return -1;
+    LogF("recover: %s - reinitializing Salina xHCI", why);
+    FreeRings();
+    if (PhyInit() || XhciStart() || DeviceUp()) {
+        LogF("recover: failed");
+        return -1;
+    }
+    if (gVid == 0x0E8D) MtkBtInit();
+    ps5_iw620_bt_clear_key(&gIwQuirks);
+    ArmEvent(); ArmAcl();
+    LogF("recover: ok (slot %u port %u)", gSlot, gPort);
+    return 0;
+}
 /* one write request: command or ACL; runs on the poll thread */
 static NTSTATUS DoWrite(WDFREQUEST r)
 {
@@ -592,7 +627,14 @@ static NTSTATUS DoWrite(WDFREQUEST r)
     if (irp->UserBuffer && s->Parameters.DeviceIoControl.OutputBufferLength >= sizeof(ULONG)) *(ULONG *)irp->UserBuffer = 0;
     if (w->Type == HciPacketCommand) {
         gNCmd++;
-        if (Control(0x20, 0, 0, 0, (USHORT)w->DataLen, 0, w->Data, NULL)) return STATUS_IO_DEVICE_ERROR;
+        if (gStop) return STATUS_CANCELLED;
+        if (Control(0x20, 0, 0, 0, (USHORT)w->DataLen, 0, w->Data, NULL)) {
+            if (gStop) return STATUS_CANCELLED;
+            if (Control(0x20, 0, 0, 0, (USHORT)w->DataLen, 0, w->Data, NULL) &&
+                (gStop || RecoverController("ep0 timeout") || Control(0x20, 0, 0, 0, (USHORT)w->DataLen, 0, w->Data, NULL))) {
+                return gStop ? STATUS_CANCELLED : STATUS_IO_DEVICE_ERROR;
+            }
+        }
         if (irp->UserBuffer && s->Parameters.DeviceIoControl.OutputBufferLength >= sizeof(ULONG)) *(ULONG *)irp->UserBuffer = w->DataLen;
         return STATUS_SUCCESS;
     }
@@ -601,7 +643,7 @@ static NTSTATUS DoWrite(WDFREQUEST r)
         RtlCopyMemory(gOutBuf, w->Data, w->DataLen);
         ULONGLONG trb = RingPush(&gBulkOut, (ULONG)gOutBufPa, (ULONG)(gOutBufPa >> 32), w->DataLen, (1 << 10) | (1 << 5));
         KeMemoryBarrier(); XW(gDb + 4 * gSlot, gDciBout);
-        TRB e; if (WaitEvent(32, gDciBout, 2000, &e)) { gNErr++; return STATUS_IO_TIMEOUT; }
+        TRB e; if (WaitEvent(32, gDciBout, 2000, &e)) { gNErr++; (void)RecoverController("acl out timeout"); return STATUS_IO_TIMEOUT; }
         (void)trb;
         if ((e.d[2] >> 24) != 1) return STATUS_IO_DEVICE_ERROR;
         if (irp->UserBuffer && s->Parameters.DeviceIoControl.OutputBufferLength >= sizeof(ULONG)) *(ULONG *)irp->UserBuffer = w->DataLen;
@@ -612,17 +654,23 @@ static NTSTATUS DoWrite(WDFREQUEST r)
 static VOID PollThread(PVOID ctx)
 {
     UNREFERENCED_PARAMETER(ctx);
-    LARGE_INTEGER ms1; ms1.QuadPart = -10000; ULONG tick = 0;
+    LARGE_INTEGER ms1; ms1.QuadPart = -10000; ULONG tick = 0, recFail = 0;
     ExSetTimerResolution(10000, TRUE);
     while (!gStop) {
-        if (!gLog && tick % 1000 == 0) { LogOpen(); if (gLog) LogF("==== ps5btx v0.10 log opened late (boot start: C: was not ready)"); }   /* v0.10 */
+        if (!gLog && tick % 1000 == 0) { LogOpen(); if (gLog) LogF("==== ps5btx v0.10.2 log opened late (boot start: C: was not ready)"); }   /* v0.10 */
         WDFREQUEST r;
         while (NT_SUCCESS(WdfIoQueueRetrieveNextRequest(gWriteQ, &r))) {   /* v0.4: Information = sizeof(ULONG) (bytes written in the output) */
             NTSTATUS ws = DoWrite(r); WdfRequestCompleteWithInformation(r, ws, NT_SUCCESS(ws) ? sizeof(ULONG) : 0); }
         ArmEvent(); ArmAcl();
         TRB e; while (EvPeek(&e)) Dispatch(&e);
         ULONG st = OPR(4);
-        if (st & ((1 << 2) | (1 << 12)) || st == 0xFFFFFFFF) { LogF("poll: controller error, usbsts %08x - stopping", st); break; }
+        ULONG psc = gPort ? OPR(0x400 + 0x10 * (gPort - 1)) : 0;
+        if ((st & ((1 << 2) | (1 << 12))) || st == 0xFFFFFFFF || (gPort && (psc & 3) != 3)) {
+            LogF("poll: controller/port fault (usbsts=%08x portsc=%08x)", st, psc);
+            if (recFail < 3 && RecoverController("poll fault") == 0) { recFail++; continue; }
+            LogF("poll: recovery exhausted - stopping"); break;
+        }
+        recFail = 0;
         while (gIoTrShown < gIoTrN && gIoTrShown < 32) { IOTR *t = &gIoTr[gIoTrShown];
             LogF("ioctl #%d: code %08x (fn %03x) major %u out %u in %u", gIoTrShown, t->code, (t->code >> 2) & 0xFFF, t->major, t->outLen, t->inLen); gIoTrShown++; }
         if (++tick % 60000 == 0 || (tick < 60000 && tick % 3000 == 0))
@@ -718,9 +766,7 @@ static NTSTATUS CreatePdo(WDFDEVICE fdo)
 /* ------------------------------------------------------------------------------------------------ FDO */
 static void FreeAll(void)
 {
-    Halt();
-    for (ULONG i = 0; i < gNPages; i++) MmFreeContiguousMemorySpecifyCache(gPages[i], PAGE_SIZE, MmNonCached);
-    gNPages = 0;
+    FreeRings();
     if (gXhci) { MmUnmapIoSpace((PVOID)gXhci, gXhciLen); gXhci = NULL; }
     if (gSpBar2) { MmUnmapIoSpace((PVOID)gSpBar2, 4096); gSpBar2 = NULL; }
     if (gSpBar4) { MmUnmapIoSpace((PVOID)gSpBar4, 0x8000); gSpBar4 = NULL; }
@@ -728,7 +774,7 @@ static void FreeAll(void)
 static NTSTATUS PrepareHw(WDFDEVICE dev, WDFCMRESLIST raw, WDFCMRESLIST tr)
 {
     UNREFERENCED_PARAMETER(raw);
-    LogOpen(); LogF("==== ps5btx v0.10 start");
+    LogOpen(); LogF("==== ps5btx v0.10.2 start");
     for (ULONG i = 0; i < WdfCmResourceListGetCount(tr); i++) {
         PCM_PARTIAL_RESOURCE_DESCRIPTOR d = WdfCmResourceListGetDescriptor(tr, i);
         if (d->Type == CmResourceTypeMemory && !gXhci && d->u.Memory.Length >= 0x130000) {
@@ -779,11 +825,33 @@ static NTSTATUS ReleaseHw(WDFDEVICE dev, WDFCMRESLIST tr)
     if (gLog) { ZwClose(gLog); gLog = NULL; }
     return STATUS_SUCCESS;
 }
+static NTSTATUS D0Entry(WDFDEVICE dev, WDF_POWER_DEVICE_STATE prev)
+{
+    UNREFERENCED_PARAMETER(dev);
+    if (prev == WdfPowerDeviceD3Final || gThread) return STATUS_SUCCESS;
+    LogF("d0entry: resuming from D%d", (int)(prev - WdfPowerDeviceD0));
+    if (PhyInit() || XhciStart() || DeviceUp()) { LogF("d0entry: failed"); return STATUS_DEVICE_NOT_READY; }
+    if (gVid == 0x0E8D) MtkBtInit();
+    gStop = 0; HANDLE h; OBJECT_ATTRIBUTES oa; InitializeObjectAttributes(&oa, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
+    NTSTATUS st = PsCreateSystemThread(&h, THREAD_ALL_ACCESS, &oa, NULL, NULL, PollThread, NULL);
+    if (NT_SUCCESS(st)) { ObReferenceObjectByHandle(h, THREAD_ALL_ACCESS, *PsThreadType, KernelMode, (PVOID *)&gThread, NULL); ZwClose(h); }
+    return st;
+}
+static NTSTATUS D0Exit(WDFDEVICE dev, WDF_POWER_DEVICE_STATE target)
+{
+    UNREFERENCED_PARAMETER(dev);
+    LogF("d0exit: entering D%d", (int)(target - WdfPowerDeviceD0));
+    if (gThread) { gStop = 1; KeSetEvent(&gWake, 0, FALSE); KeWaitForSingleObject(gThread, Executive, KernelMode, FALSE, NULL); ObDereferenceObject(gThread); gThread = NULL; }
+    ps5_iw620_bt_clear_key(&gIwQuirks);
+    FreeRings();
+    return STATUS_SUCCESS;
+}
 static NTSTATUS DeviceAdd(WDFDRIVER drv, PWDFDEVICE_INIT init)
 {
     UNREFERENCED_PARAMETER(drv);
     WDF_PNPPOWER_EVENT_CALLBACKS pp; WDF_PNPPOWER_EVENT_CALLBACKS_INIT(&pp);
     pp.EvtDevicePrepareHardware = PrepareHw; pp.EvtDeviceReleaseHardware = ReleaseHw;
+    pp.EvtDeviceD0Entry = D0Entry; pp.EvtDeviceD0Exit = D0Exit;
     WdfDeviceInitSetPnpPowerEventCallbacks(init, &pp);
     WdfDeviceInitSetDeviceType(init, FILE_DEVICE_BUS_EXTENDER);
     NTSTATUS st = WdfDeviceCreate(&init, WDF_NO_OBJECT_ATTRIBUTES, &gFdo);

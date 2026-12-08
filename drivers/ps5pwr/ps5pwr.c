@@ -301,7 +301,7 @@ typedef struct { PS5PWR_GFXCLK_OUT b; ULONG query_mhz, freq_mhz; } PS5PWR_GFXCLK
 typedef struct { ULONG size, major, minor, patch, caps; } PS5PWR_VERSION_OUT;
 #define PS5PWR_VER_MAJOR 1u
 #define PS5PWR_VER_MINOR 36u
-#define PS5PWR_VER_PATCH 5u
+#define PS5PWR_VER_PATCH 6u
 #define PS5PWR_CAPS (0x10000000u | 0x8000000u | 0x4000000u | 0x2000000u | 0x1000000u | 0x800000u | 0x400000u | 0x200000u | 0x100000u | 0x08u | 0x10u | 0x20u | 0x40u | 0x80u | 0x100u | 0x200u | 0x400u | 0x800u | 0x1000u | 0x2000u | 0x4000u | 0x8000u | 0x10000u | 0x20000u | 0x40000u | 0x80000u)   /* v1.36.0: 0x1000000 per-core MP1 CPU P-states 0x0B/0x0C, 0x2000000 read-only PS5 hardware RTC, 0x4000000 VERDE HDR EDID strip, 0x8000000 PS5 hardware buzzer IOCTL, 0x10000000 VERDE hotplug storm guard */   /* v1.35.0: 0x800000 FLAVA3 native FRL 4K100/120 + high-refresh TMDS */   /* v1.27.0: 0x80000 GPU_FW (Viola WGPs / SMU block) */   /* v1.24.0: 0x40000 own LED mix (Led\Mix) */   /* v1.23.0: 0x20000 LED colour + brightness */   /* v1.22.0: 0x10000 CPU clock bridge */   /* v1.21.0: 0x8000 CpbDis cleared at start */   /* v1.18.0: 0x4000 hotplug FLAVA3+VERDE, on by default */   /* v1.17.0: 0x2000 PS5 Linux fan curve in the driver */   /* v1.16.0: 0x1000 warm restart left to the firmware */   /* v1.15.0: 0x400 op 21 boost window ceiling, 0x800 BAPM op 3 GFX CAC scale */   /* v1.14.0: 0x200 OC ops 7..20 */   /* v1.13: 0x100 hotplug pick + program */
 #define IOCTL_PS5PWR_RTC_READ     CTL_CODE(0x8002, 0x913, METHOD_BUFFERED, FILE_READ_ACCESS)  /* v1.36.0: read-only PS5 hardware RTC = 0x8002644c */
 #define IOCTL_PS5PWR_CORE_PSTATE  CTL_CODE(0x8002, 0x914, METHOD_BUFFERED, FILE_READ_ACCESS)  /* v1.36.0: live per-core MP1 P-state query = 0x80026450 */
@@ -2196,6 +2196,7 @@ static NTSTATUS dispatch_power(PDEVICE_OBJECT d, PIRP irp)
         InterlockedIncrement(&e->s5_seen);
         e->shutdown_type = (LONG)s->Parameters.Power.ShutdownType;
         InterlockedExchange(&e->hp_stop, 1);           /* v1.4: hotplug thread leaves ICC after its stage */
+        InterlockedExchange(&e->led_stop, 1);          /* v1.36.6: stop LED thread from touching ICC during ResetSystem */
         KeSetEvent(&e->hp_wake, IO_NO_INCREMENT, FALSE);
         oc_safe_reset("S5");                           /* v1.14.0: before the console is switched off or restarted */
     }
@@ -2562,8 +2563,14 @@ static NTSTATUS dispatch_shutdown(PDEVICE_OBJECT d, PIRP irp)
 {
     if (d != g_ctl) {
         PEXT e = d->DeviceExtension;
-        if (e && e->started && KeGetCurrentIrql() == PASSIVE_LEVEL)
+        if (e && e->started && KeGetCurrentIrql() == PASSIVE_LEVEL) {
+            InterlockedExchange(&e->btn_sx, 1);
+            InterlockedExchange(&e->led_stop, 1);
+            InterlockedExchange(&e->hp_stop, 1);
+            KeSetEvent(&e->hp_wake, IO_NO_INCREMENT, FALSE);
+            btn_off(e, "IRP_MJ_SHUTDOWN");             /* v1.36.6: turn off + drain button ICC notifications early so queued presses never stall restart */
             fc_stop(e, "IRP_MJ_SHUTDOWN", 0);          /* v1.36.5 (#94): restore EMC AUTO + GameOS table early */
+        }
     }
     return complete(irp, STATUS_SUCCESS, 0);
 }

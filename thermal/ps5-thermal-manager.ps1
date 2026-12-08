@@ -811,21 +811,27 @@ while ($true) {
         }
       }
     }
-    if ($DriverHasBridge) {   # v1.14.3: combined idle CPU cap (BridgeCpuMaxMhz + PROCTHROTTLEMAX 50% + PERFBOOSTMODE 0) so the CPU reliably clocks down <=1.6 GHz in idle in every mode, waking instantly on load
+    if ($DriverHasBridge) {   # v1.14.5 (#105): debounce idle-cap wake so our own powercfg.exe spawns never cause a 25s/5s WM_POWERBROADCAST oscillation storm
       $effCpuMax = if ($modeCap -gt 0) { [Math]::Min($BridgeCpuMhz, $modeCap) } else { $BridgeCpuMhz }
       $idleCpuCeil = if ($Preset -eq 'efficiency') { 800 } else { 1000 }
-      if ($script:vrActive -or $bp -ge 55 -or $cpuPct -ge 12) {
+      $capAge = if ($script:cpuIdleCapAt) { ((Get-Date) - $script:cpuIdleCapAt).TotalSeconds } else { 999 }
+      $gpuWake = ($script:vrActive -or $bp -ge 55)
+      if ($gpuWake -or ($cpuPct -ge 12 -and (-not $script:cpuIdleCapped -or $capAge -ge 10))) {
         $script:cpuIdleTicks = 0
         if ($script:cpuIdleCapped) {
-          Set-BridgeReg 'BridgeCpuMaxMhz' $effCpuMax
-          if ($CpuBoost -ge 0) {
-            powercfg /setacvalueindex scheme_current sub_processor PERFBOOSTMODE $CpuBoost | Out-Null
-            powercfg /setdcvalueindex scheme_current sub_processor PERFBOOSTMODE $CpuBoost | Out-Null
+          $script:cpuWakeTicks = [int]$script:cpuWakeTicks + 1
+          if ($gpuWake -or $cpuPct -ge 25 -or $script:cpuWakeTicks -ge 2) {
+            Set-BridgeReg 'BridgeCpuMaxMhz' $effCpuMax
+            if ($CpuBoost -ge 0) {
+              powercfg /setacvalueindex scheme_current sub_processor PERFBOOSTMODE $CpuBoost | Out-Null
+              powercfg /setdcvalueindex scheme_current sub_processor PERFBOOSTMODE $CpuBoost | Out-Null
+            }
+            $script:cpuIdleCapped = $false; $script:cpuWakeTicks = 0; Update-CpuMax
+            W ([ordered]@{ event = 'cpu_idle_wake'; bridge_cpu_max_mhz = $effCpuMax; cpu_pct = [Math]::Round($cpuPct, 1); gfx_busy_permille = $bp })
           }
-          $script:cpuIdleCapped = $false; Update-CpuMax
-          W ([ordered]@{ event = 'cpu_idle_wake'; bridge_cpu_max_mhz = $effCpuMax; cpu_pct = [Math]::Round($cpuPct, 1); gfx_busy_permille = $bp })
         }
       } elseif ($bp -lt 45 -and $cpuPct -ge 0 -and $cpuPct -lt 8) {
+        $script:cpuWakeTicks = 0
         $script:cpuIdleTicks = [int]$script:cpuIdleTicks + 1
         if (-not $script:cpuIdleCapped -and $script:cpuIdleTicks -ge 12 -and $effCpuMax -gt $idleCpuCeil) {
           Set-BridgeReg 'BridgeCpuMaxMhz' $idleCpuCeil
@@ -833,9 +839,11 @@ while ($true) {
           powercfg /setdcvalueindex scheme_current sub_processor PERFBOOSTMODE 0 | Out-Null
           $idlePct = [Math]::Min($script:UserCpuMax, 40)
           Set-CpuMax $idlePct; $script:PlanWritten = $idlePct; Save-PlanState
-          $script:cpuIdleCapped = $true
+          $script:cpuIdleCapped = $true; $script:cpuIdleCapAt = Get-Date; $script:cpuWakeTicks = 0
           W ([ordered]@{ event = 'cpu_idle_cap'; bridge_cpu_max_mhz = $idleCpuCeil; plan_max_pct = $idlePct; cpu_pct = [Math]::Round($cpuPct, 1); gfx_busy_permille = $bp })
         }
+      } else {
+        $script:cpuWakeTicks = 0
       }
     }
     if ($DriverHasBridge -and $WinMode -ne 'off') {   # v1.14.0: instant GPU bridge pause (>=75% busy, or >=55% during active PCVR for 90/120 Hz VSync frame pacing) with 45s transition hold
