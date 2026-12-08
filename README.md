@@ -39,10 +39,10 @@ PSWloader is tested and built on a PS5 Fat with system software 13.60.
 ## Requirements
 
 - A PS5 (Fat / Slim / Pro) that can run payloads through a Payload Manager
-- USB drive (16 GB or more) for the official Windows 11 ISO
+- **Installer drive:** USB drive (16 GB or more) for the official Windows 11 ISO — at least a **USB 3.0 flash drive** is recommended. Slower USB 2.0 drives can work technically, but may cause very long installation times or setup timeouts.
 - **Windows 11 Pro, Enterprise (including LTSC 2024) or Education.** Windows 11 Home cannot use PSWloader's own driver signature (Custom
   Kernel Signers is not available on Home).
-- A **second** drive as the target: internal M.2 SSD or another USB drive.
+- **Target drive:** A **second** drive for Windows — an **internal M.2 SSD** or an external **USB SSD** is strongly recommended. Other USB drives (such as flash drives or HDDs) can work technically, but may lead to very slow installation, poor performance, or stability issues.
 - Windows To Go is **not** supported
 - HDMI display and USB keyboard
 
