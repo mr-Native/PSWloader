@@ -1367,6 +1367,73 @@ __attribute__((unused)) STATIC VOID Ps5RtTraceInstall(VOID) {
   Rt->UpdateCapsule=Ps5RtUpdateCapsule;Rt->QueryCapsuleCapabilities=Ps5RtQueryCapsule;Rt->QueryVariableInfo=Ps5RtQueryVariableInfo;
   Rt->Hdr.CRC32=0;gBS->CalculateCrc32(Rt,Rt->Hdr.HeaderSize,&Rt->Hdr.CRC32);
 }
+/* r6.2.20 (PS5 Pro / bootmgfw blank or garbled blue-screen text): the bootstrap maps 0x46C000000 as WB (0x83).
+ * UEFI GOP->Blt() flushes with WBINVD, but Windows bootmgfw.efi / Recovery writes directly to FrameBufferBase
+ * without WBINVD, leaving text trapped in Zen 2 L1/L2/L3 cache while DCN201 reads DRAM directly.
+ * Re-tag the framebuffer's 2 MiB / 4 KiB page-table leaves to WC (0x01), else WT (0x04), else UC (0x00) using the
+ * CPU's live IA32_PAT MSR so every CPU store hits GDDR6 VRAM immediately. */
+STATIC VOID Ps5GopMapUncached(UINT64 FrameBuffer,UINTN Bytes) {
+  if(FrameBuffer==0 || Bytes==0 || (FrameBuffer&0xFFFULL)!=0)return;
+  UINT64 Span=((UINT64)Bytes+0x1FFFFFULL)&~0x1FFFFFULL;
+  if(Span>0x2000000ULL)Span=0x2000000ULL;
+  UINT64 Pat=AsmReadMsr64(0x277);
+  UINT32 PatIdx=3,PatType=(UINT32)((Pat>>24)&0xFFU);
+  STATIC CONST UINT8 Pref[3]={0x01,0x04,0x00}; /* WC -> WT -> UC */
+  for(UINTN P=0;P<3;P++) {
+    BOOLEAN Found=FALSE;
+    for(UINT32 I=0;I<8;I++) {
+      if(((Pat>>(I*8))&0xFFU)==Pref[P]) { PatIdx=I; PatType=Pref[P]; Found=TRUE; break; }
+    }
+    if(Found)break;
+  }
+  UINT64 Cr3=AsmReadCr3();
+  UINT64 PhysMask=0x000FFFFFFFFFF000ULL;
+  BOOLEAN Irq=SaveAndDisableInterrupts();
+  UINTN Cr0=AsmReadCr0();
+  if(Cr0&BIT16)AsmWriteCr0(Cr0&~(UINTN)BIT16);
+  AsmWbinvd();
+  UINT32 Updated=0;
+  for(UINT64 Va=FrameBuffer;Va<FrameBuffer+Span;) {
+    UINT64 *Pml4=(UINT64 *)(UINTN)(Cr3&PhysMask);
+    UINT64 E4=Pml4[(Va>>39)&0x1FFU];
+    if(!(E4&1ULL)){Va+=0x200000ULL;continue;}
+    UINT64 *Pdpt=(UINT64 *)(UINTN)(E4&PhysMask);
+    UINT64 E3=Pdpt[(Va>>30)&0x1FFU];
+    if(!(E3&1ULL)){Va+=0x200000ULL;continue;}
+    if(E3&BIT7){Va+=0x200000ULL;continue;} /* do not re-tag a 1 GiB page spanning non-FB RAM */
+    UINT64 *Pd=(UINT64 *)(UINTN)(E3&PhysMask);
+    UINT64 *Pde=&Pd[(Va>>21)&0x1FFU];
+    UINT64 E2=*Pde;
+    if(!(E2&1ULL)){Va+=0x200000ULL;continue;}
+    if(E2&BIT7) {
+      UINT64 Ne=(E2&~(UINT64)(BIT3|BIT4|BIT12));
+      if(PatIdx&1U)Ne|=BIT3;
+      if(PatIdx&2U)Ne|=BIT4;
+      if(PatIdx&4U)Ne|=BIT12;
+      *Pde=Ne; Updated++;
+      Va+=0x200000ULL;
+    } else {
+      UINT64 *Pt=(UINT64 *)(UINTN)(E2&PhysMask);
+      UINT64 End=(Va+0x200000ULL)&~0x1FFFFFULL;
+      if(End>FrameBuffer+Span)End=FrameBuffer+Span;
+      for(;Va<End;Va+=0x1000ULL) {
+        UINT64 *Pte=&Pt[(Va>>12)&0x1FFU];
+        if(!(*Pte&1ULL))continue;
+        UINT64 Ne=(*Pte&~(UINT64)(BIT3|BIT4|BIT7));
+        if(PatIdx&1U)Ne|=BIT3;
+        if(PatIdx&2U)Ne|=BIT4;
+        if(PatIdx&4U)Ne|=BIT7;
+        *Pte=Ne; Updated++;
+      }
+    }
+  }
+  if(Cr0&BIT16)AsmWriteCr0(Cr0);
+  AsmWriteCr3(Cr3);
+  AsmWbinvd();
+  SetInterruptState(Irq);
+  DEBUG((DEBUG_ERROR,"PS5 GOP: fb %Lx..%Lx PAT=%Lx -> idx %u (type 0x%02x) pages=%u\n",
+         FrameBuffer,FrameBuffer+Span-1,Pat,PatIdx,PatType,Updated));
+}
 STATIC EFI_STATUS Ps5NativeGopInstall(UINT64 FrameBuffer) {
   if(mPs5GopHandle!=NULL)return EFI_ALREADY_STARTED;
   mPs5GopInfo.Version=0;
@@ -1380,6 +1447,7 @@ STATIC EFI_STATUS Ps5NativeGopInstall(UINT64 FrameBuffer) {
   mPs5GopMode.SizeOfInfo=sizeof(mPs5GopInfo);
   mPs5GopMode.FrameBufferBase=FrameBuffer;
   mPs5GopMode.FrameBufferSize=(UINTN)PS5_GOP_PITCH*PS5_GOP_H*4;
+  Ps5GopMapUncached(FrameBuffer,mPs5GopMode.FrameBufferSize);
   mPs5Gop.QueryMode=Ps5GopQueryMode;
   mPs5Gop.SetMode=Ps5GopSetMode;
   mPs5Gop.Blt=Ps5GopBlt;

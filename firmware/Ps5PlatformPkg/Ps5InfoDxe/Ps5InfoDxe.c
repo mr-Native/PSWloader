@@ -154,6 +154,16 @@ STATIC VOID Refresh (VOID)
     CHAR8 *B = (CHAR8 *)Brand; while (*B == ' ') B++;
     Set (STRING_TOKEN (STR_CPU_V), L"%a", B);
   }
+  { /* r6.2.20: dynamically detect PS5 Pro (Viola, Family 0x17 Model 0x4D) instead of static Oberon string */
+    UINT32 Eax = 0;
+    AsmCpuid (1, &Eax, NULL, NULL, NULL);
+    UINT32 Fam = ((Eax >> 8) & 0xFU) + (((Eax >> 8) & 0xFU) == 0xFU ? ((Eax >> 20) & 0xFFU) : 0);
+    UINT32 Mod = ((Eax >> 4) & 0xFU) | (((Eax >> 16) & 0xFU) << 4);
+    if (Fam == 0x17 && Mod == 0x4D) {
+      HiiSetString (mHii, STRING_TOKEN (STR_GPU_V), L"AMD Viola (PS5 Pro Custom GPU) - RDNA 3, 60 CUs, up to 2.35 GHz", "en-US");
+      HiiSetString (mHii, STRING_TOKEN (STR_GPU_V), L"AMD Viola (PS5 Pro Custom GPU) - RDNA 3, 60 CUs, bis 2,35 GHz", "de-DE");
+    }
+  }
 
   UINTN Size = 0, Key, DescSize; UINT32 DescVer; UINT64 Pages = 0;
   EFI_MEMORY_DESCRIPTOR *Map = NULL;

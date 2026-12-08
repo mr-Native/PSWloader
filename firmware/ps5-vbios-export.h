@@ -36,6 +36,7 @@ STATIC EFI_STATUS Ps5ExportVbios(EFI_HANDLE Selected) {
     Status=File->Write(File,&Bytes,Copy);
     if(!EFI_ERROR(Status) && Bytes!=Length)Status=EFI_DEVICE_ERROR;
     if(!EFI_ERROR(Status))Status=File->Flush(File);
+    if(EFI_ERROR(Status)){File->Delete(File);File=NULL;}   /* never leave a 0-byte/partial PS5VBIOS.BIN on full volumes (e.g. 1 MiB RUFUS_BOOT) */
   }
   if(File)File->Close(File);
   if(Root)Root->Close(Root);
