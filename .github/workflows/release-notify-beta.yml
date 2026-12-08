@@ -1,0 +1,52 @@
+name: Notify and triage issues for v1.3.4-beta-r6
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - beta
+    paths:
+      - '.github/workflows/release-notify-beta.yml'
+
+permissions:
+  issues: write
+
+jobs:
+  notify-beta-r6:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Update issues for v1.3.4-beta-r6
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const url = `https://github.com/${owner}/${repo}/releases/tag/v1.3.4-beta-r6`;
+            const msg =
+              `Hey, thanks for the report and logs! This should be fixed in PSWloader v1.3.4-beta-r6: ${url}\n\n` +
+              `Please update Windows via the Updater (or fresh Install-Files) and make sure to replace PSWloader.elf in your PS5 Payload Manager as well, then test again and let us know how it goes. If anything still acts up, please reply with fresh logs!`;
+
+            const nums = [70, 94, 95, 96, 98, 99, 101, 103, 105];
+
+            for (const issue_number of nums) {
+              const { data: issue } = await github.rest.issues.get({ owner, repo, issue_number });
+              if (issue.state !== 'open') {
+                core.info(`#${issue_number} is already ${issue.state}, skipping.`);
+                continue;
+              }
+              const { data: comments } = await github.rest.issues.listComments({
+                owner, repo, issue_number, per_page: 50,
+              });
+              const alreadyPosted = comments.some(c => (c.body || '').includes('v1.3.4-beta-r6'));
+              if (alreadyPosted) {
+                core.info(`#${issue_number} already has r6 reply, skipping comment.`);
+              } else {
+                await github.rest.issues.createComment({ owner, repo, issue_number, body: msg });
+              }
+              await github.rest.issues.update({
+                owner,
+                repo,
+                issue_number,
+                labels: ['waiting for feedback'],
+              });
+              core.info(`Updated #${issue_number} -> waiting for feedback`);
+            }
