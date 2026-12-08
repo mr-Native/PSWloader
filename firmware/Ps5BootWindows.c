@@ -1375,11 +1375,25 @@ STATIC VOID EFIAPI Ps5BcdReadyToBoot(EFI_EVENT Event,VOID *Context)
   if(mPs5Set.testsign==1 || EFI_ERROR(gRT->GetVariable(L"BootCurrent",&gEfiGlobalVariableGuid,NULL,&S,&Cur)))return;
   UnicodeSPrint(Name,sizeof(Name),L"Boot%04X",Cur);
   if(EFI_ERROR(EfiBootManagerVariableToLoadOption(Name,&Opt)))return;
+  EFI_HANDLE MatchedVol=NULL;
   if(!EFI_ERROR(gBS->LocateHandleBuffer(ByProtocol,&gEfiSimpleFileSystemProtocolGuid,NULL,&Count,&H))) {
-    for(UINTN I=0;I<Count;I++)
-      if(Ps5VolumeHasFile(H[I],L"\\EFI\\Microsoft\\Boot\\BCD") && Ps5BootPathMatches(Opt.FilePath,DevicePathFromHandle(H[I])))
-        Ps5BcdTestsign(H[I],"boot menu");
+    for(UINTN I=0;I<Count;I++) {
+      if(Ps5BootPathMatches(Opt.FilePath,DevicePathFromHandle(H[I]))) {
+        if(MatchedVol==NULL) MatchedVol=H[I];
+        if(Ps5VolumeHasFile(H[I],L"\\EFI\\Microsoft\\Boot\\BCD"))
+          Ps5BcdTestsign(H[I],"boot menu");
+      }
+    }
     FreePool(H);
+  }
+  {
+    STATIC BOOLEAN RescueRtbLogged=FALSE;
+    if(!RescueRtbLogged) {
+      RescueRtbLogged=TRUE;
+      CHAR8 RtbNote[96];
+      AsciiSPrint(RtbNote,sizeof(RtbNote),"ReadyToBoot BootCurrent=0x%04x (menu/direct handoff)",(UINT32)Cur);
+      Ps5RescueLogWrite("ready-to-boot",MatchedVol?MatchedVol:mPs5BootSelected,RtbNote);
+    }
   }
   EfiBootManagerFreeLoadOption(&Opt);
 }

@@ -91,8 +91,8 @@ int ps5_prepare_handoff(const uint8_t *bp, size_t bp_size,
             if (equal(rec, image + 48 + j * 32, 16)) return -4;
         }
     }
-    struct region input[130], regions[260];
-    uint64_t bounds[260];
+    struct region input[132], regions[264];
+    uint64_t bounds[264];
     unsigned entries = bp[0x1e8], nb = 0, nr = 0;
     if (!entries || entries > 128) return -5;
     for (unsigned i = 0; i < entries; i++) {
@@ -105,6 +105,14 @@ int ps5_prepare_handoff(const uint8_t *bp, size_t bp_size,
     // arena. Keep it unavailable even when the transport map labels it RAM.
     input[entries++] = (struct region){UINT64_C(0x100000000), UINT64_C(0x112000000), 2};
     input[entries++] = (struct region){UINT64_C(0x60000), UINT64_C(0x70000), 2};
+    // r6.2.22: enforce the PS5 low-1 GiB DMA exclusion (16 MiB..1 GiB) and the
+    // 8 MiB MP4 guard (0x60000000..0x60800000) generically across all PS5
+    // revisions and loaders. Oberon/Fat/Slim loaders already reserve both
+    // (byte-identical HOBs); PS5 Pro boot_linux.c marks them E820 RAM for
+    // Linux, letting Windows bootmgfw/winload/ntoskrnl/32-bit DMA buffers land
+    // in the low-1 GiB zone and UEFI runtime drivers spill into 0x60000000.
+    input[entries++] = (struct region){UINT64_C(0x1000000), UINT64_C(0x40000000), 2};
+    input[entries++] = (struct region){UINT64_C(0x60000000), UINT64_C(0x60800000), 2};
     for (unsigned i = 0; i < entries; i++) {
         bounds[nb++] = input[i].start; bounds[nb++] = input[i].end;
     }

@@ -1387,9 +1387,10 @@ STATIC VOID Ps5GopMapUncached(UINT64 FrameBuffer,UINTN Bytes) {
     }
     if(Found)break;
   }
-  /* Pre-allocate one 4 KiB page at normal TPL in case the framebuffer sits inside a 1 GiB PDPT leaf. */
+  /* Pre-allocate one 4 KiB page at normal TPL as EfiReservedMemoryType so the live CR3 Page Directory
+   * can never be reclaimed across ExitBootServices -> winload CR3 switch. */
   EFI_PHYSICAL_ADDRESS SplitPdPhys=0;
-  BOOLEAN HasSplitPage=!EFI_ERROR(gBS->AllocatePages(AllocateAnyPages,EfiBootServicesData,1,&SplitPdPhys));
+  BOOLEAN HasSplitPage=!EFI_ERROR(gBS->AllocatePages(AllocateAnyPages,EfiReservedMemoryType,1,&SplitPdPhys));
   BOOLEAN SplitUsed=FALSE;
   UINT64 Cr3=AsmReadCr3();
   UINT64 PhysMask=0x000FFFFFFFFFF000ULL;

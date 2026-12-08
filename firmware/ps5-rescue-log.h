@@ -103,11 +103,22 @@ STATIC VOID Ps5RescueDumpCpuAndMemory(EFI_FILE_PROTOCOL *Out) {
         }
         Ps5RescuePrintf(Out, "  Memory Map    : %u entries, Usable=%Lu MiB, Reserved/Other=%Lu MiB\n",
                         (UINT32)Count, (UsablePages * 4096ULL) >> 20, (ReservedPages * 4096ULL) >> 20);
-        Ps5RescueAppendStr(Out, "  Large Reserved/MMIO Regions (>= 64 MiB):\n");
+        Ps5RescueAppendStr(Out, "  Usable RAM Regions (>= 1 MiB):\n");
         for (UINTN I = 0; I < Count; I++) {
           EFI_MEMORY_DESCRIPTOR *D = (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)Map + I * DescSize);
           UINT64 Bytes = D->NumberOfPages * 4096ULL;
-          if (D->Type != EfiConventionalMemory && Bytes >= (64ULL << 20)) {
+          if ((D->Type == EfiConventionalMemory || D->Type == EfiBootServicesData || D->Type == EfiBootServicesCode) &&
+              Bytes >= (1ULL << 20)) {
+            Ps5RescuePrintf(Out, "    type=%2u  0x%012Lx - 0x%012Lx  (%Lu MiB)\n",
+                            D->Type, D->PhysicalStart, D->PhysicalStart + Bytes - 1, Bytes >> 20);
+          }
+        }
+        Ps5RescueAppendStr(Out, "  Reserved/MMIO Regions (>= 1 MiB):\n");
+        for (UINTN I = 0; I < Count; I++) {
+          EFI_MEMORY_DESCRIPTOR *D = (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)Map + I * DescSize);
+          UINT64 Bytes = D->NumberOfPages * 4096ULL;
+          if (D->Type != EfiConventionalMemory && D->Type != EfiBootServicesData && D->Type != EfiBootServicesCode &&
+              Bytes >= (1ULL << 20)) {
             Ps5RescuePrintf(Out, "    type=%2u  0x%012Lx - 0x%012Lx  (%Lu MiB)\n",
                             D->Type, D->PhysicalStart, D->PhysicalStart + Bytes - 1, Bytes >> 20);
           }
@@ -124,6 +135,13 @@ STATIC VOID Ps5RescueDumpCpuAndMemory(EFI_FILE_PROTOCOL *Out) {
       UINT64 B = AsmReadMsr64(0x200 + 2 * V), M = AsmReadMsr64(0x201 + 2 * V);
       if (M & BIT11)
         Ps5RescuePrintf(Out, "    MTRR[%2u]    : base=0x%012Lx mask=0x%012Lx\n", (UINT32)V, B, M);
+    }
+    Ps5RescuePrintf(Out, "  CPU MSRs      : APICBASE=0x%Lx EFER=0x%Lx CR0=0x%Lx CR4=0x%Lx\n",
+                    AsmReadMsr64(0x1B), AsmReadMsr64(0xC0000080), (UINT64)AsmReadCr0(), (UINT64)AsmReadCr4());
+    if (Family == 0x17) {
+      Ps5RescuePrintf(Out, "  AMD Mem MSRs  : SYSCFG=0x%Lx TOP_MEM=0x%Lx TOP_MEM2=0x%Lx HWCR=0x%Lx\n",
+                      AsmReadMsr64(0xC0010010), AsmReadMsr64(0xC001001A),
+                      AsmReadMsr64(0xC001001D), AsmReadMsr64(0xC0010015));
     }
   }
 }
