@@ -1001,8 +1001,8 @@ STATIC VOID Ps5SetDelete(EFI_FILE_PROTOCOL *Root,CHAR16 *Name) {
  * the new firmware reaches the Windows start, "failed <crc>" after two starts that never got there - then the file is ignored
  * and the built-in firmware keeps running. */
 #define PS5_UPD_CELL  0x111806480ULL
-#define PS5_UPD_IMAGE 0x111100000ULL
-#define PS5_UPD_MAX   0x700000U
+#define PS5_UPD_IMAGE 0x10E000000ULL
+#define PS5_UPD_MAX   0x01000000U
 #define PS5_UPD_FILE  L"\\PSWloader\\firmware\\pswloader-upl.bin"
 #define PS5_UPD_STATE L"\\PSWloader\\firmware\\update.txt"
 __attribute__((used)) STATIC CONST CHAR8 mPs5FwRevMarker[]="PSWFWREV:" PS5_FW_RELEASE;
@@ -1647,6 +1647,9 @@ STATIC EFI_STATUS Ps5LaunchWindows(EFI_HANDLE Selected)
   Ps5DiagMark("L bootmgr launch");                 /* r5.20.4: last marker before bootx64.efi */
 #endif
   PS5_TS("bootmgr-launch");
+#ifdef PS5_NATIVE_SETUP
+  Ps5RescueLogWrite("windows-handoff",Selected,"Pre-bootmgr CPU/MTRR/APIC/BCD snapshot");
+#endif
 #if defined(PS5_WARM_EBS_STEPS) && defined(PS5_WARM_EBS_MARK) && defined(PS5_NATIVE_SETUP)
   { EFI_EVENT E2; gBS->CreateEvent(EVT_SIGNAL_EXIT_BOOT_SERVICES,TPL_NOTIFY,Ps5WarmSqFirst,NULL,&E2); }
   { EFI_EVENT E3; gBS->CreateEvent(EVT_SIGNAL_EXIT_BOOT_SERVICES,TPL_CALLBACK,Ps5WarmSqFirstCb,NULL,&E3); }

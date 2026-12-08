@@ -506,8 +506,8 @@ STATIC VOID WarmPciSnapshot (VOID) {
  * the reserved arena, kept by every re-entry) and restarts into it through the warm re-entry. The cell tells both sides:
  * [0] "PSWUPDT1", [1] container address, [2] container bytes, [3] state 1 = re-enter into it now, 2 = it is the running one. */
 #define PS5W_UPD_CELL  0x111806480ULL
-#define PS5W_UPD_IMAGE 0x111100000ULL
-#define PS5W_UPD_MAX   0x700000ULL
+#define PS5W_UPD_IMAGE 0x10E000000ULL
+#define PS5W_UPD_MAX   0x01000000ULL
 STATIC BOOLEAN WarmContainerOk (UINT64 A, UINT64 Limit, UINT64 *Bytes, UINT64 *Entry) {
   CONST UINT8 *H = (CONST UINT8 *)(UINTN)A;
   if (CompareMem (H, "PS5UPL01", 8) != 0 || *(CONST UINT32 *)(H + 12) != 4096 || *(CONST UINT64 *)(H + 16) != PS5W_IMAGE_BASE) return FALSE;

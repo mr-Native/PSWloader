@@ -242,6 +242,19 @@ void ps5_bootstrap_main(const uint8_t *bp) {
         if (ps5_pci_handoff_windows(prepared_hobs, (size_t)pci_input_bytes, sony, amd, sizeof(sony), &win) != 0) stop(0x608U);
         status = ps5_acpi_set_pci_windows(acpi_arena, sizeof(acpi_arena), win.cut);
         if (status) stop(0x610U + (uint32_t)(-status));
+        uint32_t io_lo = 0x1000u, io_hi = 0x2fffu;
+        for (unsigned b = 0; b < 2; b++) {
+            const uint8_t *p = b ? amd : sony;
+            uint8_t t0 = p[0x1c] & 0x0f, t1 = p[0x1d] & 0x0f;
+            uint32_t ib = (t0 == 1 ? (((uint32_t)p[0x30] | ((uint32_t)p[0x31] << 8)) << 16) : 0u) | ((uint32_t)(p[0x1c] & 0xf0) << 8);
+            uint32_t il = (t1 == 1 ? (((uint32_t)p[0x32] | ((uint32_t)p[0x33] << 8)) << 16) : 0u) | ((uint32_t)(p[0x1d] & 0xf0) << 8) | 0xfffu;
+            if (ib <= il && ib >= 0x1000u && il <= 0xffffu) {
+                if (ib < io_lo) io_lo = ib;
+                if (il > io_hi) io_hi = il;
+            }
+        }
+        status = ps5_acpi_set_pci_io_window(acpi_arena, sizeof(acpi_arena), (uint16_t)io_lo, (uint16_t)io_hi);
+        if (status) stop(0x620U + (uint32_t)(-status));
     }
     status = ps5_add_acpi_handoff(pci_hobs, (size_t)result.hob_bytes,
                                    acpi_arena, sizeof(acpi_arena), prepared_hobs,

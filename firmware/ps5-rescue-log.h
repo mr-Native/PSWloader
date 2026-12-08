@@ -116,6 +116,16 @@ STATIC VOID Ps5RescueDumpCpuAndMemory(EFI_FILE_PROTOCOL *Out) {
       FreePool(Map);
     }
   }
+  {
+    UINT64 Pat = AsmReadMsr64(0x277), Cap = AsmReadMsr64(0xFE), Def = AsmReadMsr64(0x2FF);
+    UINTN Vc = (UINTN)(Cap & 0xFF);
+    Ps5RescuePrintf(Out, "  PAT / MTRR    : PAT=0x%016Lx MTRRcap=0x%Lx MTRRdef=0x%Lx\n", Pat, Cap, Def);
+    for (UINTN V = 0; V < Vc && V < 16; V++) {
+      UINT64 B = AsmReadMsr64(0x200 + 2 * V), M = AsmReadMsr64(0x201 + 2 * V);
+      if (M & BIT11)
+        Ps5RescuePrintf(Out, "    MTRR[%2u]    : base=0x%012Lx mask=0x%012Lx\n", (UINT32)V, B, M);
+    }
+  }
 }
 
 STATIC VOID Ps5RescueDumpPcie(EFI_FILE_PROTOCOL *Out) {
@@ -149,8 +159,19 @@ STATIC VOID Ps5RescueDumpPcie(EFI_FILE_PROTOCOL *Out) {
     UINT8 Sub  = (UINT8)((ClassRev >> 16) & 0xFF);
     UINT8 Cls  = (UINT8)((ClassRev >> 24) & 0xFF);
     CONST CHAR8 *Tag = Ps5RescuePciTag(Vid, Did, Cls, Sub);
-    Ps5RescuePrintf(Out, "  %02x:%02x.%x  %04x:%04x (rev %02x)  class=%02x/%02x/%02x  cmd=%04x  BAR0=%08x BAR2=%08x BAR5=%08x  %a\n",
-                    (UINT32)Bus, (UINT32)Dev, (UINT32)Func, Vid, Did, Rev, Cls, Sub, Prog, Cmd, Bar0, Bar2, Bar5, Tag);
+    if (Cls == 0x06 && Sub == 0x04) {
+      UINT32 IoReg = 0, MemReg = 0, PfHiB = 0, PfHiL = 0, IoHi = 0;
+      Pci->Pci.Read(Pci, EfiPciIoWidthUint32, 0x1C, 1, &IoReg);
+      Pci->Pci.Read(Pci, EfiPciIoWidthUint32, 0x20, 1, &MemReg);
+      Pci->Pci.Read(Pci, EfiPciIoWidthUint32, 0x28, 1, &PfHiB);
+      Pci->Pci.Read(Pci, EfiPciIoWidthUint32, 0x2C, 1, &PfHiL);
+      Pci->Pci.Read(Pci, EfiPciIoWidthUint32, 0x30, 1, &IoHi);
+      Ps5RescuePrintf(Out, "  %02x:%02x.%x  %04x:%04x (rev %02x)  class=%02x/%02x/%02x  cmd=%04x  BUS=%08x IO=%04x/%08x MEM=%08x PF=%08x/%08x:%08x  %a\n",
+                      (UINT32)Bus, (UINT32)Dev, (UINT32)Func, Vid, Did, Rev, Cls, Sub, Prog, Cmd, Bar2, IoReg & 0xFFFF, IoHi, MemReg, Bar5, PfHiB, PfHiL, Tag);
+    } else {
+      Ps5RescuePrintf(Out, "  %02x:%02x.%x  %04x:%04x (rev %02x)  class=%02x/%02x/%02x  cmd=%04x  BAR0=%08x BAR2=%08x BAR5=%08x  %a\n",
+                      (UINT32)Bus, (UINT32)Dev, (UINT32)Func, Vid, Did, Rev, Cls, Sub, Prog, Cmd, Bar0, Bar2, Bar5, Tag);
+    }
   }
   FreePool(Handles);
 }

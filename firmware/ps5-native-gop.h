@@ -1367,11 +1367,12 @@ __attribute__((unused)) STATIC VOID Ps5RtTraceInstall(VOID) {
   Rt->UpdateCapsule=Ps5RtUpdateCapsule;Rt->QueryCapsuleCapabilities=Ps5RtQueryCapsule;Rt->QueryVariableInfo=Ps5RtQueryVariableInfo;
   Rt->Hdr.CRC32=0;gBS->CalculateCrc32(Rt,Rt->Hdr.HeaderSize,&Rt->Hdr.CRC32);
 }
-/* r6.2.20 (PS5 Pro / bootmgfw blank or garbled blue-screen text): the bootstrap maps 0x46C000000 as WB (0x83).
- * UEFI GOP->Blt() flushes with WBINVD, but Windows bootmgfw.efi / Recovery writes directly to FrameBufferBase
- * without WBINVD, leaving text trapped in Zen 2 L1/L2/L3 cache while DCN201 reads DRAM directly.
- * Re-tag the framebuffer's 2 MiB / 4 KiB page-table leaves to WC (0x01), else WT (0x04), else UC (0x00) using the
- * CPU's live IA32_PAT MSR so every CPU store hits GDDR6 VRAM immediately. */
+/* r6.2.20/r6.2.21 (PS5 Pro / bootmgfw blank or garbled blue-screen text): the bootstrap maps 0x46C000000 inside a
+ * 1 GiB WB page (0x83). UEFI GOP->Blt() flushes with WBINVD, but Windows bootmgfw.efi / Recovery writes directly to
+ * FrameBufferBase without WBINVD, leaving text trapped in Zen 2 L1/L2/L3 cache while DCN201 reads DRAM directly.
+ * Split any 1 GiB PDPT leaf covering FrameBuffer into a 512-entry 2 MiB Page Directory (preserving all non-FB 2 MiB
+ * entries verbatim), then re-tag the framebuffer's 2 MiB / 4 KiB leaves to WC (0x01), else WT (0x04), else UC (0x00)
+ * using the CPU's live IA32_PAT MSR so every CPU store hits GDDR6 VRAM immediately. */
 STATIC VOID Ps5GopMapUncached(UINT64 FrameBuffer,UINTN Bytes) {
   if(FrameBuffer==0 || Bytes==0 || (FrameBuffer&0xFFFULL)!=0)return;
   UINT64 Span=((UINT64)Bytes+0x1FFFFFULL)&~0x1FFFFFULL;
@@ -1386,6 +1387,10 @@ STATIC VOID Ps5GopMapUncached(UINT64 FrameBuffer,UINTN Bytes) {
     }
     if(Found)break;
   }
+  /* Pre-allocate one 4 KiB page at normal TPL in case the framebuffer sits inside a 1 GiB PDPT leaf. */
+  EFI_PHYSICAL_ADDRESS SplitPdPhys=0;
+  BOOLEAN HasSplitPage=!EFI_ERROR(gBS->AllocatePages(AllocateAnyPages,EfiBootServicesData,1,&SplitPdPhys));
+  BOOLEAN SplitUsed=FALSE;
   UINT64 Cr3=AsmReadCr3();
   UINT64 PhysMask=0x000FFFFFFFFFF000ULL;
   BOOLEAN Irq=SaveAndDisableInterrupts();
@@ -1398,9 +1403,19 @@ STATIC VOID Ps5GopMapUncached(UINT64 FrameBuffer,UINTN Bytes) {
     UINT64 E4=Pml4[(Va>>39)&0x1FFU];
     if(!(E4&1ULL)){Va+=0x200000ULL;continue;}
     UINT64 *Pdpt=(UINT64 *)(UINTN)(E4&PhysMask);
-    UINT64 E3=Pdpt[(Va>>30)&0x1FFU];
+    UINT64 *Pdpte=&Pdpt[(Va>>30)&0x1FFU];
+    UINT64 E3=*Pdpte;
     if(!(E3&1ULL)){Va+=0x200000ULL;continue;}
-    if(E3&BIT7){Va+=0x200000ULL;continue;} /* do not re-tag a 1 GiB page spanning non-FB RAM */
+    if(E3&BIT7) {
+      if(!HasSplitPage || SplitUsed){Va+=0x200000ULL;continue;}
+      UINT64 *NewPd=(UINT64 *)(UINTN)SplitPdPhys;
+      UINT64 Base1G=E3&0x000FFFFFC0000000ULL;
+      UINT64 LeafAttr=E3&~0x000FFFFFC0000000ULL; /* preserves P,RW,US,PWT,PCD,A,D,PS(BIT7),G,PAT(BIT12),NX */
+      for(UINTN K=0;K<512;K++) NewPd[K]=(Base1G+((UINT64)K<<21))|LeafAttr;
+      E3=(SplitPdPhys&PhysMask)|(E3&(BIT0|BIT1|BIT2))|BIT0|BIT1;
+      *Pdpte=E3;
+      SplitUsed=TRUE;
+    }
     UINT64 *Pd=(UINT64 *)(UINTN)(E3&PhysMask);
     UINT64 *Pde=&Pd[(Va>>21)&0x1FFU];
     UINT64 E2=*Pde;
@@ -1431,8 +1446,9 @@ STATIC VOID Ps5GopMapUncached(UINT64 FrameBuffer,UINTN Bytes) {
   AsmWriteCr3(Cr3);
   AsmWbinvd();
   SetInterruptState(Irq);
-  DEBUG((DEBUG_ERROR,"PS5 GOP: fb %Lx..%Lx PAT=%Lx -> idx %u (type 0x%02x) pages=%u\n",
-         FrameBuffer,FrameBuffer+Span-1,Pat,PatIdx,PatType,Updated));
+  if(HasSplitPage && !SplitUsed)gBS->FreePages(SplitPdPhys,1);
+  DEBUG((DEBUG_ERROR,"PS5 GOP: fb %Lx..%Lx PAT=%Lx -> idx %u (type 0x%02x) pages=%u split=%u\n",
+         FrameBuffer,FrameBuffer+Span-1,Pat,PatIdx,PatType,Updated,SplitUsed?1U:0U));
 }
 STATIC EFI_STATUS Ps5NativeGopInstall(UINT64 FrameBuffer) {
   if(mPs5GopHandle!=NULL)return EFI_ALREADY_STARTED;
