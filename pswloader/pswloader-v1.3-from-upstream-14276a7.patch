@@ -497,7 +497,7 @@ index f158a51..2b26c01 100644
    return 0;
  }
 diff --git a/source/loader.c b/source/loader.c
-index 4f5d799..b658e6a 100644
+index 4f5d799..3824dcb 100644
 --- a/source/loader.c
 +++ b/source/loader.c
 @@ -13,54 +13,24 @@
@@ -848,8 +848,9 @@ index 4f5d799..b658e6a 100644
 +    memset(bt_page, 0, sizeof(bt_page));
 +    psw_log("bt-handoff: appended to initrd tail (copied to 0x111020000 after HV escape)\n");
 +  }
-+  /* v1.3 PS5 Pro: dump the 8 patched Viola GPU microcode blobs (viola_*.bin) onto the first
-+   * writable USB PSW/ folder so Windows bc250kmd.sys can run native Viola 60-CU mode. */
++  /* v1.3 / v1.3.4-beta-r4 PS5 Pro: dump the 8 patched Viola GPU microcode blobs (viola_*.bin)
++   * onto every writable USB PSW/ folder so Windows bc250kmd.sys can run native Viola 60-CU mode
++   * even when multiple USB drives are attached. */
 +  if (get_kit_type() == KIT_RETAIL_PRO && env_offset.PS5_PRO_GPU_FW_OFFSET != 0) {
 +    static const char *const usb_psw[] = {
 +      "/mnt/usb0/PSW/pswloader-upl.bin", "/mnt/usb1/PSW/pswloader-upl.bin",
@@ -863,8 +864,7 @@ index 4f5d799..b658e6a 100644
 +      if (stat(dir, &st) == 0 && S_ISDIR(st.st_mode)) {
 +        if (dump_ps5_pro_gpu_firmware(usb_psw[u]) == 0) {
 +          psw_log("PS5 Pro: dumped Viola GPU firmware (8 files) to %s/lib/firmware/amdgpu/\n", dir);
-+          dumped = 1;
-+          break;
++          dumped++;
 +        }
 +      }
 +    }
@@ -1316,7 +1316,7 @@ index d57b823..f1b1ced 100644
  
    args.linux_info_va = linux_i.linux_info;
 diff --git a/source/utils.c b/source/utils.c
-index 5b8c02e..3708837 100644
+index 5b8c02e..454e211 100644
 --- a/source/utils.c
 +++ b/source/utils.c
 @@ -17,8 +17,8 @@ uint32_t fw;
@@ -1571,7 +1571,39 @@ index 5b8c02e..3708837 100644
  }
  
  void notify_internal(uint8_t *msg) {
-@@ -431,8 +648,8 @@ uint64_t alloc_page(void) {
+@@ -411,28 +628,31 @@ bool sceKernelIsDevKit(void) {
+ }
+ 
+ enum kit_type get_kit_type(void) {
++  static int cached = -1;
++  if (cached >= 0)
++    return (enum kit_type)cached;
+   if (sceKernelGetMainSocId() == 0x840fd0) {
+     notify("PS5 Pro detected\n");
+-    return KIT_RETAIL_PRO;
+-  }
+-  if (sceKernelIsDevKit()) {
++    cached = KIT_RETAIL_PRO;
++  } else if (sceKernelIsDevKit()) {
+     notify("DevKit detected\n");
+-    return KIT_DEVKIT;
+-  }
+-  if (sceKernelIsTestKit()) {
++    cached = KIT_DEVKIT;
++  } else if (sceKernelIsTestKit()) {
+     notify("TestKit detected\n");
+-    return KIT_TESTKIT;
++    cached = KIT_TESTKIT;
++  } else {
++    notify("Retail console detected\n");
++    cached = KIT_RETAIL;
+   }
+-  notify("Retail console detected\n");
+-  return KIT_RETAIL;
++  return (enum kit_type)cached;
+ }
+ 
+ uint64_t alloc_page(void) {
    void *page = mmap(NULL, PAGE_SIZE, PROT_READ | PROT_WRITE,
                      MAP_SHARED | MAP_ANONYMOUS, -1, 0);
  

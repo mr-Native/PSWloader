@@ -462,6 +462,25 @@ $Comp.Gpu = @{ Default = $true; Phase = 2   # bc250kmd v10.14 (release set v1.0,
       # the shipped ps5gpu.cat covers every package file, and an edit or an extra file would break it
       $vbDst = Join-Path $env:SystemRoot 'System32\drivers\ps5-vbios.bin'
       if ($PSCmdlet.ShouldProcess($vbDst, 'copy console VBIOS')) { Copy-Item -LiteralPath $vb[1] $vbDst -Force; Log "  VBIOS copied to $vbDst" }
+      # v1.3.4-beta-r4 (PS5 Pro): also stage all 8 viola_*.bin into System32\drivers\ if present on any mounted USB stick
+      $vFiles = @('viola_ce.bin','viola_me.bin','viola_mec.bin','viola_mec2.bin','viola_pfp.bin','viola_rlc.bin','viola_sdma.bin','viola_sdma1.bin')
+      $drvDir = Join-Path $env:SystemRoot 'System32\drivers'
+      foreach ($d in (Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) {
+        $vSrc = Join-Path $d.Root 'PSW\lib\firmware\amdgpu'
+        if (@($vFiles | Where-Object { (Test-Path -LiteralPath (Join-Path $vSrc $_)) -and (Get-Item -LiteralPath (Join-Path $vSrc $_)).Length -gt 0 }).Count -ne 8) { continue }
+        $vOk = 0
+        foreach ($vf in $vFiles) {
+          $s = Join-Path $vSrc $vf; $t = Join-Path $drvDir $vf; $h = (Get-FileHash -LiteralPath $s -Algorithm SHA256).Hash
+          if ((Test-Path -LiteralPath $t) -and (Get-FileHash -LiteralPath $t -Algorithm SHA256).Hash -eq $h) { $vOk++; continue }
+          if ($PSCmdlet.ShouldProcess($t, "stage PS5 Pro Viola firmware $vf")) {
+            try { Copy-Item -LiteralPath $s -Destination "$t.new" -Force -ErrorAction Stop
+                  if ((Get-FileHash -LiteralPath "$t.new" -Algorithm SHA256).Hash -ne $h) { throw 'hash mismatch' }
+                  Move-Item -LiteralPath "$t.new" -Destination $t -Force -ErrorAction Stop; $vOk++ }
+            catch { Remove-Item -LiteralPath "$t.new" -Force -ErrorAction SilentlyContinue; Log "  Viola firmware ${vf}: copy failed ($($_.Exception.Message))" } }
+        }
+        Log "  PS5 Pro Viola GPU firmware: $vOk/8 viola_*.bin staged in $drvDir (from $vSrc)"
+        break
+      }
       $gpuInf = if (Test-Path -LiteralPath (Join-Path $Payload 'drivers\bc250kmd\ps5gpu.inf')) { 'ps5gpu.inf' } else { 'bc250kmd.inf' }
       Install-DriverPackage Gpu 'drivers/bc250kmd' $gpuInf {
         param($stage)
@@ -683,8 +702,8 @@ $Comp.Tpm = @{ Default = $true; Phase = 2   # software TPM 2.0 behind the firmwa
              Add-Journal ([ordered]@{ c = 'Tpm'; t = 'service'; name = $s[0] }); $script:RebootNeeded = $true } }
   }
 }
-$Comp.Names = @{ Default = $true; Phase = 2   # "AMD Oberon (PS5 Custom GPU)" (set-hw-names.ps1; the CPU name comes from the firmware)
-  Detect = { $d = @(Get-PciDevice 'PCI\VEN_1002&DEV_13*' | Where-Object { $_.InstanceId -match 'DEV_13(FC|FE|DB|DC|DA|F9|FA|FB)' }); [ordered]@{ GpuName = ($d.Count -eq 1 -and (Get-RegValue "$CS\Enum\$($d[0].InstanceId)" 'FriendlyName') -eq 'AMD Oberon (PS5 Custom GPU)') } }
+$Comp.Names = @{ Default = $true; Phase = 2   # "AMD Oberon (PS5 Custom GPU)" / "AMD Viola (PS5 Pro Custom GPU)" (set-hw-names.ps1; CPU name comes from firmware)
+  Detect = { $d = @(Get-PciDevice 'PCI\VEN_1002&DEV_13*' | Where-Object { $_.InstanceId -match 'DEV_13(FC|FE|DB|DC|DA|F9|FA|FB)' }); $exp = if ($d.Count -eq 1 -and $d[0].InstanceId -match 'DEV_13(DA|DC)') { 'AMD Viola (PS5 Pro Custom GPU)' } else { 'AMD Oberon (PS5 Custom GPU)' }; [ordered]@{ GpuName = ($d.Count -eq 1 -and (Get-RegValue "$CS\Enum\$($d[0].InstanceId)" 'FriendlyName') -eq $exp) } }
   Install = {
     if ((& $Comp.Names.Detect).GpuName) { return }
     $s = Install-PayloadFile Names 'scripts/set-hw-names.ps1' 'C:\ps5-work\set-hw-names.ps1'
