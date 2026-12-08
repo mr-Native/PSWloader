@@ -13,6 +13,12 @@ PSWloader is a payload that boots a custom UEFI firmware on the PS5. The firmwar
 Manager, and Windows runs directly on the console's hardware, no virtual machine.
 The Windows kernel is used as Microsoft ships it, PatchGuard stays on, and Windows runs with Secure Boot and TPM 2.0 on and test mode off. The PS5-specific parts are the firmware, the ACPI tables and a set of Windows drivers.
 
+## Supported PS5 System Software
+
+- **10.00 – 13.60:** Tested and running stable 
+- **8.xx – 9.xx:** Not supported - does not work due to missing bypervisor-reborn / upstream support.
+- **3.00 – 7.61:** Technically implemented in the payload, but **not officially supported**, previous tests have shown that there are technical challenges that cannot be investigated without physical hardware.
+
 ## Features
 
 - Latest stock Windows 11 from the official Microsoft ISO
@@ -34,7 +40,7 @@ PSWloader is tested and built on a PS5 Fat with system software 13.60.
 
 - A PS5 (Fat / Slim / Pro) that can run payloads through a Payload Manager
 - USB drive (16 GB or more) for the official Windows 11 ISO
-- **Windows 11 Pro, Enterprise or Education.** Windows 11 Home cannot use PSWloader's own driver signature (Custom
+- **Windows 11 Pro, Enterprise (including LTSC 2024) or Education.** Windows 11 Home cannot use PSWloader's own driver signature (Custom
   Kernel Signers is not available on Home).
 - A **second** drive as the target: internal M.2 SSD or another USB drive.
 - Windows To Go is **not** supported
@@ -42,11 +48,15 @@ PSWloader is tested and built on a PS5 Fat with system software 13.60.
 
 ## Installation
 
+Before starting, configure these two **PS5 GameOS settings**:
+- **Settings → System → Power Saving → Features Available in Rest Mode → Supply Power to USB Ports → Always**
+- **Settings → System → HDMI → Enable HDMI Device Link → Off**
+
 Download the files from the [latest release](../../releases/latest).
 
 1. Write the Windows 11 ISO to the USB drive (using Rufus or another flashing tool). In Rufus, uncheck all options in the *Customize Windows installation?* window.
 2. Extract `pswloader-v*-Install-Files.zip` to the root of the USB drive.
-3. Copy `PSWloader.elf` into a folder of the Payload Manager on the console.
+3. Install **PSWloader** directly from the Payload Manager catalog (**Loaders → PSWloader**, synced automatically from the latest stable release) — or copy `PSWloader.elf` manually into your Payload Manager folder (required for pre-releases/betas).
 4. Plug in the Windows USB installer drive and your target drive, then start **PSWloader.elf**. When the orange light stays on, wake the console.
 5. On the PSWloader screen press `DEL` and pick the Windows USB installer drive. On an NTFS drive the console restarts once by itself.
 6. Install Windows as usual. If Setup asks about an upgrade, choose **No**. On the internal M.2 SSD, ignore the two tiny reserved partitions (~33 MB and ~17 MB) - they belong to PlayStation (GameOS) and must stay untouched; only delete any other existing partitions and install into the unallocated space.
