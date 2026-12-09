@@ -257,7 +257,10 @@ if defined AUTO ( echo Done. Windows restarts now and installs the PSWloader dri
 if "%AUTO%"=="1" exit /b 0
 rem /auto: the answer file restarts after checking DONE in the log (no reboot/shutdown race here)
 pause
-wpeutil reboot
+start "" /b wpeutil reboot
+ping -n 6 127.0.0.1 > nul 2>&1
+if exist "%SRC%\PSW\pswsvc.exe" "%SRC%\PSW\pswsvc.exe" reboot >> %LOG% 2>&1
+ping -n 11 127.0.0.1 > nul 2>&1
 exit /b 0
 
 :loaddrivers

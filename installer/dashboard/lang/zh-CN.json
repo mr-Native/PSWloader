@@ -2,7 +2,7 @@
   "_meta": {
     "language": "简体中文",
     "code": "zh-CN",
-    "version": "v1.3.4-beta-r6"
+    "version": "v1.3.4-beta-r9"
   },
   "Overview": "概览",
   "Power & Fan": "电源与风扇",
@@ -539,5 +539,26 @@
   "VRAM {0} GB saved": "已保存 {0} GB 显存设置",
   "Saved to {0}. Shut down Windows completely, turn the PS5 back on into GameOS, and start PSWloader.elf with the USB drive still plugged in.": "已保存至 {0}。请完全关闭 Windows，重新开机进入 GameOS，并保持 U 盘连接再运行 PSWloader.elf。",
   "No FAT32/exFAT USB drive found": "未找到 FAT32/exFAT U 盘",
-  "Plug in any FAT32 or exFAT USB drive and try again so PSWloader can write PSW\\vram.txt automatically, or write {0} into /data/pswloader/vram.txt in GameOS.": "请插入任意 FAT32 或 exFAT U 盘后重试以自动写入 PSW\\vram.txt，或在 GameOS 中将 {0} 写入 /data/pswloader/vram.txt。"
+  "Plug in any FAT32 or exFAT USB drive and try again so PSWloader can write PSW\\vram.txt automatically, or write {0} into /data/pswloader/vram.txt in GameOS.": "请插入任意 FAT32 或 exFAT U 盘后重试以自动写入 PSW\\vram.txt，或在 GameOS 中将 {0} 写入 /data/pswloader/vram.txt。",
+  "Active: {0} GB": "当前: {0} GB",
+  "~{0} GB System RAM  |  {1} GB VRAM": "约 {0} GB 系统内存  |  {1} GB 显存",
+  "Not recommended for gaming": "不建议用于游戏",
+  "Too little dedicated GPU memory can cause stuttering, lower texture quality, or crashes in modern games.": "专用显存过小可能导致现代游戏卡顿、贴图质量下降或崩溃。",
+  "Recommended for gaming": "推荐用于游戏",
+  "Balanced split between dedicated GPU memory and Windows system RAM for smooth gaming performance.": "专用显存与 Windows 系统内存均衡分配，适合流畅运行游戏。",
+  "Not recommended to use": "不建议使用",
+  "Leaves very little Windows system RAM and may cause instability, paging, or out-of-memory errors.": "留给 Windows 的系统内存过少，可能导致系统不稳定、频繁换页或内存不足错误。",
+  "Saved directly to the PSWloader configuration on your Windows drive (no FAT32 USB drive required) and applied automatically on the next restart.": "直接保存到 Windows 系统盘的 PSWloader 配置中（无需 FAT32 U 盘），并在下次重启时自动生效。",
+  "Saving VRAM setting...": "正在保存显存设置...",
+  "Could not write VRAM request.": "无法写入显存请求。",
+  "Could not start the PSWloader Power helper task.": "无法启动 PSWloader Power 辅助任务。",
+  "VRAM {0} GB saved. Restart Windows to apply the new GPU memory size.": "已保存 {0} GB 显存设置。请重启 Windows 以应用新的显存大小。",
+  "Could not save VRAM setting ({0}).": "无法保存显存设置 ({0})。",
+  "Back": "返回",
+  "Choose how much memory is reserved for the graphics card. The rest stays available to Windows as system memory.": "选择为显卡保留的显存大小，其余内存将作为 Windows 系统内存使用。",
+  "Currently {0} GB": "当前 {0} GB",
+  "(~{0} GB system memory)": "（约 {0} GB 系统内存）",
+  "Takes effect after a restart.": "重启后生效。",
+  "Saving...": "正在保存...",
+  "Saved ({0} GB). Restart Windows to apply.": "已保存 ({0} GB)。请重启 Windows 以生效。"
 }

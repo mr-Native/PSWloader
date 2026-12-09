@@ -1,4 +1,4 @@
-﻿# PSWSetup.ps1 v0.7.2 - engine of "PSWloader Setup". Started by PSWSetup.exe (same folder layout:
+# PSWSetup.ps1 v0.7.2 - engine of "PSWloader Setup". Started by PSWSetup.exe (same folder layout:
 #   <dir>\PSWSetup.exe, <dir>\engine\PSWSetup.ps1, <dir>\payload\...). Offline: everything comes from <dir>\payload.
 # Changelog:
 #   v0.7.2: NetMsi kept the LowerFilters list nested (Get-RegValue returns it as one object), appended ps5nvmsi at every run and joined
@@ -776,12 +776,16 @@ $Comp.System = @{ Default = $true; Phase = 2   # CrashControl (A1), PnP boot wai
     # in DX12 fullscreen/borderless games (e.g. Overwatch) on both 4 GiB and 6 GiB VRAM. Clear stale OverlayTestMode=5 if set.
     if ((Get-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows\Dwm' 'OverlayTestMode') -eq 5 -and $PSCmdlet.ShouldProcess('OverlayTestMode', 'remove DWM MPO override')) {
       Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\Dwm' -Name 'OverlayTestMode' -ErrorAction SilentlyContinue }
-    # v1.3.3 (PCVR / VR): register active DriverStore Vulkan ICDs (x64 + WoW64) in Khronos registry + stage ADL & H.264 MFT
+    # v1.3.3 / v1.3.4-r9 (PCVR / VR): register active DriverStore Vulkan ICDs (x64 + WoW64) + COM/MediaFoundation H.264 encoder MFT
     try {
-      $gpuCls = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0000'
-      $gProps = Get-ItemProperty $gpuCls -ErrorAction SilentlyContinue
+      $gpuClsBase = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
+      $gProps = @(Get-ChildItem $gpuClsBase -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^\d{4}$' } |
+        ForEach-Object { Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue } |
+        Where-Object { $_.VulkanDriverName -and (@($_.VulkanDriverName)[0] -match '(?i)(ps5gpu|bc250kmd)\.inf') }) | Select-Object -First 1
+      if (-not $gProps) { $gProps = Get-ItemProperty "$gpuClsBase\0000" -ErrorAction SilentlyContinue }
       $vk64 = if ($gProps -and $gProps.VulkanDriverName) { @($gProps.VulkanDriverName)[0] } else { '' }
       $vk32 = if ($gProps -and $gProps.VulkanDriverNameWow) { @($gProps.VulkanDriverNameWow)[0] } else { '' }
+      $mft64 = ''
       if ($vk64 -and (Test-Path $vk64)) {
         if (Test-Path 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers') {
           (Get-Item 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers').Property | Where-Object { $_ -match '(?i)(ps5gpu|bc250kmd)\.inf' -and $_ -ne $vk64 } | ForEach-Object { Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -Name $_ -Force -ErrorAction SilentlyContinue }
@@ -797,7 +801,72 @@ $Comp.System = @{ Default = $true; Phase = 2   # CrashControl (A1), PnP boot wai
             if ($fv -match '^(0|40)\.7\.216\.') { Remove-Item $staleAdl -Force -ErrorAction SilentlyContinue }
           }
         }
-        if (Test-Path $mft64) { Start-Process regsvr32.exe -ArgumentList '/s', "`"$mft64`"" -Wait -WindowStyle Hidden -ErrorAction SilentlyContinue }
+      }
+      if (-not ($mft64 -and (Test-Path $mft64))) {
+        $mftCand = @(Get-ChildItem "$env:SystemRoot\System32\DriverStore\FileRepository\ps5gpu.inf_*\mft\amdgpu_wddm_mft_h264.dll" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending) | Select-Object -First 1
+        if ($mftCand) { $mft64 = $mftCand.FullName }
+      }
+      # v1.3.4-r9: amdgpu_wddm_mft_h264.dll deliberately exports no DllRegisterServer (regsvr32 fails silently).
+      # Register COM InprocServer32 + Media Foundation Route A directly from its exported Bc250BuildMftRegistration.
+      if ($mft64 -and (Test-Path $mft64) -and $PSCmdlet.ShouldProcess($mft64, 'register BC-250 H.264 Encoder MFT')) {
+        if (-not ('PswMftReg.Native' -as [type])) {
+          Add-Type -Language CSharp -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace PswMftReg {
+  public static class Native {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern IntPtr LoadLibraryW(string lpFileName);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool FreeLibrary(IntPtr hModule);
+    [DllImport("kernel32.dll", CharSet = CharSet.Ansi, SetLastError = true)] private static extern IntPtr GetProcAddress(IntPtr hModule, string procName);
+    [DllImport("mfplat.dll")] private static extern int MFStartup(uint version, uint flags);
+    [DllImport("mfplat.dll")] private static extern int MFShutdown();
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int BuildFn(uint which, byte[] buffer, uint capacity, out uint needed);
+    private static byte[] ReadBlob(BuildFn fn, uint which, out int hr) {
+      uint needed = 0; int r = fn(which, null, 0u, out needed);
+      if (needed == 0 || (r < 0 && r != unchecked((int)0x8007007A))) { hr = r; return null; }
+      byte[] buf = new byte[needed]; hr = fn(which, buf, needed, out needed);
+      return hr >= 0 ? buf : null;
+    }
+    public static bool BuildAll(string dllPath, out byte[] attrs, out byte[] inTypes, out byte[] outTypes, out uint mftFlags, out int hr) {
+      attrs = null; inTypes = null; outTypes = null; mftFlags = 0; hr = unchecked((int)0x80004005);
+      int mf = MFStartup(0x00020070u, 1u); if (mf < 0) { hr = mf; return false; }
+      IntPtr h = IntPtr.Zero;
+      try {
+        h = LoadLibraryW(dllPath); if (h == IntPtr.Zero) { hr = Marshal.GetHRForLastWin32Error(); return false; }
+        IntPtr fp = GetProcAddress(h, "Bc250BuildMftRegistration"); if (fp == IntPtr.Zero) { hr = Marshal.GetHRForLastWin32Error(); return false; }
+        BuildFn fn = (BuildFn)Marshal.GetDelegateForFunctionPointer(fp, typeof(BuildFn));
+        attrs = ReadBlob(fn, 0u, out hr); if (attrs == null) return false;
+        inTypes = ReadBlob(fn, 1u, out hr); if (inTypes == null) return false;
+        outTypes = ReadBlob(fn, 2u, out hr); if (outTypes == null) return false;
+        byte[] fl = ReadBlob(fn, 3u, out hr); if (fl == null || fl.Length < 4) return false;
+        mftFlags = BitConverter.ToUInt32(fl, 0); hr = 0; return true;
+      } finally { if (h != IntPtr.Zero) FreeLibrary(h); MFShutdown(); }
+    }
+  }
+}
+'@ -ErrorAction Stop
+        }
+        [byte[]]$mftAttrs = $null; [byte[]]$mftIn = $null; [byte[]]$mftOut = $null; [uint32]$mftFlags = 0; [int]$mftHr = 0
+        if ([PswMftReg.Native]::BuildAll($mft64, [ref]$mftAttrs, [ref]$mftIn, [ref]$mftOut, [ref]$mftFlags, [ref]$mftHr)) {
+          $hklm64 = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+          try {
+            $k = $hklm64.CreateSubKey('SOFTWARE\Classes\CLSID\{A32438F0-0D79-4CA9-A5BF-9F3C80837253}', $true); if ($k) { $k.SetValue('', 'BC-250 H.264 Encoder MFT', [Microsoft.Win32.RegistryValueKind]::String); $k.Close() }
+            $k = $hklm64.CreateSubKey('SOFTWARE\Classes\CLSID\{A32438F0-0D79-4CA9-A5BF-9F3C80837253}\InprocServer32', $true); if ($k) { $k.SetValue('', $mft64, [Microsoft.Win32.RegistryValueKind]::String); $k.SetValue('ThreadingModel', 'Both', [Microsoft.Win32.RegistryValueKind]::String); $k.Close() }
+            $k = $hklm64.CreateSubKey('SOFTWARE\Classes\MediaFoundation\Transforms\A32438F0-0D79-4CA9-A5BF-9F3C80837253', $true)
+            if ($k) {
+              $k.SetValue('', 'BC-250 H.264 Encoder MFT', [Microsoft.Win32.RegistryValueKind]::String)
+              $k.SetValue('MFTFlags', [BitConverter]::ToInt32([BitConverter]::GetBytes($mftFlags), 0), [Microsoft.Win32.RegistryValueKind]::DWord)
+              $k.SetValue('InputTypes', $mftIn, [Microsoft.Win32.RegistryValueKind]::Binary)
+              $k.SetValue('OutputTypes', $mftOut, [Microsoft.Win32.RegistryValueKind]::Binary)
+              $k.SetValue('Attributes', $mftAttrs, [Microsoft.Win32.RegistryValueKind]::Binary)
+              $k.Close()
+            }
+            $k = $hklm64.CreateSubKey('SOFTWARE\Classes\MediaFoundation\Transforms\Categories\F79EAC7D-E545-4387-BDEE-D647D7BDE42A\A32438F0-0D79-4CA9-A5BF-9F3C80837253', $true); if ($k) { $k.Close() }
+          } finally { $hklm64.Close() }
+          Log "  registered BC-250 H.264 Encoder MFT (COM + MediaFoundation): $mft64"
+        } else {
+          Log "  warning: Bc250BuildMftRegistration failed for $mft64 (hr=0x$($mftHr.ToString('X8')))"
+        }
       }
       # v1.3.4 (fixes #72): remove stray CuMode in bc250kmd\Parameters before StateV2 initializes
       $sv2Act = [string](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2' -Name Active -ErrorAction SilentlyContinue).Active

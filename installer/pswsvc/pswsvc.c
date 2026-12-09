@@ -48,6 +48,7 @@
 #include <winioctl.h>
 #include <cfgmgr32.h>
 #include <wincrypt.h>
+#include <stddef.h>
 #include <stdio.h>
 
 /* GUID_DEVINTERFACE_USB_HUB {F18A0E88-C30C-11D0-8815-00A0C906BED8} */
@@ -71,15 +72,13 @@ static int find_usb_devnode(DEVINST disk, DEVINST *out_dev, wchar_t *id, size_t 
     return -2;
 }
 
-/* v1.2: walk up from the disk devnode to the USB device, then cycle that device's port on its parent hub */
-static int cycle_usb_port(DEVINST disk)
+/* r6.2.25: cycle the port of an already-resolved USB\VID_ devnode on its parent hub */
+static int cycle_usb_port_dev(DEVINST usb_dev)
 {
-    DEVINST cur = 0; wchar_t id[512];
-    if (find_usb_devnode(disk, &cur, id, 512) != 0) return -2;
     ULONG port = 0, len = sizeof port;
-    if (CM_Get_DevNode_Registry_PropertyW(cur, CM_DRP_ADDRESS, NULL, &port, &len, 0) != CR_SUCCESS || !port) return -3;
+    if (CM_Get_DevNode_Registry_PropertyW(usb_dev, CM_DRP_ADDRESS, NULL, &port, &len, 0) != CR_SUCCESS || !port) return -3;
     DEVINST hub; wchar_t hubid[512];
-    if (CM_Get_Parent(&hub, cur, 0) != CR_SUCCESS || CM_Get_Device_IDW(hub, hubid, 512, 0) != CR_SUCCESS) return -4;
+    if (CM_Get_Parent(&hub, usb_dev, 0) != CR_SUCCESS || CM_Get_Device_IDW(hub, hubid, 512, 0) != CR_SUCCESS) return -4;
     wchar_t list[2048] = L"";
     if (CM_Get_Device_Interface_ListW((LPGUID)&PswHubIf, hubid, list, 2048, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) != CR_SUCCESS || !list[0]) return -5;
     HANDLE h = CreateFileW(list, GENERIC_WRITE, FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
@@ -88,8 +87,16 @@ static int cycle_usb_port(DEVINST disk)
     BOOL ok = DeviceIoControl(h, PSW_IOCTL_USB_HUB_CYCLE_PORT, &cp, sizeof cp, &cp, sizeof cp, &n, NULL);
     DWORD err = ok ? 0 : GetLastError();
     CloseHandle(h);
-    wprintf(L"pswsvc usbreset:   cycle port %lu on %ls: %s (error %lu)\n", port, hubid, ok ? "ok" : "failed", err);
+    wprintf(L"pswsvc usbreset:   cycle port %lu on %ls: %s (error %lu)\n", port, hubid, ok ? "ok" : "failed", err); fflush(stdout);
     return ok ? 0 : -7;
+}
+
+/* v1.2: walk up from the disk devnode to the USB device, then cycle that device's port on its parent hub */
+static int cycle_usb_port(DEVINST disk)
+{
+    DEVINST cur = 0; wchar_t id[512];
+    if (find_usb_devnode(disk, &cur, id, 512) != 0) return -2;
+    return cycle_usb_port_dev(cur);
 }
 
 /* GUID_DEVINTERFACE_DISK {53F56307-B6BF-11D0-94F2-00A0C91EFB8B} */
@@ -106,10 +113,28 @@ static ULONGLONG disk_len(const wchar_t *path, STORAGE_BUS_TYPE *bus, BOOLEAN *r
     if (DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q, sizeof q, buf, sizeof buf, &n, NULL) && n >= sizeof(STORAGE_DEVICE_DESCRIPTOR)) {
         STORAGE_DEVICE_DESCRIPTOR *d = (STORAGE_DEVICE_DESCRIPTOR *)buf; *bus = d->BusType; *removable = d->RemovableMedia;
     }
+    /* r6.2.25: UAS (UASPStor) Storport miniport disks report BusTypeUsb on StorageAdapterProperty even when
+     * StorageDeviceProperty reports SCSI/SATA/Unknown; query adapter property too so USB 3 SSDs are never skipped. */
+    if (*bus != BusTypeUsb) {
+        ZeroMemory(&q, sizeof q); q.PropertyId = StorageAdapterProperty; q.QueryType = PropertyStandardQuery;
+        STORAGE_ADAPTER_DESCRIPTOR ad; ZeroMemory(&ad, sizeof ad); n = 0;
+        if (DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q, sizeof q, &ad, sizeof ad, &n, NULL) &&
+            n >= offsetof(STORAGE_ADAPTER_DESCRIPTOR, BusType) + sizeof(ad.BusType) && ad.BusType == BusTypeUsb) {
+            *bus = BusTypeUsb;
+        }
+    }
     GET_LENGTH_INFORMATION li = {0};
     ULONGLONG len = DeviceIoControl(h, IOCTL_DISK_GET_LENGTH_INFO, NULL, 0, &li, sizeof li, &n, NULL) ? (ULONGLONG)li.Length.QuadPart : 0;
     CloseHandle(h);
     return len;
+}
+
+/* r6.2.25: recognize USB disks reliably even under UASPStor or after pswdisk rewrites BusTypeUsb -> BusTypeSata */
+static int is_usb_disk(DEVINST devInst, STORAGE_BUS_TYPE bus)
+{
+    if (bus == BusTypeUsb) return 1;
+    DEVINST udev = 0; wchar_t uid[512] = L"";
+    return find_usb_devnode(devInst, &udev, uid, 512) == 0;
 }
 
 /* v1.5 */
@@ -123,12 +148,10 @@ static long disk_number(const wchar_t *path)
     return r;
 }
 
-/* v1.6: idle power-down off in the USB device node's Device Parameters (hardware key) */
-static int set_noidle(DEVINST disk)
+static int set_noidle_node(DEVINST node)
 {
-    DEVINST cur = 0; wchar_t id[512]; HKEY hk, wdf; DWORD zero = 0; int bad = 0;
-    if (find_usb_devnode(disk, &cur, id, 512) != 0) return -2;
-    if (CM_Open_DevNode_Key(cur, KEY_ALL_ACCESS, 0, RegDisposition_OpenAlways, &hk, CM_REGISTRY_HARDWARE) != CR_SUCCESS) return -3;
+    HKEY hk, wdf; DWORD zero = 0; int bad = 0;
+    if (CM_Open_DevNode_Key(node, KEY_ALL_ACCESS, 0, RegDisposition_OpenAlways, &hk, CM_REGISTRY_HARDWARE) != CR_SUCCESS) return -3;
     static const wchar_t *v[] = { L"SelectiveSuspendEnabled", L"EnhancedPowerManagementEnabled", L"AllowIdleIrpInD3", L"DeviceSelectiveSuspended" };
     for (int i = 0; i < 4; i++) bad |= RegSetValueExW(hk, v[i], 0, REG_DWORD, (const BYTE *)&zero, sizeof zero) != ERROR_SUCCESS;
     if (RegCreateKeyExW(hk, L"WDF", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &wdf, NULL) == ERROR_SUCCESS) {
@@ -136,7 +159,31 @@ static int set_noidle(DEVINST disk)
         RegCloseKey(wdf);
     } else bad = 1;
     RegCloseKey(hk);
-    wprintf(L"pswsvc usbcycle:   idle power-down off on %ls: %s\n", id, bad ? "partly failed" : "ok");
+    return bad ? -4 : 0;
+}
+
+/* v1.6 / r6.2.25: idle power-down off on the USB device node AND its entire USB\ parent chain (composite interface,
+ * device, external hubs, and ROOT_HUB30) so neither the bridge nor the PS5/PS5 Pro USB 3 hub suspends during Setup. */
+static int set_noidle(DEVINST disk)
+{
+    DEVINST cur = disk, parent = 0, udev = 0;
+    wchar_t uid[512] = L"";
+    int touched = 0, bad = 0;
+    (void)find_usb_devnode(disk, &udev, uid, 512);
+    for (int depth = 0; depth < 12; depth++) {
+        wchar_t nid[512] = L"";
+        if (CM_Get_Device_IDW(cur, nid, 512, 0) == CR_SUCCESS && !_wcsnicmp(nid, L"USB\\", 4)) {
+            if (set_noidle_node(cur) != 0) bad = 1;
+            touched++;
+        } else if (touched > 0) {
+            break;   /* reached PCI xHCI controller above USB\ROOT_HUB30 */
+        }
+        if (CM_Get_Parent(&parent, cur, 0) != CR_SUCCESS) break;
+        cur = parent;
+    }
+    if (!touched) return -2;
+    wprintf(L"pswsvc usbcycle:   idle power-down off on %ls (%d USB node(s)): %s\n",
+            uid[0] ? uid : L"USB", touched, bad ? "partly failed" : "ok"); fflush(stdout);
     return bad ? -4 : 0;
 }
 
@@ -172,6 +219,195 @@ static int count_cycled_ready(wchar_t ids[][512], int nids)
     return ready;
 }
 
+/* r6.2.24: if a target USB SSD is bound to UASPStor (UAS) in WinPE, switch its USB devnode directly to USBSTOR
+ * (Bulk-Only Transport) via disable -> SPDRP_SERVICE=USBSTOR -> enable. Works even when UASPStor.sys is already
+ * loaded in WinPE kernel memory (prevents 10 Gbps UAS stalls and 9-10% file-copy errors on PS5 / PS5 Pro xHCI). */
+static int switch_uas_to_bot(DEVINST disk)
+{
+    DEVINST cur = disk, parent = 0;
+    wchar_t uas_id[512] = L"";
+    int found = 0;
+    for (int depth = 0; depth < 8; depth++) {
+        wchar_t svc[128] = L""; ULONG sz = sizeof svc;
+        if (CM_Get_DevNode_Registry_PropertyW(cur, CM_DRP_SERVICE, NULL, svc, &sz, 0) == CR_SUCCESS &&
+            !_wcsicmp(svc, L"UASPStor")) {
+            if (CM_Get_Device_IDW(cur, uas_id, 512, 0) == CR_SUCCESS) { found = 1; break; }
+        }
+        if (CM_Get_Parent(&parent, cur, 0) != CR_SUCCESS) break;
+        cur = parent;
+    }
+    if (!found) return 0;   /* already USBSTOR / BOT */
+
+    HDEVINFO set = SetupDiCreateDeviceInfoList(NULL, NULL);
+    if (set == INVALID_HANDLE_VALUE) return -1;
+    SP_DEVINFO_DATA dev; ZeroMemory(&dev, sizeof dev); dev.cbSize = sizeof dev;
+    if (!SetupDiOpenDeviceInfoW(set, uas_id, NULL, 0, &dev)) {
+        SetupDiDestroyDeviceInfoList(set);
+        return -2;
+    }
+    wprintf(L"pswsvc bot: switching UAS devnode %ls -> USBSTOR (BOT)\n", uas_id); fflush(stdout);
+
+    SP_PROPCHANGE_PARAMS pc; ZeroMemory(&pc, sizeof pc);
+    pc.ClassInstallHeader.cbSize = sizeof(SP_CLASSINSTALL_HEADER);
+    pc.ClassInstallHeader.InstallFunction = DIF_PROPERTYCHANGE;
+    pc.Scope = DICS_FLAG_GLOBAL;
+    pc.StateChange = DICS_DISABLE;
+    BOOL d_ok = SetupDiSetClassInstallParamsW(set, &dev, &pc.ClassInstallHeader, sizeof pc) &&
+                SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, set, &dev);
+    Sleep(500);
+
+    static const wchar_t bot_svc[] = L"USBSTOR";
+    BOOL s_ok = SetupDiSetDeviceRegistryPropertyW(set, &dev, SPDRP_SERVICE, (const BYTE *)bot_svc, sizeof(bot_svc));
+    Sleep(500);
+
+    pc.StateChange = DICS_ENABLE;
+    BOOL e_ok = SetupDiSetClassInstallParamsW(set, &dev, &pc.ClassInstallHeader, sizeof pc) &&
+                SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, set, &dev);
+    if (!e_ok) {
+        pc.StateChange = DICS_PROPCHANGE;
+        e_ok = SetupDiSetClassInstallParamsW(set, &dev, &pc.ClassInstallHeader, sizeof pc) &&
+               SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, set, &dev);
+    }
+    SetupDiDestroyDeviceInfoList(set);
+    wprintf(L"pswsvc bot:   disable=%d service=USBSTOR(%d) enable=%d\n", (int)d_ok, (int)s_ok, (int)e_ok); fflush(stdout);
+    return (s_ok && e_ok) ? 1 : -3;
+}
+
+static void flush_volume_letter(wchar_t letter)
+{
+    if (!letter) return;
+    wchar_t vol[16];
+    swprintf(vol, 16, L"\\\\.\\%lc:", towupper(letter));
+    HANDLE hv = CreateFileW(vol, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (hv != INVALID_HANDLE_VALUE) {
+        FlushFileBuffers(hv);
+        CloseHandle(hv);
+    }
+}
+
+static void flush_all_volumes(wchar_t priority_letter)
+{
+    if (priority_letter) flush_volume_letter(priority_letter);
+    DWORD mask = GetLogicalDrives();
+    for (wchar_t d = L'C'; d <= L'Z'; d++) {
+        if (d == L'X' || towupper(d) == towupper(priority_letter)) continue;
+        if (!(mask & (1u << (d - L'A')))) continue;
+        wchar_t root[4] = { d, L':', L'\\', 0 };
+        UINT dt = GetDriveTypeW(root);
+        if (dt == DRIVE_FIXED || dt == DRIVE_REMOVABLE) flush_volume_letter(d);
+    }
+}
+
+/* r6.2.25: switch a 10 Gbps UASP installer stick/SSD itself from UASPStor -> USBSTOR (BOT) while WinPE runs from RAM (X:).
+ * Non-UAS sticks exit immediately without touching the port. For UAS installer SSDs (e.g. USB 3.2 Gen 2 NVMe enclosures on
+ * PS5 Pro), switches to USBSTOR + port-cycles and guarantees the stick volume returns on its exact original drive letter. */
+static int switchstick(wchar_t letter)
+{
+    letter = towupper(letter);
+    if (letter < L'C' || letter > L'Z' || letter == L'X') return 87;
+    wchar_t vpath[16], root[4] = { letter, L':', L'\\', 0 };
+    swprintf(vpath, 16, L"\\\\.\\%lc:", letter);
+    long stick = disk_number(vpath);
+    if (stick < 0) {
+        wprintf(L"pswsvc switchstick: %lc: disk number not found\n", letter); fflush(stdout);
+        return 1;
+    }
+
+    HDEVINFO set = SetupDiGetClassDevsW(&PswDiskIf, NULL, NULL, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+    if (set == INVALID_HANDLE_VALUE) return (int)GetLastError();
+    SP_DEVICE_INTERFACE_DATA ifd; ZeroMemory(&ifd, sizeof ifd); ifd.cbSize = sizeof ifd;
+    DEVINST stick_disk = 0, udev = 0;
+    wchar_t uid[512] = L"";
+    int is_uas = 0;
+    for (DWORD i = 0; SetupDiEnumDeviceInterfaces(set, NULL, &PswDiskIf, i, &ifd); i++) {
+        BYTE dbuf[2048]; SP_DEVICE_INTERFACE_DETAIL_DATA_W *det = (SP_DEVICE_INTERFACE_DETAIL_DATA_W *)dbuf; det->cbSize = sizeof *det;
+        SP_DEVINFO_DATA dev; ZeroMemory(&dev, sizeof dev); dev.cbSize = sizeof dev;
+        if (!SetupDiGetDeviceInterfaceDetailW(set, &ifd, det, sizeof dbuf, NULL, &dev)) continue;
+        if (disk_number(det->DevicePath) != stick) continue;
+        stick_disk = dev.DevInst;
+        (void)set_noidle(stick_disk);
+        (void)find_usb_devnode(stick_disk, &udev, uid, 512);
+        DEVINST cur = stick_disk, parent = 0;
+        for (int depth = 0; depth < 8; depth++) {
+            wchar_t svc[128] = L""; ULONG sz = sizeof svc;
+            if (CM_Get_DevNode_Registry_PropertyW(cur, CM_DRP_SERVICE, NULL, svc, &sz, 0) == CR_SUCCESS &&
+                !_wcsicmp(svc, L"UASPStor")) {
+                is_uas = 1;
+                break;
+            }
+            if (CM_Get_Parent(&parent, cur, 0) != CR_SUCCESS) break;
+            cur = parent;
+        }
+        break;
+    }
+    SetupDiDestroyDeviceInfoList(set);
+
+    if (!stick_disk || !is_uas) {
+        wprintf(L"pswsvc switchstick: disk %ld (%lc:) not on UASPStor (already BOT/non-UAS)\n", stick, letter); fflush(stdout);
+        return 0;
+    }
+
+    wchar_t orig_guid[128] = L"";
+    GetVolumeNameForVolumeMountPointW(root, orig_guid, 128);
+    wprintf(L"pswsvc switchstick: disk %ld (%lc:, %ls) is on UASPStor (UAS) -> switching installer drive to USBSTOR (BOT)\n",
+            stick, letter, uid[0] ? uid : L"USB"); fflush(stdout);
+    flush_volume_letter(letter);
+
+    int b = switch_uas_to_bot(stick_disk);
+    if (b == 1) Sleep(1000);
+    if (udev) {
+        int r = cycle_usb_port_dev(udev);
+        if (r) wprintf(L"pswsvc switchstick:   port cycle returned %d\n", r);
+    }
+
+    wchar_t probe[64];
+    swprintf(probe, 64, L"%lc:\\PSW\\psw-drivers.cmd", letter);
+    Sleep(2500);
+    for (int s = 0; s < 35; s++) {
+        if (GetFileAttributesW(probe) != INVALID_FILE_ATTRIBUTES) {
+            wprintf(L"pswsvc switchstick: %lc: back online as BOT after %ds\n", letter, s + 3); fflush(stdout);
+            return 0;
+        }
+        wchar_t vname[128] = L"";
+        HANDLE fv = FindFirstVolumeW(vname, 128);
+        if (fv != INVALID_HANDLE_VALUE) {
+            do {
+                int match = (orig_guid[0] && !_wcsicmp(vname, orig_guid));
+                if (!match) {
+                    wchar_t vp[256];
+                    swprintf(vp, 256, L"%lsPSW\\psw-drivers.cmd", vname);
+                    if (GetFileAttributesW(vp) != INVALID_FILE_ATTRIBUTES) match = 1;
+                }
+                if (match) {
+                    wchar_t paths[512] = L""; DWORD plen = 0;
+                    int already_root = 0;
+                    if (GetVolumePathNamesForVolumeNameW(vname, paths, 512, &plen)) {
+                        for (wchar_t *p = paths; *p; p += wcslen(p) + 1) {
+                            if (_wcsicmp(p, root) == 0) already_root = 1;
+                            else DeleteVolumeMountPointW(p);
+                        }
+                    }
+                    if (already_root || SetVolumeMountPointW(root, vname)) {
+                        wprintf(L"pswsvc switchstick: %ls ready at %ls after %ds\n", vname, root, s + 3); fflush(stdout);
+                        FindVolumeClose(fv);
+                        return 0;
+                    }
+                }
+            } while (FindNextVolumeW(fv, vname, 128));
+            FindVolumeClose(fv);
+        }
+        Sleep(1000);
+    }
+    wprintf(L"pswsvc switchstick: WARNING %lc: did not return within 38s\n", letter); fflush(stdout);
+    return 1;
+}
+
+static BOOL WINAPI reboot_ctrl_ignore(DWORD ctrlType)
+{
+    (void)ctrlType;
+    return TRUE;   /* never let ExitWindowsEx / wpeutil kill our NtShutdownSystem watchdog prematurely */
+}
+
 static int usbcycle(long stick)
 {
     HDEVINFO set = SetupDiGetClassDevsW(&PswDiskIf, NULL, NULL, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
@@ -185,14 +421,27 @@ static int usbcycle(long stick)
         STORAGE_BUS_TYPE bus; BOOLEAN rem; ULONGLONG len = disk_len(det->DevicePath, &bus, &rem);
         long num = disk_number(det->DevicePath);
         wchar_t id[512] = L""; SetupDiGetDeviceInstanceIdW(set, &dev, id, 512, NULL);
-        if (bus != BusTypeUsb || len == 0 || num < 0 || num == stick) continue;
-        wprintf(L"pswsvc usbcycle: disk %ld %ls size %llu\n", num, id, len);
-        (void)set_noidle(dev.DevInst);   /* v1.6 */
+        if (!is_usb_disk(dev.DevInst, bus) || len == 0 || num < 0) continue;
+        if (num == stick) {
+            /* r6.2.24: disable idle power-down on the setup stick too (never cycled/detached while Setup runs) */
+            (void)set_noidle(dev.DevInst);
+            continue;
+        }
+        wprintf(L"pswsvc usbcycle: disk %ld %ls bus %d size %llu\n", num, id, (int)bus, len); fflush(stdout);
+        (void)set_noidle(dev.DevInst);   /* v1.6 / r6.2.25: device + parent USB hubs */
         DEVINST udev = 0; wchar_t uid[512] = L"";
         int has_uid = (find_usb_devnode(dev.DevInst, &udev, uid, 512) == 0);
-        int r = cycle_usb_port(dev.DevInst);
+        int b = switch_uas_to_bot(dev.DevInst);
+        /* r6.2.25: ALWAYS port-cycle after switching UAS -> USBSTOR too so the USB 3 bridge resets out of
+         * UAS AltSetting 1 (xHCI streams) and renegotiates the USB 3 link with U1/U2 LPM OFF. Use the
+         * pre-resolved udev handle because the old SCSI\DISK child devnode disappears during the switch. */
+        if (b == 1) Sleep(1000);
+        int r = has_uid ? cycle_usb_port_dev(udev) : cycle_usb_port(dev.DevInst);
         if (r) wprintf(L"pswsvc usbcycle:   port cycle not possible (%d)\n", r);
-        else { if (has_uid && cycled < 16) lstrcpynW(cids[cycled], uid, 512); cycled++; }
+        if (b == 1 || r == 0) {
+            if (has_uid && cycled < 16) lstrcpynW(cids[cycled], uid, 512);
+            cycled++;
+        }
     }
     SetupDiDestroyDeviceInfoList(set);
     if (cycled) {
@@ -203,7 +452,7 @@ static int usbcycle(long stick)
             Sleep(1000);
         }
     }
-    wprintf(L"pswsvc usbcycle: %d port(s) cycled\n", cycled);
+    wprintf(L"pswsvc usbcycle: %d port(s) cycled/switched\n", cycled);
     return 0;
 }
 
@@ -214,12 +463,28 @@ static int is_card_reader(const wchar_t *id)
     return wcsstr(u, L"SD/MMC") || wcsstr(u, L"MICRO_SD") || wcsstr(u, L"_SD&") || wcsstr(u, L"CARD") || wcsstr(u, L"READER") || wcsstr(u, L"_CF&") || wcsstr(u, L"MMC");
 }
 
-/* v1.12: USB disks that appear after the start get idle power-down off and one port cycle, like usbcycle did for the
- * disks that were there; each device instance only once; the stick and disks present at the start are skipped */
+/* r6.2.25: detect when Windows Setup has entered the file-copy phase so usbwatch NEVER port-cycles a disk mid-install */
+static int is_setup_copying(void)
+{
+    for (wchar_t d = L'C'; d <= L'Z'; d++) {
+        if (d == L'X') continue;
+        wchar_t bt[32];
+        swprintf(bt, 32, L"%lc:\\$WINDOWS.~BT", d);
+        if (GetFileAttributesW(bt) != INVALID_FILE_ATTRIBUTES) return 1;
+    }
+    return 0;
+}
+
+/* v1.12 / r6.2.25: USB disks that appear after the start get idle power-down off and one BOT switch + port cycle,
+ * like usbcycle did; stops automatically once Windows Setup starts copying files so a target disk is never disrupted mid-copy. */
 static int usbwatch(long stick)
 {
     static wchar_t seen[64][512]; int nseen = 0, round = 0;
     for (DWORD t = GetTickCount(); GetTickCount() - t < 30u * 60u * 1000u; round++) {
+        if (round > 0 && is_setup_copying()) {
+            wprintf(L"pswsvc usbwatch: Windows Setup file copy active ($WINDOWS.~BT detected) - stopping watcher\n"); fflush(stdout);
+            return 0;
+        }
         HDEVINFO set = SetupDiGetClassDevsW(&PswDiskIf, NULL, NULL, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
         if (set != INVALID_HANDLE_VALUE) {
             SP_DEVICE_INTERFACE_DATA ifd; ZeroMemory(&ifd, sizeof ifd); ifd.cbSize = sizeof ifd;
@@ -232,18 +497,22 @@ static int usbwatch(long stick)
                 if (known) continue;
                 STORAGE_BUS_TYPE bus; BOOLEAN rem; ULONGLONG len = disk_len(det->DevicePath, &bus, &rem);
                 long num = disk_number(det->DevicePath);
-                if (round > 0 && (bus != BusTypeUsb || len == 0)) continue;   /* not (yet) a USB disk with a size: look again later */
+                if (round > 0 && (!is_usb_disk(dev.DevInst, bus) || len == 0)) continue;   /* not (yet) a USB disk with a size: look again later */
                 if (nseen < 64) lstrcpynW(seen[nseen++], id, 512);
                 if (round == 0) continue;   /* there at the start: usbcycle handled it */
                 if (num == stick || is_noidle_set(dev.DevInst)) continue;   /* r6.2.23: never double-cycle a disk usbcycle already handled */
-                wprintf(L"pswsvc usbwatch: new USB disk %ld %ls size %llu - idle power-down off, port cycle\n", num, id, len); fflush(stdout);
+                wprintf(L"pswsvc usbwatch: new USB disk %ld %ls size %llu - idle power-down off, BOT/port cycle\n", num, id, len); fflush(stdout);
                 (void)set_noidle(dev.DevInst);
-                int r = cycle_usb_port(dev.DevInst);
+                DEVINST udev = 0; wchar_t uid[512] = L"";
+                int has_uid = (find_usb_devnode(dev.DevInst, &udev, uid, 512) == 0);
+                int b = switch_uas_to_bot(dev.DevInst);
+                if (b == 1) { wprintf(L"pswsvc usbwatch:   switched UAS -> USBSTOR (BOT)\n"); fflush(stdout); Sleep(1000); }
+                int r = has_uid ? cycle_usb_port_dev(udev) : cycle_usb_port(dev.DevInst);
                 wprintf(L"pswsvc usbwatch:   %ls\n", r ? L"port cycle not possible" : L"cycled"); fflush(stdout);
             }
             SetupDiDestroyDeviceInfoList(set);
         }
-        Sleep(3000);
+        Sleep(10000);   /* r6.2.24: calm WinPE disk enumeration polling during Setup */
     }
     return 0;
 }
@@ -261,7 +530,7 @@ static int usbreset(void)
         STORAGE_BUS_TYPE bus; BOOLEAN rem; ULONGLONG len = disk_len(det->DevicePath, &bus, &rem);
         wchar_t id[512] = L""; SetupDiGetDeviceInstanceIdW(set, &dev, id, 512, NULL);
         wprintf(L"pswsvc usbreset: %ls bus %d removable %d size %llu\n", id, (int)bus, (int)rem, len);
-        if (bus != BusTypeUsb || len != 0) continue;   /* v1.1: also "removable": a stuck bridge presents itself as an empty removable reader */
+        if (!is_usb_disk(dev.DevInst, bus) || len != 0) continue;   /* v1.1: also "removable": a stuck bridge presents itself as an empty removable reader */
         if (is_card_reader(id)) { wprintf(L"pswsvc usbreset:   empty card reader - not restarted\n"); continue; }   /* v1.12 */
         SP_PROPCHANGE_PARAMS pc; ZeroMemory(&pc, sizeof pc); pc.ClassInstallHeader.cbSize = sizeof(SP_CLASSINSTALL_HEADER);
         pc.ClassInstallHeader.InstallFunction = DIF_PROPERTYCHANGE; pc.StateChange = DICS_PROPCHANGE; pc.Scope = DICS_FLAG_GLOBAL;
@@ -300,7 +569,7 @@ static int keepawake(long disk)
             if (SetFilePointerEx(h, off, NULL, FILE_BEGIN)) (void)ReadFile(h, buf, 4096, &n, NULL);
             CloseHandle(h);
         }
-        Sleep(1000);
+        Sleep(15000);   /* r6.2.24: keep stick awake without interrupting install.wim reads every second */
     }
 }
 
@@ -846,7 +1115,7 @@ static int nvmewatch(const wchar_t *stick_drive, const wchar_t *nvmsi_src, const
                 }
             }
         }
-        Sleep(1000);
+        Sleep(5000);   /* r6.2.24: calm WinPE drive-letter polling during Setup */
     }
 }
 
@@ -855,6 +1124,8 @@ int wmain(int argc, wchar_t **argv)
     if (argc == 5 && !_wcsicmp(argv[1], L"nvmewatch")) return nvmewatch(argv[2], argv[3], argv[4]);   /* v2.1 */
     if (argc == 3 && !_wcsicmp(argv[1], L"addcert")) return addcert(argv[2]);   /* v2.0 */
     if (argc == 4 && !_wcsicmp(argv[1], L"nvmeinit")) return nvmeinit(argv[2], argv[3]);   /* v2.0 */
+    if (argc == 2 && !_wcsicmp(argv[1], L"checkts")) return is_testsigning_on() ? 0 : 577;   /* r6.2.25: instant testsigning gate */
+    if (argc == 3 && !_wcsicmp(argv[1], L"switchstick")) return switchstick(argv[2][0]);   /* r6.2.25: UAS installer stick -> BOT */
     if (argc == 2 && !_wcsicmp(argv[1], L"hidetestmode")) return hidetestmode();   /* v1.8 */
     if (argc == 4 && !_wcsicmp(argv[1], L"patchmui")) return patchmui(argv[2], argv[3]);   /* v1.9 */
     if (argc == 3 && !_wcsicmp(argv[1], L"stickdisk")) {   /* r6.2.23: resolve PhysicalDrive number without starting vds.exe */
@@ -870,7 +1141,26 @@ int wmain(int argc, wchar_t **argv)
         if (!e || *e || n < 0) { fwprintf(stderr, L"pswsvc keepawake: <disk> must be a disk number\n"); return 87; }
         return keepawake(n);
     }
-    if (argc == 2 && !_wcsicmp(argv[1], L"reboot")) {   /* #98: forced WinPE reboot fallback when wpeutil reboot hangs */
+    if ((argc == 2 || argc == 3) && !_wcsicmp(argv[1], L"spawnreboot")) {   /* r6.2.25: truly detached reboot process (0 inherited handles -> RunSynchronous never deadlocks) */
+        wchar_t self[MAX_PATH] = L"";
+        if (!GetModuleFileNameW(NULL, self, MAX_PATH)) return 1;
+        wchar_t cmd[MAX_PATH + 64];
+        if (argc == 3 && argv[2][0]) swprintf(cmd, MAX_PATH + 64, L"\"%ls\" reboot %lc", self, towupper(argv[2][0]));
+        else swprintf(cmd, MAX_PATH + 64, L"\"%ls\" reboot", self);
+        STARTUPINFOW si; PROCESS_INFORMATION pi;
+        ZeroMemory(&si, sizeof si); ZeroMemory(&pi, sizeof pi);
+        si.cb = sizeof si;
+        BOOL ok = CreateProcessW(self, cmd, NULL, NULL, FALSE,
+                                 DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
+                                 NULL, L"X:\\", &si, &pi);
+        if (ok) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
+        wprintf(L"pswsvc spawnreboot: %ls (err=%lu)\n", ok ? L"ok" : L"FAILED", ok ? 0UL : GetLastError());
+        return ok ? 0 : 1;
+    }
+    if ((argc == 2 || argc == 3) && !_wcsicmp(argv[1], L"reboot")) {   /* r6.2.25: flush NTFS/FAT volumes + wpeutil reboot + NtShutdownSystem watchdog */
+        wchar_t drv = (argc == 3 && argv[2][0]) ? towupper(argv[2][0]) : 0;
+        SetConsoleCtrlHandler(reboot_ctrl_ignore, TRUE);
+        SetProcessShutdownParameters(0x100, SHUTDOWN_NORETRY);
         HANDLE tok = NULL;
         if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &tok)) {
             TOKEN_PRIVILEGES tp; ZeroMemory(&tp, sizeof tp);
@@ -881,10 +1171,37 @@ int wmain(int argc, wchar_t **argv)
             }
             CloseHandle(tok);
         }
-        BOOL ok = InitiateSystemShutdownExW(NULL, NULL, 0, TRUE, TRUE, 0);
-        if (!ok) ok = ExitWindowsEx(EWX_REBOOT | EWX_FORCE, 0);
-        wprintf(L"pswsvc: reboot %s (error %lu)\n", ok ? L"ok" : L"FAILED", ok ? 0UL : GetLastError());
-        return ok ? 0 : 1;
+        flush_all_volumes(drv);
+        Sleep(1500);   /* allow psw-drivers.cmd (RunSynchronous) to exit cleanly before initiating reboot */
+        /* 1. Try WinPE's native wpeutil.exe reboot asynchronously (zero inherited handles) */
+        {
+            wchar_t wpe[] = L"X:\\Windows\\System32\\wpeutil.exe reboot";
+            STARTUPINFOW si; PROCESS_INFORMATION pi;
+            ZeroMemory(&si, sizeof si); ZeroMemory(&pi, sizeof pi);
+            si.cb = sizeof si;
+            if (CreateProcessW(L"X:\\Windows\\System32\\wpeutil.exe", wpe, NULL, NULL, FALSE,
+                               DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
+                               NULL, L"X:\\", &si, &pi)) {
+                CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+            }
+        }
+        Sleep(4000);   /* if wpeutil reboot did not complete within 4s, force kernel UEFI ResetSystem(WarmReentry) */
+        flush_all_volumes(drv);
+        {
+            typedef LONG (NTAPI *PFN_NtShutdownSystem)(ULONG Action);
+            HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+            PFN_NtShutdownSystem fn = ntdll ? (PFN_NtShutdownSystem)GetProcAddress(ntdll, "NtShutdownSystem") : NULL;
+            if (fn) {
+                LONG st = fn(1 /* ShutdownReboot */);
+                wprintf(L"pswsvc: NtShutdownSystem(Reboot) -> 0x%08lX\n", (unsigned long)st);
+                if (st == 0) return 0;
+            }
+            BOOL ok = InitiateSystemShutdownExW(NULL, NULL, 0, TRUE, TRUE, 0);
+            if (!ok) ok = ExitWindowsEx(EWX_REBOOT | EWX_FORCE | EWX_FORCEIFHUNG, 0);
+            Sleep(2000);
+            if (fn) fn(1 /* ShutdownReboot */);
+            return ok ? 0 : 1;
+        }
     }
     if (argc == 3 && !_wcsicmp(argv[1], L"usbwatch")) {   /* v1.12 */
         wchar_t *e = NULL; long n = wcstol(argv[2], &e, 10);

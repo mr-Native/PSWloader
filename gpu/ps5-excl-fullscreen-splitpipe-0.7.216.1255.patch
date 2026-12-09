@@ -1,0 +1,268 @@
+--- a/src/driver/kmd/bc250kmd.h
++++ b/src/driver/kmd/bc250kmd.h
+@@ -1579,6 +1579,9 @@
+ void WddmBuildTable(_Out_ DRIVER_INITIALIZATION_DATA* Data);
+ void WddmLevelStart(_Inout_ BC250_DEVICE* Device);  // StartDevice: the WDDMVersion of this start (WddmVersionCap)
+ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device);   // required resources fail before paging DDIs begin
++#if defined(BC250_PS5)
++void WddmRefreshPs5ScanoutHandshake(_Inout_ BC250_DEVICE* Device);
++#endif
+ void WddmSourceVisibility(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible);   // display.c's SetVidPnSourceVisibility
+ void WddmStop(_Inout_ BC250_DEVICE* Device);
+ // BD-296 part (b): display.c's BC250_ESCAPE_SET_DESKTOP_COMPOSITOR. Compositor: the caller's token user is a Window
+--- a/src/driver/kmd/dcn.c
++++ b/src/driver/kmd/dcn.c
+@@ -2029,6 +2029,11 @@
+     if (!Device->DcnPlaneFormats) return FALSE;
+     if (InterlockedCompareExchange(&Device->RuntimeDisplayChanged, 0, 0))
+         return InterlockedCompareExchange(&Device->RuntimePostValid, 0, 0) != 0;
++#if defined(BC250_PS5)
++    // 0.7.216.1255 (#99): PS5 split-pipe mirror programs both HUBP0 and HUBP3 format registers
++    // inside OTG0_MASTER_UPDATE_LOCK for all 32-bit 4bpp formats (ARGB8888, ABGR8888, ABGR2101010).
++    if (!Device->VidPnFlipEnabled && Device->Ps5SplitMirror) return TRUE;
++#endif
+     return !Device->Modeset.InheritedFixed;
+ }
+ 
+--- a/src/driver/kmd/modeset.c
++++ b/src/driver/kmd/modeset.c
+@@ -478,6 +478,16 @@
+         GuardLog("ps5 pipes: split %u single %u mirror %u (EnableScanoutAdmit 0 switches the mirror off) post %ux%u pitch %u",
+                  (UINT)Device->Ps5SplitPipe, (UINT)single, (UINT)Device->Ps5SplitMirror,
+                  Device->Post.Width, Device->Post.Height, Device->Post.Pitch);
++        // 0.7.216.1255 (#99): WddmStart ran before ModesetStart and with VidPnFlipEnabled == FALSE on PS5,
++        // so DcnCaptureFirmwareFormat and DirectFlipHandshake were skipped. Capture the firmware's ARGB8888
++        // format registers now and refresh the scan-out handshake once Ps5SplitMirror is proven.
++        if (Device->Ps5SplitMirror) {
++            const BOOLEAN formats = (BOOLEAN)(GuardReadSetting(L"EnableScanoutPlaneFormats", 1) != 0);
++            if (formats) DcnCaptureFirmwareFormat(Device);
++            GuardLog("ps5 pipes: plane formats %s", Device->DcnPlaneFormats ? "on" :
++                     formats ? "off (firmware format not decoded)" : "off (EnableScanoutPlaneFormats 0)");
++            WddmRefreshPs5ScanoutHandshake(Device);
++        }
+     }
+ #endif
+     if (NT_SUCCESS(status) && !m->InheritedSupport) status = STATUS_NOT_SUPPORTED;
+@@ -1373,7 +1383,6 @@
+         Device->DcnFirmwareAddress = (ULONGLONG)Device->Post.PhysicAddress.QuadPart;
+         Device->DcnFirmwarePitch = Pitch;              // the restore path's firmware surface at the new geometry
+         Device->DcnFirmwareKnown = TRUE;               // replay programmed HUBP0/3 at BC250_PS5_REPLAY_SURFACE
+-        if (Device->DcnPlaneFormats) Device->DcnPlaneFormat = BC250_PLANE_FORMAT_ARGB8888; // replay reset HUBP0/3 to ARGB8888
+         Device->InheritedSignal = *Signal;
+         m->InheritedSupport = BC250_SCALING_BIT(BC250_SCALING_IDENTITY);
+         m->Level = BC250_DISPLAY_MODES_OFF;            // K3: only the new native mode (scaled modes need their own plans)
+@@ -1387,6 +1396,9 @@
+         m->PipeChanged = FALSE;
+         m->Changes++;
+     }
++    // 0.7.216.1255 (#99): both adopt and rollback HpProgram replay HUBP0/3 + CNVC0/3 back to ARGB8888;
++    // reset DcnPlaneFormat unconditionally so the next ABGR8888/ABGR2101010 flip always reprograms format regs.
++    if (Device->DcnPlaneFormats) Device->DcnPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+     finish = WddmPrimaryExclusiveEnd(Device, Generation, TRUE);
+     m->LastStatus = finish;
+     ModesetLockRelease(m);
+--- a/src/driver/kmd/wddm.c
++++ b/src/driver/kmd/wddm.c
+@@ -5753,6 +5753,25 @@
+ }
+ 
+ #if defined(BC250_PS5)
++// 0.7.216.1255 (#99): ModesetStart runs after WddmStart and establishes Device->Ps5SplitMirror.
++// Refresh DirectFlipHandshake once the split-pipe mirror and firmware plane format are confirmed so
++// QueryAdapterInfo publishes bc250_scanout_caps when GPU DWM is active (CPU DWM still stands down in UMD).
++void WddmRefreshPs5ScanoutHandshake(_Inout_ BC250_DEVICE* Device)
++{
++    BC250_WDDM* wddm = WddmOf(Device);
++    if (wddm == NULL || Device->VidPnFlipEnabled || !Device->Ps5SplitMirror) return;
++    {
++        const BOOLEAN aligned =
++            ((Device->VramMcBase | (ULONGLONG)Device->VramPhysical.QuadPart) & 0xFFFull) == 0;
++        const BOOLEAN pathOpen = (BOOLEAN)(wddm->ScanoutAdmitGate && Device->Ps5SplitMirror &&
++            Device->VramEnabled && Device->Mmio != NULL && aligned &&
++            Device->Post.Width != 0 && Device->Post.Height != 0);
++        const BOOLEAN asked = (BOOLEAN)(GuardReadSetting(L"EnableDirectFlipHandshake", 1) != 0);
++        wddm->DirectFlipHandshake = (BOOLEAN)(asked && pathOpen);
++        GuardLog("wddm: PS5 DirectFlip handshake %s (plane formats %u)",
++                 wddm->DirectFlipHandshake ? "on" : "off", (ULONG)(Device->DcnPlaneFormats ? 1 : 0));
++    }
++}
+ // KMD v10.8 A/B test (16.11.2026, K1), only with /DBC250_PS5_V108_HOLD=1: after a non-native commit no new
+ // primary is mirrored, the pipes keep scanning the surface they had (the firmware's 1920-pitch one). A picture then
+ // (the top-left 1280x720 of the old desktop, scaled) means the new surfaces are the problem; a colour fill means the
+@@ -7207,7 +7226,14 @@
+     // page alignment its own flip clause demands instead (Bc250ScanoutCreateAlignment): the clause refuses
+     // any other base, and that refusal arrives after the OS has taken SharedPrimaryTransition, which it
+     // does not fall back from. Nothing else moves - 64 bytes for every other allocation, as before.
+-    info->Alignment = Bc250ScanoutCreateAlignment(object->ScanoutRequested ? 1 : 0);
++    // 0.7.216.1255 (#99): any VRAM-resident primary (including non-shared exclusive fullscreen primaries
++    // created without SCANOUT on CPU DWM) is scanned out by HUBP, which requires 4 KiB page alignment.
++    {
++        const BOOLEAN vramPrimary = (BOOLEAN)(!gdiType && !call->RecordPolicy.Aperture &&
++            (object->ScanoutRequested || (call->RecordAccess & BC250_SURFACE_RESOURCE_PRIMARY) != 0 ||
++             call->RecordVersion == 0));
++        info->Alignment = Bc250ScanoutCreateAlignment(vramPrimary ? 1 : 0);
++    }
+     info->HintedBank.Value = 0;
+     info->MaximumRenamingListLength = 0;
+     info->pAllocationUsageHint = NULL;
+@@ -8053,35 +8079,6 @@
+         table>MAXULONGLONG-(ULONGLONG)Device->VramPhysical.QuadPart) return STATUS_INVALID_PARAMETER;
+     // Capture every system-page dependency before publishing a virtual prefix.
+     // Local/mixed endpoints keep the table-shadow-aware path below; general
+-    // cross-page aliases in that path remain separate work.
+-    if(bytes>PAGE_SIZE && (src&(PAGE_SIZE-1))==(dst&(PAGE_SIZE-1))) {
+-        ULONG* record=(ULONG*)Build->pDmaBufferPrivateData;
+-        ULONG capacity=Build->DmaSize,written=0;
+-        unsigned next=Build->MultipassOffset;
+-        if(progress==bytes)return STATUS_SUCCESS;
+-        if(!record || Build->DmaBufferPrivateDataSize<=PAGING_PRIVATE_HEADER_BYTES)
+-            return STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
+-        if(capacity>PagingPrivateQueuedDirectCapacity(Build->DmaBufferPrivateDataSize))
+-            capacity=PagingPrivateQueuedDirectCapacity(Build->DmaBufferPrivateDataSize);
+-        status=GfxPagingBuildVirtualPageGraph(Device,Root,src,dst,bytes,
+-            (PUCHAR)record+PAGING_PRIVATE_HEADER_BYTES,originalOffset,capacity,
+-            Build->MultipassOffset,&written,&next);
+-        if(status!=STATUS_NOT_SUPPORTED) {
+-            if(status!=STATUS_SUCCESS && status!=STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER)return status;
+-            if(written) {
+-                NTSTATUS publish=WddmPublishPagingRecord(Build,written,FALSE,0,0);
+-                if(!NT_SUCCESS(publish))return publish;
+-            }
+-            Build->MultipassOffset=next;*Moved=status==STATUS_SUCCESS?bytes:0;
+-            return status;
+-        }
+-        status=STATUS_SUCCESS;
+-    }
+-    if(graphResume)return STATUS_INVALID_PARAMETER;
+-    tablePhysical=(ULONGLONG)Device->VramPhysical.QuadPart+table;
+-    while (progress<bytes) {
+-        ULONG count=(ULONG)(PAGE_SIZE-((src+progress)&(PAGE_SIZE-1)));
+-        ULONG destinationRoom=(ULONG)(PAGE_SIZE-((dst+progress)&(PAGE_SIZE-1)));
+         ULONG written=0,capacity=Build->DmaSize;
+         ULONG* record=(ULONG*)Build->pDmaBufferPrivateData;
+         BC250_PAGING_COPY_SLICE slice;
+@@ -12376,6 +12373,18 @@
+     if (d.Refused) return STATUS_DEVICE_BUSY;
+     if (d.NeedWriter) {
+         if (!WddmPrimaryExclusiveBegin(Device, BC250_WRITER_DESTROY, &generation)) return STATUS_DEVICE_BUSY;
++#if defined(BC250_PS5)
++        // 0.7.216.1255 (#99): on PS5 split-pipe mirror (!VidPnFlipEnabled), WddmPrimaryExclusiveBegin does not
++        // run DcnWriterBridge. Retire both HUBP0 and HUBP3 back to the firmware surface before VidMm frees
++        // and reuses this allocation's VRAM (prevents freed-VRAM colored scanline corruption on resize/exit).
++        if (!Device->VidPnFlipEnabled && Device->Ps5SplitMirror &&
++            InterlockedCompareExchange64(&Wddm->ScanoutObject, 0, 0) == (LONG64)Serial &&
++            DcnOtgRunning(Device)) {
++            const NTSTATUS ret = DcnFlipToFirmwareSurface(Device);
++            if (!NT_SUCCESS(ret))
++                GuardLog("wddm: PS5 DestroyAllocation firmware restore status 0x%08X", (ULONG)ret);
++        }
++#endif
+         status = WddmSection(Device, WddmDestroyTakeLocked, &d);
+         if (!NT_SUCCESS(status)) {
+             WddmWriterSectionFailure(Device, Wddm, status);
+@@ -12516,6 +12525,22 @@
+             admit=BC250_SCANOUT_ALIGNMENT;
+         else {
+             admit=Bc250ScanoutAdmit(allocation?&candidate:NULL,width,height,BC250_WDDM_SEGMENT_VRAM,&pitch,&bytes);
++#if defined(BC250_PS5)
++            // 0.7.216.1255 (#99): on PS5 split-pipe mirror (!VidPnFlipEnabled), DCN can only scan out
++            // 4 KiB-aligned VRAM surfaces (never Aperture/GTT), and non-ARGB8888 formats require captured
++            // firmware format registers (DcnPlaneFormatsOpen). Refuse unscannable candidates honestly here
++            // instead of silently swallowing DcnFlipSourceAddress failures as STATUS_SUCCESS.
++            if (admit == BC250_SCANOUT_ADMIT_OK && !device->VidPnFlipEnabled && device->Ps5SplitMirror &&
++                allocation != NULL) {
++                if (args->PrimarySegment != BC250_WDDM_SEGMENT_VRAM)
++                    admit = BC250_SCANOUT_SEGMENT;
++                else if (candidate.Address & (ULONGLONG)(BC250_SCANOUT_ADDRESS_ALIGNMENT - 1ul))
++                    admit = BC250_SCANOUT_ALIGNMENT;
++                else if (Bc250PlaneFormatOf(candidate.Format) != BC250_PLANE_FORMAT_ARGB8888 &&
++                         !DcnPlaneFormatsOpen(device))
++                    admit = BC250_SCANOUT_FORMAT;
++            }
++#endif
+         }
+         InterlockedIncrement(&wddm->ScanoutAdmits[admit]);
+         if (candidate.ScanoutRequested) InterlockedIncrement(&wddm->ScanoutRequests);
+@@ -12528,6 +12553,12 @@
+         else {
+             scanout=candidate.ScanoutRequested?TRUE:FALSE;
+             if (scanout) scanoutObject=allocation;
++#if defined(BC250_PS5)
++            // 0.7.216.1255 (#99): track every allocation mirrored onto HUBP0/3 on PS5 (including non-shared
++            // exclusive-fullscreen VRAM primaries without SCANOUT) so DestroyAllocation retires it cleanly.
++            if (!device->VidPnFlipEnabled && device->Ps5SplitMirror && allocation != NULL)
++                scanoutObject = allocation;
++#endif
+             // Admission guarantees a plane encoding of the row's own size (scanout_admit.h).
+             planeFormat=Bc250PlaneFormatOf(candidate.Format);
+             status=STATUS_SUCCESS;
+@@ -12604,31 +12635,57 @@
+     {
+         // The flip gate is closed (EnableVidPnFlip): publish only. The software timer reports Desired.
+ #if defined(BC250_PS5)
+-        // PS5 B-mini (13.11.2026): DWM presents only by flips here (13.11.: presents 0, blits 0, flips 1640),
+-        // so HDMI kept the POST framebuffer. With the split pipe verified at start, the changed primary is programmed
+-        // into pipe 0 and pipe 3 through DcnFlipSourceAddress and all its checks (card address translation,
+-        // AddressAllowed, ARGB8888, full size), as a next-VSync flip. The software timer still reports Desired. A
+-        // refusal or failure leaves the plane on what it showed and the flip is still reported as published, as path A
+-        // always did; the counters say which.
++        // PS5 B-mini + 0.7.216.1255 (#99): mirror the primary onto both halves of the split pipe (pipe 0 + pipe 3)
++        // through DcnFlipSourceAddress (card address translation, AddressAllowed, ARGB8888/ABGR8888/ABGR2101010,
++        // full size). Track ScanoutObject BEFORE programming hardware so DestroyAllocation retires the surface
++        // before VidMm reuses its VRAM. Never silently swallow a clean client/exclusive refusal as STATUS_SUCCESS.
++        BOOLEAN ps5MirroredOk = FALSE;
+         if (device->Ps5SplitMirror && (args->hAllocation || (address != 0 && Ps5HpBlackPending())) &&
+             (changed || wddm->PrimaryNeedsRestore || Ps5HpBlackPending()) && NT_SUCCESS(status) &&
+-            !Ps5HoldNonNative(device)) {   /* v7: + owed restore; v10.8 test: hold; 0.7.216.1253/1254 (#99): + pending black clear */
++            !Ps5HoldNonNative(device)) {
++            const LONG64 currentObj = InterlockedCompareExchange64(&wddm->ScanoutObject, 0, 0);
++            const LONG64 record = args->hAllocation ? (LONG64)(scanoutObject ? scanoutObject->Serial : 0ull) : currentObj;
++            const LONG64 previous = InterlockedExchange64(&wddm->ScanoutObject, record);
+             ULONGLONG physical = 0;
+             BOOLEAN wrote = FALSE;
+             NTSTATUS mirror = DcnFlipSourceAddress(device, (ULONGLONG)address, pitch, planeFormat, bytes, FALSE,
+                                                    &physical, &wrote);
+             flip->Ps5Mirror = TRUE; flip->Ps5MirrorWrote = wrote; flip->Ps5MirrorStatus = mirror;
+             flip->Ps5MirrorPitch = pitch; flip->Ps5MirrorPhysical = physical;
+-            if (NT_SUCCESS(mirror)) InterlockedIncrement(&device->Ps5MirrorFlips);
+-            else InterlockedIncrement(&device->Ps5MirrorRefused);
+-            if (wrote && !NT_SUCCESS(mirror)) device->Ps5SplitMirror = FALSE;   // an MMIO failure: stop mirroring
+-            if (wrote && NT_SUCCESS(mirror)) Ps5HpAfterFlip(device);          // v10.18: end of the mode change's black
++            if (NT_SUCCESS(mirror)) {
++                ps5MirroredOk = TRUE;
++                InterlockedIncrement(&device->Ps5MirrorFlips);
++                if (planeFormat < BC250_PLANE_FORMATS) InterlockedIncrement(&wddm->ScanoutFlipsByFormat[planeFormat]);
++                if (wrote) Ps5HpAfterFlip(device);          // v10.18: end of the mode change's black
++            } else {
++                InterlockedIncrement(&device->Ps5MirrorRefused);
++                if (!wrote) {
++                    InterlockedCompareExchange64(&wddm->ScanoutObject, previous, record);
++                    if (exclusive || scanout || args->PrimarySegment != BC250_WDDM_SEGMENT_VRAM ||
++                        planeFormat != BC250_PLANE_FORMAT_ARGB8888) {
++                        if (exclusive && immediate) InterlockedIncrement(&wddm->ExclusiveRefused);
++                        else if (exclusive) InterlockedIncrement(&wddm->ExclusiveFailed);
++                        flip->Result = mirror;
++                        InterlockedExchange(&wddm->PrimarySequence, (LONG)(generation + 2u));
++                        return TRUE;
++                    }
++                } else {
++                    device->Ps5SplitMirror = FALSE;         // an MMIO failure: stop mirroring
++                }
++            }
+         }
+ #endif
+         WddmFlipPublish(wddm, args, pitch, bytes, planeFormat);
+         wddm->PrimaryNeedsRestore = FALSE;
+         wddm->DesiredOwed = immediate ? FALSE : TRUE;
+-        if (changed) { InterlockedIncrement(&wddm->Flips); InterlockedExchange64(&wddm->ScanoutObject, 0); }
++        if (changed) {
++            InterlockedIncrement(&wddm->Flips);
++#if defined(BC250_PS5)
++            if (!ps5MirroredOk && !device->Ps5SplitMirror) InterlockedExchange64(&wddm->ScanoutObject, 0);
++#else
++            InterlockedExchange64(&wddm->ScanoutObject, 0);
++#endif
++        }
+         flip->Result = STATUS_SUCCESS;
+     }
+     else if (!changed && !(immediate && DcnFlipPending(device, (ULONGLONG)address)))

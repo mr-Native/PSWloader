@@ -417,6 +417,23 @@ Step 'pswloader check' {
   $gp = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd'
   if ((Test-Path "$gp\Parameters") -and -not (Test-Path "$gp\SharedState\StateV2") -and @(Get-CimInstance Win32_PnPEntity -Filter "Service='bc250kmd'" -ErrorAction SilentlyContinue | Where-Object { $_.ConfigManagerErrorCode -ne 0 }).Count) {
     Chk 2 'Graphics settings' 'The graphics driver could not create its settings at its first start.' 'device:bc250kmd' }
+  # #109: detect Display Rescue / Safe Display mode (EnableHotplugModeSet=0 or ps5pwr HotplugMode=0) locking Windows to 1080p60
+  try {
+    $kmdP = Get-ItemProperty "$gp\Parameters" -ErrorAction SilentlyContinue
+    $pwrP = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters' -ErrorAction SilentlyContinue
+    $hmsVal = if ($kmdP) { $kmdP.EnableHotplugModeSet } else { $null }
+    $edidVal = if ($kmdP) { $kmdP.Ps5EdidDescriptor } else { $null }
+    $hmVal = if ($pwrP) { $pwrP.HotplugMode } else { $null }
+    $dispSt = [string](Get-ItemProperty 'HKLM:\SOFTWARE\PSWloader\Display' -Name State -ErrorAction SilentlyContinue).State
+    if ($hmsVal -eq 0 -or $hmVal -eq 0) {
+      $srcTxt = if ($dispSt) { " (state=$dispSt)" } else { '' }
+      Chk 1 'Display mode' "Safe display mode (display rescue$srcTxt) is active - Windows is locked to the boot resolution (1920x1080@60) and monitor resolutions are hidden. Run Troubleshoot to restore normal display mode." 'displaymode'
+    } elseif ((Test-Path "$gp\SharedState\StateV2") -and $null -eq $edidVal) {
+      Chk 1 'Display mode' 'Monitor EDID mode setting (Ps5EdidDescriptor) is missing - run Troubleshoot to restore native monitor resolutions.' 'displaymode'
+    } else {
+      Chk 0 'Display mode' 'Normal display mode (monitor resolutions enabled).'
+    }
+  } catch { }
   $wp = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5wifi\Parameters' -ErrorAction SilentlyContinue
   # the driver records how far the chip start got (Stage 10 = ready); Stage 5 = the chip did not answer after the
   # firmware download, Windows still lists the adapter as OK and finds no networks
@@ -475,25 +492,54 @@ Step 'pswloader check' {
   if ($uip -and $uip -notmatch '(?i)\\pswbot\.sys$') { Chk 1 'USB disk mode' 'USB disks use UAS, which can crash the PS5 USB stack.' 'usbbot' }
   elseif ($uld -and $uld -notmatch '(?i)\\pswbot\.sys$' -and (Get-CimInstance Win32_SystemDriver -Filter "Name='UASPStor'").State -eq 'Running') { Chk 1 'USB disk mode' 'Bulk-Only is set and takes effect after the next restart.' }
   elseif ($uip) { Chk 0 'USB disk mode' 'USB disks run Bulk-Only (the stable mode).' }
-  # v1.16.0 (PSWloader v1.3.3): generic PCVR / VR readiness check (Vulkan ICD x64/WoW64, ADL/H.264 MFT, USB suspend off, OpenXR runtime, clean DWM MPO)
+  # v1.16.0 / v1.18.0 (PSWloader v1.3.4-r9): generic PCVR / VR readiness check (Vulkan ICD x64/WoW64, ADL, COM+MF H.264 MFT, USB suspend off, OpenXR runtime, clean DWM MPO)
   try {
     $vk64Ok = @((Get-ItemProperty 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -ErrorAction SilentlyContinue).PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' -and (Test-Path $_.Name) }).Count -gt 0
     $vk32Ok = @((Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers' -ErrorAction SilentlyContinue).PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' -and (Test-Path $_.Name) }).Count -gt 0
     $mpoBroken = ((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\Dwm' -Name OverlayTestMode -ErrorAction SilentlyContinue).OverlayTestMode -eq 5)
     $usbNoSusp = ((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\USB' -Name DisableSelectiveSuspend -ErrorAction SilentlyContinue).DisableSelectiveSuspend -eq 1)
-    $gpuCls = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0000'
-    $vk64Path = [string]@((Get-ItemProperty $gpuCls -ErrorAction SilentlyContinue).VulkanDriverName)[0]
+    $gpuClsBase = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
+    $gProps = @(Get-ChildItem $gpuClsBase -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^\d{4}$' } |
+      ForEach-Object { Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue } |
+      Where-Object { $_.VulkanDriverName -and (@($_.VulkanDriverName)[0] -match '(?i)(ps5gpu|bc250kmd)\.inf') }) | Select-Object -First 1
+    if (-not $gProps) { $gProps = Get-ItemProperty "$gpuClsBase\0000" -ErrorAction SilentlyContinue }
+    $vk64Path = if ($gProps -and $gProps.VulkanDriverName) { [string]@($gProps.VulkanDriverName)[0] } else { '' }
     $dsRoot = if ($vk64Path) { Split-Path (Split-Path $vk64Path -Parent) -Parent } else { '' }
     $adlOk = [bool]($dsRoot -and (Test-Path (Join-Path $dsRoot 'adl\atiadlxx.dll')))
+    $mftDll = if ($dsRoot) { Join-Path $dsRoot 'mft\amdgpu_wddm_mft_h264.dll' } else { '' }
+    if (-not ($mftDll -and (Test-Path $mftDll))) {
+      $mftCand = @(Get-ChildItem "$env:SystemRoot\System32\DriverStore\FileRepository\ps5gpu.inf_*\mft\amdgpu_wddm_mft_h264.dll" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending) | Select-Object -First 1
+      if ($mftCand) { $mftDll = $mftCand.FullName }
+    }
+    $mftStaged = [bool]($mftDll -and (Test-Path $mftDll))
+    $mftOk = $false
+    if ($mftStaged) {
+      $hklm64 = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+      try {
+        $kInproc = $hklm64.OpenSubKey('SOFTWARE\Classes\CLSID\{A32438F0-0D79-4CA9-A5BF-9F3C80837253}\InprocServer32')
+        $kTf = $hklm64.OpenSubKey('SOFTWARE\Classes\MediaFoundation\Transforms\A32438F0-0D79-4CA9-A5BF-9F3C80837253')
+        $kCat = $hklm64.OpenSubKey('SOFTWARE\Classes\MediaFoundation\Transforms\Categories\F79EAC7D-E545-4387-BDEE-D647D7BDE42A\A32438F0-0D79-4CA9-A5BF-9F3C80837253')
+        $curDll = if ($kInproc) { [string]$kInproc.GetValue('') } else { '' }
+        $curTm = if ($kInproc) { [string]$kInproc.GetValue('ThreadingModel') } else { '' }
+        $curFl = if ($kTf) { $kTf.GetValue('MFTFlags') } else { $null }
+        $curAttr = if ($kTf) { @($kTf.GetValue('Attributes')) } else { @() }
+        $curIn = if ($kTf) { @($kTf.GetValue('InputTypes')) } else { @() }
+        $curOut = if ($kTf) { @($kTf.GetValue('OutputTypes')) } else { @() }
+        $hasCat = ($null -ne $kCat)
+        if ($kInproc) { $kInproc.Close() }; if ($kTf) { $kTf.Close() }; if ($kCat) { $kCat.Close() }
+        $mftOk = [bool]($curDll -and (Test-Path $curDll) -and ($curTm -ieq 'Both') -and ([int]$curFl -gt 0) -and ($curAttr.Count -gt 0) -and ($curIn.Count -ge 32) -and ($curOut.Count -ge 32) -and $hasCat)
+      } finally { $hklm64.Close() }
+    }
     $oxr = [string](Get-ItemProperty 'HKLM:\SOFTWARE\Khronos\OpenXR\1' -Name ActiveRuntime -ErrorAction SilentlyContinue).ActiveRuntime
     $vrParts = @()
     if ($vk64Ok -and $vk32Ok) { $vrParts += 'Vulkan ICD x64+x86' } elseif ($vk64Ok) { $vrParts += 'Vulkan ICD x64' } else { $vrParts += 'Vulkan ICD missing' }
     if ($adlOk) { $vrParts += 'ADL' }
+    if ($mftStaged) { if ($mftOk) { $vrParts += 'H.264 MFT' } else { $vrParts += 'H.264 MFT not registered' } }
     if ($mpoBroken) { $vrParts += 'stale OverlayTestMode=5 (causes DWM DX12 crashes)' }
     if ($usbNoSusp) { $vrParts += 'USB suspend off' }
     if ($oxr) { $vrParts += ('OpenXR: ' + (Split-Path $oxr -Leaf)) }
-    if ($vk64Ok -and $usbNoSusp -and -not $mpoBroken) { Chk 0 'PCVR / VR readiness' (($vrParts -join ', ') + '.') }
-    else { Chk 1 'PCVR / VR readiness' (($vrParts -join ', ') + ' (run PSWloader updater to fix).') }
+    if ($vk64Ok -and $usbNoSusp -and -not $mpoBroken -and (-not $mftStaged -or $mftOk)) { Chk 0 'PCVR / VR readiness' (($vrParts -join ', ') + '.') }
+    else { Chk 1 'PCVR / VR readiness' (($vrParts -join ', ') + ' (use Troubleshoot to repair).') 'pcvr' }
   } catch { }
   # code 28 = no driver: about 20 Sony PCI functions of the console have no Windows driver - expected, not counted
   $bad = @(Get-CimInstance Win32_PnPEntity -ErrorAction SilentlyContinue | Where-Object { $_.ConfigManagerErrorCode -notin 0, 28 })

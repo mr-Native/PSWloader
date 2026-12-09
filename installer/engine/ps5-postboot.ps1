@@ -47,7 +47,11 @@ try {
     if ($null -eq (Get-ItemProperty $pk -Name $kv[0] -ErrorAction SilentlyContinue).($kv[0])) { New-ItemProperty $pk -Name $kv[0] -PropertyType DWord -Value $kv[1] -Force | Out-Null; $hotplugChanged = $true; L "hotplug setting $($kv[0])=$($kv[1]) set (active from the next start)" } }
   $a = (Get-ItemProperty $b).Active; $d = "$b\Generations\$a\Data"
   $gens = @(Get-ChildItem "$b\Generations" -ErrorAction SilentlyContinue)
-  $gpu = @(Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -match 'VEN_1002&DEV_13[0-9A-F]{2}' })
+  # v1.3.4-r7 (#107): match ONLY the PS5 GPU (Display class / DEV_13F* or DEV_13D*), never HDMI Audio DEV_13EA/13EB!
+  $gpu = @(Get-PnpDevice -PresentOnly | Where-Object {
+    ($_.Class -eq 'Display' -and $_.InstanceId -match 'VEN_1002&DEV_13[0-9A-F]{2}') -or
+    ($_.InstanceId -match 'VEN_1002&DEV_13(F[0-9A-F]|D[0-9A-F])')
+  })
   $desk = @(Get-Process explorer -ErrorAction SilentlyContinue).Count -gt 0
   $old = (Get-ItemProperty $d -ErrorAction SilentlyContinue).UnconfirmedStarts
   if ($gpu.Count -and $gpu[0].Status -eq 'OK') { New-ItemProperty $d -Name UnconfirmedStarts -PropertyType DWord -Value 0 -Force | Out-Null }

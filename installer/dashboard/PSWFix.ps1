@@ -67,7 +67,22 @@ function Invoke-Tool([string]$Exe, [string[]]$ArgList, [int]$Sec = 120) {   # ex
     @{ Code = $code; Out = $out; TimedOut = -not $done }
   } finally { Remove-Item -LiteralPath $o, $e -Force -ErrorAction SilentlyContinue } }
 function Hex([object]$v) { if ($null -eq $v) { return '' }; '0x{0:X}' -f ([BitConverter]::ToUInt32([BitConverter]::GetBytes([int64]$v), 0)) }
-function Get-SvcDevices([string]$Svc) { @(Get-CimInstance Win32_PnPEntity -Filter "Service='$Svc'" -ErrorAction SilentlyContinue) }
+function Get-SvcDevices([string]$Svc) {
+  $list = @(Get-CimInstance Win32_PnPEntity -Filter "Service='$Svc'" -ErrorAction SilentlyContinue)
+  if ($list.Count) { return $list }
+  # #107: WMI Win32_PnPEntity can return empty for a Code 43 device on 26H2; fall back to Get-PnpDevice
+  $pnp = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object {
+    $_.Service -eq $Svc -or ($Svc -eq 'bc250kmd' -and (($_.Class -eq 'Display' -and $_.InstanceId -match 'VEN_1002&DEV_13[0-9A-F]{2}') -or $_.InstanceId -match 'VEN_1002&DEV_13(F[0-9A-F]|D[0-9A-F])'))
+  })
+  @(foreach ($d in $pnp) {
+    $errCode = 0
+    if ($d.Status -ne 'OK') {
+      $pc = Get-DevProp $d.InstanceId 'DEVPKEY_Device_ProblemCode'
+      $errCode = if ($null -ne $pc -and [int]$pc -gt 0) { [int]$pc } else { 43 }
+    }
+    [pscustomobject]@{ PNPDeviceID = $d.InstanceId; Name = $d.FriendlyName; Service = $d.Service; ConfigManagerErrorCode = $errCode }
+  })
+}
 function Get-DevProp([string]$Id, [string]$Key) { try { (Get-PnpDeviceProperty -InstanceId $Id -KeyName $Key -ErrorAction Stop).Data } catch { $null } }
 function Wait-Devices([string]$Svc, [int]$Sec) {   # until every device of the service works, at most $Sec seconds; -> the devices with a problem
   $t0 = Get-Date
@@ -184,6 +199,11 @@ function Fix-Device([string]$Svc, $c, [bool]$Missing) {
     return New-FixResult $cause $act 'restart' $NextRestart }
   # 2. not visible at all
   if (-not $devs.Count) {
+    if ($Svc -eq 'bc250kmd' -and (Reset-GpuBootLoopGuard)) {
+      $g = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { ($_.Class -eq 'Display' -and $_.InstanceId -match 'VEN_1002&DEV_13[0-9A-F]{2}') -or $_.InstanceId -match 'VEN_1002&DEV_13(F[0-9A-F]|D[0-9A-F])' })
+      foreach ($gd in $g) { [void](Invoke-Tool 'pnputil.exe' @('/restart-device', $gd.InstanceId) 90) }
+      return New-FixResult 'the graphics driver boot-loop guard refused to start after repeated unconfirmed starts' 'boot-loop counter reset to 0 and graphics driver restarted' 'restart' $NextRestart
+    }
     if (-not $pkg) { return New-FixResult "the PSWloader $what driver is not installed and its package is not on this Windows" 'nothing changed' 'manual' $NextUpdater }
     return New-FixResult "Windows does not see the $what hardware - the console did not report it at this start (Windows not started through PSWloader, or the hardware is switched off in the firmware)" 'nothing changed' 'manual' 'Start Windows through PSWloader from GameOS; if it stays missing, create a support zip (Tools).' }
   $bad = @($devs | Where-Object { $_.ConfigManagerErrorCode -ne 0 })
@@ -194,8 +214,26 @@ function Fix-Device([string]$Svc, $c, [bool]$Missing) {
   if ($Svc -eq 'ps5pwr') {   # never restarted or reinstalled while Windows runs
     $r = Install-Package $Svc; return New-FixResult $cause $r.Text $(if ($r.Ok) { 'restart' } else { 'failed' }) $(if ($r.Ok) { $NextRestart } else { $NextUpdater }) }
   switch ($cc.Code) {
-    22 { if ($Svc -eq 'bc250kmd') { [void](Reset-GpuBootLoopGuard) }
+    22 { if ($Svc -eq 'bc250kmd') {
+           [void](Reset-GpuBootLoopGuard)
+           # #109: if the GPU was disabled by Display Rescue (basic), also clear Safe Display (EnableHotplugModeSet=0 / HotplugMode=0) so monitor resolutions return
+           $kmdK = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters'
+           $pwrK = 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters'
+           $wasRescue = ((Get-ItemProperty $kmdK -Name EnableHotplugModeSet -ErrorAction SilentlyContinue).EnableHotplugModeSet -eq 0) -or ((Get-ItemProperty $pwrK -Name HotplugMode -ErrorAction SilentlyContinue).HotplugMode -eq 0)
+           if ($wasRescue) {
+             if (Test-Path $kmdK) {
+               New-ItemProperty -Path $kmdK -Name EnableHotplugModeSet -PropertyType DWord -Value 7 -Force | Out-Null
+               New-ItemProperty -Path $kmdK -Name Ps5EdidDescriptor -PropertyType DWord -Value 1 -Force | Out-Null
+             }
+             if (Test-Path $pwrK) { Remove-ItemProperty -Path $pwrK -Name HotplugMode -Force -ErrorAction SilentlyContinue }
+             $dk = 'HKLM:\SOFTWARE\PSWloader\Display'
+             if (Test-Path $dk) { New-ItemProperty -Path $dk -Name State -PropertyType String -Value 'normal' -Force | Out-Null }
+           }
+         }
          [void](Invoke-Tool 'pnputil.exe' @('/enable-device', $bad[0].PNPDeviceID) 60); $left = Wait-Devices $Svc 20
+         if ($Svc -eq 'bc250kmd' -and $wasRescue) {
+           return New-FixResult "$cause (disabled by display rescue)" 'graphics device turned on and normal display mode restored (EnableHotplugModeSet=7, Ps5EdidDescriptor=1)' 'restart' $NextRestart
+         }
          return New-FixResult $cause 'device turned on again' $(if ($left.Count) { 'failed' } else { 'fixed' }) $(if ($left.Count) { $NextRestart }) }
     32 { $k = "HKLM:\SYSTEM\CurrentControlSet\Services\$Svc"; $was = (Get-ItemProperty $k -Name Start -ErrorAction SilentlyContinue).Start
          Set-ItemProperty $k -Name Start -Value 3 -Type DWord; [void](Restart-Devices $Svc); $left = Wait-Devices $Svc 20
@@ -598,16 +636,136 @@ function Fix-BootPart {
   }
   $ciDst = Join-Path $drvRoot 'EFI\Microsoft\Boot\CiPolicies\Active'
   New-Item -ItemType Directory -Force -Path $ciDst -ErrorAction SilentlyContinue | Out-Null
-  $cips = @(Get-ChildItem "$env:SystemDrive\PSWSetup\payload\cks" -Filter '*.cip' -ErrorAction SilentlyContinue)
+  Get-ChildItem -LiteralPath $ciDst -Filter '._*.cip' -Force -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+  $cips = @(Get-ChildItem "$env:SystemDrive\PSWSetup\payload\cks" -Filter '*.cip' -ErrorAction SilentlyContinue | Where-Object { -not $_.Name.StartsWith('._') })
   if (-not $cips.Count) {
     foreach ($sp in (Get-Partition -ErrorAction SilentlyContinue | Where-Object { $_.GptType -eq $espType -and $_.DiskNumber -ne $dn })) {
       $v = ($sp.AccessPaths | Where-Object { $_ -like '\\?\Volume*' } | Select-Object -First 1)
-      if ($v) { $cips += @(Get-ChildItem (Join-Path $v 'EFI\Microsoft\Boot\CiPolicies\Active') -Filter '*.cip' -ErrorAction SilentlyContinue) }
+      if ($v) { $cips += @(Get-ChildItem (Join-Path $v 'EFI\Microsoft\Boot\CiPolicies\Active') -Filter '*.cip' -ErrorAction SilentlyContinue | Where-Object { -not $_.Name.StartsWith('._') }) }
     }
   }
   foreach ($cip in $cips) { Copy-Item -LiteralPath $cip.FullName -Destination (Join-Path $ciDst $cip.Name) -Force -ErrorAction SilentlyContinue }
   if ($addedLetter) { Remove-PartitionAccessPath -InputObject $own -AccessPath $drvRoot -ErrorAction SilentlyContinue }
   New-FixResult "Windows disk $dn lacked its own EFI System Partition or Boot Manager" "created EFI boot partition on disk $dn and wrote Windows Boot Manager + CKS policy" 'restart' $NextRestart
+}
+
+function Fix-DisplayMode {
+  $kmdK = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters'
+  $pwrK = 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters'
+  $hms = (Get-ItemProperty $kmdK -Name EnableHotplugModeSet -ErrorAction SilentlyContinue).EnableHotplugModeSet
+  $edid = (Get-ItemProperty $kmdK -Name Ps5EdidDescriptor -ErrorAction SilentlyContinue).Ps5EdidDescriptor
+  $hm = (Get-ItemProperty $pwrK -Name HotplugMode -ErrorAction SilentlyContinue).HotplugMode
+  $disp = Join-Path $PSScriptRoot 'PSWDisplay.ps1'
+  if (Test-Path -LiteralPath $disp) {
+    [void](Invoke-Tool 'powershell.exe' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $disp, '-Mode', 'Set', '-State', 'normal', '-By', 'troubleshoot') 60)
+  } else {
+    if (Test-Path $kmdK) {
+      New-ItemProperty -Path $kmdK -Name EnableHotplugModeSet -PropertyType DWord -Value 7 -Force | Out-Null
+      New-ItemProperty -Path $kmdK -Name Ps5EdidDescriptor -PropertyType DWord -Value 1 -Force | Out-Null
+    }
+    if (Test-Path $pwrK) { Remove-ItemProperty -Path $pwrK -Name HotplugMode -Force -ErrorAction SilentlyContinue }
+    [void](Reset-GpuBootLoopGuard)
+  }
+  $cause = if ($hms -eq 0 -or $hm -eq 0) {
+    "safe display mode (display rescue) was active (EnableHotplugModeSet=$hms, HotplugMode=$hm), locking Windows to the boot resolution (1920x1080@60)"
+  } else {
+    "monitor EDID descriptor setting was missing (Ps5EdidDescriptor=$edid)"
+  }
+  New-FixResult $cause 'restored normal display mode (EnableHotplugModeSet=7, Ps5EdidDescriptor=1, HotplugMode cleared)' 'restart' $NextRestart
+}
+
+function Get-CksLicenseValue {
+  try {
+    if (-not ('PswFixNative.Slc' -as [type])) {
+      Add-Type -Namespace PswFixNative -Name Slc -MemberDefinition '[DllImport("Slc.dll", CharSet = CharSet.Unicode)] public static extern int SLGetWindowsInformationDWORD(string pwszValueName, out uint pdwValue);' -ErrorAction Stop
+    }
+    [uint32]$v = 0
+    $hr = [PswFixNative.Slc]::SLGetWindowsInformationDWORD('CodeIntegrity-AllowConfigurablePolicy-CustomKernelSigners', [ref]$v)
+    if ($hr -eq 0) { return [int]$v } else { return 0 }
+  } catch { return -1 }
+}
+
+function Fix-CksPolicy {
+  $cipName = '{C8424424-16CB-4E5F-A0D9-4B7DDF387BFE}.cip'
+  $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue
+  $edId = if ($cv) { [string]$cv.EditionID } else { '' }
+  $osBuild = if ($cv) { "$($cv.CurrentBuild).$($cv.UBR)" } else { 'unknown' }
+  $cksLic = Get-CksLicenseValue
+  $utcNow = (Get-Date).ToUniversalTime()
+  $cp = $null
+  try {
+    $ciRaw = CiTool.exe --list-policies -json 2>$null
+    if ($ciRaw) { $cp = ($ciRaw | ConvertFrom-Json).Policies | Where-Object { $_.FriendlyName -like '*PS5-CKS*' } | Select-Object -First 1 }
+  } catch { }
+  if ($cp -and $cp.IsSignedPolicy -and $cp.IsEnforced -and $cp.IsAuthorized) {
+    return New-FixResult 'PS5-CKS-2026 policy is authorized and enforced' 'nothing changed' 'fixed' ''
+  }
+
+  # 1) Offline clock before CKS certificate NotBefore (2026-11-27)
+  if ($utcNow -lt [datetime]'2026-11-28T00:00:00Z') {
+    try { Set-Date -Date ([datetime]'2026-12-08T12:00:00Z').ToLocalTime() -ErrorAction Stop | Out-Null } catch { }
+    [void](Invoke-Tool 'w32tm.exe' @('/resync', '/nowait') 15)
+    if ($cksLic -eq 1) {
+      return New-FixResult "system UTC clock was $($utcNow.ToString('u')) (before CKS certificate NotBefore 2026-11-27)" 'advanced system clock past certificate NotBefore' 'restart' 'Restart Windows and update PSWloader.elf to r8 or newer so offline boots start with a valid clock.'
+    }
+  }
+
+  # Locate Windows disk EFI System Partition
+  $espType = '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}'
+  $sysPart = $null; $own = $null; $addedLetter = $false; $drvRoot = ''
+  try {
+    $sysPart = Get-Partition -DriveLetter $env:SystemDrive.TrimEnd(':') -ErrorAction Stop
+    $own = Get-Partition -DiskNumber $sysPart.DiskNumber -ErrorAction SilentlyContinue | Where-Object { $_.GptType -eq $espType } | Select-Object -First 1
+    if ($own -and -not $own.DriveLetter) {
+      Add-PartitionAccessPath -InputObject $own -AssignDriveLetter -ErrorAction Stop
+      $own = Get-Partition -DiskNumber $own.DiskNumber -PartitionNumber $own.PartitionNumber
+      if ($own.DriveLetter) { $addedLetter = $true }
+    }
+    if ($own -and $own.DriveLetter) { $drvRoot = "$($own.DriveLetter):\" }
+  } catch { L "Fix-CksPolicy ESP lookup: $($_.Exception.Message)" }
+
+  try {
+    # 2) Windows does not license Custom Kernel Signers (Home edition or pre-April-2026 build < 26100.8328)
+    if ($cksLic -eq 0 -or ($edId -match '^Core')) {
+      $why = if ($edId -match '^Core') {
+        "Windows 11 Home ($edId, build $osBuild) does not support Custom Kernel Signers (CustomKernelSigners=0)"
+      } else {
+        "Windows $edId build $osBuild reports CustomKernelSigners=0 (Microsoft CKS requires the April 2026 update KB5083631 / 26100.8328+ or 26H2 26300+)"
+      }
+      if ($drvRoot) {
+        $actCip = Join-Path $drvRoot "EFI\Microsoft\Boot\CiPolicies\Active\$cipName"
+        $pendDir = Join-Path $drvRoot 'PSWloader\cks-pending'
+        $pendCip = Join-Path $pendDir $cipName
+        if (Test-Path -LiteralPath $actCip) {
+          New-Item -ItemType Directory -Force $pendDir | Out-Null
+          Move-Item -LiteralPath $actCip -Destination $pendCip -Force
+          Set-Content -LiteralPath (Join-Path $drvRoot 'PSWloader\cks-deferred.txt') -Value $why -Encoding ASCII
+          return New-FixResult $why 'moved PS5-CKS-2026 policy to ESP\PSWloader\cks-pending so UEFI boots in safe compatibility mode (no 0xc0000428 / F8-7 loop)' 'restart' 'Restart Windows (it will now boot without F8/7). Install Windows Updates (April 2026 KB5083631 / 26100.8328+ on Pro/Enterprise/Education) or use an April 2026+ ISO for full Secure Boot + CKS.'
+        }
+      }
+      return New-FixResult $why 'CKS policy already deferred (compatibility mode)' 'manual' 'Install Windows Updates (April 2026 KB5083631 / 26100.8328+ on Windows 11 Pro/Enterprise/Education) or reinstall using an April 2026+ ISO.'
+    }
+
+    # 3) Windows DOES support CKS (CustomKernelSigners=1), check/restore .cip onto ESP
+    if ($cksLic -eq 1 -and $drvRoot) {
+      $actDir = Join-Path $drvRoot 'EFI\Microsoft\Boot\CiPolicies\Active'
+      $actCip = Join-Path $actDir $cipName
+      $pendCip = Join-Path $drvRoot "PSWloader\cks-pending\$cipName"
+      $srcCip = @($pendCip, 'C:\PSWSetup\payload\cks\' + $cipName) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+      if (-not (Test-Path -LiteralPath $actCip) -and $srcCip) {
+        New-Item -ItemType Directory -Force $actDir | Out-Null
+        Get-ChildItem -LiteralPath $actDir -Filter '._*.cip' -Force -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+        Copy-Item -LiteralPath $srcCip -Destination $actCip -Force
+        Remove-Item -LiteralPath (Join-Path $drvRoot 'PSWloader\cks-deferred.txt') -Force -ErrorAction SilentlyContinue
+        [void](Invoke-Tool 'bcdedit.exe' @('/deletevalue', '{current}', 'testsigning') 30)
+        return New-FixResult "Windows supports CKS (CustomKernelSigners=1 on $edId $osBuild) but PS5-CKS-2026 policy was not in ESP CiPolicies\Active" 'restored PS5-CKS-2026 policy to ESP and cleared BCD testsigning' 'restart' $NextRestart
+      }
+    }
+  } finally {
+    if ($addedLetter -and $own -and $drvRoot) { Remove-PartitionAccessPath -InputObject $own -AccessPath $drvRoot -ErrorAction SilentlyContinue }
+  }
+
+  return New-FixResult "PS5-CKS-2026 policy not enforced (CustomKernelSigners=$cksLic, $edId $osBuild)" 'nothing changed - policy is present on ESP but not authorized by Windows' 'manual' 'Ensure PSWloader.elf is r8 or newer and Windows 11 Pro/Enterprise/Education is updated to April 2026+ (26100.8328+); if upgraded from an older Secure-Boot-OFF install, run Windows Reset or clean install with an April 2026+ ISO.'
 }
 
 # ---------------------------------------------------------------- findings without a repair: cause and next step
@@ -640,6 +798,116 @@ function Get-Manual($c) {
   if ([int]$c.state -ge 2) { return New-FixResult ([string]$c.detail) 'nothing changed - no automatic repair for this' 'manual' $NextZip }
   $null }
 
+function Fix-Pcvr {
+  $done = @()
+  $gpuClsBase = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
+  $gProps = @(Get-ChildItem $gpuClsBase -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^\d{4}$' } |
+    ForEach-Object { Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue } |
+    Where-Object { $_.VulkanDriverName -and (@($_.VulkanDriverName)[0] -match '(?i)(ps5gpu|bc250kmd)\.inf') }) | Select-Object -First 1
+  if (-not $gProps) { $gProps = Get-ItemProperty "$gpuClsBase\0000" -ErrorAction SilentlyContinue }
+  $vk64 = if ($gProps -and $gProps.VulkanDriverName) { @($gProps.VulkanDriverName)[0] } else { '' }
+  $vk32 = if ($gProps -and $gProps.VulkanDriverNameWow) { @($gProps.VulkanDriverNameWow)[0] } else { '' }
+  $mft64 = ''
+  if ($vk64 -and (Test-Path $vk64)) {
+    $k64 = 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers'
+    if (-not (Test-Path $k64)) { New-Item -Path $k64 | Out-Null }
+    (Get-Item $k64).Property | Where-Object { $_ -match '(?i)(ps5gpu|bc250kmd)\.inf' -and $_ -ne $vk64 } | ForEach-Object { Remove-ItemProperty -Path $k64 -Name $_ -Force -ErrorAction SilentlyContinue }
+    New-ItemProperty -Path $k64 -Name $vk64 -Value 0 -PropertyType DWord -Force | Out-Null
+    $done += 'Vulkan ICD x64 registered'
+    $mft64 = Join-Path (Split-Path (Split-Path $vk64 -Parent) -Parent) 'mft\amdgpu_wddm_mft_h264.dll'
+  }
+  if ($vk32 -and (Test-Path $vk32)) {
+    $k32 = 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers'
+    if (-not (Test-Path $k32)) { New-Item -Path $k32 | Out-Null }
+    (Get-Item $k32).Property | Where-Object { $_ -match '(?i)(ps5gpu|bc250kmd)\.inf' -and $_ -ne $vk32 } | ForEach-Object { Remove-ItemProperty -Path $k32 -Name $_ -Force -ErrorAction SilentlyContinue }
+    New-ItemProperty -Path $k32 -Name $vk32 -Value 0 -PropertyType DWord -Force | Out-Null
+    $done += 'Vulkan ICD x86 registered'
+  }
+  if ((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\Dwm' -Name OverlayTestMode -ErrorAction SilentlyContinue).OverlayTestMode -eq 5) {
+    Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\Dwm' -Name OverlayTestMode -ErrorAction SilentlyContinue
+    $done += 'removed stale OverlayTestMode=5'
+  }
+  if ((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\USB' -Name DisableSelectiveSuspend -ErrorAction SilentlyContinue).DisableSelectiveSuspend -ne 1) {
+    if (-not (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\USB')) { New-Item -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\USB' | Out-Null }
+    New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\USB' -Name DisableSelectiveSuspend -Value 1 -PropertyType DWord -Force | Out-Null
+    $done += 'USB selective suspend disabled'
+  }
+  if (-not ($mft64 -and (Test-Path $mft64))) {
+    $mftCand = @(Get-ChildItem "$env:SystemRoot\System32\DriverStore\FileRepository\ps5gpu.inf_*\mft\amdgpu_wddm_mft_h264.dll" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending) | Select-Object -First 1
+    if ($mftCand) { $mft64 = $mftCand.FullName }
+  }
+  $mftErr = ''
+  if ($mft64 -and (Test-Path $mft64)) {
+    try {
+      if (-not ('PswMftReg.Native' -as [type])) {
+        Add-Type -Language CSharp -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace PswMftReg {
+  public static class Native {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern IntPtr LoadLibraryW(string lpFileName);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool FreeLibrary(IntPtr hModule);
+    [DllImport("kernel32.dll", CharSet = CharSet.Ansi, SetLastError = true)] private static extern IntPtr GetProcAddress(IntPtr hModule, string procName);
+    [DllImport("mfplat.dll")] private static extern int MFStartup(uint version, uint flags);
+    [DllImport("mfplat.dll")] private static extern int MFShutdown();
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int BuildFn(uint which, byte[] buffer, uint capacity, out uint needed);
+    private static byte[] ReadBlob(BuildFn fn, uint which, out int hr) {
+      uint needed = 0; int r = fn(which, null, 0u, out needed);
+      if (needed == 0 || (r < 0 && r != unchecked((int)0x8007007A))) { hr = r; return null; }
+      byte[] buf = new byte[needed]; hr = fn(which, buf, needed, out needed);
+      return hr >= 0 ? buf : null;
+    }
+    public static bool BuildAll(string dllPath, out byte[] attrs, out byte[] inTypes, out byte[] outTypes, out uint mftFlags, out int hr) {
+      attrs = null; inTypes = null; outTypes = null; mftFlags = 0; hr = unchecked((int)0x80004005);
+      int mf = MFStartup(0x00020070u, 1u); if (mf < 0) { hr = mf; return false; }
+      IntPtr h = IntPtr.Zero;
+      try {
+        h = LoadLibraryW(dllPath); if (h == IntPtr.Zero) { hr = Marshal.GetHRForLastWin32Error(); return false; }
+        IntPtr fp = GetProcAddress(h, "Bc250BuildMftRegistration"); if (fp == IntPtr.Zero) { hr = Marshal.GetHRForLastWin32Error(); return false; }
+        BuildFn fn = (BuildFn)Marshal.GetDelegateForFunctionPointer(fp, typeof(BuildFn));
+        attrs = ReadBlob(fn, 0u, out hr); if (attrs == null) return false;
+        inTypes = ReadBlob(fn, 1u, out hr); if (inTypes == null) return false;
+        outTypes = ReadBlob(fn, 2u, out hr); if (outTypes == null) return false;
+        byte[] fl = ReadBlob(fn, 3u, out hr); if (fl == null || fl.Length < 4) return false;
+        mftFlags = BitConverter.ToUInt32(fl, 0); hr = 0; return true;
+      } finally { if (h != IntPtr.Zero) FreeLibrary(h); MFShutdown(); }
+    }
+  }
+}
+'@ -ErrorAction Stop
+      }
+      [byte[]]$mftAttrs = $null; [byte[]]$mftIn = $null; [byte[]]$mftOut = $null; [uint32]$mftFlags = 0; [int]$mftHr = 0
+      if ([PswMftReg.Native]::BuildAll($mft64, [ref]$mftAttrs, [ref]$mftIn, [ref]$mftOut, [ref]$mftFlags, [ref]$mftHr)) {
+        $hklm64 = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+        try {
+          $k = $hklm64.CreateSubKey('SOFTWARE\Classes\CLSID\{A32438F0-0D79-4CA9-A5BF-9F3C80837253}', $true); if ($k) { $k.SetValue('', 'BC-250 H.264 Encoder MFT', [Microsoft.Win32.RegistryValueKind]::String); $k.Close() }
+          $k = $hklm64.CreateSubKey('SOFTWARE\Classes\CLSID\{A32438F0-0D79-4CA9-A5BF-9F3C80837253}\InprocServer32', $true); if ($k) { $k.SetValue('', $mft64, [Microsoft.Win32.RegistryValueKind]::String); $k.SetValue('ThreadingModel', 'Both', [Microsoft.Win32.RegistryValueKind]::String); $k.Close() }
+          $k = $hklm64.CreateSubKey('SOFTWARE\Classes\MediaFoundation\Transforms\A32438F0-0D79-4CA9-A5BF-9F3C80837253', $true)
+          if ($k) {
+            $k.SetValue('', 'BC-250 H.264 Encoder MFT', [Microsoft.Win32.RegistryValueKind]::String)
+            $k.SetValue('MFTFlags', [BitConverter]::ToInt32([BitConverter]::GetBytes($mftFlags), 0), [Microsoft.Win32.RegistryValueKind]::DWord)
+            $k.SetValue('InputTypes', $mftIn, [Microsoft.Win32.RegistryValueKind]::Binary)
+            $k.SetValue('OutputTypes', $mftOut, [Microsoft.Win32.RegistryValueKind]::Binary)
+            $k.SetValue('Attributes', $mftAttrs, [Microsoft.Win32.RegistryValueKind]::Binary)
+            $k.Close()
+          }
+          $k = $hklm64.CreateSubKey('SOFTWARE\Classes\MediaFoundation\Transforms\Categories\F79EAC7D-E545-4387-BDEE-D647D7BDE42A\A32438F0-0D79-4CA9-A5BF-9F3C80837253', $true); if ($k) { $k.Close() }
+        } finally { $hklm64.Close() }
+        $done += 'BC-250 H.264 Encoder MFT registered (COM + Media Foundation)'
+      } else {
+        $mftErr = "Bc250BuildMftRegistration failed (0x$($mftHr.ToString('X8')))"
+      }
+    } catch { $mftErr = $_.Exception.Message }
+  }
+  if ($mftErr) {
+    return New-FixResult "PCVR / H.264 encoder MFT registration could not be completed ($mftErr)" $(if ($done.Count) { $done -join '; ' } else { 'nothing changed' }) 'failed' $NextUpdater
+  }
+  if (-not $done.Count) {
+    return New-FixResult 'Vulkan ICD or H.264 encoder MFT files were not found in the active driver package' 'nothing changed' 'manual' $NextUpdater
+  }
+  New-FixResult 'PCVR Vulkan ICD, USB power, or H.264 Media Foundation encoder MFT registration was incomplete' ($done -join '; ') 'fixed' ''
+}
+
 function Invoke-Fix($c) {
   $key, $arg = ([string]$c.fix) -split ':', 2
   switch ($key) {
@@ -660,11 +928,14 @@ function Invoke-Fix($c) {
     'crashes' { return Fix-Crashes $c }
     'servicecrashes' { return Fix-ServiceCrashes $c }
     'bootpart' { return Fix-BootPart }
+    'cks' { return Fix-CksPolicy }
+    'displaymode' { return Fix-DisplayMode }
+    'pcvr' { return Fix-Pcvr }
   }
   New-FixResult "no automatic repair for '$($c.fix)'" 'nothing changed' 'manual' $NextUpdater }
 
 # ---------------------------------------------------------------- run
-$Order = @{ bootpart = 0; hardware = 1; testsigning = 2; driver = 3; device = 4; m2filter = 5; usbbot = 6; watchtask = 7; task = 8; service = 9; network = 10; freespace = 11; hdmiaudio = 12; crashes = 13; servicecrashes = 14 }
+$Order = @{ bootpart = 0; hardware = 1; cks = 2; testsigning = 3; driver = 4; device = 5; displaymode = 6; m2filter = 7; usbbot = 8; watchtask = 9; task = 10; service = 11; network = 12; freespace = 13; hdmiaudio = 14; pcvr = 15; crashes = 16; servicecrashes = 17 }
 try {
   L '--- troubleshooting started'
   P 5 'Reading the last check'

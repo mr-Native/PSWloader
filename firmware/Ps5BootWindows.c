@@ -710,7 +710,13 @@ STATIC EFI_HANDLE mPs5BootSelected;
 #ifndef PS5_WARM_RECORD
 #define PS5_WARM_RECORD   0x111806040ULL
 #define PS5_WARM_LASTBOOT 0x111806060ULL
+#define PS5_WARM_PREEBS   0x1118061E0ULL   /* r6.2.25: [0] "PSWPREB1", [1] consecutive pre-EBS bootloader reset count */
+#elif !defined(PS5_WARM_PREEBS)
+STATIC UINT64 mPs5WarmPreEbsFallback[2];
+#define PS5_WARM_PREEBS   ((UINT64)(UINTN)mPs5WarmPreEbsFallback)
 #endif
+#define PS5_WARM_PREEBS_MAGIC 0x3142455250575350ULL   /* "PSWPREB1" */
+STATIC UINT32 mPs5PreEbsFails;
 STATIC BOOLEAN mPs5WarmDirect, mPs5WarmDirectHit, mPs5WarmNotified;
 /* r5.25.12 (the restart must also work for Windows installed on USB): L[3] of the last-boot record marks a USB boot
  * device ("PSWUSB1"); a warm run then waits up to 60 s for its target (USB disks and bridges re-enumerate late) */
@@ -853,6 +859,7 @@ STATIC VOID EFIAPI Ps5WarmBeforeEbs(IN EFI_EVENT Event, IN VOID *Context)
 STATIC VOID Ps5WarmReadRecord(VOID)
 {
   volatile UINT64 *R=(volatile UINT64 *)(UINTN)PS5_WARM_RECORD, *L=(volatile UINT64 *)(UINTN)PS5_WARM_LASTBOOT;
+  volatile UINT64 *Pe=(volatile UINT64 *)(UINTN)PS5_WARM_PREEBS;
   *(volatile UINT64 *)(UINTN)PS5_WARM_LOGCELL=0;   /* r5.25.11: warm-log cell (LogExportDxe: a warm run's snapshots go to \PS5WARM.LOG) */
 #if defined(PS5_WARM_EBS_STEPS)
   *(volatile UINT64 *)(UINTN)0x111806300ULL=0;   /* diagnostic: only a warm run's BeforeExitBootServices publishes the frame buffer */
@@ -863,7 +870,7 @@ STATIC VOID Ps5WarmReadRecord(VOID)
 #if defined(PS5_WARM_WATCHDOG)
   Ps5WarmProgress(45);
 #endif
-  if(R[0]!=0x314D524157575350ULL)return;   /* not a warm re-entry */
+  if(R[0]!=0x314D524157575350ULL){Pe[0]=0;Pe[1]=0;mPs5PreEbsFails=0;return;}   /* not a warm re-entry */
 #if defined(PS5_WARM_PROBE) && (PS5_WARM_PROBE == 75 || PS5_WARM_PROBE == 76)
   *(volatile UINT64 *)(UINTN)0x1118061B0ULL=0x314E555257575350ULL;   /* "PSWWRUN1" */
 #endif
@@ -886,16 +893,32 @@ STATIC VOID Ps5WarmReadRecord(VOID)
   UINT64 Flags=R[1];
   R[0]=0;
   if(Flags&4) {   /* r5.25.13: started as a firmware update - behave like a start from GameOS (start screen, no direct boot) */
+    Pe[0]=0;Pe[1]=0;mPs5PreEbsFails=0;
     mPs5UpdateRun=TRUE;
     DEBUG((DEBUG_ERROR,"PS5 firmware update: running %a, started by the built-in firmware\n",PS5_FW_RELEASE));
     return;
   }
   if(Flags&1) {
+    Pe[0]=0;Pe[1]=0;mPs5PreEbsFails=0;
 #ifdef PS5_NATIVE_SETUP
     mPs5ForceSetup=TRUE;
 #endif
     DEBUG((DEBUG_ERROR,"PS5 warm re-entry: the OS asked for the firmware UI - opening the Boot Manager\n"));
     return;
+  }
+  if(Flags&32) {   /* r6.2.25: OS bootloader called ResetSystem() before ExitBootServices() (e.g. CKS/SecureBoot rejection) */
+    UINT64 Prev=(Pe[0]==PS5_WARM_PREEBS_MAGIC)?Pe[1]:0;
+    Pe[0]=PS5_WARM_PREEBS_MAGIC;Pe[1]=Prev+1;mPs5PreEbsFails=(UINT32)Pe[1];
+    DEBUG((DEBUG_ERROR,"PS5 warm re-entry: pre-ExitBootServices bootloader reset #%u detected\n",mPs5PreEbsFails));
+#ifdef PS5_NATIVE_SETUP
+    if(mPs5PreEbsFails>=2) {
+      mPs5ForceSetup=TRUE;
+      DEBUG((DEBUG_ERROR,"PS5 warm re-entry: repeated pre-ExitBootServices resets (%u) - opening Boot Manager to break bootloop\n",mPs5PreEbsFails));
+      return;
+    }
+#endif
+  } else {
+    Pe[0]=0;Pe[1]=0;mPs5PreEbsFails=0;
   }
   mPs5WarmUsb=(L[0]==0x315453414C575350ULL && L[3]==PS5_WARM_LASTUSB);   /* r5.25.12 */
   if(Flags&2){CopyMem(&mPs5WarmGuid,(VOID *)&R[2],16);mPs5WarmDirect=TRUE;
@@ -1111,6 +1134,117 @@ STATIC VOID Ps5FirmwareUpdateConfirm(EFI_HANDLE Esp,EFI_HANDLE Alt)
     Root->Close(Root);
   }
 }
+/* v1.3.4-beta-r7: FAT32-free + Warm-Restart VRAM reconfiguration from \PS5UEFI.CFG (vram=1024..8192 MiB).
+ * Reads vram=<MiB> from the boot/config ESP, clamps safely above TMRs ("PSWVRAM1" at 0x111000800 and HOBs),
+ * reprograms the 15 GPU VRAM/whitelist MMIO registers (same as shellcode_hv configure_vram) with immediate
+ * readback verification, and triggers a <1s warm re-entry so Ps5ResetSystemLib patches the HOB RAM/VRAM split.
+ * If hardware/PSP locked any register during Windows, restores original values and continues safely. */
+#define PS5_VRAM_CELL   0x111806500ULL
+#define PS5_VRAM_MAGIC  0x3152565753504555ULL
+#define PS5_VRAM_TOP    0x470000000ULL
+#define PS5_VRAM_FBBASE 0xF400000000ULL
+#define PS5_GPU_MMIO    0xE0600000ULL
+STATIC VOID Ps5VramWriteRegs(UINT64 Base,UINT64 Size) {
+  UINT64 End=Base+Size-1, FbTop=PS5_VRAM_FBBASE+Size-1;
+  volatile UINT32 *M=(volatile UINT32 *)(UINTN)PS5_GPU_MMIO;
+  M[0x378c/4]=(UINT32)(Size>>20);
+  M[0xa5ac/4]=(UINT32)(Base>>24);
+  M[0xa5d4/4]=(UINT32)(Base>>24);
+  M[0xa5d8/4]=(UINT32)(End>>24);
+  M[0xa600/4]=(UINT32)(PS5_VRAM_FBBASE>>24);
+  M[0xa604/4]=(UINT32)(FbTop>>24);
+  M[0x6a15c/4]=(UINT32)(Base>>24);
+  M[0x6a184/4]=(UINT32)(Base>>24);
+  M[0x6a188/4]=(UINT32)(End>>24);
+  M[0x6a1b0/4]=(UINT32)(PS5_VRAM_FBBASE>>24);
+  M[0x6a1b4/4]=(UINT32)(FbTop>>24);
+  M[0x24850/4]=(UINT32)(Base>>12);
+  M[0x24854/4]=(UINT32)(End>>12);
+  M[0x24878/4]=(UINT32)(Base>>12);
+  M[0x2487c/4]=(UINT32)(End>>12);
+  MemoryFence();
+}
+STATIC VOID Ps5PeekSettings (EFI_HANDLE Esp, struct ps5_settings *Out);
+STATIC EFI_STATUS Ps5PowerPresetSave (EFI_HANDLE Esp);
+STATIC VOID Ps5VramApplyFromSettings(EFI_HANDLE BootEsp,EFI_HANDLE ConfigEsp) {
+  volatile UINT32 *M=(volatile UINT32 *)(UINTN)PS5_GPU_MMIO;
+  UINT32 CurMb=M[0x378c/4], CurFbBase=M[0xa600/4]&0xFFFFFFu, CurFbTop=M[0xa604/4]&0xFFFFFFu;
+  if (CurFbBase!=0xF400u || CurFbTop<CurFbBase) return;
+  UINT64 CurBytes=((UINT64)(CurFbTop-CurFbBase)+1ULL)<<24;
+  if (CurBytes!=((UINT64)CurMb<<20) || CurBytes<(512ULL<<20) || CurBytes>(8ULL<<30)) return;
+  /* Bidirectional sync: if PSWloader.elf booted with an explicit vram.txt ("psw_vram_txt=1" in cmdline at 0x20000),
+   * let vram.txt win on this cold boot and sync its value into \PS5UEFI.CFG so later warm restarts keep it. */
+  CHAR8 *CmdAt=(CHAR8 *)(UINTN)0x20000ULL;
+  CHAR8 *Vtxt=AsciiStrStr(CmdAt,"psw_vram_txt=1");
+  if (Vtxt!=NULL) {
+    Vtxt[0]='X'; AsmWbinvd();
+    EFI_HANDLE TargetEsp=BootEsp?BootEsp:ConfigEsp;
+    if (TargetEsp!=NULL && CurMb>=1024u && CurMb<=8192u && (CurMb%512u)==0) {
+      struct ps5_settings CurCfg; Ps5PeekSettings(TargetEsp,&CurCfg);
+      if (CurCfg.vram!=CurMb) {
+        mPs5SetFile=CurCfg; mPs5Set=CurCfg; mPs5Set.vram=CurMb; mPs5SetValid=TRUE;
+        EFI_STATUS Sv=Ps5PowerPresetSave(TargetEsp);
+        DEBUG((DEBUG_ERROR,"PS5 vram: manual vram.txt (%u MiB) synced into \\PS5UEFI.CFG (%r)\n",CurMb,Sv));
+      } else {
+        DEBUG((DEBUG_ERROR,"PS5 vram: manual vram.txt (%u MiB) matches \\PS5UEFI.CFG\n",CurMb));
+      }
+    }
+    return;
+  }
+  struct ps5_settings S; UINT32 ReqMb=0;
+  if (BootEsp!=NULL) { Ps5PeekSettings(BootEsp,&S); ReqMb=S.vram; }
+  if (!ReqMb && ConfigEsp!=NULL && ConfigEsp!=BootEsp) { Ps5PeekSettings(ConfigEsp,&S); ReqMb=S.vram; }
+  if (ReqMb<1024u || ReqMb>8192u || (ReqMb%512u)!=0) return;
+  UINT64 Target=(UINT64)ReqMb<<20;
+  volatile UINT64 *V=(volatile UINT64 *)(UINTN)PS5_VRAM_CELL;
+  if (V[0]==PS5_VRAM_MAGIC && V[1]==Target && (V[3]==2 || V[3]==3)) return;
+  /* Clamp safely above all TMRs (PSWVRAM1 at 0x111000800) and above the HOB RAM start */
+  UINT64 Step=16ULL<<20, Floor=512ULL<<20;
+  UINT64 NewBase=PS5_VRAM_TOP-Target;
+  if (NewBase<0x113000000ULL) NewBase=0x113000000ULL;
+  volatile UINT64 *Tmr=(volatile UINT64 *)(UINTN)0x111000800ULL;
+  if (Tmr[0]==0x314D415256575350ULL) {
+    UINT64 Nt=Tmr[3]; if (Nt>6) Nt=6;
+    for (UINT64 I=0;I<Nt;I++) {
+      UINT64 Ts=Tmr[4+2*I], Te=Tmr[5+2*I];
+      if (Te>Ts && Ts<PS5_VRAM_TOP && Te>NewBase) {
+        UINT64 Nb=(Te+Step-1)&~(Step-1);
+        if (Nb>NewBase) NewBase=Nb;
+      }
+    }
+  }
+  /* Also clamp against the actual HOB immediately below OldBase so WarmPatchVramHob always succeeds */
+  UINT64 OldBase=PS5_VRAM_TOP-CurBytes;
+  CONST UINT8 *Hob=(CONST UINT8 *)(UINTN)0x40000000ULL;
+  for (UINTN Off=0; Off<32768; ) {
+    UINT16 Type=*(CONST UINT16 *)(Hob+Off), Len=*(CONST UINT16 *)(Hob+Off+2);
+    if (Len<8 || Type==0xFFFF) break;
+    if (Type==3 && Len>=48) {
+      UINT32 Rt=*(CONST UINT32 *)(Hob+Off+24);
+      UINT64 St=*(CONST UINT64 *)(Hob+Off+32), Sz=*(CONST UINT64 *)(Hob+Off+40);
+      if (Rt==0 && St+Sz==OldBase && NewBase<St+(16ULL<<20)) NewBase=St+(16ULL<<20);
+    }
+    Off+=Len;
+  }
+  if (NewBase>PS5_VRAM_TOP-Floor) NewBase=PS5_VRAM_TOP-Floor;
+  Target=PS5_VRAM_TOP-NewBase;
+  if (Target==CurBytes) { V[0]=PS5_VRAM_MAGIC; V[1]=Target; V[2]=CurBytes; V[3]=2; return; }
+  DEBUG((DEBUG_ERROR,"PS5 vram: requesting %u MiB (clamped %Lu MiB, current %Lu MiB)\n",ReqMb,Target>>20,CurBytes>>20));
+  Ps5VramWriteRegs(NewBase,Target);
+  UINT32 RbMb=M[0x378c/4], RbGcOff=M[0xa5ac/4], RbGcTop=M[0xa604/4]&0xFFFFFFu, RbMmOff=M[0x6a15c/4], RbMmTop=M[0x6a1b4/4]&0xFFFFFFu;
+  UINT32 ExpOff=(UINT32)(NewBase>>24), ExpTop=(UINT32)((PS5_VRAM_FBBASE+Target-1)>>24);
+  if (RbMb!=(UINT32)(Target>>20) || RbGcOff!=ExpOff || RbGcTop!=ExpTop || RbMmOff!=ExpOff || RbMmTop!=ExpTop) {
+    Ps5VramWriteRegs(OldBase,CurBytes);
+    V[0]=PS5_VRAM_MAGIC; V[1]=Target; V[2]=CurBytes; V[3]=3; AsmWbinvd();
+    DEBUG((DEBUG_ERROR,"PS5 vram: registers locked (rb mem=%u gc=%x/%x mm=%x/%x), keeping %Lu MiB\n",
+           RbMb,RbGcOff,RbGcTop,RbMmOff,RbMmTop,CurBytes>>20));
+    return;
+  }
+  V[1]=Target; V[2]=CurBytes; V[3]=1; V[0]=PS5_VRAM_MAGIC; AsmWbinvd();
+  DEBUG((DEBUG_ERROR,"PS5 vram: registers updated (%Lu -> %Lu MiB), warm re-entering UEFI\n",CurBytes>>20,Target>>20));
+  gRT->ResetSystem(EfiResetWarm,EFI_SUCCESS,0,NULL);
+  V[3]=3;
+}
 /* r5.15.2: the ESP that owns \PS5UEFI.CFG = the internal one that would boot without bootorder=usb (unpinned internal,
  * else the unique non-removable pinned ESP). NULL = no internal Windows (empty target): settings live on the selected medium.
  * (declared above the PS5_NATIVE_SETUP block) */
@@ -1200,7 +1334,7 @@ STATIC EFI_STATUS Ps5PowerPresetSave(EFI_HANDLE Esp) {
   }
   if(mPs5Set.bootlist_n==mPs5SetFile.bootlist_n && CompareMem(mPs5Set.bootlist,mPs5SetFile.bootlist,mPs5Set.bootlist_n*sizeof(unsigned))==0 &&
      mPs5Set.preset==mPs5SetFile.preset && mPs5Set.lang==mPs5SetFile.lang && mPs5Set.fastboot==mPs5SetFile.fastboot && mPs5Set.pstates==mPs5SetFile.pstates &&
-     mPs5Set.bootorder==mPs5SetFile.bootorder && mPs5Set.refresh==mPs5SetFile.refresh && mPs5Set.resolution==mPs5SetFile.resolution && mPs5Set.diag==mPs5SetFile.diag && mPs5Set.usbcycle==mPs5SetFile.usbcycle && mPs5Set.fastrestart==mPs5SetFile.fastrestart)return EFI_SUCCESS;              /* unchanged: no ESP write */
+     mPs5Set.bootorder==mPs5SetFile.bootorder && mPs5Set.refresh==mPs5SetFile.refresh && mPs5Set.resolution==mPs5SetFile.resolution && mPs5Set.vram==mPs5SetFile.vram && mPs5Set.diag==mPs5SetFile.diag && mPs5Set.usbcycle==mPs5SetFile.usbcycle && mPs5Set.fastrestart==mPs5SetFile.fastrestart)return EFI_SUCCESS;              /* unchanged: no ESP write */
   EFI_FILE_PROTOCOL *Root=Ps5PresetRoot(Esp),*File=NULL;
   if(Root==NULL)return EFI_NOT_FOUND;
   CHAR8 Text[640],Back[768];UINTN Size=ps5_settings_format(&mPs5Set,Ps5SetCrc,Text,sizeof(Text));   /* r5.20.2: + PS5_SET_EXTRA; r5.21: + bootlist */
@@ -2563,6 +2697,7 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
       PS5_TS("boot-medium-found");
 #ifdef PS5_NATIVE_SETUP
       Ps5FirmwareSelfUpdate(mPs5ConfigEsp?mPs5ConfigEsp:Selected,Selected);   /* r5.25.13: returns only if nothing newer to start; r6.2.8: both ESPs */
+      Ps5VramApplyFromSettings(Selected,mPs5ConfigEsp);                      /* v1.3.4-r7: apply vram= from \PS5UEFI.CFG via warm re-entry */
 #endif
 #ifdef PS5_USB_MASS_QUIET
       /* r5: booting from the internal NVMe ESP - stop UsbMassStorageDxe from binding further USB disks
@@ -2670,6 +2805,7 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
       /* r5.25.12: after a Windows restart the start screen is shown like at power-on (3 or 15 s); with
        * fastrestart=1 ("Fast restart" under Fast boot) it is skipped, and so is the monitor lead before it */
       BOOLEAN SkipScreen=mPs5WarmDirectHit && mPs5Set.fastrestart;
+      if(mPs5PreEbsFails>=2) SkipScreen=FALSE;
       if(mPs5FrameTsc0 && !SkipScreen) {
         UINT64 Lead=ps5_display_modes[mPs5ModeId].t.clock_khz>340000U?5ULL*PS5_FRAME_TSC_HZ:(3ULL*PS5_FRAME_TSC_HZ)/2;
         while(AsmReadTsc()-mPs5FrameTsc0<Lead)gBS->Stall(10000);
@@ -2678,6 +2814,7 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
       PS5_TS("setup-window-begin");
 #ifndef PS5_NATIVE_DP_VIDEO
       BOOLEAN SkipScreen=mPs5WarmDirectHit && mPs5Set.fastrestart;
+      if(mPs5PreEbsFails>=2) SkipScreen=FALSE;
 #endif
       if(mPs5WarmDirectHit) DEBUG((DEBUG_ERROR,"PS5 warm re-entry: start screen %a (fastrestart=%u)\n",SkipScreen?"skipped":"shown",mPs5Set.fastrestart));
       EFI_STATUS SetupStatus=SkipScreen?EFI_SUCCESS:Ps5NativeSetupWindow(NULL);   /* r5.25.12: was always skipped after a restart (r5.25.4) */

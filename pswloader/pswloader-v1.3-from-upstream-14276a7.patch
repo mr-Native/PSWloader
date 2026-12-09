@@ -980,7 +980,7 @@ index b6e1372..a69dd44 100644
 +++ b/source/main.c
 @@ -1,7 +1,20 @@
 +#ifndef PSW_RELEASE_DATE
-+#define PSW_RELEASE_DATE "2026-12-08"
++#define PSW_RELEASE_DATE "2026-12-09"
 +#endif
 +#include <stdio.h>   /* v1.2: snprintf in report_previous_start */
 +#include <ctype.h>

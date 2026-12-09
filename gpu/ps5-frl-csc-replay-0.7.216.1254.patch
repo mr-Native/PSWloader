@@ -1,0 +1,59 @@
+--- a/src/driver/kmd/ps5_hpmode.c
++++ b/src/driver/kmd/ps5_hpmode.c
+@@ -300,6 +300,8 @@
+     PS5_HP_PROGRAM_OUT prog;
+     uint32_t msa[4], ref = 0, v = 0, clock[4];
+     ULONG i;
+     int r;
++    BOOLEAN frl = !HpVerde() && ps5_hdmi_frl_selector(&M->t) != 0;
++    static const uint32_t csc709[6] = { 0xF3450E04u, 0x1004FEB7u, 0x139905D3u, 0x020101FAu, 0xF533FCCAu, 0x10040E04u };
+     *Detail = 0;
+     if (R == NULL) { *Detail = -1; return HP_STEP_STOP; }
+     if (Stop && (r = HpStopPipe(&io)) != 0) { *Detail = r; return HP_STEP_STOP; }
+@@ -312,7 +314,6 @@
+     clock[0] = M->t.clock_khz * 10u; clock[1] = 0x1e0bu; clock[2] = clock[3] = 0;   // 100 Hz units, DP_DTO, UNIPHY, CRTC0
+     if (!NT_SUCCESS(Ps5AtomRunTable(Device, 12, clock, sizeof(clock)))) { *Detail = -1; return HP_STEP_ATOM; }
+     {
+-        BOOLEAN frl = !HpVerde() && ps5_hdmi_frl_selector(&M->t) != 0;
+         if (M->t.clock_khz < 600000u) {
+             if ((r = ps5_dcn201_pixel_dto_hz(&io, M->t.clock_khz * 1000u, &ref)) != 0) { *Detail = r; return HP_STEP_DTO; }
+         } else {
+@@ -326,17 +327,18 @@
+         if (HpUpdate(&io, 0x154A0u, 7u, 0) || HpRead(Device, 0x154A0u, &v) || (v & 7u)) { *Detail = (LONG)v; return HP_STEP_DIG; }
+         ps5_dp_msa(&M->t, msa);
+         if ((r = ps5_dcn201_stream_setup_msa(&io, msa)) != 0) { *Detail = r; return HP_STEP_MSA; }
+-        /* MPC_OUT0_CSC (0x129DC..0x129F4) + OPTC_DATA_FORMAT (0x13E30): BT.709 YCbCr 4:2:2 8 bpc for FRL, RGB for TMDS. */
++        /* MPC_OUT0_CSC (0x129DC..0x12A0C) + OPTC_DATA_FORMAT (0x13E30): BT.709 YCbCr 4:2:2 8 bpc for FRL, RGB for TMDS. */
+         if (frl) {
+-            static const uint32_t csc709[6] = { 0xF3450E04u, 0x1004FEB7u, 0x139905D3u, 0x020101FAu, 0xF533FCCAu, 0x10040E04u };
+             for (i = 0; i < 6u; i++) if (HpWrite(Device, 0x129E0u + 4u * i, csc709[i])) { *Detail = -2; return HP_STEP_MSA; }
+             if (HpWrite(Device, 0x129DCu, 1u) || HpWrite(Device, 0x13E30u, 1u) ||
+                 HpUpdate(&io, 0x13400u, 0x002f0000u, 0x00090000u) ||
+                 HpUpdate(&io, 0x13414u, 0x00070001u, 0x00010001u) ||
+                 HpUpdate(&io, 0x15724u, 0x07000007u, 0x01000001u) ||
+                 HpWrite(Device, 0x15728u, 0x3A000000u)) { *Detail = -2; return HP_STEP_MSA; }
+         } else {
+-            if (HpWrite(Device, 0x129DCu, 0u) || HpWrite(Device, 0x13E30u, 0u)) { *Detail = -2; return HP_STEP_MSA; }
++            if (HpWrite(Device, 0x129DCu, 0u) || HpWrite(Device, 0x13E30u, 0u) ||
++                HpUpdate(&io, 0x13400u, 0x002f0000u, 0u) ||
++                HpUpdate(&io, 0x13414u, 0x00070001u, 0u)) { *Detail = -2; return HP_STEP_MSA; }
+         }
+         if (HpRead(Device, 0x15724u, &v) || (v & 0x07000007u) != (frl ? 0x01000001u : 0x01000000u)) { *Detail = (LONG)v; return HP_STEP_FE; }
+         if (HpWait(&io, 0x154A0u, 0x01000000u, 0x01000000u, 1000u, 1u)) { *Detail = -3; return HP_STEP_FE; }
+@@ -362,6 +364,16 @@
+     }
+     for (i = 0; i < R->count; i++)
+         if (HpWrite(Device, R->rows[i].offset, R->rows[i].value)) { *Detail = (LONG)R->rows[i].offset; return HP_STEP_REPLAY; }
++    /* GitHub #90: R->rows replays MPC_OUT0_CSC_C11..C34_A (0x129DC..0x12A0C) back to RGB identity,
++     * which caused 4K 100/120 Hz FRL (YCbCr 4:2:2) to output unconverted RGB (magenta/red tint).
++     * Re-apply the BT.709 RGB->YCbCr matrix to BOTH Set A and Set B after replay and latch Set B (mode=2). */
++    if (frl) {
++        for (i = 0; i < 6u; i++) {
++            if (HpWrite(Device, 0x129E0u + 4u * i, csc709[i]) ||
++                HpWrite(Device, 0x129F8u + 4u * i, csc709[i])) { *Detail = -2; return HP_STEP_REPLAY; }
++        }
++        if (HpWrite(Device, 0x129DCu, 2u)) { *Detail = -2; return HP_STEP_REPLAY; }
++    }
+     HpDelay(NULL, 50000u);
+     for (i = 0; i < R->hubp_count && i < 4u; i++)
+         if (HpUpdate(&io, R->hubp_cntl[i], HUBP0_DCHUBP_CNTL__HUBP_BLANK_EN_MASK, 0)) { *Detail = (LONG)R->hubp_cntl[i]; return HP_STEP_HUBP; }

@@ -47,37 +47,55 @@ if ($null -ne $req.cuUnlock) {
   if ($req.cuOnly) { exit 0 }
 }
 
-# 0b2. Dedicated GPU memory (VRAM) selector (v1.3.4, #81/#85): writes 4 / 6 / 8 into PSW\vram.txt on a mounted
-# FAT32/exFAT USB drive (existing PSW\ folder first, else any removable FAT32/exFAT USB volume) and optionally shuts
-# down so the user boots back through GameOS -> PSWloader.elf (a warm Windows restart does not re-run shellcode_hv).
-if ($null -ne $req.vramGb -and ([int]$req.vramGb -in 4, 6, 8)) {
-  $gb = [int]$req.vramGb
-  $stFile = "$Data\vram-status.json"
-  $target = ''
-  try {
-    $vols = @(Get-Volume -ErrorAction SilentlyContinue | Where-Object {
-      $_.DriveLetter -and $_.FileSystem -in 'FAT32','exFAT' -and $_.DriveLetter -ne $env:SystemDrive.TrimEnd(':')
-    })
-    $pick = $vols | Where-Object { Test-Path "$($_.DriveLetter):\PSW" } | Select-Object -First 1
-    if (-not $pick) { $pick = $vols | Where-Object { $_.DriveType -eq 'Removable' } | Select-Object -First 1 }
-    if (-not $pick) { $pick = $vols | Select-Object -First 1 }
-    if ($pick) {
-      $pswDir = "$($pick.DriveLetter):\PSW"
-      if (-not (Test-Path -LiteralPath $pswDir)) { New-Item -ItemType Directory -Force -Path $pswDir | Out-Null }
-      $vf = Join-Path $pswDir 'vram.txt'
-      [System.IO.File]::WriteAllText($vf, "$gb`n", [System.Text.Encoding]::ASCII)
-      $chk = ([System.IO.File]::ReadAllText($vf)).Trim()
-      if ($chk -eq "$gb") { $target = $vf }
+# 0b2. Dedicated GPU memory (VRAM) selector (v1.3.4-r7): persists vram=<MiB> (1024..8192 in 512 MiB steps,
+# i.e. 1.0..8.0 GB in 0.5 GB steps) directly into \PS5UEFI.CFG on the Windows ESP (no FAT32 USB drive required!).
+# UEFI reads vram= on the next warm restart (or cold boot), reprograms the GPU VRAM/whitelist registers with
+# readback verification, patches the HOB RAM/VRAM boundary in place, and warm-reenters cleanly.
+if ($null -ne $req.vramMb -or $null -ne $req.vramGb) {
+  $mb = if ($null -ne $req.vramMb) { [int]$req.vramMb } else { [int][Math]::Round([double]$req.vramGb * 1024.0) }
+  if ($mb -ge 1024 -and $mb -le 8192 -and ($mb % 512) -eq 0) {
+    $gbVal = [Math]::Round($mb / 1024.0, 1)
+    $stDir = 'C:\ProgramData\PSWloader\dashboard'
+    if (-not (Test-Path -LiteralPath $stDir)) { New-Item -ItemType Directory -Force -Path $stDir | Out-Null }
+    $stFile = Join-Path $stDir 'vram-status.json'
+    $ok = $false; $msg = ''; $tm = 'C:\ps5-work\ps5-thermal-manager.ps1'; $syncedTxt = @()
+    try {
+      if (Test-Path -LiteralPath $tm) {
+        $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $tm -SetSetting "vram=$mb" 2>&1 | Out-String
+        if ($LASTEXITCODE -eq 0) { $ok = $true; $msg = ($out.Trim()) } else { $msg = "exit $LASTEXITCODE`: $($out.Trim())" }
+      } else {
+        $msg = 'thermal-manager missing'
+      }
+    } catch { $msg = $_.Exception.Message }
+    # Bidirectional sync: if any mounted FAT32/exFAT drive already has PSW\vram.txt or vram.txt, update it too
+    # so a plugged-in USB stick never overrides the Dashboard choice with a stale value on a later cold boot.
+    if ($ok) {
+      $gbStr = if (($mb % 1024) -eq 0) { [string]([int]($mb / 1024)) } else { $gbVal.ToString('0.0', [System.Globalization.CultureInfo]::InvariantCulture) }
+      try {
+        $vols = @(Get-Volume -ErrorAction SilentlyContinue | Where-Object {
+          $_.DriveLetter -and $_.FileSystem -in 'FAT32','exFAT' -and $_.DriveLetter -ne $env:SystemDrive.TrimEnd(':')
+        })
+        foreach ($vol in $vols) {
+          foreach ($rel in 'PSW\vram.txt', 'vram.txt') {
+            $vf = "$($vol.DriveLetter):\$rel"
+            if (Test-Path -LiteralPath $vf) {
+              try {
+                [System.IO.File]::WriteAllText($vf, "$gbStr`n", [System.Text.Encoding]::ASCII)
+                $syncedTxt += $vf
+              } catch { }
+            }
+          }
+        }
+      } catch { }
     }
-  } catch { }
-  if ($target) {
-    Set-Content -LiteralPath $stFile -Value (@{ ok = $true; gb = $gb; path = $target; reason = 'ok' } | ConvertTo-Json -Compress) -Encoding UTF8
-    if ([bool]$req.vramShutdown) {
+    Set-Content -LiteralPath $stFile -Value (@{ ok = $ok; mb = $mb; gb = $gbVal; path = '\PS5UEFI.CFG'; syncedTxt = $syncedTxt; reason = $(if ($ok) { 'ok' } else { $msg }); appliedAt = (Get-Date).ToString('o') } | ConvertTo-Json -Compress) -Encoding UTF8
+    if ($ok -and [bool]$req.vramRestart) {
+      Start-Sleep -Milliseconds 400
+      Restart-Computer -Force
+    } elseif ($ok -and [bool]$req.vramShutdown) {
       Start-Sleep -Milliseconds 400
       Stop-Computer -Force
     }
-  } else {
-    Set-Content -LiteralPath $stFile -Value (@{ ok = $false; gb = $gb; path = ''; reason = 'no-usb' } | ConvertTo-Json -Compress) -Encoding UTF8
   }
   if ($req.vramOnly) { exit 0 }
 }

@@ -16,7 +16,7 @@ if (-not (Get-Command L -ErrorAction SilentlyContinue)) { function L([string]$s)
 if (-not (Get-Command Translate-PswTree -ErrorAction SilentlyContinue)) { function Translate-PswTree($e) { } }
 if (-not (Get-Command Test-PswLangChosen -ErrorAction SilentlyContinue)) { function Test-PswLangChosen { $true } }
 if (-not (Get-Command Set-PswLangCode -ErrorAction SilentlyContinue)) { function Set-PswLangCode([string]$c) { } }
-$Version = 'v1.3.4-beta-r6'   # v1.10: fallback only - the installed version (version.json, written by the installer and the updater) wins
+$Version = 'v1.3.4-beta-r8'   # v1.10: fallback only - the installed version (version.json, written by the installer and the updater) wins
 try { $vjNow = Get-Content "$env:ProgramData\PSWloader\version.json" -Raw -ErrorAction Stop | ConvertFrom-Json; if ($vjNow.version) { $Version = [string]$vjNow.version } } catch { }
 $PreRelease = $Version -match '-'                   # v1.10: v1.3.1-beta and the like
 $Url = 'https://buymeacoffee.com/mrnative'
@@ -203,6 +203,16 @@ $NewsByVer['v1.3.2'] = @(
   @([char]0xE7F4, 'Picture Fixes & Power Button Gestures', 'Fixes 4K TV / PS5 Slim black screens. Power button: 1x = Reboot, hold 2 s = Shutdown, 3x/5 s = Display Rescue, 5x/5 s = UEFI Boot Manager.'),
   @([char]0xE895, 'Updates in the Dashboard', 'Check, download and install updates right in the Dashboard with live speed/ETA progress, without an administrator prompt.')
 )
+$NewsByVer['v1.3.4-beta-r8'] = @(
+  @([char]0xE72E, 'CKS 2026 Offline Boot Fix (UEFI r6.2.24, #108)', 'Updates the UEFI software RTC default epoch to 2026-12-08 (after CKS 2026 certificate NotBefore 2026-11-27) so PS5-CKS-2026 is authorized on every fresh or offline install without 0xc0000428 on ps5m2flt.sys, and fixes the Selfcheck CKS/clock check.'),
+  @([char]0xE88E, 'PS5 Pro & Fast USB SSD Setup Speed Fix', 'Switches target USB SSDs to Bulk-Only Transport (pswbot.sys) already in Windows PE to prevent 10 Gbps UAS stalls on PS5 Pro / PS5 xHCI, and reduces WinPE background polling intervals (keepawake, usbwatch, nvmewatch, pswcks) so Windows Setup no longer stalls in "We''re getting a few things ready".'),
+  @([char]0xE8B7, 'Windows 11 Setup Compatibility (#95)', 'Adds BypassStorageCheck alongside TPM/SecureBoot/CPU/RAM checks in autounattend.xml for smoother Windows 11 installation on PS5 and PS5 Pro.')
+)
+$NewsByVer['v1.3.4-beta-r7'] = @(
+  @([char]0xE7F4, '4K 100/120 Hz FRL Color Fix (bc250kmd 0.7.216.1254)', 'Fixes red/magenta screen tint at 4K 100 Hz and 4K 120 Hz HDMI 2.1 FRL by re-applying the DCN201 BT.709 RGB-to-YCbCr CSC matrix after pipe replay (which previously reset MPC_OUT0_CSC to RGB identity) and cleanly clearing 4:2:2 subsampling when returning to TMDS (#90).'),
+  @([char]0xEC7A, 'SteamVR & ALVR Shared Texture Stability Fix (#70)', 'Fixes DXGI_ERROR_DRIVER_INTERNAL_ERROR (0x887A0005) and ImportTextureFromNativeTexture SRV failures in SteamVR + ALVR by falling back to concrete linear storage formats for typeless shared textures, preventing non-device-lost runtime surface/view errors from removing the D3D11 device, and guaranteeing shader-resource binding on shared textures.'),
+  @([char]0xE7FC, 'DirectX 12 Heap & RE Engine Launch Fix (#86)', 'Fixes false E_OUTOFMEMORY (0x8007000e) crashes on launch in DirectX 12 titles (such as Resident Evil Requiem) by admitting D3D12DDI_HEAP_FLAG_0041_DENY_L0_DEMOTION and falling back to tiled allocations when speculative linear shared-surface retries are unsupported.')
+)
 $NewsByVer['v1.3.4-beta-r6'] = @(
   @([char]0xE7F4, 'Exclusive Fullscreen Mode-Switch Fix (bc250kmd 0.7.216.1253)', 'Fixes black screen when switching to exclusive fullscreen (e.g. 1440p from 4K desktop) by clearing the mode-change black pattern on deposited flips, retrying while black is pending, and letting DWM compose incompatible DirectFlip formats/pitches (#99).'),
   @([char]0xE702, 'Salina Bluetooth EP0 & Recovery Fix (ps5btx 0.10.2.0)', 'Adds EP0 Stop/Dequeue reset, Salina xHCI + MT7961/IW620 controller recovery on command/port stalls, and D0Entry/D0Exit sleep/wake reinitialization to prevent Bluetooth Radio Code 43 (#96).'),
@@ -224,7 +234,7 @@ $NewsByVer['v1.3.3'] = @(
   @([char]0xEC7A, 'Full Generic PCVR / VR Support', 'Registered x64/WoW64 Vulkan ICDs, ADL & H.264 hardware encoder, real-time VR MMCSS scheduling, and VR-aware thermal management.'),
   @([char]0xE775, 'Multi-Language UI & USB Boot Fixes', 'Full English, German, Spanish, French, and Simplified Chinese localization, plus USB SSD 0x7B first-boot and Salina Bluetooth recovery fixes.')
 )
-$NewsOrder = @('v1.3.4-beta-r6', 'v1.3.4-beta-r5', 'v1.3.31', 'v1.3.3', 'v1.3.2') + $NewsOrder
+$NewsOrder = @('v1.3.4-beta-r8', 'v1.3.4-beta-r7', 'v1.3.4-beta-r6', 'v1.3.4-beta-r5', 'v1.3.31', 'v1.3.3', 'v1.3.2') + $NewsOrder
 function Parse-PswVer([string]$V) {
   if ($V -match '(\d+)\.(\d+)(?:\.(\d+))?(?:\.(\d+))?') {
     $a = [int]$Matches[1]; $b = [int]$Matches[2]; $c = if ($Matches[3]) { [int]$Matches[3] } else { 0 }; $d = if ($Matches[4]) { [int]$Matches[4] } else { 0 }

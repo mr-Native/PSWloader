@@ -405,22 +405,6 @@ $xaml = @"
               </StackPanel>
             </Border>
           </UniformGrid>
-          <!-- v1.3.4 (#81/#85): Dedicated GPU memory (VRAM) selector (4 / 6 / 8 GB via PSW\vram.txt + GameOS shutdown) -->
-          <Border Height="1" Background="#22FFFFFF" Margin="0,10,0,8"/>
-          <DockPanel>
-            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-              <Button x:Name="Vram4" Content="4 GB" Style="{StaticResource Btn}" Padding="12,5" Margin="0,0,6,0" FontSize="12.5"/>
-              <Button x:Name="Vram6" Content="6 GB" Style="{StaticResource Btn}" Padding="12,5" Margin="0,0,6,0" FontSize="12.5"/>
-              <Button x:Name="Vram8" Content="8 GB" Style="{StaticResource Btn}" Padding="12,5" FontSize="12.5"/>
-            </StackPanel>
-            <StackPanel VerticalAlignment="Center">
-              <StackPanel Orientation="Horizontal">
-                <TextBlock Text="Dedicated GPU memory (VRAM)" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="13" Foreground="#F2F2F0" VerticalAlignment="Center"/>
-                <TextBlock x:Name="VramActive" Text="" FontSize="12" Foreground="#8FB8EA" Margin="10,0,0,0" VerticalAlignment="Center"/>
-              </StackPanel>
-              <TextBlock Text="Writes PSW\vram.txt to a FAT32/exFAT USB drive and takes effect after shutting down through GameOS." FontSize="12" Foreground="#9A9A95" Margin="0,2,12,0" TextWrapping="Wrap"/>
-            </StackPanel>
-          </DockPanel>
         </StackPanel>
       </Border>
       <!-- console light (v1.7.3): colour + brightness of the front LED, kept by ps5pwr until changed.
@@ -651,6 +635,42 @@ $xaml = @"
         </StackPanel>
       </Border>
     </StackPanel>
+    <!-- v1.3.4-r7: Dedicated GPU memory (VRAM) page inside the Dashboard window (native PageCu style, no popup; 1.0..8.0 GB in 0.5 GB steps) -->
+    <StackPanel x:Name="PageVram" Visibility="Collapsed">
+      <TextBlock Text="Dedicated GPU memory (VRAM)" Style="{StaticResource Head}" Margin="0,0,0,14"/>
+      <Border Style="{StaticResource Card}" Padding="26,24">
+        <StackPanel>
+          <TextBlock Text="Choose how much memory is reserved for the graphics card. The rest stays available to Windows as system memory." FontSize="13.5" LineHeight="21" Foreground="#DADAD5" TextWrapping="Wrap"/>
+          <DockPanel Margin="0,20,0,10">
+            <TextBlock x:Name="VramActive" DockPanel.Dock="Right" Text="" FontSize="12.5" Foreground="#8A8A85" VerticalAlignment="Center"/>
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <TextBlock x:Name="VramVal" Text="6.0 GB" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="20" Foreground="#3EC96A" VerticalAlignment="Center"/>
+              <TextBlock x:Name="VramSplit" Text="" FontSize="12.5" Foreground="#8A8A85" Margin="12,2,0,0" VerticalAlignment="Center"/>
+            </StackPanel>
+          </DockPanel>
+          <Grid Margin="0,2,0,0">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <Button x:Name="VramMinus" Content="-" Style="{StaticResource Btn}" Width="34" Height="30" Padding="0" FontSize="15"/>
+            <Slider x:Name="VramSlider" Grid.Column="1" Style="{StaticResource PswSlider}" Minimum="1.0" Maximum="8.0" Value="6.0" TickFrequency="0.5" IsSnapToTickEnabled="True" SmallChange="0.5" LargeChange="1.0" VerticalAlignment="Center" Margin="12,0"/>
+            <Button x:Name="VramPlus" Grid.Column="2" Content="+" Style="{StaticResource Btn}" Width="34" Height="30" Padding="0" FontSize="15"/>
+          </Grid>
+          <DockPanel Margin="46,4,46,0">
+            <TextBlock DockPanel.Dock="Right" Text="8.0 GB" FontSize="11.5" Foreground="#7A7A75"/>
+            <TextBlock Text="1.0 GB" FontSize="11.5" Foreground="#7A7A75"/>
+          </DockPanel>
+          <StackPanel Orientation="Horizontal" Margin="0,14,0,0" VerticalAlignment="Center">
+            <Ellipse x:Name="VramDot" Width="8" Height="8" Fill="#3EC96A" Margin="0,1,8,0" VerticalAlignment="Center"/>
+            <TextBlock x:Name="VramZoneText" Text="Recommended for gaming" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="13" Foreground="#3EC96A" VerticalAlignment="Center"/>
+          </StackPanel>
+          <TextBlock x:Name="VramFoot" Text="Takes effect after a restart." FontSize="13" LineHeight="20" Foreground="#9A9A95" TextWrapping="Wrap" Margin="0,18,0,18"/>
+          <StackPanel Orientation="Horizontal">
+            <Button x:Name="VramApply" Style="{StaticResource Primary}" Content="Apply"/>
+            <Button x:Name="VramRestart" Style="{StaticResource Btn}" Margin="10,0,0,0" Content="Restart now" Visibility="Collapsed"/>
+            <Button x:Name="VramBack" Style="{StaticResource Btn}" Margin="10,0,0,0" Content="Close"/>
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </StackPanel>
     <!-- v1.9.11: troubleshooting report integrated directly as a Dashboard page (no floating popup, full width, no clipped text) -->
     <Grid x:Name="PageFixReport" Visibility="Collapsed">
       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -695,7 +715,7 @@ $xaml = @"
 $root = [Windows.Markup.XamlReader]::Parse($xaml)
 $u = @{}; foreach ($n in 'ModalOverlay','ModalHost','LedMixIcon','LedMixRing','LedPurple','LedName','LedMix','LedMixPop','LedSphere','LedKnob','LedMixB','LedMixW','LedMixA','LedIce','LedPct','LedSlider','LedBlue','LedWhite','LedAmber','LoadOverlay','LoadBar','LoadPct','LoadStep','SideSupport','PageSupport','SupportQr','SupportOpen','SideDot','SideState','SideVersion','NavOverview','NavPower','NavHealth','NavTools','NavUpdates','PageOverview','PagePower','PageHealth','PageTools','PageUpdates',
                       'Facts','StatusBanner','StatusDot','StatusHead','StatusText','Tiles','Specs','Disks','DiskScroll','DiskLive',
-                      'FanLiveReadout','FanHint','PwrEff','PwrOc','CuLine','CuRow','CuUnlock','CuNote','PageCu','CuHead','CuIntro','CuRisk','CuFoot','CuRestart','CuCancel','Vram4','Vram6','Vram8','VramActive','FanSilent','FanBalanced','FanPerf','FanCustom','FanCanvas','FanReset','FanApply','PwrStatus',
+                      'FanLiveReadout','FanHint','PwrEff','PwrOc','CuLine','CuRow','CuUnlock','CuNote','PageCu','CuHead','CuIntro','CuRisk','CuFoot','CuRestart','CuCancel','PageVram','VramActive','VramVal','VramSplit','VramMinus','VramPlus','VramSlider','VramDot','VramZoneText','VramFoot','VramApply','VramRestart','VramBack','FanSilent','FanBalanced','FanPerf','FanCustom','FanCanvas','FanReset','FanApply','PwrStatus',
                       'FixNow','CheckNow','HealthSub','HealthList','ToolsHelp',
                       'UpdInstalled','UpdFirmware','UpdLatest','UpdLatestDate','UpdLatestCap','UpdState','UpdCheck','UpdInstall','UpdBeta','UpdAuto','ToolAutostart',
                       'UpdProg','UpdTrack','UpdBar','UpdPct','UpdProgText','UpdAsk','UpdAskHead','UpdAskText','UpdResult','UpdResultHead','UpdResultText','UpdNews','PageWhatsNew','NewsVer','NewsCards',
@@ -880,7 +900,20 @@ function New-Tile([string]$Key, [string]$Caption) {
   $sp = New-Object System.Windows.Controls.StackPanel
   $h = New-Object System.Windows.Controls.DockPanel
   $val = T '-' 17 '#F2F2F0' 'Segoe UI Semibold'; [System.Windows.Controls.DockPanel]::SetDock($val, 'Right'); [void]$h.Children.Add($val)
-  $cap = T $Caption 13.5 '#DADAD5' 'Segoe UI Semibold'; $cap.VerticalAlignment = 'Bottom'; [void]$h.Children.Add($cap); [void]$sp.Children.Add($h)
+  if ($Key -eq 'gpu') {
+    $capRow = New-Object System.Windows.Controls.StackPanel; $capRow.Orientation = 'Horizontal'; $capRow.VerticalAlignment = 'Bottom'
+    $cap = T $Caption 13.5 '#DADAD5' 'Segoe UI Semibold'; $cap.VerticalAlignment = 'Center'; [void]$capRow.Children.Add($cap)
+    $vb = New-Object System.Windows.Controls.Button; $vb.Content = 'VRAM'; $vb.Style = $root.Resources['Btn']
+    $vb.Height = 20; $vb.Padding = '7,0'; $vb.Margin = '8,0,0,0'; $vb.FontSize = 10.5; $vb.VerticalAlignment = 'Center'
+    $vb.Background = Br '#2A2A2A'; $vb.BorderBrush = Br '#3E3E3E'; $vb.Foreground = Br '#DADAD5'
+    $vb.ToolTip = (L 'Dedicated GPU memory (VRAM)')
+    $vb.Add_Click({ Open-VramPage })
+    $script:GpuVramBtn = $vb
+    [void]$capRow.Children.Add($vb); [void]$h.Children.Add($capRow)
+  } else {
+    $cap = T $Caption 13.5 '#DADAD5' 'Segoe UI Semibold'; $cap.VerticalAlignment = 'Bottom'; [void]$h.Children.Add($cap)
+  }
+  [void]$sp.Children.Add($h)
   $pb = New-Object System.Windows.Controls.Border; $pb.BorderBrush = (Br '#3A3A3A'); $pb.BorderThickness = 1; $pb.Background = (Br '#181818'); $pb.Margin = '0,6,0,4'
   $cv = New-Object System.Windows.Controls.Canvas; $cv.Height = 62; $cv.ClipToBounds = $true; $pb.Child = $cv; [void]$sp.Children.Add($pb)
   $f = New-Object System.Windows.Controls.DockPanel
@@ -933,7 +966,7 @@ $script:T = @{ cpu = (New-Tile 'cpu' 'Processor'); gpu = (New-Tile 'gpu' 'Graphi
 foreach ($k in 'cpu', 'gpu', 'ram', 'temp') { [void]$u.Tiles.Children.Add($script:T[$k]) }
 
 function Show-Page([string]$Name) {
-  foreach ($p in 'Overview', 'Power', 'Health', 'Tools', 'Updates', 'Support', 'WhatsNew', 'FixReport') { $u["Page$p"].Visibility = if ($p -eq $Name) { 'Visible' } else { 'Collapsed' } }
+  foreach ($p in 'Overview', 'Power', 'Health', 'Tools', 'Updates', 'Support', 'WhatsNew', 'FixReport', 'Vram') { $u["Page$p"].Visibility = if ($p -eq $Name) { 'Visible' } else { 'Collapsed' } }
   if ($u.PageCu -and $u.PageCu.Visibility -eq 'Visible') { $u.PageCu.Visibility = 'Collapsed'; Update-CuUi }   # v1.8.8: leaving the confirmation = Cancel
   if ($u["Nav$Name"]) { $u["Nav$Name"].IsChecked = $true }
   else { foreach ($p in 'Overview', 'Power', 'Health', 'Tools', 'Updates') { $u["Nav$p"].IsChecked = $false } }   # Support has no nav entry
@@ -1077,6 +1110,7 @@ $script:HealthList = @(   # check name, category, title, text when it passed - i
   @('Graphics driver',      'Drivers',          'Graphics driver',     'The PS5 graphics driver is running.'),
   @('Graphics',             'Drivers',          'Graphics driver',     'The PS5 graphics driver is running.'),
   @('Graphics settings',    'Drivers',          'Graphics settings',   'The graphics driver settings are in place.'),
+  @('Display mode',         'Drivers',          'Display mode',        'Normal display mode (monitor resolutions enabled).'),
   @('Wi-Fi driver',         'Drivers',          'Wi-Fi driver',        'The Wi-Fi driver is running.'),
   @('Ethernet driver',      'Drivers',          'Ethernet driver',     'The Ethernet driver is running.'),
   @('Bluetooth driver',     'Drivers',          'Bluetooth driver',    'The Bluetooth driver is running.'),
@@ -1252,6 +1286,21 @@ function Row([string]$Title, [string]$Text, [string]$Button, [scriptblock]$Do, [
 $script:zip = ''
 function Fill-Tools {
   $u.ToolsHelp.Children.Clear()
+  # #109: if Safe Display (display rescue: EnableHotplugModeSet=0 or HotplugMode=0) is active, offer a 1-click return to normal display mode
+  $kmdHms = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters' -Name EnableHotplugModeSet -ErrorAction SilentlyContinue).EnableHotplugModeSet
+  $pwrHm  = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters' -Name HotplugMode -ErrorAction SilentlyContinue).HotplugMode
+  if ($kmdHms -eq 0 -or $pwrHm -eq 0) {
+    [void]$u.ToolsHelp.Children.Add((Row 'Safe display mode active' 'Display rescue locked Windows to 1920x1080@60. Restore normal display mode to unlock all monitor resolutions.' 'Restore normal' {
+      if (Ask 'Restore normal display mode' ((L 'PSWloader restores normal display mode (monitor resolutions enabled) and restarts Windows.') + "`n`n" + (L 'Open programs are closed - save your work first.')) 'Restore & restart') {
+        try {
+          $reqDir = "$Data\power-req"; $reqFile = "$reqDir\request.json"
+          if (-not (Test-Path -LiteralPath $reqDir)) { New-Item -ItemType Directory -Force $reqDir | Out-Null }
+          ([ordered]@{ displayState = 'normal'; displayRestart = $true; displayOnly = $true } | ConvertTo-Json -Compress) | Set-Content -LiteralPath $reqFile -Encoding UTF8
+          if (-not (Start-UserTask 'PSWloader Power')) { Say 'Task missing' 'The PSWloader Power task is missing - use Health > Troubleshoot or run the updater once.' }
+        } catch { Say 'Could not restore display mode' $_.Exception.Message }
+      }
+    } $false $true))
+  }
   [void]$u.ToolsHelp.Children.Add((Row 'UEFI Boot Manager' 'Restart straight into it: start another disk, boot order, PSWloader settings.' 'Restart' {
     if (Ask 'UEFI Boot Manager' ((L 'Windows restarts now and opens the PSWloader UEFI Boot Manager.') + "`n`n" + (L 'Open programs are closed - save your work first.')) 'Restart') {
       $t0 = Get-Date
@@ -1603,54 +1652,105 @@ try {   # the PS5 Pro (Viola) has another layout: no switch
   if ($gpuPnp -match 'VEN_1002&DEV_13D[AC]') { $u.CuRow.Visibility = 'Collapsed'; $u.CuLine.Visibility = 'Collapsed' }
 } catch { }
 Update-CuUi
-# v1.3.4 (#81/#85): Dedicated GPU memory (VRAM) selector (4 / 6 / 8 GB via PSW\vram.txt + GameOS shutdown)
+# v1.3.4-r7: Dedicated GPU memory (VRAM) in-Dashboard page (native PageCu style, 1.0..8.0 GB in 0.5 GB steps, FAT32-free via \PS5UEFI.CFG + warm restart)
 function Get-ActiveVramGb {
   try {
     $cls = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0000'
     $q = (Get-ItemProperty -Path $cls -Name 'HardwareInformation.qwMemorySize' -ErrorAction SilentlyContinue).'HardwareInformation.qwMemorySize'
-    if ($q -and $q -gt 0) { return [int][math]::Round($q / 1GB) }
+    if ($q -and $q -gt 0) { return [Math]::Round(($q / 1GB) * 2.0) / 2.0 }
   } catch { }
-  return 6
+  return 6.0
 }
-function Update-VramUi {
-  $cur = Get-ActiveVramGb
-  $u.VramActive.Text = ((L '{0} GB active') -f $cur)
-  foreach ($pair in @(@(4, $u.Vram4), @(6, $u.Vram6), @(8, $u.Vram8))) {
-    $isCur = ($pair[0] -eq $cur)
-    $pair[1].Background = Br $(if ($isCur) { '#1D2B3D' } else { '#262626' })
-    $pair[1].BorderBrush = Br $(if ($isCur) { '#3A86E0' } else { '#3A3A3A' })
-    $pair[1].Foreground = Br $(if ($isCur) { '#FFFFFF' } else { '#D8D8D2' })
-  }
+function Get-VramZone([double]$Gb) {
+  if ($Gb -le 3.5) { return @{ Color = '#E89A3C'; Text = (L 'Not recommended for gaming') } }
+  elseif ($Gb -le 6.0) { return @{ Color = '#3EC96A'; Text = (L 'Recommended for gaming') } }
+  else { return @{ Color = '#E55353'; Text = (L 'Not recommended to use') } }
 }
-function Invoke-VramSelect([int]$Gb) {
+$script:VramInv = [System.Globalization.CultureInfo]::InvariantCulture
+function Update-VramUi([double]$SelGb = -1) {
   $cur = Get-ActiveVramGb
-  $msg = ((L 'Change dedicated GPU memory (VRAM) from {0} GB to {1} GB?') -f $cur, $Gb) + "`n`n" +
-         (L 'VRAM is set by PSWloader.elf before Windows starts, so a full shutdown through GameOS is required (a normal Windows restart does not change VRAM). PSWloader writes PSW\vram.txt to a connected FAT32/exFAT USB drive - keep that USB drive plugged in when starting PSWloader.elf from GameOS.')
-  $ans = Show-PswDialog (L 'PSWloader - Dedicated GPU memory') ((L 'Set VRAM to {0} GB?') -f $Gb) $msg (L 'Save and shut down') (L 'Save only') (L 'Cancel')
-  if ($ans -notin 1, 2) { return }
-  $shut = ($ans -eq 1)
-  $reqDir = "$Data\power-req"; $reqFile = "$reqDir\request.json"; $stFile = "$Data\vram-status.json"
+  if ($SelGb -lt 1.0) { $SelGb = [Math]::Max(1.0, [Math]::Min(8.0, [Math]::Round($cur * 2.0) / 2.0)) }
+  $SelGb = [Math]::Max(1.0, [Math]::Min(8.0, [Math]::Round($SelGb * 2.0) / 2.0))
+  $script:VramSelected = $SelGb
+  $z = Get-VramZone $SelGb
+  $curTxt = $cur.ToString('0.0', $script:VramInv); $selTxt = $SelGb.ToString('0.0', $script:VramInv)
+  $ramEst = [Math]::Max(1.0, [Math]::Round(14.7 - $SelGb, 1)).ToString('0.0', $script:VramInv)
+  $u.VramActive.Text = ((L 'Currently {0} GB') -f $curTxt)
+  $u.VramVal.Text = "$selTxt GB"
+  $u.VramVal.Foreground = Br $z.Color
+  $u.VramSplit.Text = ((L '(~{0} GB system memory)') -f $ramEst)
+  $u.VramDot.Fill = Br $z.Color
+  $u.VramZoneText.Text = $z.Text
+  $u.VramZoneText.Foreground = Br $z.Color
+  $u.VramMinus.IsEnabled = ($SelGb -gt 1.0)
+  $u.VramPlus.IsEnabled = ($SelGb -lt 8.0)
+}
+function Open-VramPage {
+  $cur = Get-ActiveVramGb
+  $sel = [Math]::Max(1.0, [Math]::Min(8.0, [Math]::Round($cur * 2.0) / 2.0))
+  $script:VramSyncing = $true; $u.VramSlider.Value = $sel; $script:VramSyncing = $false
+  $u.VramFoot.Foreground = Br '#9A9A95'
+  $u.VramFoot.Text = (L 'Takes effect after a restart.')
+  $u.VramRestart.Visibility = 'Collapsed'
+  Update-VramUi $sel
+  Show-Page 'Vram'
+}
+function Invoke-VramApply([bool]$RestartNow = $false) {
+  $gb = [double]$script:VramSelected
+  $gbTxt = $gb.ToString('0.0', $script:VramInv)
+  $mb = [int][Math]::Round($gb * 1024.0)
+  $reqDir = "$Data\power-req"; $reqFile = "$reqDir\request.json"; $stFile = "$Data\dashboard\vram-status.json"
   Remove-Item -LiteralPath $stFile -Force -ErrorAction SilentlyContinue
+  $u.VramApply.IsEnabled = $false; $u.VramRestart.IsEnabled = $false
+  $u.VramFoot.Foreground = Br '#9A9A95'
+  $u.VramFoot.Text = (L 'Saving...')
   try {
-    if (-not (Test-Path -LiteralPath $reqDir)) { New-Item -ItemType Directory -Force $reqDir | Out-Null }
-    Set-Content -LiteralPath $reqFile -Value (@{ vramGb = $Gb; vramShutdown = $shut; vramOnly = $true } | ConvertTo-Json -Compress) -Encoding UTF8
-  } catch { return }
-  if (-not (Start-UserTask 'PSWloader Power')) { return }
+    if (-not (Test-Path -LiteralPath $reqDir)) { New-Item -ItemType Directory -Force -Path $reqDir | Out-Null }
+    Set-Content -LiteralPath $reqFile -Value (@{ vramMb = $mb; vramGb = $gb; vramRestart = $RestartNow; vramOnly = $true } | ConvertTo-Json -Compress) -Encoding UTF8
+  } catch {
+    $u.VramFoot.Foreground = Br '#E55353'; $u.VramFoot.Text = (L 'Could not write VRAM request.')
+    $u.VramApply.IsEnabled = $true; $u.VramRestart.IsEnabled = $true; return
+  }
+  if (-not (Start-UserTask 'PSWloader Power')) {
+    $u.VramFoot.Foreground = Br '#E55353'; $u.VramFoot.Text = (L 'Could not start the PSWloader Power helper task.')
+    $u.VramApply.IsEnabled = $true; $u.VramRestart.IsEnabled = $true; return
+  }
   $deadline = (Get-Date).AddSeconds(8)
-  while (-not (Test-Path -LiteralPath $stFile) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
+  while (-not (Test-Path -LiteralPath $stFile) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
   $res = if (Test-Path -LiteralPath $stFile) { try { Get-Content -LiteralPath $stFile -Raw | ConvertFrom-Json } catch { $null } } else { $null }
+  $u.VramApply.IsEnabled = $true; $u.VramRestart.IsEnabled = $true
   if ($res -and $res.ok) {
-    if (-not $shut) {
-      [void](Show-PswDialog (L 'PSWloader - Dedicated GPU memory') ((L 'VRAM {0} GB saved') -f $Gb) (((L 'Saved to {0}. Shut down Windows completely, turn the PS5 back on into GameOS, and start PSWloader.elf with the USB drive still plugged in.') -f $res.path)) (L 'OK'))
-    }
+    $u.VramFoot.Foreground = Br '#3EC96A'
+    $u.VramFoot.Text = ((L 'Saved ({0} GB). Restart Windows to apply.') -f $gbTxt)
+    $u.VramRestart.Visibility = 'Visible'
   } else {
-    [void](Show-PswDialog (L 'PSWloader - Dedicated GPU memory') (L 'No FAT32/exFAT USB drive found') ((L 'Plug in any FAT32 or exFAT USB drive and try again so PSWloader can write PSW\vram.txt automatically, or write {0} into /data/pswloader/vram.txt in GameOS.') -f $Gb) (L 'OK'))
+    $why = if ($res -and $res.reason) { [string]$res.reason } else { 'timeout' }
+    $u.VramFoot.Foreground = Br '#E55353'
+    $u.VramFoot.Text = ((L 'Could not save VRAM setting ({0}).') -f $why)
   }
 }
+$u.VramSlider.Add_ValueChanged({
+  if ($script:VramSyncing) { return }
+  $v = [Math]::Round([double]$u.VramSlider.Value * 2.0) / 2.0
+  $u.VramFoot.Foreground = Br '#9A9A95'; $u.VramFoot.Text = (L 'Takes effect after a restart.'); $u.VramRestart.Visibility = 'Collapsed'
+  Update-VramUi $v
+})
+$u.VramMinus.Add_Click({
+  $v = [Math]::Max(1.0, [Math]::Round(([double]$script:VramSelected - 0.5) * 2.0) / 2.0)
+  $script:VramSyncing = $true; $u.VramSlider.Value = $v; $script:VramSyncing = $false
+  $u.VramFoot.Foreground = Br '#9A9A95'; $u.VramFoot.Text = (L 'Takes effect after a restart.'); $u.VramRestart.Visibility = 'Collapsed'
+  Update-VramUi $v
+})
+$u.VramPlus.Add_Click({
+  $v = [Math]::Min(8.0, [Math]::Round(([double]$script:VramSelected + 0.5) * 2.0) / 2.0)
+  $script:VramSyncing = $true; $u.VramSlider.Value = $v; $script:VramSyncing = $false
+  $u.VramFoot.Foreground = Br '#9A9A95'; $u.VramFoot.Text = (L 'Takes effect after a restart.'); $u.VramRestart.Visibility = 'Collapsed'
+  Update-VramUi $v
+})
+$u.VramApply.Add_Click({ Invoke-VramApply $false })
+$u.VramRestart.Add_Click({ Invoke-VramApply $true })
+$u.VramBack.Add_Click({ Show-Page 'Overview' })
 Update-VramUi
-$u.Vram4.Add_Click({ Invoke-VramSelect 4 })
-$u.Vram6.Add_Click({ Invoke-VramSelect 6 })
-$u.Vram8.Add_Click({ Invoke-VramSelect 8 })
 $u.CuUnlock.Add_Click({   # the switch only asks; the confirmation page decides
   $script:CuWant = [bool]$this.IsChecked; $script:CuToEff = $false
   if ($script:CuWant) {

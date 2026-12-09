@@ -54,7 +54,7 @@ function Get-DisplayState {
   $gpu = Get-GpuDevice
   $off = $gpu -and ($gpu.ConfigManagerErrorCode -eq 'CM_PROB_DISABLED' -or $gpu.Problem -eq 'CM_PROB_DISABLED')
   $name = if ($off) { 'basic' }
-          elseif ($hms -eq 0 -and $hm -eq 0) { 'keep' }
+          elseif ($hms -eq 0 -or $hm -eq 0) { 'keep' }
           elseif ($null -ne $hms -and ([int]$hms -band 8) -and $hm -eq 4) { 'test' }
           else { 'normal' }
   $conv = Get-RegValue $PwrKey 'HdmiConverter'
@@ -99,6 +99,7 @@ function Set-DisplayState([string]$To, [string]$Who) {
   $from = (Get-DisplayState).state
   switch ($To) {
     'normal' { Set-RegDword $KmdKey 'EnableHotplugModeSet' 7
+               Set-RegDword $KmdKey 'Ps5EdidDescriptor' 1
                if ($null -ne (Get-RegValue $PwrKey 'HotplugMode')) { Remove-ItemProperty -Path $PwrKey -Name 'HotplugMode' -Force }
                Reset-GpuBootLoopGuard; Set-GpuEnabled $true }
     'keep'   { Set-RegDword $KmdKey 'EnableHotplugModeSet' 0; Set-RegDword $PwrKey 'HotplugMode' 0; Reset-GpuBootLoopGuard; Set-GpuEnabled $true }

@@ -1,4 +1,14 @@
-/* pswcks.c v1.1 - PSWloader v1.3 WinPE helper
+/* pswcks.c v1.3 - PSWloader v1.3 WinPE helper
+ * v1.3 (#108): checks the installed Windows target on the same disk (or via --deploy <src> <W:> <S:>)
+ *    before activating PS5-CKS-2026 on the target ESP. Microsoft Custom Kernel Signers (CKS) requires
+ *    Windows 11 24H2/25H2 with the April 2026 non-security update (KB5083631, build 26100.8328 /
+ *    26200.8328) or later (e.g. 26H2 26300+), and excludes Windows 11 Home (Core*).
+ *    When an older pre-April-2026 ISO or Home edition is installed, deploying the active .cip onto
+ *    the ESP makes UEFI enable Secure Boot ON with testsigning OFF while Windows reports
+ *    CodeIntegrity-AllowConfigurablePolicy-CustomKernelSigners=0 -> 0xc0000428 on ps5m2flt.sys on
+ *    every boot. Instead, pswcks stages the .cip in \PSWloader\cks-pending\ and writes
+ *    \PSWloader\cks-deferred.txt so UEFI automatically boots in safe legacy compatibility mode
+ *    (Secure Boot OFF + testsigning) without bricking boot until Windows is updated.
  * v1.1 (otherwise Windows Setup lists no PS5 disk): Windows PE has no Custom Kernel Signers licence (its
  *    ProductPolicy has no CodeIntegrity-AllowConfigurablePolicy-CustomKernelSigners), so Windows Setup runs with test
  *    signing like v1.2 and the stick must not carry the .cip on its ESP (the firmware would switch Secure Boot on for
@@ -11,8 +21,9 @@
  * 2. Polls all volumes (including unmounted GPT EFI System Partitions on NVMe & USB)
  *    via Win32 FindFirstVolumeW/FindNextVolumeW (no drive letters, no mountvol, no VDS).
  *    The instant Windows Setup creates \EFI\Microsoft\Boot\bootmgfw.efi on a target ESP,
- *    writes the signed PS5-CKS-2026 .cip policy, \PSWloader\version.txt ("v1.3"), and
- *    \PSWloader\installing.flag ("1") with FlushFileBuffers before Phase-1 reboot.
+ *    writes the signed PS5-CKS-2026 .cip policy (or defers it to PSWloader\cks-pending\ for
+ *    ineligible builds/editions), \PSWloader\version.txt ("v1.3"), and \PSWloader\installing.flag ("1")
+ *    with FlushFileBuffers before Phase-1 reboot.
  */
 #ifndef UNICODE
 #define UNICODE
@@ -23,6 +34,7 @@
 #include <winioctl.h>
 #include <setupapi.h>
 #include <cfgmgr32.h>
+#include <winver.h>
 #include <stdio.h>
 
 static const wchar_t kCipName[] = L"{C8424424-16CB-4E5F-A0D9-4B7DDF387BFE}.cip";
@@ -37,6 +49,176 @@ static void log_line(const wchar_t *logPath, const char *msg)
     WriteFile(h, msg, (DWORD)lstrlenA(msg), &wr, NULL);
     FlushFileBuffers(h);
     CloseHandle(h);
+}
+
+static void enable_hive_privileges(void)
+{
+    HANDLE hTok = NULL;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &hTok)) return;
+    const wchar_t *privs[2] = { SE_BACKUP_NAME, SE_RESTORE_NAME };
+    for (int i = 0; i < 2; i++) {
+        TOKEN_PRIVILEGES tp;
+        ZeroMemory(&tp, sizeof(tp));
+        if (LookupPrivilegeValueW(NULL, privs[i], &tp.Privileges[0].Luid)) {
+            tp.PrivilegeCount = 1;
+            tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+            AdjustTokenPrivileges(hTok, FALSE, &tp, sizeof(tp), NULL, NULL);
+        }
+    }
+    CloseHandle(hTok);
+}
+
+static int get_pe_version(const wchar_t *path, WORD *major, WORD *minor, WORD *build, WORD *ubr)
+{
+    DWORD dummy = 0;
+    DWORD sz = GetFileVersionInfoSizeW(path, &dummy);
+    if (sz == 0 || sz > 2 * 1024 * 1024) return 0;
+    BYTE *buf = (BYTE *)HeapAlloc(GetProcessHeap(), 0, sz);
+    if (!buf) return 0;
+    int ok = 0;
+    if (GetFileVersionInfoW(path, 0, sz, buf)) {
+        VS_FIXEDFILEINFO *ffi = NULL;
+        UINT len = 0;
+        if (VerQueryValueW(buf, L"\\", (LPVOID *)&ffi, &len) && ffi && len >= sizeof(VS_FIXEDFILEINFO)) {
+            *major = HIWORD(ffi->dwFileVersionMS);
+            *minor = LOWORD(ffi->dwFileVersionMS);
+            *build = HIWORD(ffi->dwFileVersionLS);
+            *ubr   = LOWORD(ffi->dwFileVersionLS);
+            ok = 1;
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, buf);
+    return ok;
+}
+
+static int read_offline_edition_id(const wchar_t *winRoot, char *edBuf, size_t edCap)
+{
+    wchar_t hivePath[MAX_PATH + 96];
+    _snwprintf(hivePath, MAX_PATH + 96, L"%sWindows\\System32\\config\\SOFTWARE", winRoot);
+    if (GetFileAttributesW(hivePath) == INVALID_FILE_ATTRIBUTES) return 0;
+
+    static const wchar_t kSubKey[] = L"PSWCKS_OFFLINE_SW";
+    RegUnLoadKeyW(HKEY_LOCAL_MACHINE, kSubKey);
+    LONG rc = RegLoadKeyW(HKEY_LOCAL_MACHINE, kSubKey, hivePath);
+    if (rc != ERROR_SUCCESS) return 0;
+
+    int ok = 0;
+    HKEY hk = NULL;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"PSWCKS_OFFLINE_SW\\Microsoft\\Windows NT\\CurrentVersion",
+                      0, KEY_READ, &hk) == ERROR_SUCCESS) {
+        wchar_t val[128] = L"";
+        DWORD type = 0, cb = sizeof(val) - sizeof(wchar_t);
+        if (RegQueryValueExW(hk, L"EditionID", NULL, &type, (LPBYTE)val, &cb) == ERROR_SUCCESS &&
+            type == REG_SZ && val[0]) {
+            WideCharToMultiByte(CP_ACP, 0, val, -1, edBuf, (int)edCap - 1, NULL, NULL);
+            edBuf[edCap - 1] = 0;
+            ok = 1;
+        }
+        RegCloseKey(hk);
+    }
+    RegUnLoadKeyW(HKEY_LOCAL_MACHINE, kSubKey);
+    return ok;
+}
+
+/* Returns: 1 = eligible for CKS 2026, 0 = ineligible (reason written to reasonBuf), -1 = target OS not readable yet */
+static int check_windows_cks_eligible(const wchar_t *winRoot, char *reasonBuf, size_t reasonCap)
+{
+    reasonBuf[0] = 0;
+    if (!winRoot || !winRoot[0]) return -1;
+
+    wchar_t pKrnl[MAX_PATH + 96], pCi[MAX_PATH + 96];
+    _snwprintf(pKrnl, MAX_PATH + 96, L"%sWindows\\System32\\ntoskrnl.exe", winRoot);
+    _snwprintf(pCi,   MAX_PATH + 96, L"%sWindows\\System32\\ci.dll", winRoot);
+
+    WORD maj1 = 0, min1 = 0, bld1 = 0, ubr1 = 0;
+    WORD maj2 = 0, min2 = 0, bld2 = 0, ubr2 = 0;
+    int ok1 = get_pe_version(pKrnl, &maj1, &min1, &bld1, &ubr1);
+    int ok2 = get_pe_version(pCi,   &maj2, &min2, &bld2, &ubr2);
+    if (!ok1 && !ok2) return -1;
+
+    WORD build = ok1 ? bld1 : bld2;
+    if (ok2 && bld2 > build) build = bld2;
+    WORD maxUbr = 0;
+    if (ok1 && ubr1 > maxUbr) maxUbr = ubr1;
+    if (ok2 && ubr2 > maxUbr) maxUbr = ubr2;
+
+    char edition[128] = "";
+    int gotEd = read_offline_edition_id(winRoot, edition, sizeof(edition));
+    if (gotEd && (_strnicmp(edition, "Core", 4) == 0)) {
+        _snprintf(reasonBuf, reasonCap,
+                  "Windows 11 Home (%s, build %u.%u) does not support Custom Kernel Signers (Pro/Enterprise/Education required)",
+                  edition, (unsigned)build, (unsigned)maxUbr);
+        return 0;
+    }
+
+    /* Microsoft Learn Custom Kernel Signers (AMD64):
+     * Requires Windows 11 24H2/25H2 with the April 2026 non-security update (KB5083631, 26100.8328 / 26200.8328)
+     * or later (e.g. 26H2 26300+). Threshold 8300 cleanly excludes March 2026 (8037), March preview (8116),
+     * and April 14 Patch Tuesday (8246), while tolerating minor per-binary UBR skew in KB5083631 (8328+). */
+    if (build < 26100 || (build < 26300 && maxUbr < 8300)) {
+        _snprintf(reasonBuf, reasonCap,
+                  "Windows %sbuild 10.0.%u.%u predates Microsoft April 2026 CKS update (KB5083631, 26100.8328 / 26200.8328)",
+                  gotEd ? "" : "", (unsigned)build, (unsigned)maxUbr);
+        if (gotEd) {
+            _snprintf(reasonBuf, reasonCap,
+                      "Windows %s build 10.0.%u.%u predates Microsoft April 2026 CKS update (KB5083631, 26100.8328 / 26200.8328)",
+                      edition, (unsigned)build, (unsigned)maxUbr);
+        }
+        return 0;
+    }
+
+    _snprintf(reasonBuf, reasonCap, "eligible (%s%s10.0.%u.%u)",
+              gotEd ? edition : "", gotEd ? " " : "", (unsigned)build, (unsigned)maxUbr);
+    return 1;
+}
+
+static int get_volume_disk_number(const wchar_t *volPath, DWORD *outDiskNum)
+{
+    wchar_t dev[MAX_PATH];
+    lstrcpynW(dev, volPath, MAX_PATH);
+    size_t n = lstrlenW(dev);
+    while (n > 0 && dev[n - 1] == L'\\') dev[--n] = 0;
+
+    HANDLE h = CreateFileW(dev, 0, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+
+    STORAGE_DEVICE_NUMBER sdn;
+    ZeroMemory(&sdn, sizeof(sdn));
+    DWORD ret = 0;
+    BOOL ok = DeviceIoControl(h, IOCTL_STORAGE_GET_DEVICE_NUMBER, NULL, 0,
+                              &sdn, sizeof(sdn), &ret, NULL);
+    CloseHandle(h);
+    if (!ok) return 0;
+    *outDiskNum = sdn.DeviceNumber;
+    return 1;
+}
+
+static int find_windows_root_on_same_disk(const wchar_t *espVol, wchar_t *outRoot, size_t outCap)
+{
+    outRoot[0] = 0;
+    DWORD espDisk = (DWORD)-1;
+    if (!get_volume_disk_number(espVol, &espDisk)) return 0;
+
+    wchar_t vol[MAX_PATH];
+    HANDLE hv = FindFirstVolumeW(vol, MAX_PATH);
+    if (hv == INVALID_HANDLE_VALUE) return 0;
+
+    int found = 0;
+    do {
+        if (lstrcmpiW(vol, espVol) == 0) continue;
+        DWORD d = (DWORD)-1;
+        if (!get_volume_disk_number(vol, &d) || d != espDisk) continue;
+        wchar_t pKrnl[MAX_PATH + 96];
+        _snwprintf(pKrnl, MAX_PATH + 96, L"%sWindows\\System32\\ntoskrnl.exe", vol);
+        if (GetFileAttributesW(pKrnl) != INVALID_FILE_ATTRIBUTES) {
+            lstrcpynW(outRoot, vol, (int)outCap);
+            found = 1;
+            break;
+        }
+    } while (FindNextVolumeW(hv, vol, MAX_PATH));
+    FindVolumeClose(hv);
+    return found;
 }
 
 static void hide_empty_usb_disks(const wchar_t *logPath)
@@ -112,6 +294,11 @@ static ULONGLONG bcd_time(const wchar_t *vol)
 static wchar_t g_oldVol[PSW_MAX_OLD][MAX_PATH];
 static ULONGLONG g_oldBcd[PSW_MAX_OLD];
 static int g_oldN;
+/* r6.2.25: remember already-deployed target ESPs so pswcks never repeatedly calls RegLoadKeyW(SOFTWARE)
+ * every 3 seconds while Windows Setup is copying/servicing files on the target USB/NVMe SSD. */
+static wchar_t g_doneVol[PSW_MAX_OLD][MAX_PATH];
+static int g_doneElig[PSW_MAX_OLD];
+static int g_doneN;
 
 static int write_file_flush(const wchar_t *path, const void *data, DWORD len)
 {
@@ -125,22 +312,133 @@ static int write_file_flush(const wchar_t *path, const void *data, DWORD len)
     return (ok && wr == len);
 }
 
+static int deploy_to_esp(const wchar_t *espVol, const wchar_t *winRoot,
+                         const BYTE *cipBuf, DWORD cipLen, const wchar_t *logPath, int probeHive)
+{
+    wchar_t dCi1[MAX_PATH + 96], dCi2[MAX_PATH + 96], fCip[MAX_PATH + 128];
+    wchar_t dPsw[MAX_PATH + 96], dPend[MAX_PATH + 96], fPend[MAX_PATH + 128];
+    wchar_t fVer[MAX_PATH + 96], fFlg[MAX_PATH + 96], fDef[MAX_PATH + 96];
+
+    _snwprintf(dCi1,  MAX_PATH + 96,  L"%sEFI\\Microsoft\\Boot\\CiPolicies", espVol);
+    _snwprintf(dCi2,  MAX_PATH + 96,  L"%sEFI\\Microsoft\\Boot\\CiPolicies\\Active", espVol);
+    _snwprintf(fCip,  MAX_PATH + 128, L"%sEFI\\Microsoft\\Boot\\CiPolicies\\Active\\%s", espVol, kCipName);
+    _snwprintf(dPsw,  MAX_PATH + 96,  L"%sPSWloader", espVol);
+    _snwprintf(dPend, MAX_PATH + 96,  L"%sPSWloader\\cks-pending", espVol);
+    _snwprintf(fPend, MAX_PATH + 128, L"%sPSWloader\\cks-pending\\%s", espVol, kCipName);
+    _snwprintf(fVer,  MAX_PATH + 96,  L"%sPSWloader\\version.txt", espVol);
+    _snwprintf(fFlg,  MAX_PATH + 96,  L"%sPSWloader\\installing.flag", espVol);
+    _snwprintf(fDef,  MAX_PATH + 96,  L"%sPSWloader\\cks-deferred.txt", espVol);
+
+    char reason[256] = "";
+    int elig = probeHive ? check_windows_cks_eligible(winRoot, reason, sizeof(reason)) : -1;
+
+    int didWork = 0;
+    int okCip = 1, okVer = 1, okFlg = 1;
+
+    if (elig == 0) {
+        /* Target OS cannot authorize CKS -> stage .cip in PSWloader\cks-pending\ and keep active ESP clean
+         * so UEFI boots in safe legacy compatibility mode (Secure Boot OFF + testsigning) instead of 0xc0000428. */
+        if (GetFileAttributesW(fCip) != INVALID_FILE_ATTRIBUTES) {
+            DeleteFileW(fCip);
+            didWork = 1;
+        }
+        if (!file_exists_size(fPend, cipLen)) {
+            CreateDirectoryW(dPsw, NULL);
+            CreateDirectoryW(dPend, NULL);
+            okCip = write_file_flush(fPend, cipBuf, cipLen);
+            didWork = 1;
+        }
+        if (!file_exists_size(fDef, (DWORD)-1)) {
+            CreateDirectoryW(dPsw, NULL);
+            write_file_flush(fDef, reason, (DWORD)lstrlenA(reason));
+            didWork = 1;
+        }
+    } else {
+        if (!file_exists_size(fCip, cipLen)) {
+            CreateDirectoryW(dCi1, NULL);
+            CreateDirectoryW(dCi2, NULL);
+            okCip = write_file_flush(fCip, cipBuf, cipLen);
+            didWork = 1;
+        }
+        if (GetFileAttributesW(fDef) != INVALID_FILE_ATTRIBUTES) {
+            DeleteFileW(fDef);
+        }
+    }
+
+    if (!file_exists_size(fVer, 4)) {
+        CreateDirectoryW(dPsw, NULL);
+        okVer = write_file_flush(fVer, "v1.3", 4);
+        didWork = 1;
+    }
+    if (!file_exists_size(fFlg, 1)) {
+        CreateDirectoryW(dPsw, NULL);
+        okFlg = write_file_flush(fFlg, "1", 1);
+        didWork = 1;
+    }
+
+    if (didWork) {
+        char volA[128] = "", msg[768];
+        WideCharToMultiByte(CP_ACP, 0, espVol, -1, volA, sizeof(volA) - 1, NULL, NULL);
+        if (elig == 0) {
+            _snprintf(msg, sizeof(msg),
+                      "[pswcks] DEFERRED CKS on %s -> staged in PSWloader\\cks-pending (compat boot): %s (ok=%d ver=%d flag=%d)\r\n",
+                      volA, reason, okCip, okVer, okFlg);
+        } else {
+            _snprintf(msg, sizeof(msg),
+                      "[pswcks] Synced target ESP %s -> cip=%d ver=%d flag=%d (%s, err=%lu)\r\n",
+                      volA, okCip, okVer, okFlg, elig == 1 ? reason : "target OS not probed", (unsigned long)GetLastError());
+        }
+        log_line(logPath, msg);
+    }
+    return elig;
+}
+
+static void normalize_root_slash(const wchar_t *in, wchar_t *out, size_t cap)
+{
+    lstrcpynW(out, in, (int)cap - 1);
+    size_t n = lstrlenW(out);
+    while (n > 0 && out[n - 1] == L'\\') out[--n] = 0;
+    if (n + 1 < cap) {
+        out[n] = L'\\';
+        out[n + 1] = 0;
+    }
+}
+
+static int parse_args(const wchar_t *cmd, wchar_t argv[][MAX_PATH], int maxArgs)
+{
+    int argc = 0;
+    const wchar_t *p = cmd;
+    while (*p && argc < maxArgs) {
+        while (*p == L' ' || *p == L'\t') p++;
+        if (!*p) break;
+        int quoted = 0;
+        if (*p == L'"') { quoted = 1; p++; }
+        int i = 0;
+        while (*p && i < MAX_PATH - 1) {
+            if (quoted && *p == L'"') { p++; break; }
+            if (!quoted && (*p == L' ' || *p == L'\t')) break;
+            argv[argc][i++] = *p++;
+        }
+        argv[argc][i] = 0;
+        argc++;
+    }
+    return argc;
+}
+
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nShow)
 {
     (void)hInst; (void)hPrev; (void)nShow;
+    enable_hive_privileges();
 
-    /* Extract stick root (e.g. "D:" or "D:\") from command line */
+    wchar_t args[4][MAX_PATH];
+    int argc = parse_args(lpCmdLine ? lpCmdLine : L"", args, 4);
+    if (argc < 1) return 1;
+
+    int deployMode = (argc >= 4 && lstrcmpiW(args[0], L"--deploy") == 0);
     wchar_t srcRoot[MAX_PATH] = L"";
-    if (lpCmdLine && lpCmdLine[0]) {
-        const wchar_t *p = lpCmdLine;
-        while (*p == L' ' || *p == L'\t' || *p == L'"') p++;
-        int i = 0;
-        while (*p && *p != L'"' && *p != L' ' && *p != L'\t' && i < MAX_PATH - 1) {
-            srcRoot[i++] = *p++;
-        }
-        while (i > 0 && srcRoot[i - 1] == L'\\') i--;
-        srcRoot[i] = 0;
-    }
+    lstrcpynW(srcRoot, deployMode ? args[1] : args[0], MAX_PATH);
+    size_t srLen = lstrlenW(srcRoot);
+    while (srLen > 0 && srcRoot[srLen - 1] == L'\\') srcRoot[--srLen] = 0;
     if (!srcRoot[0]) return 1;
 
     wchar_t logPath[MAX_PATH], cipSrc[MAX_PATH];
@@ -148,9 +446,6 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nSho
     _snwprintf(cipSrc, MAX_PATH, L"%s\\PSW\\cks\\%s", srcRoot, kCipName);
     if (GetFileAttributesW(cipSrc) == INVALID_FILE_ATTRIBUTES)   /* v1.1: stick layout of v1.3-beta */
         _snwprintf(cipSrc, MAX_PATH, L"%s\\EFI\\Microsoft\\Boot\\CiPolicies\\Active\\%s", srcRoot, kCipName);
-
-    /* Hide empty 0-byte removable USB disks (e.g. empty card readers) for this WinPE session */
-    hide_empty_usb_disks(logPath);
 
     /* Read signed .cip into RAM once at startup */
     HANDLE hf = CreateFileW(cipSrc, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
@@ -173,8 +468,19 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nSho
     }
     CloseHandle(hf);
 
+    if (deployMode) {
+        wchar_t winRoot[MAX_PATH], espRoot[MAX_PATH];
+        normalize_root_slash(args[2], winRoot, MAX_PATH);
+        normalize_root_slash(args[3], espRoot, MAX_PATH);
+        (void)deploy_to_esp(espRoot, winRoot, cipBuf, cipLen, logPath, 1);
+        return 0;
+    }
+
+    /* Hide empty 0-byte removable USB disks (e.g. empty card readers) for this WinPE session */
+    hide_empty_usb_disks(logPath);
+
     char msg[512];
-    _snprintf(msg, sizeof(msg), "[pswcks] v1.1 started (cip=%lu bytes), watching volumes every 500ms\r\n", (unsigned long)cipLen);
+    _snprintf(msg, sizeof(msg), "[pswcks] v1.3 started (cip=%lu bytes), watching volumes every 3000ms\r\n", (unsigned long)cipLen);
     log_line(logPath, msg);
 
     /* v1.1: Windows installations that exist before Windows Setup writes anything - their ESP is only touched when
@@ -221,47 +527,33 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nSho
                         if (!lstrcmpiW(g_oldVol[k], vol)) { skip = (bcd_time(vol) == g_oldBcd[k]); break; }
                     if (skip) continue;   /* v1.1: an existing Windows that this Setup has not touched */
 
-                    wchar_t dCi1[MAX_PATH + 96], dCi2[MAX_PATH + 96], fCip[MAX_PATH + 128];
-                    wchar_t dPsw[MAX_PATH + 96], fVer[MAX_PATH + 96], fFlg[MAX_PATH + 96];
-                    _snwprintf(dCi1, MAX_PATH + 96,  L"%sEFI\\Microsoft\\Boot\\CiPolicies", vol);
-                    _snwprintf(dCi2, MAX_PATH + 96,  L"%sEFI\\Microsoft\\Boot\\CiPolicies\\Active", vol);
-                    _snwprintf(fCip, MAX_PATH + 128, L"%sEFI\\Microsoft\\Boot\\CiPolicies\\Active\\%s", vol, kCipName);
-                    _snwprintf(dPsw, MAX_PATH + 96,  L"%sPSWloader", vol);
-                    _snwprintf(fVer, MAX_PATH + 96,  L"%sPSWloader\\version.txt", vol);
-                    _snwprintf(fFlg, MAX_PATH + 96,  L"%sPSWloader\\installing.flag", vol);
+                    int doneIdx = -1;
+                    for (int k = 0; k < g_doneN; k++)
+                        if (!lstrcmpiW(g_doneVol[k], vol)) { doneIdx = k; break; }
+                    if (doneIdx >= 0 && g_doneElig[doneIdx] >= 0) continue;   /* r6.2.25: already evaluated & synced */
 
-                    int didWork = 0;
-                    int okCip = 1, okVer = 1, okFlg = 1;
-
-                    if (!file_exists_size(fCip, cipLen)) {
-                        CreateDirectoryW(dCi1, NULL);
-                        CreateDirectoryW(dCi2, NULL);
-                        okCip = write_file_flush(fCip, cipBuf, cipLen);
-                        didWork = 1;
+                    wchar_t winRoot[MAX_PATH] = L"";
+                    int probeHive = 0;
+                    if (find_windows_root_on_same_disk(vol, winRoot, MAX_PATH)) {
+                        /* Only open SOFTWARE hive via RegLoadKeyW once Setup has finished copying $OEM$ scripts
+                         * (prevents exclusive hive lock contention during WIMApplyImage file copy). */
+                        wchar_t pSpec[MAX_PATH + 96];
+                        _snwprintf(pSpec, MAX_PATH + 96, L"%sWindows\\Setup\\Scripts\\psw-specialize.cmd", winRoot);
+                        if (GetFileAttributesW(pSpec) != INVALID_FILE_ATTRIBUTES) probeHive = 1;
                     }
-                    if (!file_exists_size(fVer, 4)) {
-                        CreateDirectoryW(dPsw, NULL);
-                        okVer = write_file_flush(fVer, "v1.3", 4);
-                        didWork = 1;
-                    }
-                    if (!file_exists_size(fFlg, 1)) {
-                        CreateDirectoryW(dPsw, NULL);
-                        okFlg = write_file_flush(fFlg, "1", 1);
-                        didWork = 1;
-                    }
-
-                    if (didWork) {
-                        char volA[128] = "";
-                        WideCharToMultiByte(CP_ACP, 0, vol, -1, volA, sizeof(volA) - 1, NULL, NULL);
-                        _snprintf(msg, sizeof(msg), "[pswcks] Synced target ESP %s -> cip=%d ver=%d flag=%d (err=%lu)\r\n",
-                                  volA, okCip, okVer, okFlg, (unsigned long)GetLastError());
-                        log_line(logPath, msg);
+                    int elig = deploy_to_esp(vol, winRoot, cipBuf, cipLen, logPath, probeHive);
+                    if (doneIdx >= 0) {
+                        g_doneElig[doneIdx] = elig;
+                    } else if (g_doneN < PSW_MAX_OLD) {
+                        lstrcpynW(g_doneVol[g_doneN], vol, MAX_PATH);
+                        g_doneElig[g_doneN] = elig;
+                        g_doneN++;
                     }
                 }
             } while (FindNextVolumeW(hv, vol, MAX_PATH));
             FindVolumeClose(hv);
         }
-        Sleep(500);
+        Sleep(3000);   /* r6.2.24: calm volume polling during WinPE Setup */
     }
     return 0;
 }

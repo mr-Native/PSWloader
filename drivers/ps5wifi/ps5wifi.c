@@ -104,9 +104,10 @@
 #include <windot11.h>
 #include "iw620_hw.h"
 #include "ps5wifi-he.h"
+#include "ps5wifi-ie.h"
 
 #define PS5WIFI_TAG         'ifw5'
-#define PS5WIFI_VERSION     0x0001000Au   /* v1.0.10 */
+#define PS5WIFI_VERSION     0x00010023u   /* v1.0.35 */
 
 #define TX_RING_SIZE        128u
 #define TX_RING_BITS        7u
@@ -252,10 +253,16 @@ typedef struct _WIFI_ADAPTER {
     DOT11_AUTH_ALGORITHM auth_algo;
     DOT11_CIPHER_ALGORITHM ucast_cipher;
     DOT11_CIPHER_ALGORITHM mcast_cipher;
+    DOT11_CIPHER_ALGORITHM mcast_ciphers[8];
+    ULONG mcast_cipher_count;
+    UCHAR desired_bssids[8][6];
+    ULONG desired_bssid_count;
+    UCHAR excluded_macs[4][6];
+    ULONG excluded_mac_count;
     ULONG default_key_id;
     BOOLEAN connected;
     BOOLEAN gtk_set;
-    BOOLEAN assoc_in_progress;
+    volatile LONG assoc_in_progress;
     LONG paused;
     LONG halting;
 
@@ -989,12 +996,18 @@ static BOOLEAN iw620_hw_init(PWIFI_ADAPTER a) {
 }
 
 /* ---- Scan & BSS Parsing ------------------------------------------------------ */
-static VOID parse_scan_bss_list(PWIFI_ADAPTER a, const UCHAR *rsp, USHORT rsp_len) {
+static VOID parse_scan_bss_list(PWIFI_ADAPTER a, const UCHAR *rsp, USHORT rsp_len, UCHAR fallback_ch) {
     if (rsp_len < sizeof(CMD_SCAN_RSP_HDR)) return;
     const CMD_SCAN_RSP_HDR *sh = (const CMD_SCAN_RSP_HDR *)rsp;
     const UCHAR *p = rsp + sizeof(CMD_SCAN_RSP_HDR);
     const UCHAR *end = rsp + sizeof(CMD_SCAN_RSP_HDR) + sh->bss_descript_size;
     if (end > rsp + rsp_len) end = rsp + rsp_len;
+
+    /* v1.0.35: extract trailing TLV_TYPE_CHANNELBANDLIST (0x012A) so 5 GHz beacons without
+     * IE 3 (DS Parameter Set) still resolve to their exact channel even if HT Operation is absent. */
+    unsigned int cb_pairs = 0;
+    const UCHAR *cb_tlv = ps5_wifi_find_scan_chanband_tlv(
+        rsp, rsp_len, (ULONG)sizeof(CMD_SCAN_RSP_HDR), sh->bss_descript_size, &cb_pairs);
 
     for (ULONG s = 0; s < sh->number_of_sets && p + 2 <= end; s++) {
         USHORT bss_sz = *(const USHORT *)p;
@@ -1017,23 +1030,28 @@ static VOID parse_scan_bss_list(PWIFI_ADAPTER a, const UCHAR *rsp, USHORT rsp_le
         for (ULONG i = 0; i < a->bss_count; i++) {
             if (RtlEqualMemory(a->bss[i].bssid, bssid, 6)) { idx = i; break; }
         }
-        if (idx == MAX_BSS_ENTRIES) {
+        BOOLEAN existed = (idx != MAX_BSS_ENTRIES);
+        if (!existed) {
             if (a->bss_count >= MAX_BSS_ENTRIES) continue;
             idx = a->bss_count++;
         }
 
         BSS_ENTRY *b = &a->bss[idx];
+        UCHAR prev_ssid[32];
+        ULONG prev_ssid_len = existed ? b->ssid_len : 0;
+        if (prev_ssid_len > 32) prev_ssid_len = 32;
+        if (prev_ssid_len) RtlCopyMemory(prev_ssid, b->ssid, prev_ssid_len);
+
         RtlZeroMemory(b, sizeof(*b));
         RtlCopyMemory(b->bssid, bssid, 6);
         b->rssi = rssi;
         b->timestamp = ts;
         b->beacon_period = bcn ? bcn : 100;
         b->cap_info = cap;
-        b->channel = 1;
         b->ie_len = (ie_len <= MAX_BSS_IE_BYTES) ? ie_len : MAX_BSS_IE_BYTES;
         if (b->ie_len) RtlCopyMemory(b->ie, ies, b->ie_len);
 
-        /* Parse SSID (IE 0) and DS Channel (IE 3) */
+        /* Parse SSID (IE 0) */
         const UCHAR *ie = ies;
         while (ie + 2 <= ies + ie_len) {
             UCHAR id = ie[0], ilen = ie[1];
@@ -1041,11 +1059,17 @@ static VOID parse_scan_bss_list(PWIFI_ADAPTER a, const UCHAR *rsp, USHORT rsp_le
             if (id == 0 && ilen <= 32) {
                 b->ssid_len = ilen;
                 if (ilen) RtlCopyMemory(b->ssid, ie + 2, ilen);
-            } else if (id == 3 && ilen >= 1) {
-                b->channel = ie[2];
+                break;
             }
             ie += 2 + ilen;
         }
+        if (b->ssid_len == 0 && prev_ssid_len > 0) {
+            b->ssid_len = prev_ssid_len;
+            RtlCopyMemory(b->ssid, prev_ssid, prev_ssid_len);
+        }
+
+        ULONG tlv_ch = (cb_tlv && s < cb_pairs) ? (ULONG)cb_tlv[s * 2u + 1u] : 0u;
+        b->channel = ps5_wifi_parse_channel(ies, ie_len, tlv_ch, fallback_ch);
         b->freq_khz = chan_to_freq_khz(b->channel);
         b->phy_id = (b->channel > 14) ? 1 : 0;
         b->valid = TRUE;
@@ -1157,8 +1181,26 @@ static VOID iw620_set_auto_rate(PWIFI_ADAPTER a) {
 
 static VOID iw620_after_deauth(PWIFI_ADAPTER a);   /* v1.0.27, defined with the association code */
 static VOID iw620_do_scan(PWIFI_ADAPTER a) {
-    static const UCHAR ch24[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 };
-    static const UCHAR ch5[]  = { 36, 40, 44, 48, 149, 153, 157, 161 };
+    /* v1.0.35: scan primary active channels first (2.4 GHz 1-11, 5 GHz non-DFS), then EU 2.4 GHz
+     * passive (12-13) and EU/ETSI 5 GHz DFS passive (52-64, 100-140 — Orange Livebox / EU routers
+     * default to ch 52-64 or ch 100). Passive scan never transmits on DFS/region channels. */
+    static const UCHAR ch24_act[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 };
+    static const UCHAR ch5_act[]  = { 36, 40, 44, 48, 149, 153, 157, 161 };
+    static const UCHAR ch24_eu[]  = { 12, 13 };
+    static const UCHAR ch5_dfs[]  = { 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140 };
+    static const struct {
+        const UCHAR *chlist;
+        ULONG nch;
+        UCHAR band;
+        UCHAR scan_type;
+        USHORT min_ms;
+        USHORT max_ms;
+    } passes[4] = {
+        { ch24_act, sizeof(ch24_act), 0, 0, 20,  80 },
+        { ch5_act,  sizeof(ch5_act),  1, 0, 20,  80 },
+        { ch24_eu,  sizeof(ch24_eu),  0, 1,  0, 110 },
+        { ch5_dfs,  sizeof(ch5_dfs),  1, 1,  0, 110 }
+    };
     UCHAR req[256];
 
     a->scan_count++;
@@ -1170,16 +1212,13 @@ static VOID iw620_do_scan(PWIFI_ADAPTER a) {
     a->bss_count = 0;
     if (a->fw_hung) { iw620_diag_flush(a); goto confirm; }   /* v1.0.18: answer at once, nothing to ask a hung firmware */
     /* v1.0.7: the scan runs inside OID_DOT11_SCAN_REQUEST, and NDIS resets the adapter when an OID takes longer than two
-     * hang checks (2 x 4 s) - while disconnected Windows scans every minute, and slow or unanswered scan commands
-     * (1.5 s timeout each, 10 commands) ran past that: "reset every minute" without a connection. The scan now stops
-     * after the first command that fails and after a 4 s budget; SCAN_CONFIRM reports what was found so far. */
+     * hang checks (2 x 8 s). Stop on a firmware timeout or 10 s total budget; SCAN_CONFIRM reports what was found so far. */
     ULONGLONG t0 = KeQueryInterruptTime();
     BOOLEAN stop = FALSE;
-    /* Scan 2.4 GHz in batches of 2 channels, then 5 GHz */
     iw620_after_deauth(a);   /* v1.0.27 */
-    for (int band = 0; band < 2 && !stop; band++) {
-        const UCHAR *chlist = band == 0 ? ch24 : ch5;
-        ULONG nch = band == 0 ? sizeof(ch24) : sizeof(ch5);
+    for (int pass = 0; pass < 4 && !stop; pass++) {
+        const UCHAR *chlist = passes[pass].chlist;
+        ULONG nch = passes[pass].nch;
         for (ULONG off = 0; off < nch && !stop; off += 2) {   /* v1.0.6: 2 channels per command (was 4) */
             ULONG batch = (nch - off > 2) ? 2 : (nch - off);
             RtlZeroMemory(req, sizeof(req));
@@ -1195,11 +1234,11 @@ static VOID iw620_do_scan(PWIFI_ADAPTER a) {
 
             for (ULONG i = 0; i < batch; i++) {
                 CHAN_SCAN_PARAM *cp = (CHAN_SCAN_PARAM *)(req + pos);
-                cp->radio_type = (UCHAR)band;
+                cp->radio_type = passes[pass].band;
                 cp->chan_number = chlist[off + i];
-                cp->scan_type = 0; /* active */
-                cp->min_scan_time = 20;
-                cp->max_scan_time = 80;
+                cp->scan_type = passes[pass].scan_type;
+                cp->min_scan_time = passes[pass].min_ms;
+                cp->max_scan_time = passes[pass].max_ms;
                 pos += sizeof(CHAN_SCAN_PARAM);
             }
 
@@ -1208,10 +1247,13 @@ static VOID iw620_do_scan(PWIFI_ADAPTER a) {
             BOOLEAN cok = iw620_exec_cmd(a, CMD_802_11_SCAN, req, pos, a->scan_rsp, &rlen, 3000);   /* v1.0.19: 3 s (was 1 s) */
             if (cok) { ULONG ms = (ULONG)((KeQueryInterruptTime() - c0) / 10000ull); if (ms > a->scan_cmd_max_ms) a->scan_cmd_max_ms = ms; }
             if (cok) {
-                parse_scan_bss_list(a, a->scan_rsp, rlen);
-                if (band == 0 && off == 0) InterlockedIncrement(&a->scan_ok);   /* v1.0.18: scans whose first command was answered */
-            } else stop = TRUE;
-            if (KeQueryInterruptTime() - t0 > 100000000ull) stop = TRUE;   /* v1.0.19: 10 s in 100 ns units (was 4 s) */
+                parse_scan_bss_list(a, a->scan_rsp, rlen, chlist[off]);
+                if (pass == 0 && off == 0) InterlockedIncrement(&a->scan_ok);   /* v1.0.18: scans whose first command was answered */
+            } else if ((a->last_err & 0xF000u) != 0x3000u) {
+                /* Only stop the whole scan on timeout/stale/hung; a region-rejected channel (0x3000|result) just skips its batch */
+                stop = TRUE;
+            }
+            if (KeQueryInterruptTime() - t0 > 100000000ull) stop = TRUE;   /* v1.0.19: 10 s in 100 ns units */
         }
     }
     diag_write_dword(L"ScanMs", (ULONG)((KeQueryInterruptTime() - t0) / 10000ull));
@@ -1273,43 +1315,57 @@ static VOID iw620_after_deauth(PWIFI_ADAPTER a) {
     }
 }
 
-/* Own RSN IE for the association: the AP's group cipher, exactly one pairwise
- * cipher (CCMP) and one AKM, no capabilities. Windows' supplicant repeats the
- * IE from the association request in 4-way message 2, so the same bytes go to
- * the firmware and into the association completion. Returns 0 if the AP has no
- * RSN IE with CCMP. */
-static ULONG build_own_rsn_ie(const BSS_ENTRY *t, DOT11_AUTH_ALGORITHM algo, UCHAR *out) {
-    static const UCHAR oui[3] = { 0x00, 0x0F, 0xAC };
-    const UCHAR *ie = t->ie, *end = t->ie + t->ie_len;
-    if (algo != DOT11_AUTH_ALGO_RSNA_PSK && algo != DOT11_AUTH_ALGO_RSNA) return 0;
-    while (ie + 2 <= end) {
-        UCHAR id = ie[0], len = ie[1];
-        if (ie + 2 + len > end) return 0;
-        if (id == 0x30) {
-            const UCHAR *b = ie + 2, *e = b + len;
-            if (len < 8 || b[0] != 1 || b[1] != 0) return 0;
-            const UCHAR *group = b + 2;
-            const UCHAR *q = b + 6;
-            if (q + 2 > e) return 0;
-            USHORT n = (USHORT)(q[0] | (q[1] << 8)); q += 2;
-            BOOLEAN ccmp = FALSE;
-            for (USHORT i = 0; i < n; i++, q += 4) {
-                if (q + 4 > e) return 0;
-                if (RtlEqualMemory(q, oui, 3) && q[3] == 4) ccmp = TRUE;
-            }
-            if (!ccmp) return 0;
-            out[0] = 0x30; out[1] = 20;
-            out[2] = 1; out[3] = 0;
-            RtlCopyMemory(out + 4, group, 4);
-            out[8] = 1; out[9] = 0; RtlCopyMemory(out + 10, oui, 3); out[13] = 4;
-            out[14] = 1; out[15] = 0; RtlCopyMemory(out + 16, oui, 3);
-            out[19] = (algo == DOT11_AUTH_ALGO_RSNA_PSK) ? 2 : 1;
-            out[20] = 0; out[21] = 0;
-            return 22;
-        }
-        ie += 2 + len;
+/* Own RSN (WPA2) or WPA1 IE for the association: validates the AP's security IE,
+ * supports CCMP + TKIP group cipher (WPA/WPA2 mixed mode) and WPA2/WPA3-Personal
+ * Transition Mode (MFPC=1/MFPR=0), and reports the negotiated group/pairwise ciphers. */
+static BOOLEAN adapter_allows_tkip_mcast(const WIFI_ADAPTER *a) {
+    if (a->mcast_cipher == DOT11_CIPHER_ALGO_TKIP) return TRUE;
+    for (ULONG i = 0; i < a->mcast_cipher_count && i < 8; i++) {
+        if (a->mcast_ciphers[i] == DOT11_CIPHER_ALGO_TKIP) return TRUE;
     }
-    return 0;
+    return FALSE;
+}
+
+static ULONG build_own_sec_ie(const WIFI_ADAPTER *a, const BSS_ENTRY *t, UCHAR *out,
+                              DOT11_CIPHER_ALGORITHM *out_mcast, DOT11_CIPHER_ALGORITHM *out_ucast)
+{
+    unsigned int am = PS5_SEC_AUTH_OPEN;
+    if (a->auth_algo == DOT11_AUTH_ALGO_RSNA_PSK) am = PS5_SEC_AUTH_RSNA_PSK;
+    else if (a->auth_algo == DOT11_AUTH_ALGO_RSNA) am = PS5_SEC_AUTH_RSNA;
+    else if (a->auth_algo == DOT11_AUTH_ALGO_WPA_PSK) am = PS5_SEC_AUTH_WPA_PSK;
+    else if (a->auth_algo == DOT11_AUTH_ALGO_WPA) am = PS5_SEC_AUTH_WPA;
+    else return 0;
+
+    unsigned int upref = (a->ucast_cipher == DOT11_CIPHER_ALGO_TKIP) ? PS5_SEC_CIPHER_TKIP : PS5_SEC_CIPHER_CCMP;
+    unsigned int mc = PS5_SEC_CIPHER_NONE, uc = PS5_SEC_CIPHER_NONE;
+    ULONG n = ps5_wifi_build_sec_ie(t->ie, t->ie_len, am, upref,
+                                    adapter_allows_tkip_mcast(a) ? 1u : 0u,
+                                    out, &mc, &uc);
+    if (n) {
+        if (out_mcast) *out_mcast = (mc == PS5_SEC_CIPHER_TKIP) ? DOT11_CIPHER_ALGO_TKIP : DOT11_CIPHER_ALGO_CCMP;
+        if (out_ucast) *out_ucast = (uc == PS5_SEC_CIPHER_TKIP) ? DOT11_CIPHER_ALGO_TKIP : DOT11_CIPHER_ALGO_CCMP;
+    }
+    return n;
+}
+
+static BOOLEAN bssid_is_broadcast(const UCHAR mac[6]) {
+    return (mac[0] == 0xFFu && mac[1] == 0xFFu && mac[2] == 0xFFu &&
+            mac[3] == 0xFFu && mac[4] == 0xFFu && mac[5] == 0xFFu);
+}
+
+static BOOLEAN bssid_allowed_by_lists(const WIFI_ADAPTER *a, const UCHAR bssid[6]) {
+    for (ULONG i = 0; i < a->excluded_mac_count && i < 4; i++) {
+        if (RtlEqualMemory(a->excluded_macs[i], bssid, 6)) return FALSE;
+    }
+    if (a->desired_bssid_count > 0) {
+        BOOLEAN wildcard = FALSE, matched = FALSE;
+        for (ULONG i = 0; i < a->desired_bssid_count && i < 8; i++) {
+            if (bssid_is_broadcast(a->desired_bssids[i])) { wildcard = TRUE; break; }
+            if (RtlEqualMemory(a->desired_bssids[i], bssid, 6)) { matched = TRUE; break; }
+        }
+        if (!wildcard && !matched) return FALSE;
+    }
+    return TRUE;
 }
 
 /* Length of the leading run of complete IEs (a cut beacon may end mid-IE). */
@@ -1341,20 +1397,224 @@ static BOOLEAN bss_has_ext_ie(const BSS_ENTRY *b, UCHAR ext_id) {
     return FALSE;
 }
 
+static BOOLEAN iw620_try_associate(PWIFI_ADAPTER a, const BSS_ENTRY *target, BOOLEAN allow_he,
+                                   USHORT assoc_cap, const UCHAR *sec_ie, ULONG sec_len,
+                                   CMD_ASSOC_RSP_HDR *arsp, ULONG *out_assoc_mode,
+                                   const UCHAR **out_rbuf, USHORT *out_rsz)
+{
+    static const UCHAR rates2g[] = { 0x82, 0x84, 0x8B, 0x96, 0x0C, 0x12, 0x18, 0x24, 0x30, 0x48, 0x60, 0x6C };
+    static const UCHAR rates5g[] = { 0x8C, 0x12, 0x98, 0x24, 0xB0, 0x48, 0x60, 0x6C };
+    const UCHAR *rbuf = (target->channel > 14) ? rates5g : rates2g;
+    USHORT rsz = (target->channel > 14) ? sizeof(rates5g) : sizeof(rates2g);
+    *out_rbuf = rbuf;
+    *out_rsz = rsz;
+
+    UCHAR req[768];
+    RtlZeroMemory(req, sizeof(req));
+    CMD_ASSOC_REQ_HDR *ah = (CMD_ASSOC_REQ_HDR *)req;
+    RtlCopyMemory(ah->peer_sta_addr, target->bssid, 6);
+    ah->cap_info = assoc_cap;
+    ah->listen_interval = 10;
+    ah->beacon_period = target->beacon_period;
+    ah->dtim_period = 1;
+    USHORT pos = sizeof(CMD_ASSOC_REQ_HDR);
+
+    /* SSID TLV */
+    TLV_HDR *t = (TLV_HDR *)(req + pos);
+    t->type = TLV_TYPE_SSID; t->len = (USHORT)target->ssid_len;
+    pos += sizeof(TLV_HDR);
+    RtlCopyMemory(req + pos, target->ssid, target->ssid_len);
+    pos += (USHORT)target->ssid_len;
+
+    /* PHY DS TLV */
+    t = (TLV_HDR *)(req + pos);
+    t->type = TLV_TYPE_PHY_DS; t->len = 1;
+    pos += sizeof(TLV_HDR);
+    req[pos++] = (UCHAR)target->channel;
+
+    /* CF Param Set TLV (required by IW620 associate) */
+    t = (TLV_HDR *)(req + pos);
+    t->type = 0x0004u; t->len = 6;
+    pos += sizeof(TLV_HDR);
+    RtlZeroMemory(req + pos, 6);
+    pos += 6;
+
+    /* Supported Rates TLV (5 GHz OFDM vs 2.4 GHz CCK+OFDM) */
+    t = (TLV_HDR *)(req + pos);
+    t->type = TLV_TYPE_RATES; t->len = rsz;
+    pos += sizeof(TLV_HDR);
+    RtlCopyMemory(req + pos, rbuf, rsz);
+    pos += rsz;
+
+    /* Auth Type TLV (0 = Open) */
+    t = (TLV_HDR *)(req + pos);
+    t->type = TLV_TYPE_AUTH_TYPE; t->len = 2;
+    pos += sizeof(TLV_HDR);
+    *(USHORT *)(req + pos) = 0;
+    pos += 2;
+
+    /* Channel List TLV (explicit band + channel for 2.4/5 GHz) */
+    t = (TLV_HDR *)(req + pos);
+    t->type = TLV_TYPE_CHANLIST; t->len = sizeof(CHAN_SCAN_PARAM);
+    pos += sizeof(TLV_HDR);
+    CHAN_SCAN_PARAM *cp = (CHAN_SCAN_PARAM *)(req + pos);
+    RtlZeroMemory(cp, sizeof(*cp));
+    cp->radio_type = (target->channel > 14) ? 1 : 0;
+    cp->chan_number = (UCHAR)target->channel;
+    pos += sizeof(CHAN_SCAN_PARAM);
+
+    /* Own RSN (0x30) or WPA1 (0xDD) IE */
+    if (sec_len >= 2 && pos + sizeof(TLV_HDR) + sec_len - 2 < sizeof(req)) {
+        t = (TLV_HDR *)(req + pos);
+        t->type = (sec_ie[0] == 0x30u) ? TLV_TYPE_RSN : TLV_TYPE_VENDOR_IE;
+        t->len = (USHORT)(sec_len - 2);
+        pos += sizeof(TLV_HDR);
+        RtlCopyMemory(req + pos, sec_ie + 2, sec_len - 2);
+        pos += (USHORT)(sec_len - 2);
+    }
+
+    /* v1.0.8: HT Capabilities TLV (type 45) */
+    if (a->dot_11n_dev_cap && (USHORT)(pos + sizeof(TLV_HDR) + 26) <= sizeof(req)) {
+        t = (TLV_HDR *)(req + pos);
+        t->type = 45; t->len = 26;
+        pos += sizeof(TLV_HDR);
+        UCHAR *ht = req + pos;
+        RtlZeroMemory(ht, 26);
+        USHORT info = 0;
+        if (a->dot_11n_dev_cap & (1u << 17)) info |= (1u << 1);   /* 40 MHz (SUPPCHANWIDTH) */
+        {
+            ULONG smps = (a->dot_11n_dev_cap & (1u << 27)) ? 1u : 3u;
+            ULONG ov = diag_read_dword(L"SmPsMode", 0xFFu);
+            if (ov == 0 || ov == 1 || ov == 3) smps = ov;
+            info |= (USHORT)(smps << 2);
+            diag_write_dword(L"AssocSmPs", smps);
+        }
+        info |= (1u << 5);                                        /* Short GI 20 MHz */
+        if (a->dot_11n_dev_cap & (1u << 17)) info |= (1u << 6);   /* Short GI 40 MHz */
+        ht[0] = (UCHAR)(info & 0xFF); ht[1] = (UCHAR)(info >> 8);
+        ht[2] = 0x03;                                             /* A-MPDU: 64K factor, no spacing */
+        int rxmcs = a->dev_mcs_support & 0x0F;
+        if (rxmcs < 1) rxmcs = 1;
+        if (rxmcs > 16) rxmcs = 16;
+        for (int i = 0; i < rxmcs; i++) ht[3 + i] = 0xFF;
+        pos += 26;
+        diag_write_dword(L"HtTlvRxMcs", (ULONG)rxmcs);
+    }
+
+    ULONG assoc_mode = 1; /* 1=HT, 2=VHT, 3=HE */
+    /* v1.0.9.7: VHT Capabilities (type 191, 12 B) + Operating Mode Notification (type 199, 1 B) */
+    if (target->channel > 14 && a->dot_11ac_dev_cap && bss_has_ie(target, 191) &&
+        (USHORT)(pos + sizeof(TLV_HDR) + 12 + sizeof(TLV_HDR) + 1) <= sizeof(req)) {
+        t = (TLV_HDR *)(req + pos);
+        t->type = TLV_TYPE_VHT_CAP; t->len = 12;
+        pos += sizeof(TLV_HDR);
+        ULONG vcap = a->dot_11ac_dev_cap & ~((1u << 2) | (1u << 3)); /* max 80 MHz */
+        *(ULONG *)(req + pos)      = vcap;
+        *(USHORT *)(req + pos + 4) = (USHORT)(a->dot_11ac_mcs_support & 0xFFFFu);
+        *(USHORT *)(req + pos + 6) = 0;
+        *(USHORT *)(req + pos + 8) = (USHORT)((a->dot_11ac_mcs_support >> 16) & 0xFFFFu);
+        *(USHORT *)(req + pos + 10) = 0;
+        pos += 12;
+
+        t = (TLV_HDR *)(req + pos);
+        t->type = TLV_TYPE_OPER_MODE_NTF; t->len = 1;
+        pos += sizeof(TLV_HDR);
+        req[pos++] = 0x12u; /* 80 MHz (2) + 2 NSS */
+        assoc_mode = 2;
+    }
+
+    /* v1.0.9.7/v1.0.35: HE Capabilities TLV (type 255, ext_id 35) when allow_he is TRUE */
+    if (allow_he) {
+        const UCHAR *he_tlv = (target->channel > 14) ? a->hw_he_cap_5g : a->hw_he_cap_2g;
+        USHORT he_len = (target->channel > 14) ? a->hw_he_cap_5g_len : a->hw_he_cap_2g_len;
+        if (he_len >= sizeof(TLV_HDR) + 10 && bss_has_ext_ie(target, EXT_ID_HE_CAP) &&
+            (USHORT)(pos + he_len) <= sizeof(req)) {
+            RtlCopyMemory(req + pos, he_tlv, he_len);
+            if (he_len > 11) req[pos + 11] &= (UCHAR)~((1u << 3) | (1u << 4));
+            if (he_len <= 26u && he_len > 17u) req[pos + 17] &= (UCHAR)~(1u << 7);
+            diag_write_binary(L"AssocHeCap", req + pos, he_len);
+            pos += he_len;
+            assoc_mode = 3;
+        }
+    }
+    *out_assoc_mode = assoc_mode;
+
+    /* v1.0.9.8: WMM Information Element (type 221) */
+    if ((USHORT)(pos + sizeof(TLV_HDR) + 7) <= sizeof(req)) {
+        static const UCHAR wmm_ie[7] = { 0x00, 0x50, 0xF2, 0x02, 0x00, 0x01, 0x00 };
+        t = (TLV_HDR *)(req + pos);
+        t->type = 221u; t->len = 7;
+        pos += sizeof(TLV_HDR);
+        RtlCopyMemory(req + pos, wmm_ie, 7);
+        pos += 7;
+    }
+
+    if (a->fw_assoc) {
+        CMD_DEAUTH_BODY d;
+        RtlCopyMemory(d.mac_addr, target->bssid, 6);
+        d.reason_code = 3;
+        (VOID)iw620_exec_cmd(a, CMD_802_11_DEAUTH, &d, sizeof(d), NULL, NULL, 500);
+        a->fw_assoc = FALSE; a->deauth_t = KeQueryInterruptTime();
+    }
+    iw620_after_deauth(a);
+
+    USHORT rlen = sizeof(*arsp);
+    RtlZeroMemory(arsp, sizeof(*arsp));
+    for (ULONG ti = 0; ti < 8; ti++) InterlockedExchange(&a->ba_new[ti], 0);
+    InterlockedExchange(&a->ba_del, 0); InterlockedExchange(&a->reord_reset, 1);
+    BOOLEAN assoc_cmd_ok = iw620_exec_cmd(a, CMD_802_11_ASSOCIATE, req, pos, arsp, &rlen, 3000);
+    if (assoc_cmd_ok && arsp->status_code == 0 && (arsp->aid & 0x3FFFu) != 0 && arsp->aid != 0xFFFFu && !a->assoc_primed) {
+        a->assoc_primed = TRUE;
+        delay_us(20000);
+        iw620_poll_events(a);
+        {
+            CMD_DEAUTH_BODY d;
+            RtlCopyMemory(d.mac_addr, target->bssid, 6);
+            d.reason_code = 3;
+            (VOID)iw620_exec_cmd(a, CMD_802_11_DEAUTH, &d, sizeof(d), NULL, NULL, 500);
+            a->deauth_t = KeQueryInterruptTime();
+        }
+        iw620_after_deauth(a);
+        rlen = sizeof(*arsp);
+        RtlZeroMemory(arsp, sizeof(*arsp));
+        assoc_cmd_ok = iw620_exec_cmd(a, CMD_802_11_ASSOCIATE, req, pos, arsp, &rlen, 3000);
+    }
+    return assoc_cmd_ok;
+}
+
 static VOID iw620_do_connect(PWIFI_ADAPTER a) {
-    /* Locate matching BSS from scan cache; prefer 5 GHz (channel > 14) whenever signal is usable (>= -75 dBm) */
-    BSS_ENTRY *target = NULL;
-    BSS_ENTRY *best5 = NULL;
-    for (ULONG i = 0; i < a->bss_count; i++) {
-        if (a->bss[i].valid && a->bss[i].ssid_len == a->desired_ssid_len &&
-            RtlEqualMemory(a->bss[i].ssid, a->desired_ssid, a->desired_ssid_len)) {
-            if (!target || a->bss[i].rssi > target->rssi) target = &a->bss[i];
-            if (a->bss[i].channel > 14 && a->bss[i].rssi >= -75) {
-                if (!best5 || a->bss[i].rssi > best5->rssi) best5 = &a->bss[i];
+    /* v1.0.35: collect all matching candidate BSSIDs (honoring DesiredBSSIDList, ExcludedMacList,
+     * and security suite compatibility so a WPA3-only BSSID is skipped in favor of a WPA2/WPA3 one),
+     * sorted with strong 5 GHz (>= -75 dBm) first, then descending RSSI. */
+    ULONG cands[MAX_BSS_ENTRIES];
+    ULONG ncands = 0;
+    BOOLEAN need_sec = (a->auth_algo == DOT11_AUTH_ALGO_RSNA_PSK || a->auth_algo == DOT11_AUTH_ALGO_RSNA ||
+                        a->auth_algo == DOT11_AUTH_ALGO_WPA_PSK  || a->auth_algo == DOT11_AUTH_ALGO_WPA);
+    for (ULONG pass = 0; pass < 2 && ncands == 0; pass++) {
+        for (ULONG i = 0; i < a->bss_count; i++) {
+            BSS_ENTRY *b = &a->bss[i];
+            if (!b->valid || b->ssid_len != a->desired_ssid_len ||
+                !RtlEqualMemory(b->ssid, a->desired_ssid, a->desired_ssid_len))
+                continue;
+            if (!bssid_allowed_by_lists(a, b->bssid)) continue;
+            if (pass == 0 && need_sec) {
+                UCHAR tmp_ie[24];
+                if (build_own_sec_ie(a, b, tmp_ie, NULL, NULL) == 0) continue;
+            }
+            cands[ncands++] = i;
+        }
+    }
+    for (ULONG i = 0; i < ncands; i++) {
+        for (ULONG j = i + 1; j < ncands; j++) {
+            const BSS_ENTRY *bi = &a->bss[cands[i]];
+            const BSS_ENTRY *bj = &a->bss[cands[j]];
+            int pi = (bi->channel > 14 && bi->rssi >= -75) ? 1 : 0;
+            int pj = (bj->channel > 14 && bj->rssi >= -75) ? 1 : 0;
+            if (pj > pi || (pj == pi && bj->rssi > bi->rssi)) {
+                ULONG tmp = cands[i]; cands[i] = cands[j]; cands[j] = tmp;
             }
         }
     }
-    if (best5) target = best5;
 
     /* 1. CONNECTION_START */
     {
@@ -1377,313 +1637,155 @@ static VOID iw620_do_connect(PWIFI_ADAPTER a) {
     }
 
     BOOLEAN ok = FALSE;
-    UCHAR rsn_ie[22];
-    ULONG rsn_len = 0;
-    if (target && a->hw_ready) {
-        /* 2. ASSOCIATION_START */
-        {
-            DOT11_ASSOCIATION_START_PARAMETERS as;
-            NDIS_STATUS_INDICATION ind;
-            RtlZeroMemory(&as, sizeof(as));
-            as.Header.Type = NDIS_OBJECT_TYPE_DEFAULT;
-            as.Header.Revision = DOT11_ASSOCIATION_START_PARAMETERS_REVISION_1;
-            as.Header.Size = sizeof(as);
-            as.SSID.uSSIDLength = target->ssid_len;
-            RtlCopyMemory(as.SSID.ucSSID, target->ssid, target->ssid_len);
-            RtlCopyMemory(as.MacAddr, target->bssid, 6);
-            RtlZeroMemory(&ind, sizeof(ind));
-            ind.Header.Type = NDIS_OBJECT_TYPE_STATUS_INDICATION;
-            ind.Header.Revision = NDIS_STATUS_INDICATION_REVISION_1;
-            ind.Header.Size = NDIS_SIZEOF_STATUS_INDICATION_REVISION_1;
-            ind.SourceHandle = a->handle;
-            ind.StatusCode = NDIS_STATUS_DOT11_ASSOCIATION_START;
-            ind.StatusBuffer = &as;
-            ind.StatusBufferSize = sizeof(as);
-            NdisMIndicateStatusEx(a->handle, &ind);
-        }
+    UCHAR sec_ie[24];
+    ULONG sec_len = 0;
+    USHORT assoc_cap = 0;
+    const UCHAR *rbuf = NULL;
+    USHORT rsz = 0;
+    ULONG assoc_mode = 1;
+    DOT11_CIPHER_ALGORITHM neg_mcast = a->mcast_cipher;
+    DOT11_CIPHER_ALGORITHM neg_ucast = a->ucast_cipher;
+    ULONG tries = 0;
+    ULONG he_fallback = 0;
+    USHORT last_status = 0xFFFFu;
+    USHORT last_aid = 0;
 
-        /* Build CMD_802_11_ASSOCIATE */
-        UCHAR req[768];
-        RtlZeroMemory(req, sizeof(req));
-        CMD_ASSOC_REQ_HDR *ah = (CMD_ASSOC_REQ_HDR *)req;
-        RtlCopyMemory(ah->peer_sta_addr, target->bssid, 6);
-        ah->cap_info = target->cap_info;
-        ah->listen_interval = 10;
-        ah->beacon_period = target->beacon_period;
-        ah->dtim_period = 1;
-        USHORT pos = sizeof(CMD_ASSOC_REQ_HDR);
+    if (ncands > 0 && a->hw_ready) {
+        ULONG max_cands = (ncands > 4) ? 4 : ncands;
+        /* Hold RX polling while associating so fast APs' EAPOL Message 1 waits in the 512-slot
+         * RX ring until AFTER NDIS_STATUS_DOT11_ASSOCIATION_COMPLETION is delivered to Windows. */
+        InterlockedExchange(&a->assoc_in_progress, 1);
 
-        /* SSID TLV */
-        TLV_HDR *t = (TLV_HDR *)(req + pos);
-        t->type = TLV_TYPE_SSID; t->len = (USHORT)target->ssid_len;
-        pos += sizeof(TLV_HDR);
-        RtlCopyMemory(req + pos, target->ssid, target->ssid_len);
-        pos += (USHORT)target->ssid_len;
+        for (ULONG ci = 0; ci < max_cands && !ok; ci++) {
+            BSS_ENTRY *cand = &a->bss[cands[ci]];
+            tries++;
 
-        /* PHY DS TLV */
-        t = (TLV_HDR *)(req + pos);
-        t->type = TLV_TYPE_PHY_DS; t->len = 1;
-        pos += sizeof(TLV_HDR);
-        req[pos++] = (UCHAR)target->channel;
-
-        /* CF Param Set TLV (required by IW620 associate) */
-        t = (TLV_HDR *)(req + pos);
-        t->type = 0x0004u; t->len = 6;
-        pos += sizeof(TLV_HDR);
-        RtlZeroMemory(req + pos, 6);
-        pos += 6;
-
-        /* Supported Rates TLV (5 GHz OFDM vs 2.4 GHz CCK+OFDM) */
-        static const UCHAR rates2g[] = { 0x82, 0x84, 0x8B, 0x96, 0x0C, 0x12, 0x18, 0x24, 0x30, 0x48, 0x60, 0x6C };
-        static const UCHAR rates5g[] = { 0x8C, 0x12, 0x98, 0x24, 0xB0, 0x48, 0x60, 0x6C };
-        const UCHAR *rbuf = (target->channel > 14) ? rates5g : rates2g;
-        USHORT rsz = (target->channel > 14) ? sizeof(rates5g) : sizeof(rates2g);
-        t = (TLV_HDR *)(req + pos);
-        t->type = TLV_TYPE_RATES; t->len = rsz;
-        pos += sizeof(TLV_HDR);
-        RtlCopyMemory(req + pos, rbuf, rsz);
-        pos += rsz;
-
-        /* Auth Type TLV (0 = Open) */
-        t = (TLV_HDR *)(req + pos);
-        t->type = TLV_TYPE_AUTH_TYPE; t->len = 2;
-        pos += sizeof(TLV_HDR);
-        *(USHORT *)(req + pos) = 0;
-        pos += 2;
-
-        /* Channel List TLV (explicit band + channel for 2.4/5 GHz) */
-        t = (TLV_HDR *)(req + pos);
-        t->type = TLV_TYPE_CHANLIST; t->len = sizeof(CHAN_SCAN_PARAM);
-        pos += sizeof(TLV_HDR);
-        CHAN_SCAN_PARAM *cp = (CHAN_SCAN_PARAM *)(req + pos);
-        RtlZeroMemory(cp, sizeof(*cp));
-        cp->radio_type = (target->channel > 14) ? 1 : 0;
-        cp->chan_number = (UCHAR)target->channel;
-        pos += sizeof(CHAN_SCAN_PARAM);
-
-        /* Own RSN IE (one pairwise cipher, one AKM); a copy of the beacon's
-         * IE is invalid when the AP offers several AKMs or ciphers. */
-        rsn_len = build_own_rsn_ie(target, a->auth_algo, rsn_ie);
-        if (rsn_len && pos + sizeof(TLV_HDR) + rsn_len - 2 < sizeof(req)) {
-            t = (TLV_HDR *)(req + pos);
-            t->type = TLV_TYPE_RSN; t->len = (USHORT)(rsn_len - 2);
-            pos += sizeof(TLV_HDR);
-            RtlCopyMemory(req + pos, rsn_ie + 2, rsn_len - 2);
-            pos += (USHORT)(rsn_len - 2);
-        }
-
-        /* v1.0.8: HT Capabilities TLV (type 45) so the IW620 associates at 802.11n rates instead of only
-           802.11a/g (~24 Mbit/s before). Built from the device's 11n capability reported by GET_HW_SPEC,
-           following mlan_11n.c wlan_fill_ht_cap_tlv. The firmware does the 11n PHY/aggregation; a legacy AP
-           ignores the IE. Body = HTCap_t (26 B): ht_cap_info[2] ampdu_param[1] supported_mcs_set[16]
-           ht_ext_cap[2] tx_bf_cap[4] asel[1]. */
-        if (a->dot_11n_dev_cap && (USHORT)(pos + sizeof(TLV_HDR) + 26) <= sizeof(req)) {
-            t = (TLV_HDR *)(req + pos);
-            t->type = 45; t->len = 26;
-            pos += sizeof(TLV_HDR);
-            UCHAR *ht = req + pos;
-            RtlZeroMemory(ht, 26);
-            USHORT info = 0;
-            if (a->dot_11n_dev_cap & (1u << 17)) info |= (1u << 1);   /* 40 MHz (SUPPCHANWIDTH) */
-            /* v1.0.26: SM Power Save field (bits 3:2) as mlan wlan_fill_ht_cap_tlv does it. A chip with MIMO power save (dev cap
-               bit 27) listens on one chain and switches the second one on when a burst starts: "dynamic" (1) makes the AP send an
-               RTS before multi-stream frames. 1.0.22 said "disabled" (3) for every chip - the AP then started 2-stream bursts
-               cold (10-25 % repeated frames, after a reconnect sometimes 10-15 s without any data and Windows reset the
-               adapter). Only a chip without MIMO power save gets "disabled"; SmPsMode in Parameters overrides (0 static,
-               1 dynamic, 3 disabled). */
+            /* 2. ASSOCIATION_START */
             {
-                ULONG smps = (a->dot_11n_dev_cap & (1u << 27)) ? 1u : 3u;
-                ULONG ov = diag_read_dword(L"SmPsMode", 0xFFu);
-                if (ov == 0 || ov == 1 || ov == 3) smps = ov;
-                info |= (USHORT)(smps << 2);
-                diag_write_dword(L"AssocSmPs", smps);
+                DOT11_ASSOCIATION_START_PARAMETERS as;
+                NDIS_STATUS_INDICATION ind;
+                RtlZeroMemory(&as, sizeof(as));
+                as.Header.Type = NDIS_OBJECT_TYPE_DEFAULT;
+                as.Header.Revision = DOT11_ASSOCIATION_START_PARAMETERS_REVISION_1;
+                as.Header.Size = sizeof(as);
+                as.SSID.uSSIDLength = cand->ssid_len;
+                RtlCopyMemory(as.SSID.ucSSID, cand->ssid, cand->ssid_len);
+                RtlCopyMemory(as.MacAddr, cand->bssid, 6);
+                RtlZeroMemory(&ind, sizeof(ind));
+                ind.Header.Type = NDIS_OBJECT_TYPE_STATUS_INDICATION;
+                ind.Header.Revision = NDIS_STATUS_INDICATION_REVISION_1;
+                ind.Header.Size = NDIS_SIZEOF_STATUS_INDICATION_REVISION_1;
+                ind.SourceHandle = a->handle;
+                ind.StatusCode = NDIS_STATUS_DOT11_ASSOCIATION_START;
+                ind.StatusBuffer = &as;
+                ind.StatusBufferSize = sizeof(as);
+                NdisMIndicateStatusEx(a->handle, &ind);
             }
-            info |= (1u << 5);                                        /* Short GI 20 MHz */
-            if (a->dot_11n_dev_cap & (1u << 17)) info |= (1u << 6);   /* Short GI 40 MHz */
-            ht[0] = (UCHAR)(info & 0xFF); ht[1] = (UCHAR)(info >> 8);
-            ht[2] = 0x03;                                             /* A-MPDU: 64K factor, no spacing */
-            int rxmcs = a->dev_mcs_support & 0x0F;                    /* GET_RXMCSSUPP: number of MCS bytes */
-            if (rxmcs < 1) rxmcs = 1;
-            if (rxmcs > 16) rxmcs = 16;
-            for (int i = 0; i < rxmcs; i++) ht[3 + i] = 0xFF;         /* supported_mcs_set */
-            pos += 26;
-            diag_write_dword(L"HtTlvRxMcs", (ULONG)rxmcs);
-        }
 
-        ULONG assoc_mode = 1; /* 1=HT, 2=VHT, 3=HE */
-        /* v1.0.9.7: VHT Capabilities (type 191, 12 B) + Operating Mode Notification (type 199, 1 B)
-           for 802.11ac 80 MHz 2x2 (up to 867 Mbps PHY) on 5 GHz when the AP advertises VHT. */
-        if (target->channel > 14 && a->dot_11ac_dev_cap && bss_has_ie(target, 191) &&
-            (USHORT)(pos + sizeof(TLV_HDR) + 12 + sizeof(TLV_HDR) + 1) <= sizeof(req)) {
-            t = (TLV_HDR *)(req + pos);
-            t->type = TLV_TYPE_VHT_CAP; t->len = 12;
-            pos += sizeof(TLV_HDR);
-            ULONG vcap = a->dot_11ac_dev_cap & ~((1u << 2) | (1u << 3)); /* max 80 MHz (clear 160/80+80 bits) */
-            *(ULONG *)(req + pos)      = vcap;
-            *(USHORT *)(req + pos + 4) = (USHORT)(a->dot_11ac_mcs_support & 0xFFFFu);         /* rx_mcs_map */
-            *(USHORT *)(req + pos + 6) = 0;                                                   /* rx_max_rate */
-            *(USHORT *)(req + pos + 8) = (USHORT)((a->dot_11ac_mcs_support >> 16) & 0xFFFFu); /* tx_mcs_map */
-            *(USHORT *)(req + pos + 10) = 0;                                                  /* tx_max_rate */
-            pos += 12;
+            assoc_cap = ps5_wifi_sta_cap_info(cand->cap_info, cand->channel);
+            neg_mcast = a->mcast_cipher;
+            neg_ucast = a->ucast_cipher;
+            sec_len = build_own_sec_ie(a, cand, sec_ie, &neg_mcast, &neg_ucast);
 
-            t = (TLV_HDR *)(req + pos);
-            t->type = TLV_TYPE_OPER_MODE_NTF; t->len = 1;
-            pos += sizeof(TLV_HDR);
-            req[pos++] = 0x12u; /* 80 MHz (2) + 2 NSS ((2-1)<<4 = 0x10) */
-            assoc_mode = 2;
-        }
-
-        /* v1.0.9.7: HE Capabilities TLV (type 255, ext_id 35) copied from GET_HW_SPEC for
-           802.11ax Wi-Fi 6 80 MHz 2x2 (up to 1201 Mbps PHY) when both HW and AP support HE. */
-        {
-            const UCHAR *he_tlv = (target->channel > 14) ? a->hw_he_cap_5g : a->hw_he_cap_2g;
-            USHORT he_len = (target->channel > 14) ? a->hw_he_cap_5g_len : a->hw_he_cap_2g_len;
-            if (he_len >= sizeof(TLV_HDR) + 10 && bss_has_ext_ie(target, EXT_ID_HE_CAP) &&
-                (USHORT)(pos + he_len) <= sizeof(req)) {
-                RtlCopyMemory(req + pos, he_tlv, he_len);
-                /* Clear 160 / 80+80 MHz bits in he_phy_cap[0] (offset: TLV_HDR(4) + ext_id(1) + mac_cap(6) = 11) */
-                if (he_len > 11) req[pos + 11] &= (UCHAR)~((1u << 3) | (1u << 4));
-                /* v1.0.23: hostapd took the console as non-HE ("he": false -> the AP sent VHT, 10 % lost frames).
-                   The element size is checked against the PHY capabilities: with B55 "PPE Thresholds Present"
-                   (he_phy_cap[6] bit 7, req offset 11 + 6) set, PPE bytes must follow the 80 MHz MCS set
-                   (TLV_HDR 4 + ext_id 1 + mac 6 + phy 11 + mcs 4 = 26). The firmware's TLV ends there - clear B55. */
-                if (he_len <= 26u && he_len > 17u) req[pos + 17] &= (UCHAR)~(1u << 7);
-                diag_write_binary(L"AssocHeCap", req + pos, he_len);
-                pos += he_len;
-                assoc_mode = 3;
+            CMD_ASSOC_RSP_HDR arsp;
+            BOOLEAN assoc_cmd_ok = iw620_try_associate(a, cand, TRUE, assoc_cap, sec_ie, sec_len,
+                                                       &arsp, &assoc_mode, &rbuf, &rsz);
+            BOOLEAN good = (assoc_cmd_ok && arsp.status_code == 0 && (arsp.aid & 0x3FFFu) != 0 && arsp.aid != 0xFFFFu);
+            if (!good && assoc_cmd_ok && assoc_mode == 3) {
+                /* Strict Wi-Fi 6 AP rejected our HE Capabilities IE: retry in VHT/HT mode immediately */
+                he_fallback = 1;
+                assoc_cmd_ok = iw620_try_associate(a, cand, FALSE, assoc_cap, sec_ie, sec_len,
+                                                   &arsp, &assoc_mode, &rbuf, &rsz);
+                good = (assoc_cmd_ok && arsp.status_code == 0 && (arsp.aid & 0x3FFFu) != 0 && arsp.aid != 0xFFFFu);
             }
-        }
-        diag_write_dword(L"AssocChannel", target->channel);
-        diag_write_dword(L"AssocMode", assoc_mode);
-        a->link_speed_bps = (assoc_mode == 3) ? 1201000000ULL :
-                            (assoc_mode == 2) ?  866700000ULL : 300000000ULL;
+            last_status = assoc_cmd_ok ? arsp.status_code : 0xFFFEu;
+            last_aid = arsp.aid;
 
-        /* v1.0.9.8: WMM Information Element (type 221, 7 B: OUI 00:50:F2, type 2, subtype 0, ver 1, QoS 0).
-           Required by IEEE 802.11n/ac/ax so the AP treats us as a QoS station and enables BlockAck /
-           A-MPDU aggregation (without WMM IE, AddbaCount stayed 0 and downlink was capped at ~25 Mbit/s). */
-        if ((USHORT)(pos + sizeof(TLV_HDR) + 7) <= sizeof(req)) {
-            static const UCHAR wmm_ie[7] = { 0x00, 0x50, 0xF2, 0x02, 0x00, 0x01, 0x00 };
-            t = (TLV_HDR *)(req + pos);
-            t->type = 221u; t->len = 7;
-            pos += sizeof(TLV_HDR);
-            RtlCopyMemory(req + pos, wmm_ie, 7);
-            pos += 7;
-        }
+            if (good) {
+                ok = TRUE;
+                /* Let IW620 finish post-assoc port release & re-apply MAC_CONTROL */
+                delay_us(20000);
+                iw620_poll_events(a);
+                {
+                    CMD_MAC_CONTROL_BODY mc;
+                    mc.action = MAC_ACT_RX_ON | MAC_ACT_TX_ON | MAC_ACT_ETHERNETII_EN | MAC_ACT_ALL_MULTICAST;
+                    (VOID)iw620_exec_cmd(a, CMD_MAC_CONTROL, &mc, sizeof(mc), NULL, NULL, 1000);
+                }
+                a->connected = TRUE;
+                a->fw_assoc = TRUE;   /* v1.0.27 */
+                a->conn_t = KeQueryInterruptTime(); a->tx_ba_done = FALSE; a->tx_ba_tries = 0;   /* v1.0.24 */
+                a->gtk_set = FALSE;
+                a->cur_channel = cand->channel;
+                RtlCopyMemory(a->assoc_bssid, cand->bssid, 6);
+                a->cur_phy_id = cand->phy_id;
+                a->link_speed_bps = (assoc_mode == 3) ? 1201000000ULL :
+                                    (assoc_mode == 2) ?  866700000ULL : 300000000ULL;
+                diag_write_dword(L"AssocChannel", cand->channel);
+                diag_write_dword(L"AssocMode", assoc_mode);
+                diag_write_dword(L"AssocState", 1);
+                iw620_set_auto_rate(a);
+                iw620_update_connected_rssi(a);
+            }
 
-        /* Clear any stale firmware STA/TX-queue state before associating.
-           v1.0.27: only when the firmware may still be associated (after a driver start on a running firmware, or when the
-           last association was not ended by a DEAUTH) - mlan never sends a DEAUTH to a firmware that is not connected. It went
-           out before every connect; ASSOCIATE right behind it hung the firmware about one time in ten. */
-        if (a->fw_assoc) {
-            CMD_DEAUTH_BODY d;
-            RtlCopyMemory(d.mac_addr, target->bssid, 6);
-            d.reason_code = 3;
-            (VOID)iw620_exec_cmd(a, CMD_802_11_DEAUTH, &d, sizeof(d), NULL, NULL, 500);
-            a->fw_assoc = FALSE; a->deauth_t = KeQueryInterruptTime();
-        }
-        iw620_after_deauth(a);
-
-        CMD_ASSOC_RSP_HDR arsp;
-        USHORT rlen = sizeof(arsp);
-        RtlZeroMemory(&arsp, sizeof(arsp));
-        for (ULONG t = 0; t < 8; t++) InterlockedExchange(&a->ba_new[t], 0);   /* v1.0.25: sessions of the old association */
-        InterlockedExchange(&a->ba_del, 0); InterlockedExchange(&a->reord_reset, 1);
-        BOOLEAN assoc_cmd_ok = iw620_exec_cmd(a, CMD_802_11_ASSOCIATE, req, pos, &arsp, &rlen, 3000);
-        if (assoc_cmd_ok && arsp.status_code == 0 && (arsp.aid & 0x3FFFu) != 0 && arsp.aid != 0xFFFFu && !a->assoc_primed) {
-            /* Prime IW620 data path once after fresh init (fixes first-assoc TX stall at idx 5) */
-            a->assoc_primed = TRUE;
-            delay_us(20000);
-            iw620_poll_events(a);
+            /* 3. ASSOCIATION_COMPLETION for this candidate */
             {
-                CMD_DEAUTH_BODY d;
-                RtlCopyMemory(d.mac_addr, target->bssid, 6);
-                d.reason_code = 3;
-                (VOID)iw620_exec_cmd(a, CMD_802_11_DEAUTH, &d, sizeof(d), NULL, NULL, 500);
-                a->deauth_t = KeQueryInterruptTime();
+                static UCHAR abuf[sizeof(DOT11_ASSOCIATION_COMPLETION_PARAMETERS) + 128 + 12 + MAX_BSS_IE_BYTES + 8];
+                DOT11_ASSOCIATION_COMPLETION_PARAMETERS ac;
+                NDIS_STATUS_INDICATION ind;
+                ULONG used = sizeof(ac);
+                RtlZeroMemory(&ac, sizeof(ac));
+                RtlZeroMemory(abuf, sizeof(abuf));
+                ac.Header.Type = NDIS_OBJECT_TYPE_DEFAULT;
+                ac.Header.Revision = DOT11_ASSOCIATION_COMPLETION_PARAMETERS_REVISION_1;
+                ac.Header.Size = sizeof(ac);
+                RtlCopyMemory(ac.MacAddr, cand->bssid, 6);
+                ac.uStatus = ok ? DOT11_ASSOC_STATUS_SUCCESS : DOT11_ASSOC_STATUS_UNREACHABLE;
+                if (ok) {
+                    UCHAR *f = abuf + used;
+                    ULONG n = 0;
+                    f[n++] = (UCHAR)assoc_cap; f[n++] = (UCHAR)(assoc_cap >> 8);
+                    f[n++] = 10; f[n++] = 0;
+                    f[n++] = 0; f[n++] = (UCHAR)cand->ssid_len;
+                    RtlCopyMemory(f + n, cand->ssid, cand->ssid_len); n += cand->ssid_len;
+                    f[n++] = 1; f[n++] = (UCHAR)rsz;
+                    RtlCopyMemory(f + n, rbuf, rsz); n += rsz;
+                    if (sec_len) { RtlCopyMemory(f + n, sec_ie, sec_len); n += sec_len; }
+                    ac.uAssocReqOffset = used; ac.uAssocReqSize = n; used += n;
+                    f = abuf + used; n = 0;
+                    RtlCopyMemory(f, &cand->timestamp, 8); n = 8;
+                    f[n++] = (UCHAR)cand->beacon_period; f[n++] = (UCHAR)(cand->beacon_period >> 8);
+                    f[n++] = (UCHAR)cand->cap_info; f[n++] = (UCHAR)(cand->cap_info >> 8);
+                    ULONG il = whole_ies_len(cand->ie, cand->ie_len);
+                    RtlCopyMemory(f + n, cand->ie, il); n += il;
+                    ac.uBeaconOffset = used; ac.uBeaconSize = n; used += n;
+                    used = (used + 3u) & ~3u;
+                    *(ULONG *)(abuf + used) = cand->phy_id;
+                    ac.uActivePhyListOffset = used; ac.uActivePhyListSize = sizeof(ULONG); used += sizeof(ULONG);
+                    ac.AuthAlgo = a->auth_algo;
+                    ac.UnicastCipher = neg_ucast;
+                    ac.MulticastCipher = neg_mcast;
+                    ac.bPortAuthorized = (a->auth_algo == DOT11_AUTH_ALGO_80211_OPEN) ? TRUE : FALSE;
+                    ac.DSInfo = DOT11_DS_CHANGED;
+                }
+                RtlCopyMemory(abuf, &ac, sizeof(ac));
+                RtlZeroMemory(&ind, sizeof(ind));
+                ind.Header.Type = NDIS_OBJECT_TYPE_STATUS_INDICATION;
+                ind.Header.Revision = NDIS_STATUS_INDICATION_REVISION_1;
+                ind.Header.Size = NDIS_SIZEOF_STATUS_INDICATION_REVISION_1;
+                ind.SourceHandle = a->handle;
+                ind.StatusCode = NDIS_STATUS_DOT11_ASSOCIATION_COMPLETION;
+                ind.StatusBuffer = abuf;
+                ind.StatusBufferSize = used;
+                NdisMIndicateStatusEx(a->handle, &ind);
             }
-            iw620_after_deauth(a);   /* v1.0.27: was 20 ms */
-            rlen = sizeof(arsp);
-            RtlZeroMemory(&arsp, sizeof(arsp));
-            assoc_cmd_ok = iw620_exec_cmd(a, CMD_802_11_ASSOCIATE, req, pos, &arsp, &rlen, 3000);
-        }
-        if (assoc_cmd_ok && arsp.status_code == 0 && (arsp.aid & 0x3FFFu) != 0 && arsp.aid != 0xFFFFu) {
-            /* Let IW620 finish post-assoc port release & re-apply MAC_CONTROL */
-            delay_us(50000);
-            iw620_poll_events(a);
-            {
-                CMD_MAC_CONTROL_BODY mc;
-                mc.action = MAC_ACT_RX_ON | MAC_ACT_TX_ON | MAC_ACT_ETHERNETII_EN | MAC_ACT_ALL_MULTICAST;
-                (VOID)iw620_exec_cmd(a, CMD_MAC_CONTROL, &mc, sizeof(mc), NULL, NULL, 1000);
-            }
-            ok = TRUE;
-            a->connected = TRUE;
-            a->fw_assoc = TRUE;   /* v1.0.27 */
-            a->conn_t = KeQueryInterruptTime(); a->tx_ba_done = FALSE; a->tx_ba_tries = 0;   /* v1.0.24 */
-            a->gtk_set = FALSE;
-            a->cur_channel = target->channel;
-            RtlCopyMemory(a->assoc_bssid, target->bssid, 6);
-            a->cur_phy_id = target->phy_id;
-            diag_write_dword(L"AssocState", 1);
-            iw620_set_auto_rate(a);           /* v1.0.9.3: unpin rate control (MCS8 -> auto up to MCS15) */
-            iw620_update_connected_rssi(a);   /* v1.0.9: real signal bars right after connect */
-        }
-
-        /* 3. ASSOCIATION_COMPLETION, followed by the association request body,
-         * the beacon body and the active PHY list. Windows' WPA2 supplicant
-         * needs the RSN IEs of both frames for the 4-way handshake. */
-        {
-            static UCHAR abuf[sizeof(DOT11_ASSOCIATION_COMPLETION_PARAMETERS) + 128 + 12 + MAX_BSS_IE_BYTES + 8];
-            DOT11_ASSOCIATION_COMPLETION_PARAMETERS ac;
-            NDIS_STATUS_INDICATION ind;
-            ULONG used = sizeof(ac);
-            RtlZeroMemory(&ac, sizeof(ac));
-            RtlZeroMemory(abuf, sizeof(abuf));
-            ac.Header.Type = NDIS_OBJECT_TYPE_DEFAULT;
-            ac.Header.Revision = DOT11_ASSOCIATION_COMPLETION_PARAMETERS_REVISION_1;
-            ac.Header.Size = sizeof(ac);
-            RtlCopyMemory(ac.MacAddr, target->bssid, 6);
-            ac.uStatus = ok ? DOT11_ASSOC_STATUS_SUCCESS : DOT11_ASSOC_STATUS_UNREACHABLE;
-            if (ok) {
-                UCHAR *f = abuf + used;
-                ULONG n = 0;
-                /* Association request body: capability, listen interval, SSID, rates, RSN */
-                f[n++] = (UCHAR)target->cap_info; f[n++] = (UCHAR)(target->cap_info >> 8);
-                f[n++] = 10; f[n++] = 0;
-                f[n++] = 0; f[n++] = (UCHAR)target->ssid_len;
-                RtlCopyMemory(f + n, target->ssid, target->ssid_len); n += target->ssid_len;
-                f[n++] = 1; f[n++] = (UCHAR)rsz;
-                RtlCopyMemory(f + n, rbuf, rsz); n += rsz;
-                if (rsn_len) { RtlCopyMemory(f + n, rsn_ie, rsn_len); n += rsn_len; }
-                ac.uAssocReqOffset = used; ac.uAssocReqSize = n; used += n;
-                /* Beacon/probe response body: timestamp, interval, capability, IEs */
-                f = abuf + used; n = 0;
-                RtlCopyMemory(f, &target->timestamp, 8); n = 8;
-                f[n++] = (UCHAR)target->beacon_period; f[n++] = (UCHAR)(target->beacon_period >> 8);
-                f[n++] = (UCHAR)target->cap_info; f[n++] = (UCHAR)(target->cap_info >> 8);
-                ULONG il = whole_ies_len(target->ie, target->ie_len);
-                RtlCopyMemory(f + n, target->ie, il); n += il;
-                ac.uBeaconOffset = used; ac.uBeaconSize = n; used += n;
-                used = (used + 3u) & ~3u;
-                *(ULONG *)(abuf + used) = target->phy_id;
-                ac.uActivePhyListOffset = used; ac.uActivePhyListSize = sizeof(ULONG); used += sizeof(ULONG);
-                ac.AuthAlgo = a->auth_algo;
-                ac.UnicastCipher = a->ucast_cipher;
-                ac.MulticastCipher = a->mcast_cipher;
-                ac.bPortAuthorized = (a->auth_algo == DOT11_AUTH_ALGO_80211_OPEN) ? TRUE : FALSE;
-                ac.DSInfo = DOT11_DS_CHANGED;
-            }
-            RtlCopyMemory(abuf, &ac, sizeof(ac));
-            RtlZeroMemory(&ind, sizeof(ind));
-            ind.Header.Type = NDIS_OBJECT_TYPE_STATUS_INDICATION;
-            ind.Header.Revision = NDIS_STATUS_INDICATION_REVISION_1;
-            ind.Header.Size = NDIS_SIZEOF_STATUS_INDICATION_REVISION_1;
-            ind.SourceHandle = a->handle;
-            ind.StatusCode = NDIS_STATUS_DOT11_ASSOCIATION_COMPLETION;
-            ind.StatusBuffer = abuf;
-            ind.StatusBufferSize = used;
-            NdisMIndicateStatusEx(a->handle, &ind);
         }
     }
+
+    diag_write_dword(L"AssocStatus", last_status);
+    diag_write_dword(L"AssocAid", last_aid);
+    diag_write_dword(L"AssocRsnLen", sec_len);
+    diag_write_dword(L"AssocTries", tries);
+    diag_write_dword(L"AssocHeFallback", he_fallback);
 
     /* 4. CONNECTION_COMPLETION */
     {
@@ -1706,6 +1808,9 @@ static VOID iw620_do_connect(PWIFI_ADAPTER a) {
     }
 
     if (ok) indicate_link_state(a, TRUE);
+    /* Release RX polling now that Windows has received ASSOCIATION_COMPLETION + LINK_STATE;
+     * any EAPOL Message 1 queued in the RX ring is delivered immediately on the next poll tick. */
+    InterlockedExchange(&a->assoc_in_progress, 0);
 }
 
 /* tell Windows the association is over (any IRQL up to DISPATCH: no registry here) */
@@ -1755,6 +1860,21 @@ static const UCHAR *ccmp_key(const UCHAR *k, USHORT len, const UCHAR **pn) {
     if (len >= FIELD_OFFSET(DOT11_KEY_ALGO_CCMP, ucCCMPKey) + 16) {
         const DOT11_KEY_ALGO_CCMP *c = (const DOT11_KEY_ALGO_CCMP *)k;
         if (c->ulCCMPKeyLength == 16) { *pn = c->ucIV48Counter; return c->ucCCMPKey; }
+    }
+    return NULL;
+}
+
+/* v1.0.35: TKIP key extraction (DOT11_KEY_ALGO_TKIP_MIC: 16 B TK + 8 B TX MIC + 8 B RX MIC = 32 B)
+ * for WPA/WPA2 mixed-mode routers that use TKIP as group cipher (GTK). */
+static const UCHAR *tkip_key(const UCHAR *k, USHORT len, const UCHAR **pn) {
+    *pn = NULL;
+    if (len == 32) return k;
+    if (len >= FIELD_OFFSET(DOT11_KEY_ALGO_TKIP_MIC, ucTKIPMICKeys) + 32) {
+        const DOT11_KEY_ALGO_TKIP_MIC *t = (const DOT11_KEY_ALGO_TKIP_MIC *)k;
+        if (t->ulTKIPKeyLength == 16 && t->ulMICKeyLength == 16) {
+            *pn = t->ucIV48Counter;
+            return t->ucTKIPMICKeys;
+        }
     }
     return NULL;
 }
@@ -1968,7 +2088,7 @@ static BOOLEAN reord_input(PWIFI_ADAPTER a, ULONG tid, USHORT seq, USHORT idx, U
 }
 
 static BOOLEAN iw620_poll_rx(PWIFI_ADAPTER a) {
-    if (!a->hw_ready || a->paused || a->halting) return FALSE;
+    if (!a->hw_ready || a->paused || a->halting || a->assoc_in_progress) return FALSE;
     BOOLEAN any = FALSE;
     ULONGLONG now = KeQueryInterruptTime();
 
@@ -2495,7 +2615,7 @@ static NDIS_STATUS MiniportOidRequest(NDIS_HANDLE ctx, PNDIS_OID_REQUEST req) {
             out = need; break;
         }
         case OID_DOT11_CURRENT_CHANNEL:
-            v32 = 6; out = 4; break;
+            v32 = a->cur_channel ? a->cur_channel : 6; out = 4; break;
         case OID_DOT11_MPDU_MAX_LENGTH:
             v32 = 2346; out = 4; break;
         case OID_DOT11_CURRENT_TX_POWER_LEVEL:
@@ -2623,20 +2743,41 @@ static NDIS_STATUS MiniportOidRequest(NDIS_HANDLE ctx, PNDIS_OID_REQUEST req) {
             cl->AlgorithmIds[0] = (oid == OID_DOT11_ENABLED_UNICAST_CIPHER_ALGORITHM) ? a->ucast_cipher : a->mcast_cipher;
             out = need; break;
         }
-        case OID_DOT11_SUPPORTED_UNICAST_ALGORITHM_PAIR:
-        case OID_DOT11_SUPPORTED_MULTICAST_ALGORITHM_PAIR: {
-            need = sizeof(DOT11_AUTH_CIPHER_PAIR_LIST) + 2 * sizeof(DOT11_AUTH_CIPHER_PAIR);
+        case OID_DOT11_SUPPORTED_UNICAST_ALGORITHM_PAIR: {
+            need = sizeof(DOT11_AUTH_CIPHER_PAIR_LIST) + 4 * sizeof(DOT11_AUTH_CIPHER_PAIR);
             if (len < need) { st = NDIS_STATUS_BUFFER_TOO_SHORT; break; }
             PDOT11_AUTH_CIPHER_PAIR_LIST pl = (PDOT11_AUTH_CIPHER_PAIR_LIST)buf;
             RtlZeroMemory(pl, need);
             pl->Header.Type = NDIS_OBJECT_TYPE_DEFAULT;
             pl->Header.Revision = DOT11_AUTH_CIPHER_PAIR_LIST_REVISION_1;
             pl->Header.Size = sizeof(DOT11_AUTH_CIPHER_PAIR_LIST);
-            pl->uNumOfEntries = 3;
-            pl->uTotalNumOfEntries = 3;
+            pl->uNumOfEntries = 5;
+            pl->uTotalNumOfEntries = 5;
             pl->AuthCipherPairs[0].AuthAlgoId = DOT11_AUTH_ALGO_80211_OPEN; pl->AuthCipherPairs[0].CipherAlgoId = DOT11_CIPHER_ALGO_NONE;
             pl->AuthCipherPairs[1].AuthAlgoId = DOT11_AUTH_ALGO_RSNA_PSK;   pl->AuthCipherPairs[1].CipherAlgoId = DOT11_CIPHER_ALGO_CCMP;
-            pl->AuthCipherPairs[2].AuthAlgoId = DOT11_AUTH_ALGO_WPA_PSK;    pl->AuthCipherPairs[2].CipherAlgoId = DOT11_CIPHER_ALGO_CCMP;
+            pl->AuthCipherPairs[2].AuthAlgoId = DOT11_AUTH_ALGO_RSNA;       pl->AuthCipherPairs[2].CipherAlgoId = DOT11_CIPHER_ALGO_CCMP;
+            pl->AuthCipherPairs[3].AuthAlgoId = DOT11_AUTH_ALGO_WPA_PSK;    pl->AuthCipherPairs[3].CipherAlgoId = DOT11_CIPHER_ALGO_CCMP;
+            pl->AuthCipherPairs[4].AuthAlgoId = DOT11_AUTH_ALGO_WPA_PSK;    pl->AuthCipherPairs[4].CipherAlgoId = DOT11_CIPHER_ALGO_TKIP;
+            out = need; break;
+        }
+        case OID_DOT11_SUPPORTED_MULTICAST_ALGORITHM_PAIR: {
+            need = sizeof(DOT11_AUTH_CIPHER_PAIR_LIST) + 7 * sizeof(DOT11_AUTH_CIPHER_PAIR);
+            if (len < need) { st = NDIS_STATUS_BUFFER_TOO_SHORT; break; }
+            PDOT11_AUTH_CIPHER_PAIR_LIST pl = (PDOT11_AUTH_CIPHER_PAIR_LIST)buf;
+            RtlZeroMemory(pl, need);
+            pl->Header.Type = NDIS_OBJECT_TYPE_DEFAULT;
+            pl->Header.Revision = DOT11_AUTH_CIPHER_PAIR_LIST_REVISION_1;
+            pl->Header.Size = sizeof(DOT11_AUTH_CIPHER_PAIR_LIST);
+            pl->uNumOfEntries = 8;
+            pl->uTotalNumOfEntries = 8;
+            pl->AuthCipherPairs[0].AuthAlgoId = DOT11_AUTH_ALGO_80211_OPEN; pl->AuthCipherPairs[0].CipherAlgoId = DOT11_CIPHER_ALGO_NONE;
+            pl->AuthCipherPairs[1].AuthAlgoId = DOT11_AUTH_ALGO_RSNA_PSK;   pl->AuthCipherPairs[1].CipherAlgoId = DOT11_CIPHER_ALGO_CCMP;
+            pl->AuthCipherPairs[2].AuthAlgoId = DOT11_AUTH_ALGO_RSNA_PSK;   pl->AuthCipherPairs[2].CipherAlgoId = DOT11_CIPHER_ALGO_TKIP;
+            pl->AuthCipherPairs[3].AuthAlgoId = DOT11_AUTH_ALGO_RSNA;       pl->AuthCipherPairs[3].CipherAlgoId = DOT11_CIPHER_ALGO_CCMP;
+            pl->AuthCipherPairs[4].AuthAlgoId = DOT11_AUTH_ALGO_RSNA;       pl->AuthCipherPairs[4].CipherAlgoId = DOT11_CIPHER_ALGO_TKIP;
+            pl->AuthCipherPairs[5].AuthAlgoId = DOT11_AUTH_ALGO_WPA_PSK;    pl->AuthCipherPairs[5].CipherAlgoId = DOT11_CIPHER_ALGO_CCMP;
+            pl->AuthCipherPairs[6].AuthAlgoId = DOT11_AUTH_ALGO_WPA_PSK;    pl->AuthCipherPairs[6].CipherAlgoId = DOT11_CIPHER_ALGO_TKIP;
+            pl->AuthCipherPairs[7].AuthAlgoId = DOT11_AUTH_ALGO_WPA;        pl->AuthCipherPairs[7].CipherAlgoId = DOT11_CIPHER_ALGO_TKIP;
             out = need; break;
         }
         case OID_DOT11_DESIRED_SSID_LIST: {
@@ -2654,26 +2795,36 @@ static NDIS_STATUS MiniportOidRequest(NDIS_HANDLE ctx, PNDIS_OID_REQUEST req) {
             out = need; break;
         }
         case OID_DOT11_DESIRED_BSSID_LIST: {
-            need = sizeof(DOT11_BSSID_LIST);
+            ULONG cnt = a->desired_bssid_count ? a->desired_bssid_count : 1;
+            if (cnt > 8) cnt = 8;
+            need = FIELD_OFFSET(DOT11_BSSID_LIST, BSSIDs) + cnt * sizeof(DOT11_MAC_ADDRESS);
             if (len < need) { st = NDIS_STATUS_BUFFER_TOO_SHORT; break; }
             PDOT11_BSSID_LIST bl = (PDOT11_BSSID_LIST)buf;
             RtlZeroMemory(bl, need);
             bl->Header.Type = NDIS_OBJECT_TYPE_DEFAULT;
             bl->Header.Revision = DOT11_BSSID_LIST_REVISION_1;
             bl->Header.Size = sizeof(DOT11_BSSID_LIST);
-            bl->uNumOfEntries = 1;
-            bl->uTotalNumOfEntries = 1;
-            RtlFillMemory(bl->BSSIDs[0], 6, 0xFF);
+            bl->uNumOfEntries = cnt;
+            bl->uTotalNumOfEntries = cnt;
+            if (a->desired_bssid_count) {
+                for (ULONG i = 0; i < cnt; i++) RtlCopyMemory(bl->BSSIDs[i], a->desired_bssids[i], 6);
+            } else {
+                RtlFillMemory(bl->BSSIDs[0], 6, 0xFF);
+            }
             out = need; break;
         }
         case OID_DOT11_EXCLUDED_MAC_ADDRESS_LIST: {
-            need = sizeof(DOT11_MAC_ADDRESS_LIST);
+            ULONG cnt = (a->excluded_mac_count <= 4) ? a->excluded_mac_count : 4;
+            need = FIELD_OFFSET(DOT11_MAC_ADDRESS_LIST, MacAddrs) + (cnt ? cnt : 1) * sizeof(DOT11_MAC_ADDRESS);
             if (len < need) { st = NDIS_STATUS_BUFFER_TOO_SHORT; break; }
             PDOT11_MAC_ADDRESS_LIST ml = (PDOT11_MAC_ADDRESS_LIST)buf;
             RtlZeroMemory(ml, need);
             ml->Header.Type = NDIS_OBJECT_TYPE_DEFAULT;
             ml->Header.Revision = DOT11_MAC_ADDRESS_LIST_REVISION_1;
             ml->Header.Size = sizeof(DOT11_MAC_ADDRESS_LIST);
+            ml->uNumOfEntries = cnt;
+            ml->uTotalNumOfEntries = cnt;
+            for (ULONG i = 0; i < cnt; i++) RtlCopyMemory(ml->MacAddrs[i], a->excluded_macs[i], 6);
             out = need; break;
         }
         case OID_DOT11_ACTIVE_PHY_LIST: {
@@ -2816,9 +2967,15 @@ static NDIS_STATUS MiniportOidRequest(NDIS_HANDLE ctx, PNDIS_OID_REQUEST req) {
             }
             break;
         case OID_DOT11_ENABLED_MULTICAST_CIPHER_ALGORITHM:
-            if (len >= sizeof(DOT11_CIPHER_ALGORITHM_LIST)) {
+            if (len >= FIELD_OFFSET(DOT11_CIPHER_ALGORITHM_LIST, AlgorithmIds)) {
                 PDOT11_CIPHER_ALGORITHM_LIST cl = (PDOT11_CIPHER_ALGORITHM_LIST)buf;
-                if (cl->uNumOfEntries > 0) a->mcast_cipher = cl->AlgorithmIds[0];
+                ULONG max_fit = (len - FIELD_OFFSET(DOT11_CIPHER_ALGORITHM_LIST, AlgorithmIds)) / sizeof(DOT11_CIPHER_ALGORITHM);
+                ULONG cnt = cl->uNumOfEntries;
+                if (cnt > max_fit) cnt = max_fit;
+                if (cnt > 8) cnt = 8;
+                a->mcast_cipher_count = cnt;
+                for (ULONG i = 0; i < cnt; i++) a->mcast_ciphers[i] = cl->AlgorithmIds[i];
+                if (cnt > 0) a->mcast_cipher = cl->AlgorithmIds[0];
             }
             break;
         case OID_DOT11_CIPHER_DEFAULT_KEY_ID:
@@ -2827,10 +2984,15 @@ static NDIS_STATUS MiniportOidRequest(NDIS_HANDLE ctx, PNDIS_OID_REQUEST req) {
         case OID_DOT11_CIPHER_DEFAULT_KEY:
             if (len >= sizeof(DOT11_CIPHER_DEFAULT_KEY_VALUE)) {
                 PDOT11_CIPHER_DEFAULT_KEY_VALUE kv = (PDOT11_CIPHER_DEFAULT_KEY_VALUE)buf;
-                const UCHAR *pn, *k = ccmp_key(kv->ucKey, kv->usKeyLength, &pn);
-                if (!kv->bDelete && kv->AlgorithmId == DOT11_CIPHER_ALGO_CCMP && k
-                        && len >= (ULONG)(FIELD_OFFSET(DOT11_CIPHER_DEFAULT_KEY_VALUE, ucKey) + kv->usKeyLength)) {
-                    iw620_set_key(a, NULL, (UCHAR)kv->uKeyIndex, FALSE, KEY_TYPE_ID_AES, k, 16, pn);
+                if (!kv->bDelete && len >= (ULONG)(FIELD_OFFSET(DOT11_CIPHER_DEFAULT_KEY_VALUE, ucKey) + kv->usKeyLength)) {
+                    const UCHAR *pn = NULL;
+                    if (kv->AlgorithmId == DOT11_CIPHER_ALGO_CCMP) {
+                        const UCHAR *k = ccmp_key(kv->ucKey, kv->usKeyLength, &pn);
+                        if (k) iw620_set_key(a, NULL, (UCHAR)kv->uKeyIndex, FALSE, KEY_TYPE_ID_AES, k, 16, pn);
+                    } else if (kv->AlgorithmId == DOT11_CIPHER_ALGO_TKIP) {
+                        const UCHAR *k = tkip_key(kv->ucKey, kv->usKeyLength, &pn);
+                        if (k) iw620_set_key(a, NULL, (UCHAR)kv->uKeyIndex, FALSE, KEY_TYPE_ID_TKIP, k, 32, pn);
+                    }
                 }
             }
             break;
@@ -2838,11 +3000,16 @@ static NDIS_STATUS MiniportOidRequest(NDIS_HANDLE ctx, PNDIS_OID_REQUEST req) {
             if (len >= sizeof(DOT11_BYTE_ARRAY) + sizeof(DOT11_CIPHER_KEY_MAPPING_KEY_VALUE)) {
                 PDOT11_BYTE_ARRAY ba = (PDOT11_BYTE_ARRAY)buf;
                 PDOT11_CIPHER_KEY_MAPPING_KEY_VALUE kv = (PDOT11_CIPHER_KEY_MAPPING_KEY_VALUE)ba->ucBuffer;
-                const UCHAR *pn, *k = ccmp_key(kv->ucKey, kv->usKeyLength, &pn);
-                if (!kv->bDelete && kv->AlgorithmId == DOT11_CIPHER_ALGO_CCMP && k
-                        && len >= (ULONG)(FIELD_OFFSET(DOT11_BYTE_ARRAY, ucBuffer)
-                                          + FIELD_OFFSET(DOT11_CIPHER_KEY_MAPPING_KEY_VALUE, ucKey) + kv->usKeyLength)) {
-                    iw620_set_key(a, kv->PeerMacAddr, 0, TRUE, KEY_TYPE_ID_AES, k, 16, pn);
+                if (!kv->bDelete && len >= (ULONG)(FIELD_OFFSET(DOT11_BYTE_ARRAY, ucBuffer)
+                                                   + FIELD_OFFSET(DOT11_CIPHER_KEY_MAPPING_KEY_VALUE, ucKey) + kv->usKeyLength)) {
+                    const UCHAR *pn = NULL;
+                    if (kv->AlgorithmId == DOT11_CIPHER_ALGO_CCMP) {
+                        const UCHAR *k = ccmp_key(kv->ucKey, kv->usKeyLength, &pn);
+                        if (k) iw620_set_key(a, kv->PeerMacAddr, 0, TRUE, KEY_TYPE_ID_AES, k, 16, pn);
+                    } else if (kv->AlgorithmId == DOT11_CIPHER_ALGO_TKIP) {
+                        const UCHAR *k = tkip_key(kv->ucKey, kv->usKeyLength, &pn);
+                        if (k) iw620_set_key(a, kv->PeerMacAddr, 0, TRUE, KEY_TYPE_ID_TKIP, k, 32, pn);
+                    }
                 }
             }
             break;
@@ -2860,6 +3027,27 @@ static NDIS_STATUS MiniportOidRequest(NDIS_HANDLE ctx, PNDIS_OID_REQUEST req) {
             iw620_do_disconnect(a);
             break;
         case OID_DOT11_DESIRED_BSSID_LIST:
+            if (len >= FIELD_OFFSET(DOT11_BSSID_LIST, BSSIDs)) {
+                PDOT11_BSSID_LIST bl = (PDOT11_BSSID_LIST)buf;
+                ULONG max_fit = (len - FIELD_OFFSET(DOT11_BSSID_LIST, BSSIDs)) / sizeof(DOT11_MAC_ADDRESS);
+                ULONG cnt = bl->uNumOfEntries;
+                if (cnt > max_fit) cnt = max_fit;
+                if (cnt > 8) cnt = 8;
+                a->desired_bssid_count = cnt;
+                for (ULONG i = 0; i < cnt; i++) RtlCopyMemory(a->desired_bssids[i], bl->BSSIDs[i], 6);
+            }
+            break;
+        case OID_DOT11_EXCLUDED_MAC_ADDRESS_LIST:
+            if (len >= FIELD_OFFSET(DOT11_MAC_ADDRESS_LIST, MacAddrs)) {
+                PDOT11_MAC_ADDRESS_LIST ml = (PDOT11_MAC_ADDRESS_LIST)buf;
+                ULONG max_fit = (len - FIELD_OFFSET(DOT11_MAC_ADDRESS_LIST, MacAddrs)) / sizeof(DOT11_MAC_ADDRESS);
+                ULONG cnt = ml->uNumOfEntries;
+                if (cnt > max_fit) cnt = max_fit;
+                if (cnt > 4) cnt = 4;
+                a->excluded_mac_count = cnt;
+                for (ULONG i = 0; i < cnt; i++) RtlCopyMemory(a->excluded_macs[i], ml->MacAddrs[i], 6);
+            }
+            break;
         case OID_DOT11_PMKID_LIST:
         case OID_DOT11_PRIVACY_EXEMPTION_LIST:
         case OID_DOT11_MEDIA_STREAMING_ENABLED:
@@ -2984,6 +3172,9 @@ static NDIS_STATUS MiniportInitializeEx(NDIS_HANDLE handle, NDIS_HANDLE drv_ctx,
     a->auth_algo = DOT11_AUTH_ALGO_RSNA_PSK;
     a->ucast_cipher = DOT11_CIPHER_ALGO_CCMP;
     a->mcast_cipher = DOT11_CIPHER_ALGO_CCMP;
+    a->mcast_ciphers[0] = DOT11_CIPHER_ALGO_CCMP;
+    a->mcast_ciphers[1] = DOT11_CIPHER_ALGO_TKIP;
+    a->mcast_cipher_count = 2;
     a->auto_config = DOT11_PHY_AUTO_CONFIG_ENABLED_FLAG | DOT11_MAC_AUTO_CONFIG_ENABLED_FLAG;
     /* Fallback locally administered MAC until GET_HW_SPEC overwrites it */
     a->perm_mac[0] = 0x02; a->perm_mac[1] = 0x50; a->perm_mac[2] = 0x53;
@@ -3114,7 +3305,8 @@ static NDIS_STATUS MiniportInitializeEx(NDIS_HANDLE handle, NDIS_HANDLE drv_ctx,
 
     /* Native 802.11 ExtSTA attributes */
     DOT11_EXTSTA_ATTRIBUTES ext;
-    DOT11_AUTH_CIPHER_PAIR pairs[8];
+    DOT11_AUTH_CIPHER_PAIR ucast_pairs[10];
+    DOT11_AUTH_CIPHER_PAIR mcast_pairs[12];
     DOT11_AUTH_CIPHER_PAIR adhoc_pairs[1];
     DOT11_SUPPORTED_PHY_TYPES phy_types;
     DOT11_PHY_ATTRIBUTES phys[2];
@@ -3138,18 +3330,26 @@ static NDIS_STATUS MiniportInitializeEx(NDIS_HANDLE handle, NDIS_HANDLE drv_ctx,
     ext.ucSupportedQoSProtocolFlags = 0;
     ext.bSafeModeImplemented = FALSE;
 
-    pairs[0].AuthAlgoId = DOT11_AUTH_ALGO_80211_OPEN; pairs[0].CipherAlgoId = DOT11_CIPHER_ALGO_NONE;
-    pairs[1].AuthAlgoId = DOT11_AUTH_ALGO_80211_OPEN; pairs[1].CipherAlgoId = DOT11_CIPHER_ALGO_WEP40;
-    pairs[2].AuthAlgoId = DOT11_AUTH_ALGO_80211_OPEN; pairs[2].CipherAlgoId = DOT11_CIPHER_ALGO_WEP104;
-    pairs[3].AuthAlgoId = DOT11_AUTH_ALGO_80211_OPEN; pairs[3].CipherAlgoId = DOT11_CIPHER_ALGO_WEP;
-    pairs[4].AuthAlgoId = DOT11_AUTH_ALGO_RSNA;       pairs[4].CipherAlgoId = DOT11_CIPHER_ALGO_CCMP;
-    pairs[5].AuthAlgoId = DOT11_AUTH_ALGO_RSNA_PSK;   pairs[5].CipherAlgoId = DOT11_CIPHER_ALGO_CCMP;
-    pairs[6].AuthAlgoId = DOT11_AUTH_ALGO_WPA;        pairs[6].CipherAlgoId = DOT11_CIPHER_ALGO_CCMP;
-    pairs[7].AuthAlgoId = DOT11_AUTH_ALGO_WPA_PSK;    pairs[7].CipherAlgoId = DOT11_CIPHER_ALGO_CCMP;
-    ext.uInfraNumSupportedUcastAlgoPairs = 8;
-    ext.pInfraSupportedUcastAlgoPairs = pairs;
-    ext.uInfraNumSupportedMcastAlgoPairs = 8;
-    ext.pInfraSupportedMcastAlgoPairs = pairs;
+    ucast_pairs[0].AuthAlgoId = DOT11_AUTH_ALGO_80211_OPEN; ucast_pairs[0].CipherAlgoId = DOT11_CIPHER_ALGO_NONE;
+    ucast_pairs[1].AuthAlgoId = DOT11_AUTH_ALGO_80211_OPEN; ucast_pairs[1].CipherAlgoId = DOT11_CIPHER_ALGO_WEP40;
+    ucast_pairs[2].AuthAlgoId = DOT11_AUTH_ALGO_80211_OPEN; ucast_pairs[2].CipherAlgoId = DOT11_CIPHER_ALGO_WEP104;
+    ucast_pairs[3].AuthAlgoId = DOT11_AUTH_ALGO_80211_OPEN; ucast_pairs[3].CipherAlgoId = DOT11_CIPHER_ALGO_WEP;
+    ucast_pairs[4].AuthAlgoId = DOT11_AUTH_ALGO_RSNA;       ucast_pairs[4].CipherAlgoId = DOT11_CIPHER_ALGO_CCMP;
+    ucast_pairs[5].AuthAlgoId = DOT11_AUTH_ALGO_RSNA_PSK;   ucast_pairs[5].CipherAlgoId = DOT11_CIPHER_ALGO_CCMP;
+    ucast_pairs[6].AuthAlgoId = DOT11_AUTH_ALGO_WPA;        ucast_pairs[6].CipherAlgoId = DOT11_CIPHER_ALGO_CCMP;
+    ucast_pairs[7].AuthAlgoId = DOT11_AUTH_ALGO_WPA_PSK;    ucast_pairs[7].CipherAlgoId = DOT11_CIPHER_ALGO_CCMP;
+    ucast_pairs[8].AuthAlgoId = DOT11_AUTH_ALGO_WPA;        ucast_pairs[8].CipherAlgoId = DOT11_CIPHER_ALGO_TKIP;
+    ucast_pairs[9].AuthAlgoId = DOT11_AUTH_ALGO_WPA_PSK;    ucast_pairs[9].CipherAlgoId = DOT11_CIPHER_ALGO_TKIP;
+    ext.uInfraNumSupportedUcastAlgoPairs = 10;
+    ext.pInfraSupportedUcastAlgoPairs = ucast_pairs;
+
+    /* v1.0.35: include TKIP as multicast/group cipher for RSNA/RSNA_PSK/WPA/WPA_PSK so Windows
+     * WLAN AutoConfig connects to WPA/WPA2 mixed-mode routers (TKIP group + CCMP pairwise). */
+    RtlCopyMemory(mcast_pairs, ucast_pairs, sizeof(ucast_pairs));
+    mcast_pairs[10].AuthAlgoId = DOT11_AUTH_ALGO_RSNA;      mcast_pairs[10].CipherAlgoId = DOT11_CIPHER_ALGO_TKIP;
+    mcast_pairs[11].AuthAlgoId = DOT11_AUTH_ALGO_RSNA_PSK;  mcast_pairs[11].CipherAlgoId = DOT11_CIPHER_ALGO_TKIP;
+    ext.uInfraNumSupportedMcastAlgoPairs = 12;
+    ext.pInfraSupportedMcastAlgoPairs = mcast_pairs;
     adhoc_pairs[0].AuthAlgoId = DOT11_AUTH_ALGO_80211_OPEN; adhoc_pairs[0].CipherAlgoId = DOT11_CIPHER_ALGO_NONE;
     ext.uAdhocNumSupportedUcastAlgoPairs = 1;
     ext.pAdhocSupportedUcastAlgoPairs = adhoc_pairs;

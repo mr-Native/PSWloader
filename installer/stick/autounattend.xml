@@ -40,6 +40,11 @@
         </RunSynchronousCommand>
         <RunSynchronousCommand wcm:action="add">
           <Order>5</Order>
+          <Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassStorageCheck /t REG_DWORD /d 1 /f</Path>
+          <Description>PSWloader: bypass Windows 11 minimum storage check during Setup</Description>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>6</Order>
           <Path>cmd /c "for %i in (C D E F G H I J K L M N O P Q R S T U V W Y Z) do @if exist %i:\PSW\psw-drivers.cmd call %i:\PSW\psw-drivers.cmd"</Path>
           <Description>PSWloader: trust the PSWloader certificate and load the PS5 storage drivers, so the internal M.2 is listed</Description>
         </RunSynchronousCommand>

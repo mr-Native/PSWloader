@@ -2,7 +2,7 @@
   "_meta": {
     "language": "Deutsch",
     "code": "de",
-    "version": "v1.3.4-beta-r6"
+    "version": "v1.3.4-beta-r9"
   },
   "Overview": "Übersicht",
   "Power & Fan": "Leistung & Lüfter",
@@ -32,7 +32,7 @@
   "Balanced": "Ausgewogen",
   "Custom": "Benutzerdefiniert",
   "Reset": "Zurücksetzen",
-  "Apply": "Anwenden",
+  "Apply": "Übernehmen",
   "Console light": "Konsolen-LED",
   "Ice blue": "Eisblau",
   "Blue": "Blau",
@@ -539,5 +539,26 @@
   "VRAM {0} GB saved": "VRAM {0} GB gespeichert",
   "Saved to {0}. Shut down Windows completely, turn the PS5 back on into GameOS, and start PSWloader.elf with the USB drive still plugged in.": "Gespeichert in {0}. Fahre Windows vollständig herunter, schalte die PS5 wieder in GameOS ein und starte PSWloader.elf mit eingestecktem USB-Laufwerk.",
   "No FAT32/exFAT USB drive found": "Kein FAT32/exFAT-USB-Laufwerk gefunden",
-  "Plug in any FAT32 or exFAT USB drive and try again so PSWloader can write PSW\\vram.txt automatically, or write {0} into /data/pswloader/vram.txt in GameOS.": "Stecke ein FAT32- oder exFAT-USB-Laufwerk an und versuche es erneut, damit PSWloader PSW\\vram.txt automatisch schreibt, oder schreibe {0} in GameOS nach /data/pswloader/vram.txt."
+  "Plug in any FAT32 or exFAT USB drive and try again so PSWloader can write PSW\\vram.txt automatically, or write {0} into /data/pswloader/vram.txt in GameOS.": "Stecke ein FAT32- oder exFAT-USB-Laufwerk an und versuche es erneut, damit PSWloader PSW\\vram.txt automatisch schreibt, oder schreibe {0} in GameOS nach /data/pswloader/vram.txt.",
+  "Active: {0} GB": "Aktiv: {0} GB",
+  "~{0} GB System RAM  |  {1} GB VRAM": "~{0} GB System-RAM  |  {1} GB VRAM",
+  "Not recommended for gaming": "Nicht empfohlen für Gaming",
+  "Too little dedicated GPU memory can cause stuttering, lower texture quality, or crashes in modern games.": "Zu wenig dedizierter Grafikspeicher kann in modernen Spielen zu Rucklern, geringerer Texturqualität oder Abstürzen führen.",
+  "Recommended for gaming": "Empfohlen für Gaming",
+  "Balanced split between dedicated GPU memory and Windows system RAM for smooth gaming performance.": "Ausgewogene Aufteilung zwischen dediziertem Grafikspeicher und Windows-Arbeitsspeicher für flüssiges Gaming.",
+  "Not recommended to use": "Nicht empfohlen zu verwenden",
+  "Leaves very little Windows system RAM and may cause instability, paging, or out-of-memory errors.": "Lässt sehr wenig Windows-Arbeitsspeicher übrig und kann zu Instabilität, Auslagerung oder Speicherfehlern führen.",
+  "Saved directly to the PSWloader configuration on your Windows drive (no FAT32 USB drive required) and applied automatically on the next restart.": "Wird direkt in der PSWloader-Konfiguration auf dem Windows-Laufwerk gespeichert (kein FAT32-USB-Stick erforderlich) und beim nächsten Neustart automatisch übernommen.",
+  "Saving VRAM setting...": "VRAM-Einstellung wird gespeichert...",
+  "Could not write VRAM request.": "VRAM-Anfrage konnte nicht geschrieben werden.",
+  "Could not start the PSWloader Power helper task.": "Der PSWloader-Power-Hilfsdienst konnte nicht gestartet werden.",
+  "VRAM {0} GB saved. Restart Windows to apply the new GPU memory size.": "VRAM {0} GB gespeichert. Starte Windows neu, um die neue Grafikspeichergröße zu übernehmen.",
+  "Could not save VRAM setting ({0}).": "VRAM-Einstellung konnte nicht gespeichert werden ({0}).",
+  "Back": "Zurück",
+  "Choose how much memory is reserved for the graphics card. The rest stays available to Windows as system memory.": "Lege fest, wie viel Speicher für die Grafikkarte reserviert wird. Der Rest steht Windows als Arbeitsspeicher zur Verfügung.",
+  "Currently {0} GB": "Aktuell {0} GB",
+  "(~{0} GB system memory)": "(~{0} GB Arbeitsspeicher)",
+  "Takes effect after a restart.": "Gilt nach einem Neustart.",
+  "Saving...": "Wird gespeichert...",
+  "Saved ({0} GB). Restart Windows to apply.": "Gespeichert ({0} GB). Starte Windows neu, um den Wert zu übernehmen."
 }

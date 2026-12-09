@@ -29,8 +29,9 @@ STATIC EFI_RUNTIME_SERVICES *mPrivateRt;
 STATIC VOID WarmTakeFramebuffer (VOID);
 STATIC VOID Power (BOOLEAN Reboot);
 STATIC VOID WarmSnapBootOrder (VOID);
+STATIC BOOLEAN mWarmRtb;
 STATIC VOID EFIAPI MapRuntimePages (EFI_EVENT Event, VOID *Context) {
-  if (Event != NULL) { WarmTakeFramebuffer (); WarmSnapBootOrder (); }   /* r5.25.4: ReadyToBoot; r6.2.1: BootOrder snapshot */
+  if (Event != NULL) { mWarmRtb = TRUE; WarmTakeFramebuffer (); WarmSnapBootOrder (); }   /* r5.25.4: ReadyToBoot; r6.2.1: BootOrder snapshot; r6.2.25: pre-EBS reset tracking */
   if (!mAvailable) return;
   UINTN Pages[2] = {mMailbox, mDoorbell};
   mMapped = FALSE;
@@ -505,8 +506,11 @@ STATIC VOID WarmPciSnapshot (VOID) {
  * running firmware loads a newer \PSWloader\firmware\pswloader-upl.bin from the EFI partition to PS5W_UPD_IMAGE (unused part of
  * the reserved arena, kept by every re-entry) and restarts into it through the warm re-entry. The cell tells both sides:
  * [0] "PSWUPDT1", [1] container address, [2] container bytes, [3] state 1 = re-enter into it now, 2 = it is the running one. */
-#define PS5W_UPD_CELL  0x111806480ULL
-#define PS5W_UPD_IMAGE 0x10E000000ULL
+#define PS5W_UPD_CELL   0x111806480ULL
+#define PS5W_VRAM_CELL  0x111806500ULL   /* [0] "UEPSWVR1", [1] NewBytes, [2] OldBytes, [3] 1=pending 2=done 3=locked */
+#define PS5W_VRAM_MAGIC 0x3152565753504555ULL
+#define PS5W_VRAM_TOP   0x470000000ULL
+#define PS5W_UPD_IMAGE  0x10E000000ULL
 #define PS5W_UPD_MAX   0x01000000ULL
 STATIC BOOLEAN WarmContainerOk (UINT64 A, UINT64 Limit, UINT64 *Bytes, UINT64 *Entry) {
   CONST UINT8 *H = (CONST UINT8 *)(UINTN)A;
@@ -545,6 +549,39 @@ STATIC BOOLEAN WarmPatchFvHob (UINT8 *Hobs, UINTN HobLen, UINT64 Container) {
   DEBUG ((DEBUG_ERROR, "PS5 warm re-entry: no FV HOB found - not switched\n"));
   return FALSE;
 }
+/* Adjust the RAM/VRAM boundary in the saved HOB list in-place (keeps HobLen unchanged):
+ * RAM HOB [RamStart .. OldBase) -> [RamStart .. NewBase), Reserved VRAM HOB [OldBase .. 0x470000000) -> [NewBase .. 0x470000000). */
+STATIC BOOLEAN WarmPatchVramHob (UINT8 *Hobs, UINTN HobLen, UINT64 OldBytes, UINT64 NewBytes) {
+  if (OldBytes < (512ULL << 20) || OldBytes > (8ULL << 30) || NewBytes < (512ULL << 20) || NewBytes > (8ULL << 30)) return FALSE;
+  UINT64 OldBase = PS5W_VRAM_TOP - OldBytes, NewBase = PS5W_VRAM_TOP - NewBytes;
+  UINT8 *RamHob = NULL, *VramHob = NULL;
+  for (UINTN Off = 0; Off + 8 <= HobLen; ) {
+    UINT16 Type = *(UINT16 *)(Hobs + Off), Len = *(UINT16 *)(Hobs + Off + 2);
+    if (Len < 8 || Type == 0xFFFF) break;
+    if (Type == 3 && Len >= 48) {
+      UINT32 Rt = *(UINT32 *)(Hobs + Off + 24);
+      UINT64 St = *(UINT64 *)(Hobs + Off + 32), Sz = *(UINT64 *)(Hobs + Off + 40);
+      if (Rt == 0 && St + Sz == OldBase) RamHob = Hobs + Off;
+      if (Rt == 5 && St == OldBase && St + Sz == PS5W_VRAM_TOP) VramHob = Hobs + Off;
+    }
+    Off += Len;
+  }
+  if (!RamHob || !VramHob) {
+    DEBUG ((DEBUG_ERROR, "PS5 warm re-entry: VRAM HOB boundary 0x%Lx not found\n", OldBase));
+    return FALSE;
+  }
+  UINT64 RamStart = *(UINT64 *)(RamHob + 32);
+  if (NewBase < RamStart + (16ULL << 20) || NewBase >= PS5W_VRAM_TOP - (512ULL << 20)) {
+    DEBUG ((DEBUG_ERROR, "PS5 warm re-entry: NewBase 0x%Lx out of bounds (RamStart 0x%Lx)\n", NewBase, RamStart));
+    return FALSE;
+  }
+  *(UINT64 *)(RamHob + 40) = NewBase - RamStart;
+  *(UINT64 *)(VramHob + 32) = NewBase;
+  *(UINT64 *)(VramHob + 40) = PS5W_VRAM_TOP - NewBase;
+  DEBUG ((DEBUG_ERROR, "PS5 warm re-entry: patched HOB VRAM %Lu -> %Lu MiB (base 0x%Lx -> 0x%Lx)\n",
+          OldBytes >> 20, NewBytes >> 20, OldBase, NewBase));
+  return TRUE;
+}
 STATIC VOID WarmPrepare (VOID) {
   *(volatile UINT64 *)(UINTN)0x1118061A0ULL = 0;   /* r5.25.5: no stale "cold restart" request from an earlier run */
   /* 1. untouched firmware container in the reserved arena; r5.25.13: an updated firmware that is running now first */
@@ -553,7 +590,7 @@ STATIC VOID WarmPrepare (VOID) {
     /* only in a re-entry (the trampoline's record "PSWWARM1" is still there at this early point): after a start from
      * GameOS the cell may hold an older session's values - the BDS decides about an update again */
     BOOLEAN ReEntry = *(volatile UINT64 *)(UINTN)0x111806040ULL == 0x314D524157575350ULL;
-    if (!ReEntry) U[0] = 0;
+    if (!ReEntry) { U[0] = 0; *(volatile UINT64 *)(UINTN)PS5W_VRAM_CELL = 0; }
     if (U[0] == 0x3154445055575350ULL && U[3] == 2 && U[1] == PS5W_UPD_IMAGE &&
         WarmContainerOk (PS5W_UPD_IMAGE, PS5W_UPD_IMAGE + PS5W_UPD_MAX, &Bytes, &Entry)) {
       Src = PS5W_UPD_IMAGE;
@@ -803,11 +840,23 @@ STATIC VOID WarmReentry (VOID) {
       P->NextFlags = (1ULL << 48) | 4;   /* bit 2: an update run - the new firmware starts like after power-on */
       U[3] = 2;
     }
+    volatile UINT64 *V = (volatile UINT64 *)(UINTN)PS5W_VRAM_CELL;
+    if (V[0] == PS5W_VRAM_MAGIC && V[3] == 1) {
+      if (WarmPatchVramHob ((UINT8 *)(UINTN)P->HobSrc, (UINTN)P->HobLen, V[2], V[1])) {
+        P->NextFlags = (1ULL << 48) | 4;
+        V[3] = 2;
+      } else {
+        V[3] = 3;
+      }
+    }
+    if (mWarmRtb && (P->NextFlags & 4) == 0) {
+      P->NextFlags |= 32;   /* r6.2.25: bit 5 = OS bootloader called ResetSystem() before ExitBootServices() */
+    }
   }
   WarmTakeFramebuffer ();
   /* r5.25.5 (otherwise a restart from Windows hangs dark right away): after the OS the framebuffer belongs to a GPU the OS
-   * may have left in D3 - no breadcrumb bars and no debug squares there (only the firmware self-test before EBS paints) */
-  if (mWarmEbs) ((PS5_WARM_PARAMS *)(UINTN)(mWarmVa + mWarmParOff))->FbBase = 0;   /* the OS address - mWarmParams is physical */
+   * may have left in D3 - no breadcrumb bars and no debug squares there (only the firmware self-test before ReadyToBoot paints) */
+  if (mWarmEbs || mWarmRtb) ((PS5_WARM_PARAMS *)(UINTN)(mWarmVa + mWarmParOff))->FbBase = 0;   /* the OS address - mWarmParams is physical */
 #if defined (PS5_WARM_PROBE) && PS5_WARM_PROBE == 5
   Power (FALSE);   /* debug probe: off here = OsIndications/BootNext/BootOrder were read inside ResetSystem */
 #endif

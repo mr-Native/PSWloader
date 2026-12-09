@@ -28,7 +28,7 @@
 #define PS5_SETTINGS_H_
 #define PS5_SET_EXTRA 192
 #define PS5_BOOTLIST_MAX 16
-struct ps5_settings { unsigned bootlist_n, bootlist[PS5_BOOTLIST_MAX]; unsigned preset, lang, fastboot, bootorder, pstates, refresh, diag, testsign, usbcycle, fastrestart, resolution, extra_len;   /* testsign 0 auto 1 off */   /* diag 0 absent 1 once 2 off 3 full */ char extra[PS5_SET_EXTRA]; };   /* diag 0 absent 1 once 2 off */   /* refresh 0 native 1 max */   /* preset 0/1/2, lang 0 en 1 de, bootorder 0 internal 1 usb */
+struct ps5_settings { unsigned bootlist_n, bootlist[PS5_BOOTLIST_MAX]; unsigned preset, lang, fastboot, bootorder, pstates, refresh, diag, testsign, usbcycle, fastrestart, resolution, vram, extra_len;   /* vram: 0 default/absent, or 1024..8192 MiB in 512 MiB steps */ char extra[PS5_SET_EXTRA]; };   /* diag 0 absent 1 once 2 off */   /* refresh 0 native 1 max */   /* preset 0/1/2, lang 0 en 1 de, bootorder 0 internal 1 usb */
 typedef unsigned (*ps5_crc32_fn)(const char *data, unsigned len);
 static const char *const ps5_set_preset[3] = { "efficiency", "standard", "oc" };
 static const char *const ps5_set_lang[2] = { "en", "de" };
@@ -38,7 +38,7 @@ static const char *const ps5_set_diag[4] = { "", "once", "off", "full" };
 #define PS5_SET_RES_COUNT 9   /* v1.10: index 0 = auto; the order is the Display tab / PSWDisplay order, never reorder */
 static const char *const ps5_set_res[PS5_SET_RES_COUNT] = { "auto", "1920x1080@60", "1920x1080@120", "2560x1440@60", "2560x1440@120",
                                                            "3440x1440@60", "3440x1440@100", "3840x2160@60", "1280x720@144" };
-static inline void ps5_settings_default(struct ps5_settings *s) { s->preset = 1; s->lang = 0; s->fastboot = 0; s->bootorder = 0; s->pstates = 0; s->refresh = 0; s->diag = 0; s->testsign = 0; s->usbcycle = 1; s->fastrestart = 0; s->resolution = 0; s->extra_len = 0; s->extra[0] = 0; s->bootlist_n = 0; }
+static inline void ps5_settings_default(struct ps5_settings *s) { s->preset = 1; s->lang = 0; s->fastboot = 0; s->bootorder = 0; s->pstates = 0; s->refresh = 0; s->diag = 0; s->testsign = 0; s->usbcycle = 1; s->fastrestart = 0; s->resolution = 0; s->vram = 0; s->extra_len = 0; s->extra[0] = 0; s->bootlist_n = 0; }
 static inline unsigned ps5_set_len(const char *s) { unsigned n = 0; while (s[n]) n++; return n; }
 static inline int ps5_set_eq(const char *a, unsigned n, const char *b) { unsigned m = ps5_set_len(b); if (n != m) return 0; for (unsigned i = 0; i < n; i++) if (a[i] != b[i]) return 0; return 1; }
 static inline int ps5_set_pick(const char *v, unsigned n, const char *const *names, unsigned count) { for (unsigned i = 0; i < count; i++) if (ps5_set_eq(v, n, names[i])) return (int)i; return -1; }
@@ -67,6 +67,11 @@ static inline int ps5_settings_parse(const char *t, unsigned size, ps5_crc32_fn 
         else if (ps5_set_eq(k, kn, "bootorder") && (x = ps5_set_pick(v, vn, ps5_set_boot, 2)) >= 0) r.bootorder = (unsigned)x;
         else if (ps5_set_eq(k, kn, "refresh") && (x = ps5_set_pick(v, vn, ps5_set_refresh, 2)) >= 0) r.refresh = (unsigned)x;
         else if (ps5_set_eq(k, kn, "resolution") && (x = ps5_set_pick(v, vn, ps5_set_res, PS5_SET_RES_COUNT)) >= 0) r.resolution = (unsigned)x;   /* v1.10 */
+        else if (ps5_set_eq(k, kn, "vram") && vn >= 1 && vn <= 5) {   /* v1.11: 0 or 1024..8192 MiB in 512 MiB steps */
+            unsigned mv = 0, ok = 1;
+            for (unsigned j = 0; j < vn; j++) { if (v[j] < '0' || v[j] > '9') { ok = 0; break; } mv = mv * 10u + (unsigned)(v[j] - '0'); }
+            if (ok && (mv == 0 || (mv >= 1024u && mv <= 8192u && (mv % 512u) == 0))) r.vram = mv;
+        }
         else if (ps5_set_eq(k, kn, "diag") && vn && (x = ps5_set_pick(v, vn, ps5_set_diag, 4)) > 0) r.diag = (unsigned)x;
         else if (ps5_set_eq(k, kn, "testsign") && (ps5_set_eq(v, vn, "auto") || ps5_set_eq(v, vn, "off"))) r.testsign = ps5_set_eq(v, vn, "off");   /* v1.7 */
         else if (ps5_set_eq(k, kn, "bootlist")) {   /* v1.6: 8-hex ids separated by commas; a bad entry ends the list */
@@ -78,7 +83,7 @@ static inline int ps5_settings_parse(const char *t, unsigned size, ps5_crc32_fn 
             }
         }
         else if (!ps5_set_eq(k, kn, "preset") && !ps5_set_eq(k, kn, "lang") && !ps5_set_eq(k, kn, "fastboot") && !ps5_set_eq(k, kn, "fastrestart") && !ps5_set_eq(k, kn, "usbpowercycle") && !ps5_set_eq(k, kn, "pstates") &&
-                 !ps5_set_eq(k, kn, "bootorder") && !ps5_set_eq(k, kn, "refresh") && !ps5_set_eq(k, kn, "resolution") && !ps5_set_eq(k, kn, "diag") && !ps5_set_eq(k, kn, "bootlist") && !ps5_set_eq(k, kn, "testsign") &&
+                 !ps5_set_eq(k, kn, "bootorder") && !ps5_set_eq(k, kn, "refresh") && !ps5_set_eq(k, kn, "resolution") && !ps5_set_eq(k, kn, "vram") && !ps5_set_eq(k, kn, "diag") && !ps5_set_eq(k, kn, "bootlist") && !ps5_set_eq(k, kn, "testsign") &&
                  r.extra_len + (end - start) + 3 <= PS5_SET_EXTRA) {   /* v1.4: unknown key, kept with CRLF */
             for (unsigned j = start; j < end; j++) r.extra[r.extra_len++] = t[j];
             r.extra[r.extra_len++] = '\r'; r.extra[r.extra_len++] = '\n'; r.extra[r.extra_len] = 0;
@@ -110,6 +115,13 @@ static inline unsigned ps5_settings_format(const struct ps5_settings *s, ps5_crc
     n = ps5_set_put(out, n, cap, s->pstates ? "\r\npstates=1\r\n" : "\r\n");
     if (s->refresh == 1) n = ps5_set_put(out, n, cap, "refresh=max\r\n");
     if (s->resolution >= 1 && s->resolution < PS5_SET_RES_COUNT) { n = ps5_set_put(out, n, cap, "resolution="); n = ps5_set_put(out, n, cap, ps5_set_res[s->resolution]); n = ps5_set_put(out, n, cap, "\r\n"); }   /* v1.10 */
+    if (s->vram >= 1024u && s->vram <= 8192u && (s->vram % 512u) == 0) {   /* v1.11: default 0 is not written */
+        char d[8]; unsigned mv = s->vram, k = 0; char tmp[8];
+        while (mv && k < 6) { tmp[k++] = (char)('0' + (mv % 10u)); mv /= 10u; }
+        for (unsigned j = 0; j < k; j++) d[j] = tmp[k - 1 - j];
+        d[k] = 0;
+        n = ps5_set_put(out, n, cap, "vram="); n = ps5_set_put(out, n, cap, d); n = ps5_set_put(out, n, cap, "\r\n");
+    }
     if (s->fastrestart == 1) n = ps5_set_put(out, n, cap, "fastrestart=1\r\n");   /* v1.9: default 0 is not written */
     if (s->usbcycle == 0) n = ps5_set_put(out, n, cap, "usbpowercycle=0\r\n");   /* v1.8: default 1 is not written */
     if (s->diag >= 1 && s->diag <= 3) { n = ps5_set_put(out, n, cap, "diag="); n = ps5_set_put(out, n, cap, ps5_set_diag[s->diag]); n = ps5_set_put(out, n, cap, "\r\n"); }

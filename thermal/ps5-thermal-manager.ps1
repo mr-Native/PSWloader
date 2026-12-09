@@ -257,8 +257,8 @@ function Get-Crc32([byte[]]$Bytes, [int]$Count) {   # CRC-32 IEEE 802.3 (zlib / 
   return [uint32]($crc -bxor [uint32]::MaxValue)
 }
 function ConvertFrom-Ps5Settings([byte[]]$b) {   # mirrors ps5_settings_parse(): $null unless the crc32 line matches
-  $r = [ordered]@{ preset = 'standard'; lang = 'en'; fastboot = '0'; bootorder = 'internal'; pstates = ''; refresh = 'native'; diag = ''; extra = @() }   # v1.10.0: pstates '' = absent (firmware default, 1 since v1.3)
-  $known = 'preset', 'lang', 'fastboot', 'bootorder', 'pstates', 'refresh', 'diag'
+  $r = [ordered]@{ preset = 'standard'; lang = 'en'; fastboot = '0'; bootorder = 'internal'; pstates = ''; refresh = 'native'; diag = ''; vram = ''; extra = @() }   # v1.10.0: pstates '' = absent (firmware default, 1 since v1.3)
+  $known = 'preset', 'lang', 'fastboot', 'bootorder', 'pstates', 'refresh', 'diag', 'vram'
   $i = 0; $n = $b.Length
   while ($i -lt $n) {
     $start = $i; while ($i -lt $n -and $b[$i] -ne 10) { $i++ }; $end = $i; if ($i -lt $n) { $i++ }
@@ -274,6 +274,7 @@ function ConvertFrom-Ps5Settings([byte[]]$b) {   # mirrors ps5_settings_parse():
     elseif ($k -ceq 'pstates' -and $v -cin '0', '1') { $r.pstates = $v }
     elseif ($k -ceq 'refresh' -and $v -cin 'native', 'max') { $r.refresh = $v }
     elseif ($k -ceq 'diag' -and $v -cin 'once', 'off', 'full') { $r.diag = $v }
+    elseif ($k -ceq 'vram' -and $v -match '^\d{1,5}$' -and ([int]$v -eq 0 -or ([int]$v -ge 1024 -and [int]$v -le 8192 -and ([int]$v % 512) -eq 0))) { $r.vram = $v }
     elseif ($k -cnotin $known) { $r.extra += $line }   # unknown key: kept verbatim
   }
   return $null
@@ -283,6 +284,7 @@ function ConvertTo-Ps5Settings($s) {   # mirrors ps5_settings_format(): CRLF, up
   if ($s.pstates -cin '0', '1') { $t += "pstates=$($s.pstates)`r`n" }   # v1.10.0: kept as found (v1.3 firmware default is 1, an explicit 0 must survive)
   if ($s.refresh -eq 'max') { $t += "refresh=max`r`n" }   # v1.2: only when max
   if ($s.diag -cin 'once', 'off', 'full') { $t += "diag=$($s.diag)`r`n" }   # v1.3: only when set
+  if ($s.vram -match '^\d{4}$' -and [int]$s.vram -ge 1024 -and [int]$s.vram -le 8192 -and ([int]$s.vram % 512) -eq 0) { $t += "vram=$($s.vram)`r`n" }   # v1.11: only when set
   foreach ($x in @($s.extra)) { if ($x) { $t += "$x`r`n" } }   # v1.6.9: unknown keys passed through
   $b = [Text.Encoding]::ASCII.GetBytes($t)
   return [Text.Encoding]::ASCII.GetBytes($t + ('crc32={0:X8}' -f (Get-Crc32 $b $b.Length)) + "`r`n")
@@ -303,14 +305,14 @@ function Read-PresetFile {   # r5.7 order: PS5UEFI.CFG > .NEW > .BAK (crc checke
     if ($t -match 'preset=(efficiency|standard|oc|power)\b') { return @($Matches[1].ToLower(), "PS5POWER.CFG (legacy) $root") } }
   return $null
 }
-$Ps5SettingValues = [ordered]@{ preset = @('efficiency', 'standard', 'oc'); lang = @('en', 'de'); fastboot = @('0', '1'); bootorder = @('internal', 'usb'); pstates = @('0', '1'); refresh = @('native', 'max'); diag = @('off', 'once', 'full') }
+$Ps5SettingValues = [ordered]@{ preset = @('efficiency', 'standard', 'oc'); lang = @('en', 'de'); fastboot = @('0', '1'); bootorder = @('internal', 'usb'); pstates = @('0', '1'); refresh = @('native', 'max'); diag = @('off', 'once', 'full'); vram = @('0','1024','1536','2048','2560','3072','3584','4096','4608','5120','5632','6144','6656','7168','7680','8192') }
 function Write-Ps5Settings([hashtable]$Changes) {   # same sequence as the firmware (Ps5BootWindows.c r5.7)
   foreach ($k in $Changes.Keys) { if (-not $Ps5SettingValues.Contains($k) -or $Ps5SettingValues[$k] -cnotcontains $Changes[$k]) {
       throw "invalid setting $k=$($Changes[$k]) - allowed: $(($Ps5SettingValues.Keys | ForEach-Object { "$_=" + ($Ps5SettingValues[$_] -join '|') }) -join ', ')" } }
   $roots = @(Get-EspRoots -BootDiskOnly); if ($roots.Count -ne 1) { throw "expected exactly one ESP on the boot disk, found $($roots.Count)" }
   $r = $roots[0]; $cur = $null
   foreach ($f in 'PS5UEFI.CFG', 'PS5UEFI.NEW', 'PS5UEFI.BAK') { try { $cur = ConvertFrom-Ps5Settings ([IO.File]::ReadAllBytes("$r\$f")) } catch { }; if ($cur) { break } }
-  if (-not $cur) { $cur = [ordered]@{ preset = 'standard'; lang = 'en'; fastboot = '0'; bootorder = 'internal'; pstates = ''; refresh = 'native'; diag = ''; extra = @() } }
+  if (-not $cur) { $cur = [ordered]@{ preset = 'standard'; lang = 'en'; fastboot = '0'; bootorder = 'internal'; pstates = ''; refresh = 'native'; diag = ''; vram = ''; extra = @() } }
   $diff = @($Changes.Keys | Where-Object { $cur[$_] -cne $Changes[$_] })
   if (-not $diff.Count -and ([IO.File]::Exists("$r\PS5UEFI.CFG"))) { return "unchanged ($(($Changes.Keys | ForEach-Object { "$_=$($Changes[$_])" }) -join ' '))" }
   foreach ($k in $Changes.Keys) { $cur[$k] = $Changes[$k] }

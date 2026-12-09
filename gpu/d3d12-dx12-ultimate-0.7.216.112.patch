@@ -194,7 +194,7 @@ index 0571fd97..c4fd5ce1 100644
      t->pfnCreateShaderResourceView = create_srv;
      t->pfnCreateDepthStencilView = create_dsv;
 diff --git a/driver/umd/d3d12/engine-ddi/resources.cpp b/driver/umd/d3d12/engine-ddi/resources.cpp
-index 027226ae..51bf49d9 100644
+index 027226ae..f8dd2ded 100644
 --- a/driver/umd/d3d12/engine-ddi/resources.cpp
 +++ b/driver/umd/d3d12/engine-ddi/resources.cpp
 @@ -154,6 +154,11 @@ D3D12_RESOURCE_ALLOCATION_INFO engine_allocation_info(DeviceContext* c, const D3
@@ -209,3 +209,91 @@ index 027226ae..51bf49d9 100644
      } else {
  #ifdef AMDGPU_WDDM_ENGINE_DDI_HARNESS
      legacy_sizing_calls.fetch_add(1, std::memory_order_relaxed);
+@@ -730,37 +735,48 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
+         if (hr == kShareRequired) {
+             // BD-075, BD-217: the shell requests a shared-capable surface before
+             // allocating. Obtain the actual linear layout before the retry.
++            // GitHub #86 (RE9 / modern DX12): speculative shared-envelope textures whose format/flags
++            // cannot be made linear (e.g. UAV/typeless) fall back to ordinary tiled allocation instead
++            // of failing CreateCommittedResource with E_OUTOFMEMORY (0x8007000e).
+             const HRESULT query = query_linear_surface(c, desc, &surface);
+             if (FAILED(query)) {
+                 log_line("shared surface: the shell requested LB7A but the engine has no linear image "
+-                         "for this description: %08lx",
++                         "for this description (%08lx); falling back to tiled allocation",
+                          static_cast<unsigned long>(query));
+-                return query;
++                hr = import_memory(c, build_request(false), &memory);
++            } else {
++                const D3D12DDIARG_CREATEHEAP_0001 orig_sized = sized;
++                const D3D12_HEAP_DESC orig_hd = hd;
++                const uint64_t orig_need = need;
++                const uint64_t orig_align = align;
++                linear = true;
++                need = surface.backing_size;
++                align = surface.info.MemoryAlignment;
++                shared_retries.fetch_add(1, std::memory_order_relaxed);
++                log_refusal("shared surface: the shell requested a shareable surface; retrying as a shared "
++                            "linear surface (format %d, %llux%u, heap of %llu bytes aligned to %llu becomes %llu bytes, "
++                            "default alignment, pitch %llu)",
++                            static_cast<int>(desc.Format), static_cast<unsigned long long>(desc.Width), desc.Height,
++                            static_cast<unsigned long long>(sized.ByteSize),
++                            static_cast<unsigned long long>(sized.Alignment), static_cast<unsigned long long>(need),
++                            static_cast<unsigned long long>(surface.info.RowPitch));
++                sized.ByteSize = need;
++                sized.Alignment = 0;
++                hd = D3D12_HEAP_DESC{};
++                hr = heap_desc_of(sized, hd);
++                if (SUCCEEDED(hr)) {
++                    narrow_heap_to_image(hd);
++                    hr = import_memory(c, build_request(true), &memory);
++                }
++                if (hr == E_NOTIMPL || hr == E_INVALIDARG) {
++                    linear = false;
++                    sized = orig_sized;
++                    hd = orig_hd;
++                    need = orig_need;
++                    align = orig_align;
++                    hr = import_memory(c, build_request(false), &memory);
++                }
+             }
+-            linear = true;
+-            need = surface.backing_size;
+-            align = surface.info.MemoryAlignment;
+-            // The runtime sized the heap from the tiled answer, so its ByteSize is not compared with the linear
+-            // need: the heap becomes the surface, exactly as a linear primary's does.
+-            // Keep the representation choice observable, including private
+-            // textures inside the shared-capable envelope.
+-            // It goes to the debugger channel with no trace build, under the refusal budget, and it is counted
+-            // here so that a trial and a game can both be asked how many retries happened (BD-075 review).
+-            shared_retries.fetch_add(1, std::memory_order_relaxed);
+-            log_refusal("shared surface: the shell requested a shareable surface; retrying as a shared "
+-                        "linear surface (format %d, %llux%u, heap of %llu bytes aligned to %llu becomes %llu bytes, "
+-                        "default alignment, pitch %llu)",
+-                        static_cast<int>(desc.Format), static_cast<unsigned long long>(desc.Width), desc.Height,
+-                        static_cast<unsigned long long>(sized.ByteSize),
+-                        static_cast<unsigned long long>(sized.Alignment), static_cast<unsigned long long>(need),
+-                        static_cast<unsigned long long>(surface.info.RowPitch));
+-            sized.ByteSize = need;
+-            sized.Alignment = 0;
+-            hd = D3D12_HEAP_DESC{};
+-            hr = heap_desc_of(sized, hd);
+-            if (FAILED(hr)) return hr;
+-            narrow_heap_to_image(hd);
+-            hr = import_memory(c, build_request(true), &memory);
+         }
+         if (FAILED(hr)) {
+             // BD-101. The code this slot reports to the runtime is clamped to E_OUTOFMEMORY, because a create
+diff --git a/driver/umd/d3d12/heap-import.cpp b/driver/umd/d3d12/heap-import.cpp
+index 5e688908..45f9614c 100644
+--- a/driver/umd/d3d12/heap-import.cpp
++++ b/driver/umd/d3d12/heap-import.cpp
+@@ -618,7 +618,7 @@ HRESULT RuntimeHeapImports::allocate(const engine_ddi::MemoryRequest* request,en
+     // The DDI does not tell the shell whether this create is actually shared.
+     const bool shareable=(request->flags&engine_ddi::kMemoryShareable)!=0;
+     unsigned allowed=D3D12DDI_HEAP_FLAG_BUFFERS|D3D12DDI_HEAP_FLAG_NON_RT_DS_TEXTURES|D3D12DDI_HEAP_FLAG_RT_DS_TEXTURES|
+-        D3D12DDI_HEAP_FLAG_COHERENT_SYSTEMWIDE;
++        D3D12DDI_HEAP_FLAG_COHERENT_SYSTEMWIDE|D3D12DDI_HEAP_FLAG_0041_DENY_L0_DEMOTION;
+     if(primary)allowed|=D3D12DDI_HEAP_FLAG_PRIMARY;
+ #if defined(D3D12DDI_BUILD_VERSION_0119)
+     // From DDI 0115 the runtime sets the IMPLICIT bit on the heap of every committed resource

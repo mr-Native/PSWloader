@@ -2,7 +2,7 @@
   "_meta": {
     "language": "Español",
     "code": "es",
-    "version": "v1.3.4-beta-r6"
+    "version": "v1.3.4-beta-r9"
   },
   "Overview": "Resumen",
   "Power & Fan": "Energía y ventilador",
@@ -539,5 +539,26 @@
   "VRAM {0} GB saved": "VRAM de {0} GB guardada",
   "Saved to {0}. Shut down Windows completely, turn the PS5 back on into GameOS, and start PSWloader.elf with the USB drive still plugged in.": "Guardado en {0}. Apaga Windows por completo, enciende la PS5 en GameOS e inicia PSWloader.elf con el USB conectado.",
   "No FAT32/exFAT USB drive found": "No se encontró ninguna unidad USB FAT32/exFAT",
-  "Plug in any FAT32 or exFAT USB drive and try again so PSWloader can write PSW\\vram.txt automatically, or write {0} into /data/pswloader/vram.txt in GameOS.": "Conecta una unidad USB FAT32 o exFAT e inténtalo de nuevo para que PSWloader escriba PSW\\vram.txt automáticamente, o escribe {0} en /data/pswloader/vram.txt en GameOS."
+  "Plug in any FAT32 or exFAT USB drive and try again so PSWloader can write PSW\\vram.txt automatically, or write {0} into /data/pswloader/vram.txt in GameOS.": "Conecta una unidad USB FAT32 o exFAT e inténtalo de nuevo para que PSWloader escriba PSW\\vram.txt automáticamente, o escribe {0} en /data/pswloader/vram.txt en GameOS.",
+  "Active: {0} GB": "Activo: {0} GB",
+  "~{0} GB System RAM  |  {1} GB VRAM": "~{0} GB RAM del sistema  |  {1} GB VRAM",
+  "Not recommended for gaming": "No recomendado para juegos",
+  "Too little dedicated GPU memory can cause stuttering, lower texture quality, or crashes in modern games.": "Muy poca memoria GPU dedicada puede causar tirones, menor calidad de texturas o cierres en juegos modernos.",
+  "Recommended for gaming": "Recomendado para juegos",
+  "Balanced split between dedicated GPU memory and Windows system RAM for smooth gaming performance.": "Reparto equilibrado entre memoria GPU dedicada y RAM del sistema de Windows para un rendimiento fluido.",
+  "Not recommended to use": "No recomendado usar",
+  "Leaves very little Windows system RAM and may cause instability, paging, or out-of-memory errors.": "Deja muy poca RAM para Windows y puede causar inestabilidad, paginación o errores de memoria.",
+  "Saved directly to the PSWloader configuration on your Windows drive (no FAT32 USB drive required) and applied automatically on the next restart.": "Se guarda directamente en la configuración de PSWloader en tu unidad de Windows (sin necesidad de USB FAT32) y se aplica automáticamente al reiniciar.",
+  "Saving VRAM setting...": "Guardando ajuste de VRAM...",
+  "Could not write VRAM request.": "No se pudo escribir la solicitud de VRAM.",
+  "Could not start the PSWloader Power helper task.": "No se pudo iniciar la tarea auxiliar PSWloader Power.",
+  "VRAM {0} GB saved. Restart Windows to apply the new GPU memory size.": "VRAM {0} GB guardada. Reinicia Windows para aplicar el nuevo tamaño de memoria GPU.",
+  "Could not save VRAM setting ({0}).": "No se pudo guardar el ajuste de VRAM ({0}).",
+  "Back": "Atrás",
+  "Choose how much memory is reserved for the graphics card. The rest stays available to Windows as system memory.": "Elige cuánta memoria se reserva para la tarjeta gráfica. El resto queda disponible para Windows como memoria del sistema.",
+  "Currently {0} GB": "Actual: {0} GB",
+  "(~{0} GB system memory)": "(~{0} GB memoria del sistema)",
+  "Takes effect after a restart.": "Se aplica tras reiniciar.",
+  "Saving...": "Guardando...",
+  "Saved ({0} GB). Restart Windows to apply.": "Guardado ({0} GB). Reinicia Windows para aplicarlo."
 }
