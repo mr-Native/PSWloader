@@ -247,6 +247,7 @@ echo "== Dashboard, updates & 40-CU"
 chk "update worker + screen in payload = repo, in manifest" "cmp -s '$P/tools/dashboard/PSWUpdateRun.ps1' '$R/installer/updater/PSWUpdateRun.ps1' && cmp -s '$P/tools/dashboard/PSWUpdateScreen.ps1' '$R/installer/updater/PSWUpdateScreen.ps1' && grep -q 'tools/dashboard/PSWUpdateRun.ps1' '$P/manifest.json' && grep -q 'tools/dashboard/PSWUpdateScreen.ps1' '$P/manifest.json'"
 chk "PSWSetup registers task PSWloader Update (kept while running)" "grep -q \"n = 'PSWloader Update'\" '$E/PSWSetup.ps1' && grep -q 'is running - kept as it is' '$E/PSWSetup.ps1'"
 chk "Dashboard update flow + event bridge + update check" "grep -q 'PswDashEvents.Watch' '$P/tools/dashboard/PSWDashboard.ps1' && grep -q 'Start-UpdInstall' '$P/tools/dashboard/PSWDashboard.ps1' && grep -q 'opened the Dashboard on Updates' '$U/engine/PSWUpdateCheck.ps1'"
+chk "natural pre-release version ordering (r10 > r9) in Dashboard & Updater" "grep -qF '\\d+|\\D+' '$P/tools/dashboard/PSWDashboard.ps1' && grep -qF '\\d+|\\D+' '$U/payload/tools/dashboard/PSWDashboard.ps1' && grep -qF '\\d+|\\D+' '$U/engine/PSWUpdate.ps1' && grep -qF '\\d+|\\D+' '$P/tools/dashboard/PSWUpdateRun.ps1' && grep -qF '\\d+|\\D+' '$U/payload/tools/dashboard/PSWUpdateRun.ps1' && grep -qF '\\d+|\\D+' '$U/engine/PSWUpdateCheck.ps1'"
 for d in "$P" "$U/payload"; do
   chk "Dashboard CuUnlock switch + PowerApply in ${d#$(dirname "$S")/}" "grep -q 'x:Name=\"CuUnlock\"' '$d/tools/dashboard/PSWDashboard.ps1' && grep -q 'cuUnlock' '$d/tools/dashboard/PSWPowerApply.ps1'"
 done

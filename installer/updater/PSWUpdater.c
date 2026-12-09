@@ -99,6 +99,22 @@ static int parse_ver(const wchar_t *s, long n[4], const wchar_t **pre)
     return *s == 0;
 }
 
+static int nat_wcscmp(const wchar_t *a, const wchar_t *b)
+{
+    while (*a || *b) {
+        if (*a >= L'0' && *a <= L'9' && *b >= L'0' && *b <= L'9') {
+            unsigned long long va = 0, vb = 0;
+            while (*a >= L'0' && *a <= L'9') { va = va * 10 + (unsigned long long)(*a - L'0'); a++; }
+            while (*b >= L'0' && *b <= L'9') { vb = vb * 10 + (unsigned long long)(*b - L'0'); b++; }
+            if (va != vb) return va < vb ? -1 : 1;
+        } else {
+            if (*a != *b) return *a < *b ? -1 : 1;
+            if (*a) { a++; b++; }
+        }
+    }
+    return 0;
+}
+
 static int ver_cmp(const wchar_t *a, const wchar_t *b)
 {
     long x[4], y[4]; const wchar_t *pa, *pb;
@@ -107,8 +123,7 @@ static int ver_cmp(const wchar_t *a, const wchar_t *b)
     if (!pa && !pb) return 0;
     if (!pa) return 1;
     if (!pb) return -1;
-    int c = wcscmp(pa, pb);
-    return c < 0 ? -1 : (c > 0 ? 1 : 0);
+    return nat_wcscmp(pa, pb);
 }
 
 /* v1.3.1: up to three warning lines of the update ("- text\n" each), empty when there were none */
@@ -426,8 +441,11 @@ int wmain(int argc, wchar_t **argv)
      * Exception: v1.3.31's installed Dashboard lacked the 1.3.31 -> 1.3.3.1 SemVer normalization and treats 1.3.31 (patch 31)
      * as newer than 1.3.4 (patch 4), disabling the install button. Bypass the old Dashboard when cur_ver is v1.3.31 and run
      * the built-in elevated PSWUpdate.ps1 directly (which knows 1.3.31 == 1.3.3.1 and upgrades the Dashboard to the fixed version). */
-    int old_1331_dash = (cur_ver[0] && (_wcsicmp(cur_ver, L"v1.3.31") == 0 || _wcsicmp(cur_ver, L"1.3.31") == 0));
-    if (!legacy && !quiet && !old_1331_dash) {
+    /* Bypass any installed Dashboard older than v1.3.4-beta-r10 (covers v1.3.31 patch-31 bug and
+     * v1.3.0..v1.3.4-beta-r9 lexicographic CompareOrdinal where "beta-r10" < "beta-r9") and run
+     * the built-in elevated PSWUpdate.ps1 directly to upgrade the Dashboard to the fixed version. */
+    int old_buggy_dash = (cur_ver[0] && ver_cmp(cur_ver, L"v1.3.4-beta-r10") < 0);
+    if (!legacy && !quiet && !old_buggy_dash) {
         wchar_t dash[MAX_PATH], self[MAX_PATH];
         if (dashboard_ready(dash, MAX_PATH)) {
             GetModuleFileNameW(NULL, self, MAX_PATH);

@@ -16,7 +16,7 @@ if (-not (Get-Command L -ErrorAction SilentlyContinue)) { function L([string]$s)
 if (-not (Get-Command Translate-PswTree -ErrorAction SilentlyContinue)) { function Translate-PswTree($e) { } }
 if (-not (Get-Command Test-PswLangChosen -ErrorAction SilentlyContinue)) { function Test-PswLangChosen { $true } }
 if (-not (Get-Command Set-PswLangCode -ErrorAction SilentlyContinue)) { function Set-PswLangCode([string]$c) { } }
-$Version = 'v1.3.4-beta-r8'   # v1.10: fallback only - the installed version (version.json, written by the installer and the updater) wins
+$Version = 'v1.3.4-beta-r10'   # v1.10: fallback only - the installed version (version.json, written by the installer and the updater) wins
 try { $vjNow = Get-Content "$env:ProgramData\PSWloader\version.json" -Raw -ErrorAction Stop | ConvertFrom-Json; if ($vjNow.version) { $Version = [string]$vjNow.version } } catch { }
 $PreRelease = $Version -match '-'                   # v1.10: v1.3.1-beta and the like
 $Url = 'https://buymeacoffee.com/mrnative'
@@ -203,6 +203,15 @@ $NewsByVer['v1.3.2'] = @(
   @([char]0xE7F4, 'Picture Fixes & Power Button Gestures', 'Fixes 4K TV / PS5 Slim black screens. Power button: 1x = Reboot, hold 2 s = Shutdown, 3x/5 s = Display Rescue, 5x/5 s = UEFI Boot Manager.'),
   @([char]0xE895, 'Updates in the Dashboard', 'Check, download and install updates right in the Dashboard with live speed/ETA progress, without an administrator prompt.')
 )
+$NewsByVer['v1.3.4-beta-r10'] = @(
+  @([char]0xE7F4, '4K 100/120 Hz FRL DTO Fix (bc250kmd 0.7.216.1256, #111)', 'Keeps DP_DTO0_ENABLE active for pixel clocks above 600 MHz so strict 120 Hz monitors receive the exact target refresh rate instead of 121.2 Hz.'),
+  @([char]0xE7E8, 'PS5 Pro Warm Re-Entry & SteamVR D3D11 Fixes (#98, #70)', 'Fixes PS5 Pro warm restarts (UEFI r6.2.26), SteamVR/ALVR non-LB7A shared textures, Roblox/YouTube performance, Defender exclusion UAC freeze, and LTSC 2024 driver installs.'),
+  @([char]0xE950, 'Deep Windows 11 RAM Slimming & Wi-Fi / SetupComplete Fixes', 'Disables SysMain and Memory Compression with PswMemGuard for 2.4-2.5 GB idle RAM, adds timeout-safe HE->VHT->HT Wi-Fi fallback (ps5wifi 1.0.36.0), and prevents SetupComplete/Updater blocking.')
+)
+$NewsByVer['v1.3.4-beta-r9'] = @(
+  @([char]0xE7F4, 'Exclusive Fullscreen & SteamVR Video Encoder (#99, #70)', 'Fixes split-pipe exclusive fullscreen black screens and scanout corruption (bc250kmd 0.7.216.1255), registers the BC-250 H.264 encoder MFT cleanly, and adds Display Rescue restore (#109).'),
+  @([char]0xE702, 'EU/Livebox Wi-Fi & PS5 Pro WinPE Setup (#95, #98)', 'Fixes EU/French Livebox Wi-Fi association (ps5wifi 1.0.35.0), stages WinPE tools to RAM with BOT/port-cycle for PS5 Pro USB 3 SSDs, and adds pre-ExitBootServices bootloop safeguard (UEFI r6.2.25).')
+)
 $NewsByVer['v1.3.4-beta-r8'] = @(
   @([char]0xE72E, 'CKS 2026 Offline Boot Fix (UEFI r6.2.24, #108)', 'Updates the UEFI software RTC default epoch to 2026-12-08 (after CKS 2026 certificate NotBefore 2026-11-27) so PS5-CKS-2026 is authorized on every fresh or offline install without 0xc0000428 on ps5m2flt.sys, and fixes the Selfcheck CKS/clock check.'),
   @([char]0xE88E, 'PS5 Pro & Fast USB SSD Setup Speed Fix', 'Switches target USB SSDs to Bulk-Only Transport (pswbot.sys) already in Windows PE to prevent 10 Gbps UAS stalls on PS5 Pro / PS5 xHCI, and reduces WinPE background polling intervals (keepawake, usbwatch, nvmewatch, pswcks) so Windows Setup no longer stalls in "We''re getting a few things ready".'),
@@ -234,7 +243,7 @@ $NewsByVer['v1.3.3'] = @(
   @([char]0xEC7A, 'Full Generic PCVR / VR Support', 'Registered x64/WoW64 Vulkan ICDs, ADL & H.264 hardware encoder, real-time VR MMCSS scheduling, and VR-aware thermal management.'),
   @([char]0xE775, 'Multi-Language UI & USB Boot Fixes', 'Full English, German, Spanish, French, and Simplified Chinese localization, plus USB SSD 0x7B first-boot and Salina Bluetooth recovery fixes.')
 )
-$NewsOrder = @('v1.3.4-beta-r8', 'v1.3.4-beta-r7', 'v1.3.4-beta-r6', 'v1.3.4-beta-r5', 'v1.3.31', 'v1.3.3', 'v1.3.2') + $NewsOrder
+$NewsOrder = @('v1.3.4-beta-r10', 'v1.3.4-beta-r9', 'v1.3.4-beta-r8', 'v1.3.4-beta-r7', 'v1.3.4-beta-r6', 'v1.3.4-beta-r5', 'v1.3.31', 'v1.3.3', 'v1.3.2') + $NewsOrder
 function Parse-PswVer([string]$V) {
   if ($V -match '(\d+)\.(\d+)(?:\.(\d+))?(?:\.(\d+))?') {
     $a = [int]$Matches[1]; $b = [int]$Matches[2]; $c = if ($Matches[3]) { [int]$Matches[3] } else { 0 }; $d = if ($Matches[4]) { [int]$Matches[4] } else { 0 }
