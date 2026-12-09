@@ -1,4 +1,4 @@
-name: Notify and triage issues for v1.3.4-beta-r6
+name: Moderate and triage issues for v1.3.4-beta-r9
 
 on:
   workflow_dispatch:
@@ -12,41 +12,139 @@ permissions:
   issues: write
 
 jobs:
-  notify-beta-r6:
+  moderate-beta-r9:
     runs-on: ubuntu-latest
     steps:
-      - name: Update issues for v1.3.4-beta-r6
+      - name: Moderate, label, notify and close inactive issues for v1.3.4-beta-r9
         uses: actions/github-script@v7
         with:
           script: |
             const { owner, repo } = context.repo;
-            const url = `https://github.com/${owner}/${repo}/releases/tag/v1.3.4-beta-r6`;
-            const msg =
-              `Hey, thanks for the report and logs! This should be fixed in PSWloader v1.3.4-beta-r6: ${url}\n\n` +
-              `Please update Windows via the Updater (or fresh Install-Files) and make sure to replace PSWloader.elf in your PS5 Payload Manager as well, then test again and let us know how it goes. If anything still acts up, please reply with fresh logs!`;
+            const r9Url = `https://github.com/${owner}/${repo}/releases/tag/v1.3.4-beta-r9`;
 
-            const nums = [70, 94, 95, 96, 98, 99, 101, 103, 105];
+            const staleMsg =
+              `Closing this issue due to inactivity. If the last comment did not fix your problem, please update to the latest version PSWloader v1.3.4-beta-r9 (including PSWloader.elf) first and open a new issue with fresh logs: ${r9Url}`;
 
-            for (const issue_number of nums) {
-              const { data: issue } = await github.rest.issues.get({ owner, repo, issue_number });
+            const actions = [
+              // 1. Close inactive issues (>24h without response after maintainer/bot reply)
+              ...([57, 72, 74, 75, 76, 78, 79, 84, 89, 91, 93]).map(num => ({
+                num,
+                marker: 'Closing this issue due to inactivity',
+                body: staleMsg,
+                labels: ['bug'],
+                state: 'closed',
+                state_reason: 'not_planned',
+              })),
+              {
+                num: 81,
+                marker: 'Closing this issue due to inactivity',
+                body: `The VRAM selector is now built into the Dashboard, so we are closing this issue due to inactivity. If the last comment did not cover what you need, please update to PSWloader v1.3.4-beta-r9 (including PSWloader.elf) first and open a new issue with fresh logs: ${r9Url}`,
+                labels: ['enhancement'],
+                state: 'closed',
+                state_reason: 'completed',
+              },
+              {
+                num: 85,
+                marker: 'Closing this issue due to inactivity',
+                body: `Closing this issue due to inactivity since the VRAM option is now directly in the Dashboard. If the last comment did not solve your question, please update to PSWloader v1.3.4-beta-r9 (including PSWloader.elf) first and open a new issue with fresh logs: ${r9Url}`,
+                labels: ['question'],
+                state: 'closed',
+                state_reason: 'completed',
+              },
+
+              // 2. Confirmed fixed by reporter
+              {
+                num: 90,
+                marker: 'v1.3.4-beta-r9',
+                body: `Glad to hear 4K 120Hz and dynamic VRAM are working smoothly now! Regarding AMD SVM and virtualization, hardware virtualization is locked by Sony on the PS5 SoC so Windows hypervisor cannot be enabled there. Closing this issue as resolved. If anything else comes up after updating to v1.3.4-beta-r9 (${r9Url}), please open a new issue with fresh logs.`,
+                labels: ['bug'],
+                state: 'closed',
+                state_reason: 'completed',
+              },
+
+              // 3. Active issues fixed or improved in v1.3.4-beta-r9 -> waiting for feedback
+              {
+                num: 70,
+                marker: 'v1.3.4-beta-r9',
+                body: `Thanks for the fresh logs! In PSWloader v1.3.4-beta-r9 we fixed the H.264 hardware video encoder MFT registration in COM and Media Foundation for SteamVR and Quest Link: ${r9Url}\n\nPlease update Windows and replace PSWloader.elf as well, then test again and let us know if streaming works now.`,
+                labels: ['bug', 'waiting for feedback'],
+                state: 'open',
+              },
+              {
+                num: 86,
+                marker: 'v1.3.4-beta-r9',
+                body: `Please update to PSWloader v1.3.4-beta-r9 (including PSWloader.elf): ${r9Url}\n\nIt includes the updated GPU driver with fixes for CS2 fullscreen and scanout artifacts, plus the VRAM selector under Dashboard Overview, Graphics Card, VRAM. Let us know if the black blocks are gone or send fresh logs if anything still shows up.`,
+                labels: ['bug', 'waiting for feedback'],
+                state: 'open',
+              },
+              {
+                num: 95,
+                marker: 'v1.3.4-beta-r9',
+                body: `Thanks a lot for the detailed beta 8 logs! Both the freeze on the restart screen and the 0 byte USB installer drive on PS5 Pro should be fixed in PSWloader v1.3.4-beta-r9 (RAM staging, detached restart helper, and UASP to BOT switch for the install drive): ${r9Url}\n\nPlease test with fresh r9 Install-Files and the new PSWloader.elf and let us know how it goes.`,
+                labels: ['bug', 'waiting for feedback'],
+                state: 'open',
+              },
+              {
+                num: 98,
+                marker: 'v1.3.4-beta-r9',
+                body: `Quick update: PSWloader v1.3.4-beta-r9 further hardened the first-boot restart on PS5 Pro by staging the WinPE helper tools to RAM and detaching the restart cleanly: ${r9Url}\n\nPlease test with fresh r9 Install-Files and the new PSWloader.elf and let us know if it restarts smoothly now.`,
+                labels: ['bug', 'waiting for feedback'],
+                state: 'open',
+              },
+              {
+                num: 99,
+                marker: 'v1.3.4-beta-r9',
+                body: `Thanks for retesting on r7! We found why CS2 still showed corrupted lines on split-pipe displays and fixed it in PSWloader v1.3.4-beta-r9 with GPU driver 0.7.216.1255: ${r9Url}\n\nPlease update Windows and replace PSWloader.elf, then test exclusive fullscreen again and let us know how it behaves.`,
+                labels: ['bug', 'waiting for feedback'],
+                state: 'open',
+              },
+              {
+                num: 109,
+                marker: 'v1.3.4-beta-r9',
+                body: `Quick update: PSWloader v1.3.4-beta-r9 now detects Safe Display Rescue mode automatically in the Dashboard, Display tool, and Selfcheck and gives you a one click restore back to native 1440p without running any external commands: ${r9Url}\n\nPlease update to r9 (including PSWloader.elf) and let us know if 2560x1440 works for you.`,
+                labels: ['bug', 'waiting for feedback'],
+                state: 'open',
+              },
+
+              // 4. Recent waiting-for-feedback issues (<14h): clean labels only, no duplicate spam
+              ...([94, 96, 101, 103, 105, 107]).map(num => ({
+                num,
+                labels: ['bug', 'waiting for feedback'],
+                state: 'open',
+              })),
+
+              // 5. Community working setup -> documentation label + short thank you
+              {
+                num: 110,
+                marker: 'Dell D6000',
+                body: `Thanks for sharing this working dual monitor setup with the Dell D6000 dock! We moved this to documentation so other users can find it easily.`,
+                labels: ['documentation'],
+                state: 'open',
+              },
+            ];
+
+            for (const a of actions) {
+              const { data: issue } = await github.rest.issues.get({ owner, repo, issue_number: a.num });
               if (issue.state !== 'open') {
-                core.info(`#${issue_number} is already ${issue.state}, skipping.`);
+                core.info(`#${a.num} is already ${issue.state}, skipping.`);
                 continue;
               }
-              const { data: comments } = await github.rest.issues.listComments({
-                owner, repo, issue_number, per_page: 50,
-              });
-              const alreadyPosted = comments.some(c => (c.body || '').includes('v1.3.4-beta-r6'));
-              if (alreadyPosted) {
-                core.info(`#${issue_number} already has r6 reply, skipping comment.`);
-              } else {
-                await github.rest.issues.createComment({ owner, repo, issue_number, body: msg });
+              if (a.body) {
+                const { data: comments } = await github.rest.issues.listComments({
+                  owner, repo, issue_number: a.num, per_page: 50,
+                });
+                const already = comments.some(c => (c.body || '').includes(a.marker));
+                if (!already) {
+                  await github.rest.issues.createComment({ owner, repo, issue_number: a.num, body: a.body });
+                } else {
+                  core.info(`#${a.num} already commented, skipping comment.`);
+                }
               }
-              await github.rest.issues.update({
-                owner,
-                repo,
-                issue_number,
-                labels: ['waiting for feedback'],
-              });
-              core.info(`Updated #${issue_number} -> waiting for feedback`);
+              const upd = { owner, repo, issue_number: a.num, labels: a.labels };
+              if (a.state === 'closed') {
+                upd.state = 'closed';
+                upd.state_reason = a.state_reason || 'not_planned';
+              }
+              await github.rest.issues.update(upd);
+              core.info(`Moderated #${a.num}: state=${a.state} labels=${a.labels.join(',')}`);
             }
