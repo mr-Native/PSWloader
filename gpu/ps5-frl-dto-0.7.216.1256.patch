@@ -1,0 +1,33 @@
+--- a/src/driver/kmd/ps5_hpmode.c
++++ b/src/driver/kmd/ps5_hpmode.c
+@@ -316,10 +316,29 @@
+     {
+         if (M->t.clock_khz < 600000u) {
+             if ((r = ps5_dcn201_pixel_dto_hz(&io, M->t.clock_khz * 1000u, &ref)) != 0) { *Detail = r; return HP_STEP_DTO; }
+-        } else {
+-            /* Disable any prior pixel DTO when driving exact 600 MHz TMDS or HDMI 2.1 FRL (> 600 MHz). */
++        } else if (M->t.clock_khz == 600000u) {
++            /* Disable any prior fractional pixel DTO when driving exact 600 MHz (1:1 DPREFCLK) TMDS. */
+             if ((r = HpUpdate(&io, 0x500u, 0x10u, 0)) != 0) { *Detail = r; return HP_STEP_DTO; }
++        } else {
++            /* GitHub #111: HDMI 2.1 FRL (> 600 MHz, e.g. 1188 MHz for 4K@100/120) MUST keep DP_DTO0_ENABLE=1
++             * as programmed by ATOM Table 12 (PHASE=1188 MHz, MODULO=DPREFCLK 600 MHz). Clearing 0x500 bit 4
++             * bypassed the DTO so OTG0 ran at raw 1200 MHz DISPCLK (121.21 Hz / 101.01 Hz, +1.01% vs DP Mvid),
++             * causing strict 120 Hz monitors (e.g. Philips 279M1RV, V-range 48-120 Hz) to stay black. */
++            uint32_t dto_ctl = 0, dto_phase = 0, dto_mod = 0;
++            (void)HpRead(Device, 0x500u, &dto_ctl);
++            if (!(dto_ctl & 0x10u)) {
++                uint32_t cnt = 0;
++                (void)HpRead(Device, 0x6c9fcu, &cnt);
++                if (cnt < 1000u || cnt > 12000u) cnt = 6000u;
++                if (HpWrite(Device, 0x504u, M->t.clock_khz * 1000u) ||
++                    HpWrite(Device, 0x508u, cnt * 100000u) ||
++                    HpUpdate(&io, 0x500u, 0x10u, 0x10u)) { *Detail = -2; return HP_STEP_DTO; }
++            }
++            (void)HpRead(Device, 0x500u, &dto_ctl);
++            (void)HpRead(Device, 0x504u, &dto_phase);
++            (void)HpRead(Device, 0x508u, &dto_mod);
++            GuardLog("ps5 hpmode: %s FRL dto ctl=%08lX phase=%lu mod=%lu", M->name, dto_ctl, dto_phase, dto_mod);
+         }
+         sync.startup = R->sync[0]; sync.update_offset = R->sync[1]; sync.update_width = R->sync[2]; sync.ready_offset = R->sync[3];
+         r = ps5_dcn201_otg_sync(&M->t, otg);

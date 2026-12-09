@@ -7,7 +7,7 @@
 $ErrorActionPreference = 'Continue'
 $Log = "$env:SystemRoot\Setup\Scripts\psw-setupcomplete.log"
 function L([string]$m) { "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $m" | Add-Content -Path $Log }
-$LimitMin = 20
+$LimitMin = 12
 $Exe = "$env:SystemDrive\PSWSetup\PSWSetup.exe"
 
 if (-not (Test-Path $Exe)) { L 'PSWSetup.exe not found - nothing to do'; exit 0 }

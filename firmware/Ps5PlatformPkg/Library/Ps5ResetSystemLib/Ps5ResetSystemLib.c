@@ -53,13 +53,18 @@ STATIC VOID EFIAPI ExitBootServices (EFI_EVENT Event, VOID *Context) {
 }
 STATIC VOID WarmMapVirtual (VOID);
 STATIC VOID WarmPrepare (VOID);
+STATIC BOOLEAN mWarmReady;
 STATIC VOID EFIAPI ConvertRuntimePointers (EFI_EVENT Event, VOID *Context) {
   WarmMapVirtual ();   /* r5.25.4: before mPrivateRt itself is converted */
-  if (!mAvailable) return;
-  if (!mMapped) { mAvailable = FALSE; return; }
-  EFI_STATUS A = mPrivateRt->ConvertPointer (0, (VOID **)&mMailbox);
-  EFI_STATUS B = mPrivateRt->ConvertPointer (0, (VOID **)&mDoorbell);
-  if (EFI_ERROR (A) || EFI_ERROR (B)) mAvailable = FALSE;
+  if (!mAvailable && !mWarmReady) return;
+  if (!mMapped && !mWarmReady) { mAvailable = FALSE; return; }
+  if (mAvailable && mMapped) {
+    EFI_STATUS A = mPrivateRt->ConvertPointer (0, (VOID **)&mMailbox);
+    EFI_STATUS B = mPrivateRt->ConvertPointer (0, (VOID **)&mDoorbell);
+    if (EFI_ERROR (A) || EFI_ERROR (B)) mAvailable = FALSE;
+  } else if (!mMapped) {
+    mAvailable = FALSE;
+  }
   mPrivateRt->ConvertPointer (0, (VOID **)&mPrivateRt);
 }
 STATIC UINTN Ps5FindSalinaDevice (VOID) {
@@ -208,7 +213,10 @@ typedef struct {
 } __attribute__((packed)) PS5_WARM_PARAMS;
 #define PS5W_FIXED      0x111800000ULL   /* page tables (5 pages) + stack (64 KiB) in the loader's reserved arena: the
                                           * restarted firmware sees that range as reserved and never overwrites it */
+#define PS5W_TRAMP_CTX  0x111806600ULL   /* [0]=PhysPage, [1]=WarmIccPower phys, [2]=mMailbox, [3]=mDoorbell, [4]=mAvailable */
+#define PS5W_TRAMP_DIAG 0x111806680ULL   /* [0]="PSWTRMP1", [1]=stage, [2]=gp_skip, [3]=last_gp_msr, [4]=xhci_halted, [5]=fault */
 extern UINT8 ps5_warm_tramp_start[], ps5_warm_tramp_params[], ps5_warm_tramp_end[];
+extern UINT8 ps5_warm_idt_start[], ps5_warm_idt_iret[], ps5_warm_idt_gp[], ps5_warm_idt_fault[], ps5_warm_idt_end[];
 __asm__ (
   ".text\n.global ps5_warm_tramp_start\n.global ps5_warm_tramp_params\n.global ps5_warm_tramp_end\n"
   ".hidden ps5_warm_tramp_start\n.hidden ps5_warm_tramp_params\n.hidden ps5_warm_tramp_end\n"   /* PC-relative refs also link into the host-test shared object */
@@ -237,6 +245,9 @@ __asm__ (
    * CpuDxe (selector 0x38) and must never be overwritten by the preparation of the next restart */
   "  sub $16, %rsp\n  movw $0xfff, (%rsp)\n  movabs $0x11182fff8, %rax\n  mov (%rax), %rax\n  test %rax, %rax\n  jnz 57f\n"
   "  movabs $0x111830000, %rax\n57:\n  mov %rax, 2(%rsp)\n  lidt (%rsp)\n  add $16, %rsp\n"
+  /* r6.2.26: retained-RAM trampoline progress & diagnostics cell at 0x1_1180_6680 ("PSWTRMP1") */
+  "  movabs $0x111806680, %rdi\n  movabs $0x31504d5254575350, %rax\n  mov %rax, (%rdi)\n"
+  "  movq $0x901, 8(%rdi)\n  movq $0, 16(%rdi)\n  movq $0, 24(%rdi)\n  movq $0, 32(%rdi)\n  movq $0, 40(%rdi)\n"
 #if defined (PS5_WARM_PROBE) && PS5_WARM_PROBE == 21
   "  jmp 46f\n"   /* debug probe: ICC off at new GDT/stack/no IDT */
 #endif
@@ -247,6 +258,9 @@ __asm__ (
   "  ud2\n"   /* debug probe: triple fault right after the IDT went away - calibrates probe 3 (does a triple fault reset the PS5?) */
 #endif
   "  mov $2, %edi\n  mov $0x00ff8000, %esi\n  call 20f\n"
+  /* r6.2.26: quiesce running xHCI (halt USBCMD.RS=0, INTE=0) and clear bus mastering before PCI replay */
+  "  call 60f\n"
+  "  movabs $0x111806688, %rdi\n  movq $0x902, (%rdi)\n"
   /* r5.25.5: PCI hand-over state back (list from WarmPciSnapshot at 0x1_1182_0000) */
   "  movabs $0x111820000, %rsi\n  movabs $0xF0000000, %r8\n"
   "30:\n  mov (%rsi), %eax\n  cmp $0xfffffffe, %eax\n  je 33f\n  cmp $0xffffffff, %eax\n  jne 31f\n"
@@ -254,6 +268,7 @@ __asm__ (
   "31:\n  mov 4(%rsi), %edx\n  mov %edx, (%r8,%rax)\n"
   "34:\n  add $8, %rsi\n  jmp 30b\n"
   "33:\n"
+  "  movabs $0x111806688, %rdi\n  movq $0x903, (%rdi)\n"
 #if defined (PS5_WARM_PROBE) && PS5_WARM_PROBE == 22
   "  jmp 46f\n"   /* debug probe: ICC off at PCI hand-over state replayed */
 #endif
@@ -261,16 +276,9 @@ __asm__ (
   "  jmp 40f\n"   /* debug probe: GPU-D3 signal at PCI hand-over state replayed */
 #endif
   "  mov $7, %edi\n  mov $0x0000ff80, %esi\n  call 20f\n"
-  /* PCI: bus master off for USB (0c03) and NVMe (0108) controllers; ECAM 0xF0000000, 128 buses */
-  "  movabs $0xF0000000, %r8\n  xor %r9d, %r9d\n"
-  "3:\n  mov %r9, %r10\n  shl $12, %r10\n  add %r8, %r10\n"
-  "  mov (%r10), %eax\n  cmp $0xffffffff, %eax\n  je 4f\n"
-  "  mov 8(%r10), %eax\n  shr $8, %eax\n  mov %eax, %edx\n  shr $8, %edx\n"
-  /* r5.25.4: only the controllers the firmware itself drives and turns on again (USB 0c03, NVMe 0108); SATA/network keep
-   * the GameOS state - with bus mastering off Windows' AHCI start hangs at the logo */
-  "  cmp $0x0c03, %edx\n  je 5f\n  cmp $0x0108, %edx\n  jne 4f\n"
-  "5:\n  movw 4(%r10), %ax\n  and $~4, %ax\n  movw %ax, 4(%r10)\n"
-  "4:\n  inc %r9\n  cmp $0x8000, %r9\n  jb 3b\n"
+  /* PCI: halt any xHCI woken in Pass 0/1 and ensure bus master is off for USB (0c03), NVMe (0108), Ethernet (0200), Wi-Fi (0280) */
+  "  call 60f\n"
+  "  movabs $0x111806688, %rdi\n  movq $0x904, (%rdi)\n"
   "  mov $3, %edi\n  mov $0x00ffff00, %esi\n  call 20f\n"
   /* x2APIC -> xAPIC; INIT to all excluding self */
   /* local APIC: always off and on again in MSR 0x1B (clears IRR/ISR, timer and LVT of the previous run - otherwise the
@@ -288,7 +296,9 @@ __asm__ (
   "  movl $0, 0x380(%r11)\n  movl $0, 0x3e0(%r11)\n  movl $0, 0x80(%r11)\n"
   "  movl $0, 0x280(%r11)\n  movl $0, 0x280(%r11)\n"
   "  movl $0, 0x310(%r11)\n  movl $0x000c4500, 0x300(%r11)\n"
-  "7:\n  pause\n  testl $0x1000, 0x300(%r11)\n  jnz 7b\n"
+  "  mov $2000000, %ecx\n"
+  "7:\n  pause\n  testl $0x1000, 0x300(%r11)\n  jz 71f\n  dec %ecx\n  jnz 7b\n"
+  "71:\n"
   "  mov $2000000, %ecx\n8:\n  pause\n  dec %ecx\n  jnz 8b\n"
   /* AMD extended-APIC interrupt filter as GameOS hands it over (IerEn=1, only vectors 0xC0-0xC4 enabled): the reset above
    * cleared it, and stray device interrupts then reached the early DXE phase without handlers (random hang
@@ -298,6 +308,7 @@ __asm__ (
   "  movl $0x1f, 0x4e0(%r11)\n"
   "  orl $1, 0x410(%r11)\n"
   "10:\n"
+  "  movabs $0x111806688, %rdi\n  movq $0x905, (%rdi)\n"
 #if defined (PS5_WARM_PROBE) && PS5_WARM_PROBE == 23
   "  jmp 46f\n"   /* debug probe: ICC off at APIC reset, INIT, IER */
 #endif
@@ -305,14 +316,18 @@ __asm__ (
   "  jmp 40f\n"   /* debug probe: GPU-D3 signal at APIC reset, INIT, IER */
 #endif
   "  mov $4, %edi\n  mov $0x0000ff00, %esi\n  call 20f\n"
-  /* cache setup back to the GameOS state (list at 0x1_1180_7000: count, then MSR/value pairs; MTRR_DEF_TYPE last) */
+  /* cache setup back to the GameOS state (list at 0x1_1180_7000: count, then MSR/value pairs; MTRR_DEF_TYPE last);
+   * rdmsr first so already-matching or PSP-locked MSRs do not fault unnecessarily (PS5 Pro #GP handler skips locked wrmsr) */
   "  mov %cr0, %rax\n  or $0x40000000, %rax\n  mov %rax, %cr0\n  wbinvd\n"
   "  mov $0x2ff, %ecx\n  rdmsr\n  and $~0xc00, %eax\n  wrmsr\n"
   "  movabs $0x111807000, %rsi\n  mov (%rsi), %r9\n  add $8, %rsi\n"
-  "12:\n  test %r9, %r9\n  jz 13f\n  mov (%rsi), %ecx\n  mov 8(%rsi), %eax\n  mov 12(%rsi), %edx\n  wrmsr\n  add $16, %rsi\n  dec %r9\n  jmp 12b\n"
+  "12:\n  test %r9, %r9\n  jz 13f\n  mov (%rsi), %ecx\n  rdmsr\n  cmp 8(%rsi), %eax\n  jne 121f\n  cmp 12(%rsi), %edx\n  je 122f\n"
+  "121:\n  mov 8(%rsi), %eax\n  mov 12(%rsi), %edx\n  wrmsr\n"
+  "122:\n  add $16, %rsi\n  dec %r9\n  jmp 12b\n"
   "13:\n  wbinvd\n  mov %cr0, %rax\n  and $~0x60000000, %rax\n  mov %rax, %cr0\n"
   /* CR4 back to the GameOS value (no PGE/PCIDE/SMEP/SMAP/CET there) */
   "  movabs $0x111807800, %rax\n  mov (%rax), %rax\n  test %rax, %rax\n  jz 14f\n  mov %rax, %cr4\n14:\n"
+  "  movabs $0x111806688, %rdi\n  movq $0x906, (%rdi)\n"
 #if defined (PS5_WARM_PROBE) && PS5_WARM_PROBE == 24
   "  jmp 46f\n"   /* debug probe: ICC off at MTRR/CR4 restored */
 #endif
@@ -335,6 +350,7 @@ __asm__ (
   /* debug marker for Ps5SerialPortLib (one square per log line during the re-entry): magic, count, framebuffer, stride */
   "  movabs $0x111806000, %rdi\n  movabs $0x59525445524D5257, %rax\n  mov %rax, (%rdi)\n  movq $0, 8(%rdi)\n"
   "  mov 152(%rbx), %rax\n  mov %rax, 16(%rdi)\n  mov 160(%rbx), %eax\n  mov %rax, 24(%rdi)\n"
+  "  movabs $0x111806688, %rdi\n  movq $0x907, (%rdi)\n"
 #if defined (PS5_WARM_PROBE) && PS5_WARM_PROBE == 25
   "  jmp 46f\n"   /* debug probe: ICC off at the firmware entry (copies done) */
 #endif
@@ -346,6 +362,30 @@ __asm__ (
 #endif
   "  mov 32(%rbx), %rcx\n  mov 24(%rbx), %rax\n  and $-16, %rsp\n  sub $32, %rsp\n  call *%rax\n"
   "9:\n  cli\n  hlt\n  jmp 9b\n"
+  /* 60: halt running xHCI controllers (USBCMD.RS=0, INTE=0) and clear bus mastering for 0c03/0108/0200/0280 */
+  "60:\n  movabs $0xF0000000, %r8\n  xor %r9d, %r9d\n"
+  "63:\n  mov %r9, %r10\n  shl $12, %r10\n  add %r8, %r10\n"
+  "  mov (%r10), %eax\n  cmp $0xffffffff, %eax\n  je 64f\n"
+  "  mov 8(%r10), %eax\n  mov %eax, %edx\n  shr $16, %edx\n"
+  "  cmp $0x0c03, %dx\n  jne 62f\n"
+  "  shr $8, %eax\n  cmp $0x30, %al\n  jne 65f\n"
+  "  testw $2, 4(%r10)\n  jz 65f\n"
+  "  mov 0x10(%r10), %eax\n  mov %eax, %ecx\n  and $~0xf, %eax\n"
+  "  and $6, %ecx\n  cmp $4, %ecx\n  jne 61f\n"
+  "  mov 0x14(%r10), %esi\n  shl $32, %rsi\n  or %rsi, %rax\n"
+  "61:\n  mov $0x80000000, %esi\n  cmp %rsi, %rax\n  jb 65f\n"
+  "  movabs $0x100000000, %rsi\n  cmp %rsi, %rax\n  jae 65f\n"
+  "  mov (%rax), %esi\n  cmp $0xffffffff, %esi\n  je 65f\n"
+  "  and $0xff, %esi\n  cmp $0x10, %esi\n  jb 65f\n  cmp $0x80, %esi\n  ja 65f\n"
+  "  add %rsi, %rax\n"
+  "  andl $~5, (%rax)\n"
+  "  mov $2000000, %ecx\n"
+  "66:\n  pause\n  testl $1, 4(%rax)\n  jnz 67f\n  dec %ecx\n  jnz 66b\n"
+  "67:\n  movabs $0x111806680, %rsi\n  incq 32(%rsi)\n"
+  "  jmp 65f\n"
+  "62:\n  cmp $0x0108, %dx\n  je 65f\n  cmp $0x0200, %dx\n  je 65f\n  cmp $0x0280, %dx\n  jne 64f\n"
+  "65:\n  movw 4(%r10), %ax\n  and $~4, %ax\n  movw %ax, 4(%r10)\n"
+  "64:\n  inc %r9\n  cmp $0x8000, %r9\n  jb 63b\n  ret\n"
   /* 40: debug probe signal (a triple fault does not reset the PS5, the screen stays dark) - the GPU (1002:13FC)
    * goes to D3 and the core halts: the console draws visibly less than in the hang */
   "40:\n  movabs $0xF0000000, %r8\n  xor %r9d, %r9d\n"
@@ -354,8 +394,8 @@ __asm__ (
   "43:\n  test %eax, %eax\n  jz 45f\n  cmpb $1, (%r10,%rax)\n  je 44f\n  movzbl 1(%r10,%rax), %eax\n  and $0xfc, %eax\n  jmp 43b\n"
   "44:\n  orl $3, 4(%r10,%rax)\n"
   "45:\n  cli\n  hlt\n  jmp 45b\n"
-  /* 46: debug probe - the console switches off through the ICC (WarmIccOff at its physical address, MS ABI) */
-  "46:\n  mov 200(%rbx), %rcx\n  mov 208(%rbx), %rdx\n  mov 192(%rbx), %rax\n  and $-16, %rsp\n  sub $32, %rsp\n  call *%rax\n  jmp 45b\n"
+  /* 46: debug probe - the console switches off through the ICC (WarmIccPower at its physical address, MS ABI, Reboot=0) */
+  "46:\n  mov 200(%rbx), %rcx\n  mov 208(%rbx), %rdx\n  xor %r8d, %r8d\n  mov 192(%rbx), %rax\n  and $-16, %rsp\n  sub $32, %rsp\n  call *%rax\n  jmp 45b\n"
   /* 20: bar for step EDI in colour ESI (rows 24*step .. +16, 480 pixels) if a framebuffer is known */
   "20:\n  push %rax\n  push %rcx\n  push %rdx\n  push %rdi\n  push %r8\n"
   "  mov 152(%rbx), %r8\n  test %r8, %r8\n  jz 22f\n"
@@ -365,6 +405,56 @@ __asm__ (
   "21:\n  mov %r8, %rdi\n  push %rcx\n  mov $480, %ecx\n  mov %esi, %eax\n  rep stosl\n  pop %rcx\n  add %rdx, %r8\n  dec %ecx\n  jnz 21b\n"
   "22:\n  pop %r8\n  pop %rdi\n  pop %rdx\n  pop %rcx\n  pop %rax\n  ret\n"
   ".balign 16\nps5_warm_tramp_params:\n  .fill 216,1,0\nps5_warm_tramp_end:\n"
+);
+/* r6.2.26: trampoline IDT handlers copied to PS5W_FIXED + 0x31000 (outside the 4 KiB trampoline page).
+ * Vector 13 skips a faulting wrmsr inside the trampoline and logs skipped count + MSR; any other exception records
+ * PSWBOOT1 and falls back to an ICC cold reboot via WarmIccPower(mMailbox, mDoorbell, 1) instead of hanging silently. */
+__asm__ (
+  ".text\n"
+  ".global ps5_warm_idt_start\n.global ps5_warm_idt_iret\n.global ps5_warm_idt_gp\n.global ps5_warm_idt_fault\n.global ps5_warm_idt_end\n"
+  ".hidden ps5_warm_idt_start\n.hidden ps5_warm_idt_iret\n.hidden ps5_warm_idt_gp\n.hidden ps5_warm_idt_fault\n.hidden ps5_warm_idt_end\n"
+  "ps5_warm_idt_start:\n"
+  "ps5_warm_idt_iret:\n"
+  "  iretq\n"
+  "ps5_warm_idt_gp:\n"
+  "  push %rax\n"
+  "  push %rdx\n"
+  "  mov 24(%rsp), %rax\n"
+  "  movabs $0x111806600, %rdx\n"
+  "  mov (%rdx), %rdx\n"
+  "  test %rdx, %rdx\n  jz 81f\n"
+  "  cmp %rdx, %rax\n  jb 81f\n"
+  "  add $0xffe, %rdx\n"
+  "  cmp %rdx, %rax\n  jae 81f\n"
+  "  cmpw $0x300f, (%rax)\n  jne 81f\n"
+  "  addq $2, 24(%rsp)\n"
+  "  movabs $0x111806680, %rdx\n"
+  "  incq 16(%rdx)\n"
+  "  mov %ecx, %eax\n"
+  "  mov %rax, 24(%rdx)\n"
+  "  pop %rdx\n  pop %rax\n  add $8, %rsp\n  iretq\n"
+  "81:\n"
+  "  pop %rdx\n  pop %rax\n  add $8, %rsp\n"
+  "  mov $0x9ed, %r9d\n  jmp 82f\n"
+  "ps5_warm_idt_fault:\n"
+  "  mov $0x9e0, %r9d\n"
+  "82:\n  cli\n"
+  "  movabs $0x111806680, %rsi\n"
+  "  mov %r9, 40(%rsi)\n"
+  "  mov 8(%rsi), %r10\n"
+  "  mov (%rsp), %r11\n"
+  "  mov %cr2, %r12\n"
+  "  movabs $0x111000000, %rdi\n"
+  "  movabs $0x31544f4f42575350, %rax\n"
+  "  mov %rax, (%rdi)\n  mov %r9, 8(%rdi)\n  mov %r10, 16(%rdi)\n  mov %r11, 24(%rdi)\n  mov %r12, 32(%rdi)\n"
+  "  wbinvd\n"
+  "  movabs $0x111806600, %rsi\n"
+  "  cmpq $0, 32(%rsi)\n  je 83f\n"
+  "  mov 8(%rsi), %rax\n  test %rax, %rax\n  jz 83f\n"
+  "  mov 16(%rsi), %rcx\n  mov 24(%rsi), %rdx\n  mov $1, %r8d\n"
+  "  and $-16, %rsp\n  sub $32, %rsp\n  call *%rax\n"
+  "83:\n  cli\n  hlt\n  jmp 83b\n"
+  "ps5_warm_idt_end:\n"
 );
 STATIC BOOLEAN mWarmReady;
 STATIC UINT64  mWarmPhys, mWarmVa, *mWarmPml4;
@@ -397,17 +487,28 @@ STATIC UINT32 WarmCrc32 (CONST UINT8 *P, UINTN N) {
  * writes at PS5W_PCI_LIST that the trampoline replays - power state D0 first, 10 ms, then BARs, bridge windows, MSI address/
  * data/control, MSI-X control (function-masked), PCIe device/link control and the command register last.
  * Entry = {UINT32 ECAM offset, UINT32 value}; offset 0xFFFFFFFF = wait 10 ms, 0xFFFFFFFE = end. */
-/* debug probe: ICC power-off that runs at its physical address inside the trampoline - no globals, no function pointers, only
- * its arguments (mailbox and doorbell, physical); the three requests of ps5_icc_power (icc-power.c) with reboot = 0 */
-STATIC VOID EFIAPI WarmIccOff (UINT64 Mb, UINT64 Bl) {
+/* debug probe / exception fallback: ICC power request at its physical address inside the trampoline - no globals,
+ * no function pointers, only its arguments (mailbox and doorbell, physical, and Reboot 0=off / 1=reboot). */
+STATIC VOID EFIAPI WarmIccPower (UINT64 Mb, UINT64 Bl, UINT64 Reboot) {
   volatile UINT8 *M = (volatile UINT8 *)(UINTN)Mb, *B = (volatile UINT8 *)(UINTN)Bl;
+  if (*(volatile UINT16 *)(M + 0x7F4) != 1 || *(volatile UINT16 *)(M + 0x7F0) != 0) {
+    for (UINTN D = 0; D < 16; D++) {
+      UINT32 St = *(volatile UINT32 *)(B + 0x14) & 3;
+      if (St) *(volatile UINT32 *)(B + 0x14) = St;
+      if (!(St & 1)) break;
+      *(volatile UINT16 *)(M + 0xFF0) = 0; *(volatile UINT16 *)(M + 0xFF4) = 1; *(volatile UINT32 *)(B + 4) = 2;
+    }
+    *(volatile UINT32 *)(B + 0x14) = 3;
+    *(volatile UINT16 *)(M + 0x7F0) = 0;
+    *(volatile UINT16 *)(M + 0x7F4) = 1;
+  }
   UINT16 Id = (UINT16)(*(volatile UINT16 *)(M + 6) + 1);
   for (UINTN Q = 0; Q < 3; Q++) {
     UINT8 R[32]; UINT16 Sum = 0; UINT8 Svc = Q < 2 ? 2 : 4; UINT16 Type = Q < 2 ? 0x10 : 1;
     for (UINTN I = 0; I < 32; I++) R[I] = 0;
     R[0] = 0x42; R[1] = Svc; R[2] = (UINT8)Type; R[3] = (UINT8)(Type >> 8); R[4] = 3; R[6] = (UINT8)Id; R[7] = (UINT8)(Id >> 8); R[8] = 32;
     if (Q == 1) R[12] = 1;
-    if (Q == 2) { R[14] = 2; R[16] = 1; }
+    if (Q == 2) { R[13] = Reboot ? 1 : 0; R[14] = 2; R[16] = 1; }
     for (UINTN I = 0; I < 32; I++) if (I != 10 && I != 11) Sum = (UINT16)(Sum + R[I]);
     R[10] = (UINT8)Sum; R[11] = (UINT8)(Sum >> 8);
     for (UINTN N = 0; N < 200000000 && !(*(volatile UINT16 *)(M + 0x7F4) == 1 && *(volatile UINT16 *)(M + 0x7F0) == 0); N++) {
@@ -450,21 +551,30 @@ STATIC UINT8 WarmCap (UINT32 Fn, UINT8 Id) {
 }
 STATIC VOID WarmPciSnapshot (VOID) {
   mWarmPciN = 0;
-  /* r5.25.11: network functions (class 02: Ethernet, Wi-Fi) get a function level reset first - their Windows drivers may
-   * leave the DMA rings running into Windows memory (ps5wifi's shutdown only flags the adapter), and the replay below turns
-   * bus mastering back on with the hand-over command register. FLR stops every DMA; the drivers initialise the chips anew. */
+  /* r5.25.11: network functions (class 02: Ethernet, Wi-Fi) clear bus mastering and get an FLR when supported -
+   * FLR stops every DMA ring (incl. IW620 / Salina / MT7925); Pass 1 below keeps BME off until drivers start anew. */
   { UINTN Flr = 0;
     for (UINT32 I = 0; I < 0x8000; I++) {
       UINT32 Fn = I << 12;
       if (WarmCfg (Fn) == 0xFFFFFFFF || (WarmCfg (Fn + 8) >> 24) != 0x02 || ((WarmCfg (Fn + 0x0C) >> 16) & 0x7F) != 0) continue;
+      WarmPciPut (Fn + 4, WarmCfg (Fn + 4) & ~4u);                       /* ALWAYS stop DMA (incl. adapters without FLR) */
       UINT8 Exp = WarmCap (Fn, 0x10);
       if (!Exp || !(WarmCfg (Fn + Exp + 4) & BIT28)) continue;
-      WarmPciPut (Fn + 4, WarmCfg (Fn + 4) & ~4u);                       /* bus master off first */
       WarmPciPut (Fn + Exp + 8, (WarmCfg (Fn + Exp + 8) & 0xFFFF) | 0x8000u);   /* initiate FLR */
       DEBUG ((DEBUG_ERROR, "PS5 warm re-entry: FLR planned for %x (%08x)\n", Fn, WarmCfg (Fn)));
       Flr++;
     }
     if (Flr) WarmPciPut (0xFFFFFFFF, 0);   /* one replay wait = 20M pause loops, well above the 100 ms FLR time */
+  }
+  /* r6.2.26: Pass 0a wakes Bus 0 PCIe bridges first so downstream Bus 20/40 links/endpoints settle before Pass 0b */
+  { UINTN Br = 0;
+    for (UINT32 I = 0; I < 0x100; I++) {
+      UINT32 Fn = I << 12;
+      if (WarmCfg (Fn) == 0xFFFFFFFF || ((WarmCfg (Fn + 8) >> 16) & 0xFFFFu) != 0x0604u) continue;
+      UINT8 Pm = WarmCap (Fn, 0x01);
+      if (Pm) { WarmPciPut (Fn + Pm + 4, WarmCfg (Fn + Pm + 4) & ~0x8000u); Br++; }
+    }
+    if (Br) WarmPciPut (0xFFFFFFFF, 0);
   }
   for (UINT32 Pass = 0; Pass < 2; Pass++) {
     for (UINT32 I = 0; I < 0x8000; I++) {
@@ -473,8 +583,15 @@ STATIC VOID WarmPciSnapshot (VOID) {
 #ifdef PS5_WARM_KEEP_GPU
       if ((UINT16)WarmCfg (Fn) == 0x1002) continue;   /* debug build: GPU/HDMI audio stay as the OS left them (no D3 -> D0 reset) */
 #endif
-      UINT8 Pm = WarmCap (Fn, 0x01);
-      if (Pass == 0) { if (Pm) WarmPciPut (Fn + Pm + 4, WarmCfg (Fn + Pm + 4) & ~0x8000u); continue; }   /* power state as handed over */
+      UINT32 ClsSub = (WarmCfg (Fn + 8) >> 16) & 0xFFFFu;
+      if (Pass == 0) {
+        if (I >= 0x100) {
+          UINT8 Pm = WarmCap (Fn, 0x01);
+          if (Pm) WarmPciPut (Fn + Pm + 4, WarmCfg (Fn + Pm + 4) & ~0x8000u);   /* downstream functions to D0 */
+        }
+        continue;
+      }
+      if (ClsSub == 0x0600u || ClsSub == 0x0806u) continue;   /* skip Host Bridges, Data Fabric (00:18.x), and IOMMU */
       UINT8 Type = (UINT8)(WarmCfg (Fn + 0x0C) >> 16) & 0x7F;
       UINT32 Cmd = WarmCfg (Fn + 4);
       WarmPciPut (Fn + 4, 0);                                /* decode off while the BARs are written */
@@ -494,6 +611,7 @@ STATIC VOID WarmPciSnapshot (VOID) {
       if (Msix) WarmPciPut (Fn + Msix, WarmCfg (Fn + Msix) | 0x40000000u);   /* + function mask */
       UINT8 Exp = WarmCap (Fn, 0x10);
       if (Exp) { WarmPciPut (Fn + Exp + 8, WarmCfg (Fn + Exp + 8) & 0xFFFF); WarmPciPut (Fn + Exp + 0x10, WarmCfg (Fn + Exp + 0x10) & 0xFFFF); }
+      if (ClsSub == 0x0C03u || ClsSub == 0x0108u || ClsSub == 0x0200u || ClsSub == 0x0280u) Cmd &= ~4u;   /* keep BME off */
       WarmPciPut (Fn + 4, Cmd & 0xFFFF);
     }
     if (Pass == 0) WarmPciPut (0xFFFFFFFF, 0);
@@ -590,7 +708,7 @@ STATIC VOID WarmPrepare (VOID) {
     /* only in a re-entry (the trampoline's record "PSWWARM1" is still there at this early point): after a start from
      * GameOS the cell may hold an older session's values - the BDS decides about an update again */
     BOOLEAN ReEntry = *(volatile UINT64 *)(UINTN)0x111806040ULL == 0x314D524157575350ULL;
-    if (!ReEntry) { U[0] = 0; *(volatile UINT64 *)(UINTN)PS5W_VRAM_CELL = 0; }
+    if (!ReEntry) { U[0] = 0; *(volatile UINT64 *)(UINTN)PS5W_VRAM_CELL = 0; *(volatile UINT64 *)(UINTN)PS5W_UPD_IMAGE = 0; }
     if (U[0] == 0x3154445055575350ULL && U[3] == 2 && U[1] == PS5W_UPD_IMAGE &&
         WarmContainerOk (PS5W_UPD_IMAGE, PS5W_UPD_IMAGE + PS5W_UPD_MAX, &Bytes, &Entry)) {
       Src = PS5W_UPD_IMAGE;
@@ -650,11 +768,14 @@ STATIC VOID WarmPrepare (VOID) {
     *(volatile UINT64 *)(UINTN)(PS5W_FIXED + 0x7800) = AsmReadCr4 ();
   }
   WarmPciSnapshot ();
-  { /* IDT for the restarted firmware's early phase (see the trampoline): vectors 0-31 halt (the DXE core replaces them with
-     * its handlers), 32-255 return (stray interrupts) - stubs and table in the reserved arena, never reused by anyone */
-    volatile UINT8 *Stub = (volatile UINT8 *)(UINTN)(PS5W_FIXED + 0x31000);
-    Stub[0] = 0xFA; Stub[1] = 0xF4; Stub[2] = 0xEB; Stub[3] = 0xFC;   /* cli; hlt; jmp back to hlt */
-    Stub[16] = 0x48; Stub[17] = 0xCF;                                  /* iretq */
+  { /* IDT for the restarted firmware's early phase (see the trampoline): vector 13 skips a locked-MSR #GP inside the
+     * trampoline; other 0-31 vectors record PSWBOOT1 and trigger ICC cold reboot fallback; 32-255 iretq cleanly. */
+    UINTN IdtCodeLen = (UINTN)(ps5_warm_idt_end - ps5_warm_idt_start);
+    if (IdtCodeLen > EFI_PAGE_SIZE) return;
+    CopyMem ((VOID *)(UINTN)(PS5W_FIXED + 0x31000), ps5_warm_idt_start, IdtCodeLen);
+    UINT64 IretAddr  = PS5W_FIXED + 0x31000 + (UINTN)(ps5_warm_idt_iret  - ps5_warm_idt_start);
+    UINT64 GpAddr    = PS5W_FIXED + 0x31000 + (UINTN)(ps5_warm_idt_gp    - ps5_warm_idt_start);
+    UINT64 FaultAddr = PS5W_FIXED + 0x31000 + (UINTN)(ps5_warm_idt_fault - ps5_warm_idt_start);
     /* r5.25.11: after a warm re-entry the table at 0x30000 IS the live IDT (the DXE core and CpuDxe
      * updated its entries in place, selector 0x38); writing the selector-8 stubs over it made every later interrupt or
      * exception a triple fault (the Windows logo without spinner). Build the next table in the other slot. */
@@ -663,7 +784,7 @@ STATIC VOID WarmPrepare (VOID) {
     UINT64 Slot = (Live.Base == (UINTN)(PS5W_FIXED + 0x30000)) ? PS5W_FIXED + 0x36000 : PS5W_FIXED + 0x30000;
     volatile UINT64 *Idt = (volatile UINT64 *)(UINTN)Slot;
     for (UINTN V = 0; V < 256; V++) {
-      UINT64 H = PS5W_FIXED + 0x31000 + (V < 32 ? 0 : 16);
+      UINT64 H = (V == 13) ? GpAddr : (V < 32 ? FaultAddr : IretAddr);
       Idt[2 * V] = (H & 0xFFFF) | (8ULL << 16) | (0x8EULL << 40) | (((H >> 16) & 0xFFFF) << 48);
       Idt[2 * V + 1] = H >> 32;
     }
@@ -672,7 +793,8 @@ STATIC VOID WarmPrepare (VOID) {
   }
   mWarmPml4 = Tables;
   UINT64 *Pdpt = Tables + 512;
-  for (UINTN I = 0; I < 512; I++) Pdpt[I] = ((UINT64)I << 30) | 0x83;   /* present, writable, 1 GiB */
+  for (UINTN I = 0; I < 512; I++)
+    Pdpt[I] = ((UINT64)I << 30) | ((I == 2 || I == 3) ? 0x9BULL : 0x83ULL);   /* 2..4 GiB MMIO UC (PCD|PWT) */
   mWarmPml4[0] = (UINT64)(UINTN)Pdpt | 0x3;
   /* r5.25.4: the pages for the trampoline's OS address are runtime data (mapped by the OS during SetVirtualAddressMap);
    * every upper PML4 entry points at that one PDPT now, so the VA-change event writes only runtime memory - it wrote the
@@ -694,7 +816,9 @@ STATIC VOID WarmPrepare (VOID) {
   P->AcpiSrc = (UINT64)(UINTN)Save + EFI_PAGES_TO_SIZE (EFI_SIZE_TO_PAGES (HobLen)); P->AcpiDst = PS5W_ACPI_BASE; P->AcpiLen = AcpiLen;
   P->Gdt[0] = 0; P->Gdt[1] = 0x00AF9A000000FFFFULL; P->Gdt[2] = 0x00CF92000000FFFFULL;   /* 64-bit code 0x08, data 0x10 */
   P->GdtLimit = sizeof (P->Gdt) - 1; P->GdtBase = Tramp + ParOff + OFFSET_OF (PS5_WARM_PARAMS, Gdt);
-  P->ProbeFn = (UINT64)(UINTN)WarmIccOff; P->ProbeMbox = mMailbox; P->ProbeBell = mDoorbell;   /* physical: before SetVirtualAddressMap */
+  P->ProbeFn = (UINT64)(UINTN)WarmIccPower; P->ProbeMbox = mMailbox; P->ProbeBell = mDoorbell;   /* physical: before SetVirtualAddressMap */
+  { volatile UINT64 *Ctx = (volatile UINT64 *)(UINTN)PS5W_TRAMP_CTX;
+    Ctx[0] = Tramp; Ctx[1] = (UINT64)(UINTN)WarmIccPower; Ctx[2] = mMailbox; Ctx[3] = mDoorbell; Ctx[4] = mAvailable ? 1ULL : 0ULL; }
   mWarmPhys = Tramp; mWarmVa = Tramp; mWarmParams = P; mWarmParOff = ParOff;
   mWarmReady = TRUE;
 #ifdef PS5_WARM_RESCUE

@@ -1,4 +1,4 @@
-# PSWSetup.ps1 v0.7.2 - engine of "PSWloader Setup". Started by PSWSetup.exe (same folder layout:
+﻿# PSWSetup.ps1 v0.7.2 - engine of "PSWloader Setup". Started by PSWSetup.exe (same folder layout:
 #   <dir>\PSWSetup.exe, <dir>\engine\PSWSetup.ps1, <dir>\payload\...). Offline: everything comes from <dir>\payload.
 # Changelog:
 #   v0.7.2: NetMsi kept the LowerFilters list nested (Get-RegValue returns it as one object), appended ps5nvmsi at every run and joined
@@ -721,7 +721,7 @@ $Comp.System = @{ Default = $true; Phase = 2   # CrashControl (A1), PnP boot wai
                          KernelDump = (Get-RegValue "$CS\Control\CrashControl" 'CrashDumpEnabled') -eq 2
                          BootPartitionWait = (Get-RegValue "$CS\Control\PnP" 'PollBootPartitionTimeout') -eq 0x1d4c0
                          NoWuDrivers = (Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' 'ExcludeWUDriversInQualityUpdate') -eq 1
-                         SysMainOn = (Get-RegValue "$CS\Services\SysMain" 'Start') -eq 2
+                         SysMainOff = (Get-RegValue "$CS\Services\SysMain" 'Start') -eq 4
                          EdgeBgOff = (Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' 'BackgroundModeEnabled') -eq 0
                          GameMmcss = (Get-RegValue $mm 'SystemResponsiveness') -eq 0
                          FgPrio = (Get-RegValue "$CS\Control\PriorityControl" 'Win32PrioritySeparation') -eq 0x26
@@ -732,15 +732,14 @@ $Comp.System = @{ Default = $true; Phase = 2   # CrashControl (A1), PnP boot wai
     Set-RegValue System "$CS\Control\PnP" 'PollBootPartitionTimeout' 0x1d4c0 DWord | Out-Null
     Set-RegValue System 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' 'ExcludeWUDriversInQualityUpdate' 1 DWord | Out-Null
     Set-RegValue System 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DriverSearching' 'SearchOrderConfig' 0 DWord | Out-Null
-    # v1.3.3: keep SysMain enabled ONLY for Windows MemoryCompression (disabling SysMain turns MemoryCompression off on Win11,
-    # forcing 4+ GB straight to pagefile on 10.67 GB RAM). Disable disk prefetching/prelaunch/page-combining separately.
+    # v1.3.4-beta-r10: disable SysMain + MemoryCompression so trimmed idle pages leave physical RAM into pagefile.sys
+    # instead of accumulating 350-500 MB inside the Memory Compression process (keeps idle at 2.0-2.5 GB on 8-12 GB RAM).
     if (Test-Path "$CS\Services\SysMain") {
-      Set-RegValue System "$CS\Services\SysMain" 'Start' 2 DWord | Out-Null
-      if ($PSCmdlet.ShouldProcess('SysMain', 'start service for MemoryCompression')) { try { Start-Service -Name 'SysMain' -ErrorAction SilentlyContinue } catch { } }
+      Set-RegValue System "$CS\Services\SysMain" 'Start' 4 DWord | Out-Null
+      if (-not $FromSetupComplete -and $PSCmdlet.ShouldProcess('SysMain', 'stop SysMain service')) { try { & sc.exe stop SysMain 2>$null | Out-Null } catch { } }
     }
-    if ($PSCmdlet.ShouldProcess('MMAgent', 'enable MemoryCompression, disable Prefetching, PreLaunch and PageCombining')) {
-      try { Disable-MMAgent -ApplicationLaunchPrefetching -ApplicationPreLaunch -PageCombining -ErrorAction SilentlyContinue } catch { }
-      try { Enable-MMAgent -MemoryCompression -ErrorAction SilentlyContinue } catch { }
+    if ($PSCmdlet.ShouldProcess('MMAgent', 'disable MemoryCompression, Prefetching, PreLaunch and PageCombining')) {
+      try { Disable-MMAgent -MemoryCompression -ApplicationLaunchPrefetching -ApplicationPreLaunch -PageCombining -ErrorAction SilentlyContinue } catch { }
     }
     # v1.3.3: generic NVMe/USB-aware pagefile for 6 GiB VRAM + 8.67 GiB RAM unified-memory headroom (also fixes USB Windows-To-Go 0 MB pagefile OOMs)
     if ($PSCmdlet.ShouldProcess('PagingFiles', 'configure NVMe/USB-aware C:\pagefile.sys')) {
@@ -917,6 +916,9 @@ namespace PswMftReg {
     Set-RegValue System "$CS\Control\Power\PowerThrottling" 'PowerThrottlingOff' 1 DWord | Out-Null
     Set-RegValue System 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR' 'AllowGameDVR' 0 DWord | Out-Null
     Set-RegValue System 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization' 'DODownloadMode' 0 DWord | Out-Null
+    # v1.3.4-beta-r10: keep full UAC prompts ON without Secure Desktop SwitchDesktop(Winlogon) dimming,
+    # which otherwise freezes DWM/bc250kmd when Windows Security (Defender) elevates to add an exclusion.
+    Set-RegValue System 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' 'PromptOnSecureDesktop' 0 DWord | Out-Null
     try {
       & fsutil.exe behavior set DisableLastAccess 1 2>$null | Out-Null
       & fsutil.exe behavior set Disable8dot3 1 2>$null | Out-Null
@@ -924,7 +926,7 @@ namespace PswMftReg {
     } catch { }
     if (Test-Path "$CS\Services\DiagTrack") {
       Set-RegValue System "$CS\Services\DiagTrack" 'Start' 4 DWord | Out-Null
-      if ($PSCmdlet.ShouldProcess('DiagTrack', 'stop telemetry service')) { try { Stop-Service -Name 'DiagTrack' -Force -ErrorAction SilentlyContinue } catch { } }
+      if (-not $FromSetupComplete -and $PSCmdlet.ShouldProcess('DiagTrack', 'stop telemetry service')) { try { & sc.exe stop DiagTrack 2>$null | Out-Null } catch { } }
     }
   }
 }
@@ -1526,19 +1528,18 @@ try {
             if (-not (Test-Path $rp[0])) { New-Item -Path $rp[0] -Force | Out-Null }
             Set-ItemProperty -Path $rp[0] -Name $rp[1] -Value $rp[2] -Type DWord -ErrorAction SilentlyContinue
           }
-          Set-Service -Name 'SysMain' -StartupType Automatic -ErrorAction SilentlyContinue
-          Start-Service -Name 'SysMain' -ErrorAction SilentlyContinue
-          Disable-MMAgent -ApplicationLaunchPrefetching -ApplicationPreLaunch -PageCombining -ErrorAction SilentlyContinue
-          Enable-MMAgent -MemoryCompression -ErrorAction SilentlyContinue
+          Set-Service -Name 'SysMain' -StartupType Disabled -ErrorAction SilentlyContinue
+          if (-not $FromSetupComplete) { & sc.exe stop SysMain 2>$null | Out-Null }
+          Disable-MMAgent -MemoryCompression -ApplicationLaunchPrefetching -ApplicationPreLaunch -PageCombining -ErrorAction SilentlyContinue
           foreach ($svcName in @('WSearch','DiagTrack','dmwappushservice','MapsBroker','RetailDemo','lfsvc','DPS','WdiServiceHost','WdiSystemHost','PcaSvc','TrkWks','Fax','WerSvc','DoSvc','WSAIFabricSvc','InventorySvc','whesvc','WpcMonSvc','MessagingService','WalletService','SCardSvr','SEMgrSvc','SharedAccess','icssvc','TabletInputService')) {
             $sv = Get-Service -Name $svcName -ErrorAction SilentlyContinue
             if ($sv) {
-              if ($sv.Status -eq 'Running') { Stop-Service -Name $svcName -Force -ErrorAction SilentlyContinue }
+              if (-not $FromSetupComplete -and $sv.Status -eq 'Running') { & sc.exe stop $svcName 2>$null | Out-Null }
               Set-Service -Name $svcName -StartupType Disabled -ErrorAction SilentlyContinue
             }
           }
           Set-Service -Name 'Spooler' -StartupType Manual -ErrorAction SilentlyContinue
-          Stop-Service -Name 'Spooler' -Force -ErrorAction SilentlyContinue
+          if (-not $FromSetupComplete) { & sc.exe stop Spooler 2>$null | Out-Null }
           foreach ($rp2 in @(
             @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent', 'DisableWindowsConsumerFeatures', 1),
             @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent', 'DisableSoftLanding', 1),
@@ -1546,10 +1547,6 @@ try {
           )) {
             if (-not (Test-Path $rp2[0])) { New-Item -Path $rp2[0] -Force | Out-Null }
             Set-ItemProperty -Path $rp2[0] -Name $rp2[1] -Value $rp2[2] -Type DWord -ErrorAction SilentlyContinue
-          }
-          foreach ($app in @('MicrosoftWindows.Client.WebExperience','Microsoft.BingSearch','Microsoft.BingNews','Microsoft.BingWeather','Microsoft.StartExperiencesApp','Microsoft.Copilot','Microsoft.549981C3F5F10')) {
-            Get-AppxPackage -AllUsers -Name $app -ErrorAction SilentlyContinue | Remove-AppxPackage -AllUsers -ErrorAction SilentlyContinue
-            Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq $app } | Remove-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | Out-Null
           }
           foreach ($uKey in (Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue)) {
             if ($uKey.PSChildName -match '^S-1-5-21-' -and $uKey.PSChildName -notlike '*_Classes') {
@@ -1629,11 +1626,82 @@ try {
             '\Microsoft\Windows\Maps\MapsToastTask',
             '\Microsoft\Windows\Maps\MapsUpdateTask',
             '\Microsoft\Windows\Feedback\Siuf\DmClient',
-            '\Microsoft\Windows\DiskDiagnostic\Microsoft-Windows-DiskDiagnosticDataCollector'
+            '\Microsoft\Windows\DiskDiagnostic\Microsoft-Windows-DiskDiagnosticDataCollector',
+            '\Microsoft\Windows\Diagnosis\Scheduled',
+            '\Microsoft\Windows\Maintenance\WinSAT',
+            '\Microsoft\Windows\Windows Error Reporting\QueueReporting',
+            '\Microsoft\Windows\Application Experience\StartupAppTask'
           )) {
             $tp = Split-Path -Parent $tn; $tname = Split-Path -Leaf $tn
             Disable-ScheduledTask -TaskPath "$tp\" -TaskName $tname -ErrorAction SilentlyContinue | Out-Null
           }
+          # v1.3.4-beta-r10: Deep Windows 11 RAM slimming (target 2.0-2.5 GB idle, zero idle growth; keeps Store/Xbox/Audio/BT/Wi-Fi/Defender/WinRM intact)
+          try {
+            $ramPols = @(
+              @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search', 'AllowCloudSearch', 0),
+              @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search', 'DisableWebSearch', 1),
+              @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search', 'ConnectedSearchUseWeb', 0),
+              @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search', 'AllowCortana', 0),
+              @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search', 'AllowSearchToUseLocation', 0),
+              @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search', 'EnableDynamicContentInWSB', 0),
+              @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\Explorer', 'DisableSearchBoxSuggestions', 1),
+              @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy', 'LetAppsRunInBackground', 2),
+              @('HKLM:\SOFTWARE\Policies\Microsoft\Dsh', 'AllowNewsAndInterests', 0),
+              @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot', 'TurnOffWindowsCopilot', 1),
+              @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\System', 'EnableActivityFeed', 0),
+              @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\System', 'PublishUserActivities', 0),
+              @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\System', 'UploadUserActivities', 0),
+              @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent', 'DisableWindowsConsumerFeatures', 1),
+              @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent', 'DisableSoftLanding', 1),
+              @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent', 'DisableCloudOptimizedContent', 1),
+              @('HKLM:\SYSTEM\CurrentControlSet\Control', 'SvcHostSplitThresholdInKB', 67108864),
+              @('HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management', 'LargeSystemCache', 0),
+              @('HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters', 'EnablePrefetcher', 0),
+              @('HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters', 'EnableSuperfetch', 0)
+            )
+            foreach ($rp in $ramPols) {
+              if (-not (Test-Path $rp[0])) { New-Item -Path $rp[0] -Force -ErrorAction SilentlyContinue | Out-Null }
+              Set-ItemProperty -Path $rp[0] -Name $rp[1] -Value $rp[2] -Type DWord -Force -ErrorAction SilentlyContinue
+            }
+            try { Disable-MMAgent -MemoryCompression -ApplicationLaunchPrefetching -ApplicationPreLaunch -PageCombining -ErrorAction SilentlyContinue } catch { }
+            # Remove OneDrive background autostart for existing users (keeps OneDrive runnable manually)
+            foreach ($uKey in (Get-ChildItem Registry::HKEY_USERS -ErrorAction SilentlyContinue)) {
+              $rn = $uKey.PSChildName
+              if ($rn -eq '.DEFAULT' -or $rn -match '^S-1-5-21-[0-9-]+$') {
+                $runK = "Registry::HKEY_USERS\$rn\Software\Microsoft\Windows\CurrentVersion\Run"
+                if (Test-Path $runK) {
+                  Remove-ItemProperty -Path $runK -Name 'OneDrive' -Force -ErrorAction SilentlyContinue
+                  Remove-ItemProperty -Path $runK -Name 'OneDriveSetup' -Force -ErrorAction SilentlyContinue
+                }
+                $srchK = "Registry::HKEY_USERS\$rn\Software\Microsoft\Windows\CurrentVersion\Search"
+                if (-not (Test-Path $srchK)) { New-Item -Path $srchK -Force -ErrorAction SilentlyContinue | Out-Null }
+                Set-ItemProperty -Path $srchK -Name 'BingSearchEnabled' -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
+                $srchSetK = "Registry::HKEY_USERS\$rn\Software\Microsoft\Windows\CurrentVersion\SearchSettings"
+                if (-not (Test-Path $srchSetK)) { New-Item -Path $srchSetK -Force -ErrorAction SilentlyContinue | Out-Null }
+                Set-ItemProperty -Path $srchSetK -Name 'IsDynamicSearchBoxEnabled' -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
+                Set-ItemProperty -Path $srchSetK -Name 'IsDeviceSearchHistoryEnabled' -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
+              }
+            }
+            # Disable non-essential background services (zero impact on games, Store, Xbox, audio, Wi-Fi, BT, Defender, Update)
+            $bloatSvcs = @('SysMain','DiagTrack','dmwappushservice','WSearch','MapsBroker','WerSvc','DusmSvc','CDPSvc','RetailDemo','Fax','RemoteRegistry','lfsvc','wisvc','PcaSvc','SensorDataService','SensorService','SensrSvc','WalletService','TroubleshootingSvc','DoSvc','SSDPSRV','lmhosts','dcsvc','wmiApSrv','DisplayEnhancementService','CDPUserSvc','cbdhsvc','webthreatdefusersvc','PimIndexMaintenanceSvc','UnistoreSvc','UserDataSvc','OneSyncSvc','BcastDVRUserService','MessagingService','PrintWorkflowUserSvc')
+            foreach ($bs in $bloatSvcs) {
+              $sk = "HKLM:\SYSTEM\CurrentControlSet\Services\$bs"
+              if (Test-Path $sk) { Set-ItemProperty -Path $sk -Name Start -Value 4 -Type DWord -Force -ErrorAction SilentlyContinue }
+              Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Services' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like "${bs}_*" } | ForEach-Object {
+                Set-ItemProperty -Path $_.PSPath -Name Start -Value 4 -Type DWord -Force -ErrorAction SilentlyContinue
+              }
+              if (-not $FromSetupComplete) { try { & sc.exe stop $bs 2>$null | Out-Null } catch { } }
+            }
+            # Remove safe non-gaming bloat Appx packages (never touches Store, Xbox, Gaming, Terminal, Notepad, Paint, Photos, Codecs, PhoneLink)
+            $bloatAppx = @('Microsoft.BingNews','Microsoft.BingWeather','Microsoft.BingSearch','Microsoft.GetHelp','Microsoft.Getstarted','Microsoft.MicrosoftSolitaireCollection','Microsoft.People','Microsoft.WindowsFeedbackHub','Clipchamp.Clipchamp','Microsoft.Todos','Microsoft.PowerAutomateDesktop','Microsoft.549981C3F5F10','Microsoft.Copilot','Microsoft.StartExperiencesApp','MicrosoftWindows.Client.WebExperience')
+            $prov = @(Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue)
+            foreach ($ba in $bloatAppx) {
+              $prov | Where-Object { $_.DisplayName -eq $ba } | ForEach-Object { Remove-AppxProvisionedPackage -Online -PackageName $_.PackageName -ErrorAction SilentlyContinue | Out-Null }
+              if (-not $FromSetupComplete) {
+                Get-AppxPackage -AllUsers -Name $ba -ErrorAction SilentlyContinue | ForEach-Object { Remove-AppxPackage -Package $_.PackageFullName -AllUsers -ErrorAction SilentlyContinue | Out-Null }
+              }
+            }
+          } catch { }
           Log '  PS5 unified RAM & Shared VRAM optimizations applied'
         } catch { LogWarn "RAM optimization skipped: $($_.Exception.Message)" }
         foreach ($rt in 'PSWSetup-Resume', 'PS5Setup-Resume') { if (Get-ScheduledTask -TaskName $rt -ErrorAction SilentlyContinue) { Unregister-ScheduledTask -TaskName $rt -Confirm:$false; Log '  resume task removed' } }

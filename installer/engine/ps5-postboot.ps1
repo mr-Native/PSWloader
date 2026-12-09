@@ -83,6 +83,12 @@ try {
       if ($cur -ne $kv[1]) { New-ItemProperty $d -Name $kv[0] -PropertyType DWord -Value $kv[1] -Force | Out-Null; $changed += "$($kv[0])=$($kv[1]) (was $cur)" }
     }
   } else { $changed += "A1 skipped: generations=$($gens.Count) active=$a" }
+  # v1.3.4-beta-r10: prevent Secure Desktop (Winlogon) SwitchDesktop freeze when Windows Security (Defender) elevates for exclusions
+  try {
+    $uacKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
+    $curSd = (Get-ItemProperty -Path $uacKey -Name 'PromptOnSecureDesktop' -ErrorAction SilentlyContinue).PromptOnSecureDesktop
+    if ($curSd -ne 0) { New-ItemProperty -Path $uacKey -Name 'PromptOnSecureDesktop' -PropertyType DWord -Value 0 -Force -ErrorAction SilentlyContinue | Out-Null; $changed += "PromptOnSecureDesktop=0 (was $curSd)" }
+  } catch { }
   L ('gen={0} unconfirmed {1}->{2} desktop={3} gpu={4} {5}' -f $a, $old, (Get-ItemProperty $d).UnconfirmedStarts, $desk, ($gpu | Select-Object -First 1).Status, ($changed -join '; '))
 
   # v1.2.2: HDMI audio phantom-endpoint recovery. After a GPU driver swap or warm restart + FLAVA3 replay,

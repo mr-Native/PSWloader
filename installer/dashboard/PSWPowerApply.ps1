@@ -111,8 +111,7 @@ if ($null -ne $req.displayState -and [string]$req.displayState -in 'normal', 'ke
   }
   if ($req.displayOnly) { exit 0 }
 }
-# v1.5: Efficiency runs the 36 base units - a stored CuMode 40 goes back to 24 (from the next start), whoever asks for Efficiency
-if ([string]$req.powerPreset -eq 'efficiency' -and (Get-GpuCuMode) -eq 40) { Set-GpuCuMode 24 }
+# v1.7 (r10): 40-CU unlock is independent of Efficiency vs Performance so non-performance mode can also use all 40 CUs.
 
 # 1. Custom fan curve (16 bytes: 8x temp_C [40..95], 8x duty_pct [10..100], last point always 100%)
 if ($null -ne $req.customCurve -and @($req.customCurve).Count -eq 16) {

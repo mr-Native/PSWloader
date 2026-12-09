@@ -96,4 +96,77 @@ UINT64 TestValue(unsigned Index){switch(Index){case 0:return mAvailable;case 1:r
         self.lib.TestInit(1,0);self.lib.TestConvert(1)
         self.assertEqual(self.v(0),0)
 
+@unittest.skipUnless((EDK/'MdePkg/Include/Base.h').exists(),'EDK headers required')
+class WarmTrampolineTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.work=tempfile.TemporaryDirectory();work=Path(cls.work.name)
+        source=HERE/'Ps5PlatformPkg/Library/Ps5ResetSystemLib/Ps5ResetSystemLib.c'
+        (work/'warm.c').write_text('#define PS5_FB_BASE 0\n#include "'+str(source)+'"\n'+r'''
+static EFI_BOOT_SERVICES Bs;
+static EFI_DXE_SERVICES Ds;
+static EFI_RUNTIME_SERVICES Rt;
+EFI_BOOT_SERVICES *gBS=&Bs;
+EFI_DXE_SERVICES *gDS=&Ds;
+EFI_RUNTIME_SERVICES *gRT=&Rt;
+EFI_GUID gEfiEventReadyToBootGuid={0};
+EFI_GUID gEfiEventExitBootServicesGuid={0};
+EFI_GUID gEfiEventVirtualAddressChangeGuid={0};
+EFI_GUID gEfiGlobalVariableGuid={0};
+EFI_GUID gEfiGraphicsOutputProtocolGuid={0};
+VOID *EFIAPI CopyMem(VOID *D,CONST VOID *S,UINTN L){(void)D;(void)S;(void)L;return D;}
+UINT64 EFIAPI AsmReadMsr64(UINT32 I){(void)I;return 0;}
+INTN EFIAPI CompareMem(CONST VOID *A,CONST VOID *B,UINTN L){(void)A;(void)B;(void)L;return 0;}
+VOID *EFIAPI AllocateReservedPages(UINTN P){(void)P;return NULL;}
+VOID *EFIAPI ZeroMem(VOID *B,UINTN L){(void)B;(void)L;return B;}
+UINTN EFIAPI AsmReadCr4(VOID){return 0;}
+VOID EFIAPI AsmReadIdtr(IA32_DESCRIPTOR *D){D->Base=0;D->Limit=0;}
+UINT32 EFIAPI PciExpressRead32(UINTN A){(void)A;return 0xffffffff;}
+UINT16 EFIAPI PciExpressRead16(UINTN A){(void)A;return 0xffff;}
+UINT8 EFIAPI MmioRead8(UINTN A){(void)A;return 0;}
+UINT16 EFIAPI MmioRead16(UINTN A){(void)A;return 0;}
+UINT32 EFIAPI MmioRead32(UINTN A){(void)A;return 0;}
+UINT8 EFIAPI MmioWrite8(UINTN A,UINT8 V){(void)A;return V;}
+UINT16 EFIAPI MmioWrite16(UINTN A,UINT16 V){(void)A;return V;}
+UINT32 EFIAPI MmioWrite32(UINTN A,UINT32 V){(void)A;return V;}
+UINT64 EFIAPI AsmReadTsc(VOID){return 0;}
+VOID EFIAPI AsmWbinvd(VOID){}
+VOID EFIAPI CpuPause(VOID){}
+VOID EFIAPI DisableInterrupts(VOID){}
+UINT32 EFIAPI InterlockedCompareExchange32(volatile UINT32 *V,UINT32 Cmp,UINT32 New){UINT32 Old=*V;if(Old==Cmp)*V=New;return Old;}
+UINT64 WarmMetric(unsigned Idx){
+  switch(Idx){
+    case 0:return (UINT64)(ps5_warm_tramp_end - ps5_warm_tramp_start);
+    case 1:return (UINT64)(ps5_warm_tramp_params - ps5_warm_tramp_start) + sizeof(PS5_WARM_PARAMS);
+    case 2:return (UINT64)(ps5_warm_idt_end - ps5_warm_idt_start);
+    case 3:return (UINT64)(ps5_warm_idt_iret - ps5_warm_idt_start);
+    case 4:return (UINT64)(ps5_warm_idt_gp - ps5_warm_idt_start);
+    case 5:return (UINT64)(ps5_warm_idt_fault - ps5_warm_idt_start);
+    default:return 0;
+  }
+}
+''')
+        lib=work/'warm.so'
+        subprocess.run(['gcc','-shared','-fPIC','-fshort-wchar','-Wall','-Werror','-DPS5_EDK2','-DPS5_WARM_REENTRY','-DMDEPKG_NDEBUG',
+                        '-I'+str(EDK/'MdePkg/Include'),'-I'+str(EDK/'MdePkg/Include/X64'),
+                        '-I'+str(EDK/'MdeModulePkg/Include'),'-I'+str(HERE),str(work/'warm.c'),str(HERE/'icc-power.c'),'-o',str(lib)],check=True)
+        cls.lib=C.CDLL(str(lib));cls.lib.WarmMetric.argtypes=[C.c_uint];cls.lib.WarmMetric.restype=C.c_uint64
+    @classmethod
+    def tearDownClass(cls):cls.work.cleanup()
+    def test_trampoline_and_idt_fit_within_single_pages(self):
+        tramp_len=self.lib.WarmMetric(0)
+        params_end=self.lib.WarmMetric(1)
+        idt_len=self.lib.WarmMetric(2)
+        iret_off=self.lib.WarmMetric(3)
+        gp_off=self.lib.WarmMetric(4)
+        fault_off=self.lib.WarmMetric(5)
+        self.assertGreater(tramp_len, 256)
+        self.assertLessEqual(tramp_len, 4096)
+        self.assertLessEqual(params_end, 4096)
+        self.assertGreater(idt_len, 32)
+        self.assertLessEqual(idt_len, 4096)
+        self.assertLess(iret_off, idt_len)
+        self.assertLess(gp_off, idt_len)
+        self.assertLess(fault_off, idt_len)
+
 if __name__=='__main__':unittest.main()

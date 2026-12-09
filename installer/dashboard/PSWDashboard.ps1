@@ -1631,9 +1631,8 @@ function Update-CuUi {
   $p = Get-ItemProperty -Path (Get-CuKey) -ErrorAction SilentlyContinue
   $want = ($p -and $p.CuMode -eq 40); $last = $(if ($p) { $p.CuModeLastApplied } else { $null })
   $u.CuUnlock.IsChecked = $want
-  $eff = $script:PwrPreset -eq 'efficiency'   # v1.9.2: Efficiency runs the 36 base units - the switch works in Performance only
-  $u.CuUnlock.IsEnabled = -not $eff
-  $u.CuNote.Text = $(if ($eff) { 'Performance only' } elseif ($want -and $last -ne 40) { 'after restart' } elseif (-not $want -and $last -eq 40) { 'off after restart' }
+  $u.CuUnlock.IsEnabled = $true   # v1.9.7 (r10): all 40 GPU units work in both Efficiency and Performance modes
+  $u.CuNote.Text = $(if ($want -and $last -ne 40) { 'after restart' } elseif (-not $want -and $last -eq 40) { 'off after restart' }
     elseif (-not $want -and $p -and $null -ne $p.CuModeClosedReason) { 'turned off automatically' } else { '' })
 }
 function Set-CuMode([bool]$On, $Extra = $null) {   # $true when the PSWloader Power task wrote it; $Extra: power/fan settings in the same request
@@ -2394,7 +2393,6 @@ $u.FanCanvas.Add_MouseLeave({
   }
 })
 $u.PwrEff.Add_MouseLeftButtonDown({ $_.Handled = $true
-  if ($script:PwrPreset -ne 'efficiency' -and $u.CuUnlock.IsChecked) { Open-CuEffPage; return }   # v1.9.2: 40 units on -> restart page
   $script:PwrPreset = 'efficiency'; if ($script:FanPreset -ne 3) { $script:FanPreset = 0; Set-FanPoints $script:FanCurvePresets[0].t $script:FanCurvePresets[0].d }; Update-PowerFanButtons; Draw-FanCurve; Apply-PowerFan })
 $u.PwrOc.Add_MouseLeftButtonDown({ $_.Handled = $true; $script:PwrPreset = 'oc'; if ($script:FanPreset -ne 3) { $script:FanPreset = 0; Set-FanPoints $script:FanCurvePresets[0].t $script:FanCurvePresets[0].d }; Update-PowerFanButtons; Draw-FanCurve; Apply-PowerFan })
 $u.FanSilent.Add_Click({ $script:FanPreset = 0; Set-FanPoints $script:FanCurvePresets[0].t $script:FanCurvePresets[0].d; Update-PowerFanButtons; Draw-FanCurve; Apply-PowerFan })
@@ -2595,7 +2593,10 @@ $script:BgTimer.Add_Tick({
     }
   }
   if ($script:Info -and $script:Pc -and -not $script:LiveTimer.IsEnabled) { Update-Live; $script:LiveTimer.Start(); $script:DynTimer.Start() }
-  if (-not $script:Bg.Count) { $script:BgTimer.Stop() }
+  if (-not $script:Bg.Count) {
+    $script:BgTimer.Stop()
+    if (-not (Test-DashActive)) { Set-DashPriority $false }   # v1.9.9 (r10): immediately release bg runspace/WMI heap & WS when hidden in tray
+  }
 })
 # Instant OS notifications for display/resolution changes and network connect/disconnect/IP changes
 # v1.9 (random crashes): SystemEvents.DisplaySettingsChanged and NetworkChange fire on threads without a PowerShell runspace -

@@ -1012,9 +1012,26 @@ static int inject_offline_nvme(wchar_t drive, wchar_t stick_drive, const wchar_t
             RegCloseKey(hk);
         }
 
-        /* 3b. v1.13 (PSWloader v1.2): USB disks run Bulk-Only from the first start - UASPStor loads pswbot.sys, a copy
-         * of the target's own USBSTOR.SYS (a USB SSD at 10 Gbit/s with UAS: UASPStor resets, BUGCODE_USB3_DRIVER, 0x7B; as BOT stable).
-         * Generic for every UAS disk; PSWWatch keeps it in the installed Windows. */
+        /* 3b. v1.13 / r6.2.26: USB targets need BootDriverFlags=0x14 + boot-start on USBXHCI/USBHUB3/USBSTOR/UASPStor
+         * (prevents 0x7B INACCESSIBLE_BOOT_DEVICE on first reboot after Windows Setup copies files) AND Bulk-Only
+         * Transport via pswbot.sys (copy of target USBSTOR.SYS) so 10 Gbps UAS bridges never reset/hang. */
+        if (bus != BusTypeNvme) {
+            swprintf(sub, 512, L"%ls\\Control\\HardwareConfig", cs);
+            if (RegCreateKeyExW(root, sub, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &hk, NULL) == ERROR_SUCCESS) {
+                reg_set_dw(hk, L"BootDriverFlags", 0x14U);
+                RegCloseKey(hk);
+            }
+            static const wchar_t *usb_svcs[] = { L"USBXHCI", L"USBHUB3", L"USBSTOR", L"UASPStor" };
+            for (int ui = 0; ui < 4; ui++) {
+                swprintf(sub, 512, L"%ls\\Services\\%ls", cs, usb_svcs[ui]);
+                if (RegOpenKeyExW(root, sub, 0, KEY_ALL_ACCESS, &hk) == ERROR_SUCCESS) {
+                    reg_set_dw(hk, L"Start", 0);
+                    RegDeleteKeyW(hk, L"StartOverride");
+                    RegCloseKey(hk);
+                }
+            }
+            if (logf) { fwprintf(logf, L"nvmewatch: %lc:\\ USB boot-critical (BootDriverFlags=0x14, USBXHCI/USBHUB3/USBSTOR/UASPStor Start=0) ok\n", drive); fflush(logf); }
+        }
         {
             wchar_t us[MAX_PATH], pb[MAX_PATH];
             swprintf(us, MAX_PATH, L"%lc:\\Windows\\System32\\drivers\\USBSTOR.SYS", drive);
@@ -1100,22 +1117,28 @@ static int nvmewatch(const wchar_t *stick_drive, const wchar_t *nvmsi_src, const
     if (skip) swprintf(stick_log, MAX_PATH, L"%lc:\\PSW\\psw-nvmewatch.log", skip);
     FILE *logf = _wfopen(L"X:\\psw-nvmewatch.log", L"w");
     if (logf) { fwprintf(logf, L"nvmewatch v2.3 started (skip=%lc)\n", skip ? skip : L'-'); fflush(logf); }
+    DWORD patched_mask = 0;
     for (;;) {
         for (wchar_t d = L'C'; d <= L'Z'; d++) {
             if (d == L'X' || d == skip) continue;
-            wchar_t sys[MAX_PATH], spec[MAX_PATH], drv[MAX_PATH];
+            DWORD bit = 1UL << (d - L'A');
+            if (patched_mask & bit) continue;
+            wchar_t sys[MAX_PATH], spec[MAX_PATH], mark[MAX_PATH];
             swprintf(sys, MAX_PATH, L"%lc:\\Windows\\System32\\config\\SYSTEM", d);
             swprintf(spec, MAX_PATH, L"%lc:\\Windows\\Setup\\Scripts\\psw-specialize.cmd", d);
-            swprintf(drv, MAX_PATH, L"%lc:\\Windows\\System32\\drivers\\ps5nvmsi.sys", d);
+            swprintf(mark, MAX_PATH, L"%lc:\\Windows\\Setup\\Scripts\\.psw-offline-patched", d);
             if (GetFileAttributesW(sys) != INVALID_FILE_ATTRIBUTES &&
                 GetFileAttributesW(spec) != INVALID_FILE_ATTRIBUTES &&
-                GetFileAttributesW(drv) == INVALID_FILE_ATTRIBUTES) {
-                if (inject_offline_nvme(d, skip, nvmsi_src, m2flt_src, logf) && stick_log[0]) {
-                    CopyFileW(L"X:\\psw-nvmewatch.log", stick_log, FALSE);
+                GetFileAttributesW(mark) == INVALID_FILE_ATTRIBUTES) {
+                if (inject_offline_nvme(d, skip, nvmsi_src, m2flt_src, logf)) {
+                    FILE *mf = _wfopen(mark, L"w");
+                    if (mf) { fputs("ok\n", mf); fclose(mf); }
+                    patched_mask |= bit;
+                    if (stick_log[0]) CopyFileW(L"X:\\psw-nvmewatch.log", stick_log, FALSE);
                 }
             }
         }
-        Sleep(5000);   /* r6.2.24: calm WinPE drive-letter polling during Setup */
+        Sleep(1500);   /* r6.2.26: fast enough to never miss Setup's post-copy reboot window */
     }
 }
 

@@ -143,6 +143,16 @@ STATIC VOID Ps5RescueDumpCpuAndMemory(EFI_FILE_PROTOCOL *Out) {
                       AsmReadMsr64(0xC0010010), AsmReadMsr64(0xC001001A),
                       AsmReadMsr64(0xC001001D), AsmReadMsr64(0xC0010015));
     }
+    volatile UINT64 *TrampDiag = (volatile UINT64 *)(UINTN)0x111806680ULL;
+    if (TrampDiag[0] == 0x31504D5254575350ULL) {
+      Ps5RescuePrintf(Out, "  Warm Trampoline: stage=0x%Lx gp_skip=%Lu last_msr=0x%Lx xhci_halted=%Lu fault=0x%Lx\n",
+                      TrampDiag[1], TrampDiag[2], TrampDiag[3], TrampDiag[4], TrampDiag[5]);
+    }
+    volatile UINT64 *BootCell = (volatile UINT64 *)(UINTN)0x111000000ULL;
+    if (BootCell[0] == 0x31544F4F42575350ULL) {
+      Ps5RescuePrintf(Out, "  PSWBOOT1 Cell  : code=0x%Lx arg=0x%Lx rip=0x%Lx cr2=0x%Lx\n",
+                      BootCell[1], BootCell[2], BootCell[3], BootCell[4]);
+    }
   }
 }
 

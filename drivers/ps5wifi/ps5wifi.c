@@ -1397,7 +1397,7 @@ static BOOLEAN bss_has_ext_ie(const BSS_ENTRY *b, UCHAR ext_id) {
     return FALSE;
 }
 
-static BOOLEAN iw620_try_associate(PWIFI_ADAPTER a, const BSS_ENTRY *target, BOOLEAN allow_he,
+static BOOLEAN iw620_try_associate(PWIFI_ADAPTER a, const BSS_ENTRY *target, BOOLEAN allow_he, BOOLEAN allow_vht,
                                    USHORT assoc_cap, const UCHAR *sec_ie, ULONG sec_len,
                                    CMD_ASSOC_RSP_HDR *arsp, ULONG *out_assoc_mode,
                                    const UCHAR **out_rbuf, USHORT *out_rsz)
@@ -1502,8 +1502,8 @@ static BOOLEAN iw620_try_associate(PWIFI_ADAPTER a, const BSS_ENTRY *target, BOO
     }
 
     ULONG assoc_mode = 1; /* 1=HT, 2=VHT, 3=HE */
-    /* v1.0.9.7: VHT Capabilities (type 191, 12 B) + Operating Mode Notification (type 199, 1 B) */
-    if (target->channel > 14 && a->dot_11ac_dev_cap && bss_has_ie(target, 191) &&
+    /* v1.0.9.7/v1.0.36: VHT Capabilities (type 191, 12 B) + Operating Mode Notification (type 199, 1 B) when allow_vht is TRUE */
+    if (allow_vht && target->channel > 14 && a->dot_11ac_dev_cap && bss_has_ie(target, 191) &&
         (USHORT)(pos + sizeof(TLV_HDR) + 12 + sizeof(TLV_HDR) + 1) <= sizeof(req)) {
         t = (TLV_HDR *)(req + pos);
         t->type = TLV_TYPE_VHT_CAP; t->len = 12;
@@ -1688,13 +1688,20 @@ static VOID iw620_do_connect(PWIFI_ADAPTER a) {
             sec_len = build_own_sec_ie(a, cand, sec_ie, &neg_mcast, &neg_ucast);
 
             CMD_ASSOC_RSP_HDR arsp;
-            BOOLEAN assoc_cmd_ok = iw620_try_associate(a, cand, TRUE, assoc_cap, sec_ie, sec_len,
+            BOOLEAN assoc_cmd_ok = iw620_try_associate(a, cand, TRUE, TRUE, assoc_cap, sec_ie, sec_len,
                                                        &arsp, &assoc_mode, &rbuf, &rsz);
             BOOLEAN good = (assoc_cmd_ok && arsp.status_code == 0 && (arsp.aid & 0x3FFFu) != 0 && arsp.aid != 0xFFFFu);
-            if (!good && assoc_cmd_ok && assoc_mode == 3) {
-                /* Strict Wi-Fi 6 AP rejected our HE Capabilities IE: retry in VHT/HT mode immediately */
+            if (!good && assoc_mode == 3) {
+                /* Strict Wi-Fi 6 AP rejected or dropped our HE Capabilities IE: retry in VHT/HT mode immediately */
                 he_fallback = 1;
-                assoc_cmd_ok = iw620_try_associate(a, cand, FALSE, assoc_cap, sec_ie, sec_len,
+                assoc_cmd_ok = iw620_try_associate(a, cand, FALSE, TRUE, assoc_cap, sec_ie, sec_len,
+                                                   &arsp, &assoc_mode, &rbuf, &rsz);
+                good = (assoc_cmd_ok && arsp.status_code == 0 && (arsp.aid & 0x3FFFu) != 0 && arsp.aid != 0xFFFFu);
+            }
+            if (!good && assoc_mode == 2) {
+                /* Strict 5 GHz AP rejected or dropped VHT/OperModeNtf: retry in HT-only mode */
+                he_fallback = 2;
+                assoc_cmd_ok = iw620_try_associate(a, cand, FALSE, FALSE, assoc_cap, sec_ie, sec_len,
                                                    &arsp, &assoc_mode, &rbuf, &rsz);
                 good = (assoc_cmd_ok && arsp.status_code == 0 && (arsp.aid & 0x3FFFu) != 0 && arsp.aid != 0xFFFFu);
             }

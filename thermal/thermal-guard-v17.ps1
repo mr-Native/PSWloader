@@ -170,7 +170,16 @@ while ($true) {
         if ($seenBenchmark) {
             if ($null -eq $idleSince) { $idleSince = Get-Date }
             elseif (((Get-Date) - $idleSince).TotalSeconds -ge $IdleExitSeconds) { break }
-            Start-Sleep -Milliseconds $PollMilliseconds
+            if ((++$script:tgTrim) % 40 -eq 1) {
+        try {
+            [System.GC]::Collect()
+            if (-not ('PswTgTrim.Native' -as [type])) {
+                Add-Type -Namespace PswTgTrim -Name Native -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool SetProcessWorkingSetSize(System.IntPtr h, System.IntPtr min, System.IntPtr max);'
+            }
+            [void][PswTgTrim.Native]::SetProcessWorkingSetSize([System.Diagnostics.Process]::GetCurrentProcess().Handle, [IntPtr](-1), [IntPtr](-1))
+        } catch { }
+    }
+    Start-Sleep -Milliseconds $PollMilliseconds
         } else {
             Start-Sleep -Milliseconds ([Math]::Max($PollMilliseconds, 2000))
         }
@@ -196,7 +205,16 @@ while ($true) {
             })
             exit 3
         }
-        Start-Sleep -Milliseconds $PollMilliseconds
+        if ((++$script:tgTrim) % 40 -eq 1) {
+        try {
+            [System.GC]::Collect()
+            if (-not ('PswTgTrim.Native' -as [type])) {
+                Add-Type -Namespace PswTgTrim -Name Native -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool SetProcessWorkingSetSize(System.IntPtr h, System.IntPtr min, System.IntPtr max);'
+            }
+            [void][PswTgTrim.Native]::SetProcessWorkingSetSize([System.Diagnostics.Process]::GetCurrentProcess().Handle, [IntPtr](-1), [IntPtr](-1))
+        } catch { }
+    }
+    Start-Sleep -Milliseconds $PollMilliseconds
         continue
     }
     $sensorErrors = 0; $lastGood = Get-Date
@@ -229,6 +247,15 @@ while ($true) {
             try { Stop-3DMarkProcessTree | Out-Null } catch { try { Get-Process 3DMark*, TimeSpy* -ErrorAction SilentlyContinue | Stop-Process -Force } catch { } }
             exit 2
         }
+    }
+    if ((++$script:tgTrim) % 40 -eq 1) {
+        try {
+            [System.GC]::Collect()
+            if (-not ('PswTgTrim.Native' -as [type])) {
+                Add-Type -Namespace PswTgTrim -Name Native -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool SetProcessWorkingSetSize(System.IntPtr h, System.IntPtr min, System.IntPtr max);'
+            }
+            [void][PswTgTrim.Native]::SetProcessWorkingSetSize([System.Diagnostics.Process]::GetCurrentProcess().Handle, [IntPtr](-1), [IntPtr](-1))
+        } catch { }
     }
     Start-Sleep -Milliseconds $PollMilliseconds
 }

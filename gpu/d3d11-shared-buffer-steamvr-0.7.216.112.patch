@@ -41,7 +41,7 @@ index 9046a21e..099c2117 100644
      },DdiErrorClass::out_of_memory);
  }
 diff --git a/driver/umd/dxvk/ddi-resource.cpp b/driver/umd/dxvk/ddi-resource.cpp
-index 6d2f98c3..7e78dd30 100644
+index 6d2f98c3..247d1089 100644
 --- a/driver/umd/dxvk/ddi-resource.cpp
 +++ b/driver/umd/dxvk/ddi-resource.cpp
 @@ -1,6 +1,7 @@
@@ -52,7 +52,7 @@ index 6d2f98c3..7e78dd30 100644
  #include "runtime-surface-format.h"
  #include <algorithm>
  #include <utility>
-@@ -41,12 +42,72 @@ void scanout_primary_note(const ScanoutPrimaryDecision &decision,const ScanoutSo
+@@ -41,12 +42,141 @@ void scanout_primary_note(const ScanoutPrimaryDecision &decision,const ScanoutSo
          left==1 ? " budget-spent" : "");
      OutputDebugStringA(text);
  }
@@ -63,13 +63,16 @@ index 6d2f98c3..7e78dd30 100644
 +    0x00001000u /* D3D11_1DDI_RESOURCE_MISC_RESTRICT_SHARED_RESOURCE_DRIVER */ |
 +    0x00002000u /* D3D11_RESOURCE_MISC_RESTRICT_SHARED_RESOURCE */;
 +constexpr unsigned long kSharedBufferMagic = 0x46554253ul; // "SBUF" marker in E26R v3 TextureLayout
++constexpr unsigned long kSharedTex2DMagic = 0x58455453ul; // "STEX" (Texture2D / TextureCube)
++constexpr unsigned long kSharedTex1DMagic = 0x31545853ul; // "SXT1" (Texture1D)
++constexpr unsigned long kSharedTex3DMagic = 0x33545853ul; // "SXT3" (Texture3D, Depth in SampleCount)
 +
-+HRESULT allocate_shared_buffer_kmd(RuntimeDevice &device, HANDLE runtimeResource,
-+    const D3D11_BUFFER_DESC &desc, RuntimeSurfaceAllocation &out) {
++HRESULT allocate_shared_kmd_record(RuntimeDevice &device, HANDLE runtimeResource,
++    UINT64 minBytes, const BC250_SURFACE_RESOURCE_PRIVATE &privTemplate, RuntimeSurfaceAllocation &out) {
 +    if (!device.domain.entered() || !device.hDevice || !runtimeResource ||
 +        !device.KTCallbacks.pfnAllocateCb || !device.KTCallbacks.pfnDeallocate2Cb)
 +        return E_INVALIDARG;
-+    const UINT64 bytes = (std::max<UINT64>(desc.ByteWidth, 4096ull) + 4095ull) & ~4095ull;
++    const UINT64 bytes = (std::max<UINT64>(minBytes, 4096ull) + 4095ull) & ~4095ull;
 +    // Encode as a valid linear A8R8G8B8 LB7A allocation (4 Bpp, 256-byte pitch) with an E26R v3
 +    // resource record (Shared=1, Access=0) so KMD places it in the shared aperture (VidMm-admitted)
 +    // without changing the KMD wire ABI.
@@ -85,21 +88,11 @@ index 6d2f98c3..7e78dd30 100644
 +    BC250_WDDM_ALLOCATION_PRIVATE lb7a{
 +        BC250_WDDM_ALLOCATION_PRIVATE_MAGIC, 1ul, width, height, pitch, 21ul /* D3DDDIFMT_A8R8G8B8 */, bytes
 +    };
-+    BC250_SURFACE_RESOURCE_PRIVATE priv{};
++    BC250_SURFACE_RESOURCE_PRIVATE priv = privTemplate;
 +    priv.Magic = BC250_SURFACE_RESOURCE_MAGIC;
 +    priv.Version = BC250_SURFACE_RESOURCE_TEXTURE_VERSION;
 +    priv.Shared = 1ul;
 +    priv.Access = 0ul;
-+    priv.Width = desc.ByteWidth;
-+    priv.Height = desc.StructureByteStride;
-+    priv.MipLevels = 0ul;
-+    priv.ArraySize = 0ul;
-+    priv.Format = 0ul;
-+    priv.Usage = UINT(desc.Usage);
-+    priv.BindFlags = desc.BindFlags;
-+    priv.CpuAccessFlags = desc.CPUAccessFlags;
-+    priv.MiscFlags = desc.MiscFlags;
-+    priv.TextureLayout = kSharedBufferMagic;
 +    D3DDDI_ALLOCATIONINFO2 info{};
 +    info.pPrivateDriverData = &lb7a;
 +    info.PrivateDriverDataSize = sizeof(lb7a);
@@ -113,28 +106,106 @@ index 6d2f98c3..7e78dd30 100644
 +    if (FAILED(hr)) return hr;
 +    out = {runtimeResource, info.hAllocation, alloc.hKMResource};
 +    return out.allocation ? S_OK : E_FAIL;
-+}
  }
- HRESULT convert_resource(const D3D11DDIARG_CREATERESOURCE &s,ResourceDescription &out) {
+-HRESULT convert_resource(const D3D11DDIARG_CREATERESOURCE &s,ResourceDescription &out) {
 -    // Shared/primary ownership belongs to the runtime allocation/import path.
 -    // Never silently create an engine-private replacement for these resources.
++
++HRESULT allocate_shared_buffer_kmd(RuntimeDevice &device, HANDLE runtimeResource,
++    const D3D11_BUFFER_DESC &desc, RuntimeSurfaceAllocation &out) {
++    BC250_SURFACE_RESOURCE_PRIVATE priv{};
++    priv.Width = desc.ByteWidth;
++    priv.Height = desc.StructureByteStride;
++    priv.MipLevels = 0ul;
++    priv.ArraySize = 0ul;
++    priv.Format = 0ul;
++    priv.Usage = UINT(desc.Usage);
++    priv.BindFlags = desc.BindFlags;
++    priv.CpuAccessFlags = desc.CPUAccessFlags;
++    priv.MiscFlags = desc.MiscFlags;
++    priv.TextureLayout = kSharedBufferMagic;
++    return allocate_shared_kmd_record(device, runtimeResource, desc.ByteWidth, priv, out);
++}
++
++HRESULT allocate_shared_texture_kmd(RuntimeDevice &device, HANDLE runtimeResource,
++    const ResourceDescription &desc, RuntimeSurfaceAllocation &out) {
++    BC250_SURFACE_RESOURCE_PRIVATE priv{};
++    switch (desc.dimension) {
++    case D3D10DDIRESOURCE_TEXTURE1D: {
++        const auto &t = desc.texture1d;
++        priv.Width = t.Width;
++        priv.Height = 0ul;
++        priv.MipLevels = t.MipLevels;
++        priv.ArraySize = t.ArraySize;
++        priv.Format = UINT(t.Format);
++        priv.SampleCount = 1ul;
++        priv.SampleQuality = 0ul;
++        priv.Usage = UINT(t.Usage);
++        priv.BindFlags = t.BindFlags;
++        priv.CpuAccessFlags = t.CPUAccessFlags;
++        priv.MiscFlags = t.MiscFlags;
++        priv.TextureLayout = kSharedTex1DMagic;
++        break;
++    }
++    case D3D10DDIRESOURCE_TEXTURE2D:
++    case D3D10DDIRESOURCE_TEXTURECUBE: {
++        const auto &t = desc.texture2d;
++        priv.Width = t.Width;
++        priv.Height = t.Height;
++        priv.MipLevels = t.MipLevels;
++        priv.ArraySize = t.ArraySize;
++        priv.Format = UINT(t.Format);
++        priv.SampleCount = t.SampleDesc.Count;
++        priv.SampleQuality = t.SampleDesc.Quality;
++        priv.Usage = UINT(t.Usage);
++        priv.BindFlags = t.BindFlags;
++        priv.CpuAccessFlags = t.CPUAccessFlags;
++        priv.MiscFlags = t.MiscFlags;
++        priv.TextureLayout = kSharedTex2DMagic;
++        break;
++    }
++    case D3D10DDIRESOURCE_TEXTURE3D: {
++        const auto &t = desc.texture3d;
++        priv.Width = t.Width;
++        priv.Height = t.Height;
++        priv.MipLevels = t.MipLevels;
++        priv.ArraySize = 1ul;
++        priv.Format = UINT(t.Format);
++        priv.SampleCount = t.Depth;
++        priv.SampleQuality = 0ul;
++        priv.Usage = UINT(t.Usage);
++        priv.BindFlags = t.BindFlags;
++        priv.CpuAccessFlags = t.CPUAccessFlags;
++        priv.MiscFlags = t.MiscFlags;
++        priv.TextureLayout = kSharedTex3DMagic;
++        break;
++    }
++    default:
++        return E_INVALIDARG;
++    }
++    return allocate_shared_kmd_record(device, runtimeResource, 4096ull, priv, out);
++}
++}
++HRESULT convert_resource(const D3D11DDIARG_CREATERESOURCE &s,ResourceDescription &out,bool allowSharedFallback) {
 +    // Shared/primary textures belong to the runtime allocation/import path.
-+    // Shared buffers (e.g. SteamVR vrcompositor SharedFrameInfoConstantBuffer, GitHub #61) have no
-+    // LB7A 2D surface representation and are backed by an engine buffer with the shared misc flags stripped.
++    // Shared buffers and non-LB7A shared textures (mipchains, MSAA, arrays, depth/BCn formats) fall back
++    // to engine resources backed by a KMD shared allocation with shared misc flags stripped.
 +    const bool isBuffer=s.ResourceDimension==D3D10DDIRESOURCE_BUFFER || s.ResourceDimension==D3D11DDIRESOURCE_BUFFEREX;
      if (s.pPrimaryDesc || (s.BindFlags & D3D10_DDI_BIND_PRESENT) ||
 -        (s.MiscFlags & (D3D10_DDI_RESOURCE_MISC_SHARED|D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE))) return E_NOTIMPL;
-+        (!isBuffer && (s.MiscFlags & (kSharedBufferMiscMask|D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE)))) return E_NOTIMPL;
++        (s.MiscFlags & D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE) ||
++        (!isBuffer && !allowSharedFallback && (s.MiscFlags & kSharedBufferMiscMask))) return E_NOTIMPL;
      if (!s.pMipInfoList || !s.MipLevels || !s.ArraySize) return E_INVALIDARG;
      D3D11_USAGE usage;
      switch(s.Usage) {
-@@ -99,6 +160,13 @@ HRESULT convert_resource(const D3D11DDIARG_CREATERESOURCE &s,ResourceDescription
+@@ -99,6 +229,14 @@ HRESULT convert_resource(const D3D11DDIARG_CREATERESOURCE &s,ResourceDescription
      // Tiled resources (WDDM 1.3 flags, sent only once an FL12 adapter reports tiled tiers).
      MISC(D3DWDDM1_3DDI_RESOURCE_MISC_TILED,D3D11_RESOURCE_MISC_TILED);
      MISC(D3DWDDM1_3DDI_RESOURCE_MISC_TILE_POOL,D3D11_RESOURCE_MISC_TILE_POOL);
-+    if (isBuffer) {
++    if (isBuffer || allowSharedFallback) {
 +        MISC(D3D10_DDI_RESOURCE_MISC_SHARED,0u);
 +        MISC(0x00000100u,0u); // D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX
++        MISC(0x00000200u,0u); // D3D11_RESOURCE_MISC_GDI_COMPATIBLE
 +        MISC(0x00000800u,0u); // D3D11_RESOURCE_MISC_SHARED_NTHANDLE
 +        MISC(0x00001000u,0u); // D3D11_1DDI_RESOURCE_MISC_RESTRICT_SHARED_RESOURCE_DRIVER
 +        MISC(0x00002000u,0u); // D3D11_RESOURCE_MISC_RESTRICT_SHARED_RESOURCE
@@ -142,7 +213,7 @@ index 6d2f98c3..7e78dd30 100644
  #undef MISC
      if (remaining) return DXGI_DDI_ERR_UNSUPPORTED;
      ResourceDescription d; d.dimension=s.ResourceDimension;
-@@ -158,7 +226,8 @@ HRESULT convert_runtime_resource(const D3D11DDIARG_CREATERESOURCE &input,HANDLE
+@@ -158,13 +296,15 @@ HRESULT convert_runtime_resource(const D3D11DDIARG_CREATERESOURCE &input,HANDLE
      // DISPLAYABLE is runtime allocation intent, not a COM texture misc flag.
      // LB7A runtime surfaces already use linear, 256-byte-pitch scanout storage.
      // A window buffer with no primary descriptor is not a VidPn primary.
@@ -152,7 +223,14 @@ index 6d2f98c3..7e78dd30 100644
          D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE);
      ResourceDescription converted;
      HRESULT hr=convert_resource(ordinary,converted);
-@@ -181,13 +250,13 @@ HRESULT convert_runtime_resource(const D3D11DDIARG_CREATERESOURCE &input,HANDLE
+     if (FAILED(hr)) return hr;
+     const auto &d=converted.texture2d;
+     if (d.Width>16384 || d.Height>16384) return E_INVALIDARG;
++    if (d.BindFlags & ~UINT(BC250_SHARED_BIND_MASK)) return E_NOTIMPL;
+     // The storage formats the kernel driver and the compositor's UMD admit by the same table: BGRA8
+     // and RGBA8 with their sRGB views, RGB10A2, RGBA16F, and A8 for the atlases DirectComposition
+     // shares (M14.1: Task Manager's 32x32 A8 render target). A primary is the buffer of a flip-model
+@@ -181,13 +321,13 @@ HRESULT convert_runtime_resource(const D3D11DDIARG_CREATERESOURCE &input,HANDLE
      RuntimeSurfaceRequest r{};
      r.runtime_resource=runtimeHandle; r.primary=input.pPrimaryDesc!=nullptr;
      r.displayable=(input.MiscFlags&D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE)!=0;
@@ -168,7 +246,7 @@ index 6d2f98c3..7e78dd30 100644
      r.texture={BC250_SURFACE_RESOURCE_MAGIC,BC250_SURFACE_RESOURCE_TEXTURE_VERSION,UINT(r.shared),r.primary ? 1u : 0u,
          result.Width,result.Height,result.MipLevels,result.ArraySize,UINT(result.Format),result.SampleDesc.Count,
          result.SampleDesc.Quality,UINT(result.Usage),result.BindFlags,result.CPUAccessFlags,result.MiscFlags,UINT(result.TextureLayout)};
-@@ -259,6 +328,13 @@ HRESULT decode_open_resource(const D3D10DDIARG_OPENRESOURCE &input,BC250_WDDM_AL
+@@ -259,6 +399,13 @@ HRESULT decode_open_resource(const D3D10DDIARG_OPENRESOURCE &input,BC250_WDDM_AL
      const auto &a=input.pOpenAllocationInfo2[0];
      if (!a.hAllocation) return E_INVALIDARG;
      if (!input.PrivateDriverDataSize) return decode_bare_allocation(a,metadata,desc);
@@ -182,7 +260,7 @@ index 6d2f98c3..7e78dd30 100644
      BC250_SHARED_SURFACE_ADMIT admit{};
      admit.RequireShared=0;
      admit.AccessMask=BC250_SURFACE_RESOURCE_ACCESS_MASK;
-@@ -271,8 +347,10 @@ HRESULT decode_open_resource(const D3D10DDIARG_OPENRESOURCE &input,BC250_WDDM_AL
+@@ -271,8 +418,10 @@ HRESULT decode_open_resource(const D3D10DDIARG_OPENRESOURCE &input,BC250_WDDM_AL
      }
      BC250_WDDM_ALLOCATION_PRIVATE m{BC250_WDDM_ALLOCATION_PRIVATE_MAGIC,1,surface.Width,surface.Height,
          surface.Pitch,surface.D3dDdiFormat,surface.Size};
@@ -194,77 +272,177 @@ index 6d2f98c3..7e78dd30 100644
      metadata=m; desc=d; return S_OK;
  }
  namespace {
-@@ -333,8 +411,9 @@ void APIENTRY create(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATERESOURCE *desc,
+@@ -333,12 +482,18 @@ void APIENTRY create(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATERESOURCE *desc,
      enter_context(h,[&](ID3D11DeviceContext4 &) {
          auto &owner=*static_cast<DdiDeviceHandle *>(h.pDrvPrivate)->owner;
          if (!s || !desc || !owner.device()) { report_ddi_error(owner,D3DDDIERR_DEVICEREMOVED,DdiErrorClass::unsupported); return; }
-+        const bool isBuffer=desc->ResourceDimension==D3D10DDIRESOURCE_BUFFER || desc->ResourceDimension==D3D11DDIRESOURCE_BUFFEREX;
-         if (desc->pPrimaryDesc || (desc->BindFlags&D3D10_DDI_BIND_PRESENT) ||
+-        if (desc->pPrimaryDesc || (desc->BindFlags&D3D10_DDI_BIND_PRESENT) ||
 -            (desc->MiscFlags&(D3D10_DDI_RESOURCE_MISC_SHARED|D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE))) {
-+            (!isBuffer && (desc->MiscFlags&(kSharedBufferMiscMask|D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE)))) {
++        const bool isBuffer=desc->ResourceDimension==D3D10DDIRESOURCE_BUFFER || desc->ResourceDimension==D3D11DDIRESOURCE_BUFFEREX;
++        const bool isPresentOrPrimary=desc->pPrimaryDesc!=nullptr ||
++            (desc->BindFlags&D3D10_DDI_BIND_PRESENT)!=0 ||
++            (desc->MiscFlags&D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE)!=0;
++        const bool isShared=(desc->MiscFlags&kSharedBufferMiscMask)!=0;
++        if (isPresentOrPrimary || (!isBuffer && isShared)) {
              RuntimeSurfaceRequest request{}; D3D11_TEXTURE2D_DESC1 texture{};
              HRESULT hr=convert_runtime_resource(*desc,reinterpret_cast<HANDLE>(runtimeHandle.handle),request,texture,
                  &owner.scanout());
-@@ -363,7 +442,7 @@ void APIENTRY create(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATERESOURCE *desc,
++            const bool canFallbackShared=!isPresentOrPrimary && isShared && runtimeHandle.handle!=nullptr;
+             if (FAILED(hr)) {
++                if (canFallbackShared && ddi_device_status(hr)!=D3DDDIERR_DEVICEREMOVED) goto shared_engine_fallback;
+                 // Record the rejected runtime descriptor, not pointers or memory.
+                 // Swap-chain admission must be fixed against the actual request.
+                 static std::atomic_uint reports{0};
+@@ -363,7 +518,8 @@ void APIENTRY create(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATERESOURCE *desc,
              if (hr!=S_OK) {
                  surface_failed_note(failedStep,hr,request,surface,owner.runtime().hDevice);
                  if (surface) owner.release_surface_handle(*surface);
 -                report_ddi_error(owner,FAILED(hr) ? hr : D3DDDIERR_DEVICEREMOVED,DdiErrorClass::unsupported); return;
++                if (canFallbackShared && ddi_device_status(hr)!=D3DDDIERR_DEVICEREMOVED) goto shared_engine_fallback;
 +                report_ddi_error(owner,FAILED(hr) ? unsupported_request(hr) : D3DDDIERR_DEVICEREMOVED,DdiErrorClass::unsupported); return;
              }
  #ifdef AMDGPU_WDDM_LAB_FLAVOUR
              // BD-253, lab flavour: each runtime surface that this device creates, at most 32 lines per process.
-@@ -392,7 +471,17 @@ void APIENTRY create(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATERESOURCE *desc,
+@@ -386,25 +542,52 @@ void APIENTRY create(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATERESOURCE *desc,
+             }
+             return;
+         }
++    shared_engine_fallback:
++        const bool sharedFallback=!isPresentOrPrimary && isShared;
+         ResourceDescription d;
+-        HRESULT hr=convert_resource(*desc,d);
++        HRESULT hr=convert_resource(*desc,d,sharedFallback);
+         if (FAILED(hr)) { report_ddi_error(owner,unsupported_request(hr),DdiErrorClass::unsupported); return; }
          const auto *initial=d.initial.empty() ? nullptr : d.initial.data();
++        const bool sharedAlloc=(sharedFallback && runtimeHandle.handle!=nullptr);
          switch(d.dimension) {
          case D3D10DDIRESOURCE_BUFFER: case D3D11DDIRESOURCE_BUFFEREX: {
 -            ID3D11Buffer *p=nullptr; hr=owner.device()->CreateBuffer(&d.buffer,initial,&p); s->object=p; break;
-+            const bool sharedBuf = (desc->MiscFlags & kSharedBufferMiscMask) != 0 && runtimeHandle.handle != nullptr;
-+            if (sharedBuf) {
++            if (sharedAlloc) {
 +                hr = allocate_shared_buffer_kmd(owner.runtime(), reinterpret_cast<HANDLE>(runtimeHandle.handle),
 +                    d.buffer, s->shared_buffer_alloc);
 +                if (FAILED(hr)) break;
 +            }
 +            ID3D11Buffer *p=nullptr; hr=owner.device()->CreateBuffer(&d.buffer,initial,&p); s->object=p;
-+            if (FAILED(hr) && (s->shared_buffer_alloc.allocation || s->shared_buffer_alloc.runtime_resource)) {
-+                (void)deallocate_runtime_surface(owner.runtime(), s->shared_buffer_alloc);
-+            }
 +            break;
          }
          case D3D10DDIRESOURCE_TEXTURE1D: {
++            if (sharedAlloc) {
++                hr = allocate_shared_texture_kmd(owner.runtime(), reinterpret_cast<HANDLE>(runtimeHandle.handle),
++                    d, s->shared_buffer_alloc);
++                if (FAILED(hr)) break;
++            }
              ID3D11Texture1D *p=nullptr; hr=owner.device()->CreateTexture1D(&d.texture1d,initial,&p); s->object=p; break;
-@@ -420,6 +509,30 @@ void APIENTRY open(D3D10DDI_HDEVICE h,const D3D10DDIARG_OPENRESOURCE *args,
+         }
+         case D3D10DDIRESOURCE_TEXTURE2D: case D3D10DDIRESOURCE_TEXTURECUBE: {
++            if (sharedAlloc) {
++                hr = allocate_shared_texture_kmd(owner.runtime(), reinterpret_cast<HANDLE>(runtimeHandle.handle),
++                    d, s->shared_buffer_alloc);
++                if (FAILED(hr)) break;
++            }
+             ID3D11Texture2D *p=nullptr; hr=owner.device()->CreateTexture2D(&d.texture2d,initial,&p); s->object=p; break;
+         }
+         case D3D10DDIRESOURCE_TEXTURE3D: {
++            if (sharedAlloc) {
++                hr = allocate_shared_texture_kmd(owner.runtime(), reinterpret_cast<HANDLE>(runtimeHandle.handle),
++                    d, s->shared_buffer_alloc);
++                if (FAILED(hr)) break;
++            }
+             ID3D11Texture3D *p=nullptr; hr=owner.device()->CreateTexture3D(&d.texture3d,initial,&p); s->object=p; break;
+         }
+         default: hr=E_INVALIDARG;
+         }
++        if (FAILED(hr) && (s->shared_buffer_alloc.allocation || s->shared_buffer_alloc.runtime_resource)) {
++            (void)deallocate_runtime_surface(owner.runtime(), s->shared_buffer_alloc);
++        }
+         if (FAILED(hr)) {
+             if (s->object) { s->object->Release(); s->object=nullptr; }
+             // The engine refuses a format or a flag combination it cannot build with E_INVALIDARG.
+@@ -420,6 +603,83 @@ void APIENTRY open(D3D10DDI_HDEVICE h,const D3D10DDIARG_OPENRESOURCE *args,
      enter_context(h,[&](ID3D11DeviceContext4 &) {
          auto &owner=*static_cast<DdiDeviceHandle *>(h.pDrvPrivate)->owner;
          if (!s || !args || !runtimeHandle.handle) { report_ddi_error(owner,D3DDDIERR_DEVICEREMOVED,DdiErrorClass::out_of_memory); return; }
-+        // Shared D3D11 buffer open (SteamVR SharedFrameInfoConstantBuffer, GitHub #70).
++        // Shared D3D11 buffer and non-LB7A shared texture open (SteamVR/ALVR, GitHub #70).
 +        if (args->pPrivateDriverData && args->PrivateDriverDataSize == sizeof(BC250_SURFACE_RESOURCE_PRIVATE) &&
 +            args->NumAllocations == 1 && args->pOpenAllocationInfo2 && args->pOpenAllocationInfo2[0].hAllocation) {
 +            BC250_SURFACE_RESOURCE_PRIVATE priv{};
 +            std::memcpy(&priv, args->pPrivateDriverData, sizeof(priv));
 +            if (priv.Magic == BC250_SURFACE_RESOURCE_MAGIC &&
-+                priv.Version == BC250_SURFACE_RESOURCE_TEXTURE_VERSION &&
-+                priv.MipLevels == 0ul && priv.TextureLayout == kSharedBufferMagic && priv.Width > 0ul) {
-+                D3D11_BUFFER_DESC bd{priv.Width, D3D11_USAGE(priv.Usage), priv.BindFlags,
-+                    priv.CpuAccessFlags, priv.MiscFlags, priv.Height};
-+                ID3D11Buffer *buf = nullptr;
-+                HRESULT bhr = owner.device() ? owner.device()->CreateBuffer(&bd, nullptr, &buf) : D3DDDIERR_DEVICEREMOVED;
-+                if (FAILED(bhr) || !buf) {
-+                    report_ddi_error(owner, FAILED(bhr) ? unopenable_resource(bhr) : D3DDDIERR_DEVICEREMOVED,
-+                        DdiErrorClass::out_of_memory);
++                priv.Version == BC250_SURFACE_RESOURCE_TEXTURE_VERSION && priv.Width > 0ul) {
++                if (priv.MipLevels == 0ul && priv.TextureLayout == kSharedBufferMagic) {
++                    D3D11_BUFFER_DESC bd{priv.Width, D3D11_USAGE(priv.Usage), priv.BindFlags,
++                        priv.CpuAccessFlags, priv.MiscFlags, priv.Height};
++                    ID3D11Buffer *buf = nullptr;
++                    HRESULT bhr = owner.device() ? owner.device()->CreateBuffer(&bd, nullptr, &buf) : D3DDDIERR_DEVICEREMOVED;
++                    if (FAILED(bhr) || !buf) {
++                        report_ddi_error(owner, FAILED(bhr) ? unopenable_resource(bhr) : D3DDDIERR_DEVICEREMOVED,
++                            DdiErrorClass::out_of_memory);
++                        return;
++                    }
++                    s->object = buf;
++                    s->dimension = D3D10DDIRESOURCE_BUFFER;
++                    s->shared_buffer_alloc = {reinterpret_cast<HANDLE>(runtimeHandle.handle),
++                        args->pOpenAllocationInfo2[0].hAllocation, args->hKMResource.handle};
 +                    return;
 +                }
-+                s->object = buf;
-+                s->dimension = D3D10DDIRESOURCE_BUFFER;
-+                s->shared_buffer_alloc = {reinterpret_cast<HANDLE>(runtimeHandle.handle),
-+                    args->pOpenAllocationInfo2[0].hAllocation, args->hKMResource.handle};
-+                return;
++                const UINT cleanMisc = UINT(priv.MiscFlags) & ~UINT(kSharedBufferMiscMask | 0x00000200u);
++                if (priv.TextureLayout == kSharedTex2DMagic && priv.Height > 0ul &&
++                    priv.MipLevels > 0ul && priv.ArraySize > 0ul) {
++                    D3D11_TEXTURE2D_DESC td{priv.Width, priv.Height, priv.MipLevels, priv.ArraySize,
++                        DXGI_FORMAT(priv.Format), {priv.SampleCount ? priv.SampleCount : 1u, priv.SampleQuality},
++                        D3D11_USAGE(priv.Usage), priv.BindFlags, priv.CpuAccessFlags, cleanMisc};
++                    ID3D11Texture2D *tex = nullptr;
++                    HRESULT thr = owner.device() ? owner.device()->CreateTexture2D(&td, nullptr, &tex) : D3DDDIERR_DEVICEREMOVED;
++                    if (FAILED(thr) || !tex) {
++                        report_ddi_error(owner, FAILED(thr) ? unopenable_resource(thr) : D3DDDIERR_DEVICEREMOVED,
++                            DdiErrorClass::out_of_memory);
++                        return;
++                    }
++                    s->object = tex;
++                    s->dimension = (cleanMisc & D3D11_RESOURCE_MISC_TEXTURECUBE) ? D3D10DDIRESOURCE_TEXTURECUBE : D3D10DDIRESOURCE_TEXTURE2D;
++                    s->shared_buffer_alloc = {reinterpret_cast<HANDLE>(runtimeHandle.handle),
++                        args->pOpenAllocationInfo2[0].hAllocation, args->hKMResource.handle};
++                    return;
++                }
++                if (priv.TextureLayout == kSharedTex1DMagic && priv.MipLevels > 0ul && priv.ArraySize > 0ul) {
++                    D3D11_TEXTURE1D_DESC td{priv.Width, priv.MipLevels, priv.ArraySize, DXGI_FORMAT(priv.Format),
++                        D3D11_USAGE(priv.Usage), priv.BindFlags, priv.CpuAccessFlags, cleanMisc};
++                    ID3D11Texture1D *tex = nullptr;
++                    HRESULT thr = owner.device() ? owner.device()->CreateTexture1D(&td, nullptr, &tex) : D3DDDIERR_DEVICEREMOVED;
++                    if (FAILED(thr) || !tex) {
++                        report_ddi_error(owner, FAILED(thr) ? unopenable_resource(thr) : D3DDDIERR_DEVICEREMOVED,
++                            DdiErrorClass::out_of_memory);
++                        return;
++                    }
++                    s->object = tex;
++                    s->dimension = D3D10DDIRESOURCE_TEXTURE1D;
++                    s->shared_buffer_alloc = {reinterpret_cast<HANDLE>(runtimeHandle.handle),
++                        args->pOpenAllocationInfo2[0].hAllocation, args->hKMResource.handle};
++                    return;
++                }
++                if (priv.TextureLayout == kSharedTex3DMagic && priv.Height > 0ul &&
++                    priv.SampleCount > 0ul && priv.MipLevels > 0ul) {
++                    D3D11_TEXTURE3D_DESC td{priv.Width, priv.Height, priv.SampleCount, priv.MipLevels,
++                        DXGI_FORMAT(priv.Format), D3D11_USAGE(priv.Usage), priv.BindFlags, priv.CpuAccessFlags, cleanMisc};
++                    ID3D11Texture3D *tex = nullptr;
++                    HRESULT thr = owner.device() ? owner.device()->CreateTexture3D(&td, nullptr, &tex) : D3DDDIERR_DEVICEREMOVED;
++                    if (FAILED(thr) || !tex) {
++                        report_ddi_error(owner, FAILED(thr) ? unopenable_resource(thr) : D3DDDIERR_DEVICEREMOVED,
++                            DdiErrorClass::out_of_memory);
++                        return;
++                    }
++                    s->object = tex;
++                    s->dimension = D3D10DDIRESOURCE_TEXTURE3D;
++                    s->shared_buffer_alloc = {reinterpret_cast<HANDLE>(runtimeHandle.handle),
++                        args->pOpenAllocationInfo2[0].hAllocation, args->hKMResource.handle};
++                    return;
++                }
 +            }
 +        }
          BC250_WDDM_ALLOCATION_PRIVATE metadata{}; D3D11_TEXTURE2D_DESC1 desc{};
          HRESULT hr=decode_open_resource(*args,metadata,desc);
  #ifdef AMDGPU_WDDM_LAB_FLAVOUR
-@@ -479,7 +592,14 @@ void APIENTRY destroy(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE handle) {
+@@ -479,7 +739,14 @@ void APIENTRY destroy(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE handle) {
              // unfinished cleanup independently of this DDI handle.
              *s={};
              if (ddi_device_status(hr)==D3DDDIERR_DEVICEREMOVED) report_ddi_error(owner,hr);
@@ -281,7 +459,7 @@ index 6d2f98c3..7e78dd30 100644
  }
  }
 diff --git a/driver/umd/dxvk/ddi-resource.h b/driver/umd/dxvk/ddi-resource.h
-index 7a568c04..c3f2e7a2 100644
+index 7a568c04..5eefc97f 100644
 --- a/driver/umd/dxvk/ddi-resource.h
 +++ b/driver/umd/dxvk/ddi-resource.h
 @@ -21,6 +21,8 @@ struct DdiResource {
@@ -293,8 +471,17 @@ index 7a568c04..c3f2e7a2 100644
      // BD-309: the kernel allocations of an engine-private resource from its offer until its reclaim. The engine
      // names at most kEngineOfferCapacity memory objects; a resource with more stays an offer hint.
      static constexpr UINT kEngineOfferCapacity=8;
+@@ -35,7 +37,7 @@ struct ResourceDescription {
+     D3D11_TEXTURE3D_DESC texture3d{};
+     std::vector<D3D11_SUBRESOURCE_DATA> initial;
+ };
+-HRESULT convert_resource(const D3D11DDIARG_CREATERESOURCE &input,ResourceDescription &output);
++HRESULT convert_resource(const D3D11DDIARG_CREATERESOURCE &input,ResourceDescription &output,bool allowSharedFallback=false);
+ // scanout is the device's scan-out source (scanout-primary.h); nullptr asks for no scan-out primary.
+ HRESULT convert_runtime_resource(const D3D11DDIARG_CREATERESOURCE &,HANDLE,RuntimeSurfaceRequest &,D3D11_TEXTURE2D_DESC1 &,
+     const ScanoutSource *scanout=nullptr);
 diff --git a/driver/umd/dxvk/ddi-rtv.cpp b/driver/umd/dxvk/ddi-rtv.cpp
-index 50a6e993..be3ae0d3 100644
+index 50a6e993..3e9b2236 100644
 --- a/driver/umd/dxvk/ddi-rtv.cpp
 +++ b/driver/umd/dxvk/ddi-rtv.cpp
 @@ -78,7 +78,7 @@ void create_render_target_view(D3D10DDI_HDEVICE h,const D3D10DDIARG_CREATERENDER
@@ -327,11 +514,12 @@ index 50a6e993..be3ae0d3 100644
          RtvRequest request{};
          HRESULT hr=plan_rtv(*desc,layers,samples,plane,request);
          ID3D11RenderTargetView *view=nullptr;
-@@ -106,10 +113,26 @@ void create_render_target_view(D3D10DDI_HDEVICE h,const D3D10DDIARG_CREATERENDER
+@@ -106,10 +113,27 @@ void create_render_target_view(D3D10DDI_HDEVICE h,const D3D10DDIARG_CREATERENDER
                  hr=owner.device()->CreateRenderTargetView1(r->object,&request.desc1,&planar);
                  view=planar;
              }
-+            if (FAILED(hr) && actual==D3D11_RESOURCE_DIMENSION_TEXTURE2D && r->runtime_surface) {
++            if (FAILED(hr) && actual==D3D11_RESOURCE_DIMENSION_TEXTURE2D &&
++                (r->runtime_surface || r->shared_buffer_alloc.allocation)) {
 +                const DXGI_FORMAT fb=concrete_fmt(texFmt);
 +                if (fb!=DXGI_FORMAT_UNKNOWN) {
 +                    if (view) { view->Release(); view=nullptr; }
@@ -399,9 +587,18 @@ index 4d48ec56..327b69c3 100644
          BC250_DXVK_SHADER_DESC desc{}; desc.Size=sizeof(desc); desc.Code=args->pShaderCode;
          desc.Input={input.data(),static_cast<UINT>(input.size())};
 diff --git a/driver/umd/dxvk/ddi-srv.cpp b/driver/umd/dxvk/ddi-srv.cpp
-index 1a7462c7..51798b87 100644
+index 1a7462c7..a68beeee 100644
 --- a/driver/umd/dxvk/ddi-srv.cpp
 +++ b/driver/umd/dxvk/ddi-srv.cpp
+@@ -32,7 +32,7 @@ HRESULT convert_srv(const D3D11DDIARG_CREATESHADERRESOURCEVIEW &s,UINT layers,UI
+         if (!samples || !layer_range(v.FirstArraySlice,v.ArraySize,layers)) return E_INVALIDARG;
+         if (samples>1) {
+             // A multisampled view has no plane field: a planar resource is never multisampled.
+-            if (v.MostDetailedMip || v.MipLevels!=1 || plane) return E_INVALIDARG;
++            if (v.MostDetailedMip || (v.MipLevels!=1 && v.MipLevels!=0 && v.MipLevels!=~0u) || plane) return E_INVALIDARG;
+             if (layers>1) { d.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2DMSARRAY; d.Texture2DMSArray={v.FirstArraySlice,v.ArraySize}; }
+             else d.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2DMS;
+         } else if (layers>1) { d.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2DARRAY; d.Texture2DArray={v.MostDetailedMip,v.MipLevels,v.FirstArraySlice,v.ArraySize,plane}; }
 @@ -102,7 +102,8 @@ void create_shader_resource_view(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATESHAD
      enter_context(h,[&](ID3D11DeviceContext4 &) {
          auto &o=owner(h); auto *r=desc ? static_cast<DdiResource *>(desc->hDrvResource.pDrvPrivate) : nullptr;
@@ -412,7 +609,7 @@ index 1a7462c7..51798b87 100644
          const auto refuse=[&] { report_ddi_error(o,D3DDDIERR_DEVICEREMOVED,DdiErrorClass::out_of_memory); };
          switch(desc->ResourceDimension) {
          case D3D10DDIRESOURCE_BUFFER: case D3D11DDIRESOURCE_BUFFEREX:
-@@ -115,12 +116,19 @@ void create_shader_resource_view(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATESHAD
+@@ -115,12 +116,20 @@ void create_shader_resource_view(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATESHAD
              if (actual!=D3D11_RESOURCE_DIMENSION_TEXTURE2D) { refuse(); return; }
              D3D11_TEXTURE2D_DESC d{}; static_cast<ID3D11Texture2D *>(r->object)->GetDesc(&d);
              if (desc->ResourceDimension==D3D10DDIRESOURCE_TEXTURECUBE && !(d.MiscFlags&D3D11_RESOURCE_MISC_TEXTURECUBE)) { refuse(); return; }
@@ -425,7 +622,8 @@ index 1a7462c7..51798b87 100644
          }
 +        auto concrete_fmt=[](DXGI_FORMAT f) -> DXGI_FORMAT {
 +            if (f==DXGI_FORMAT_R8G8B8A8_TYPELESS) return DXGI_FORMAT_R8G8B8A8_UNORM;
-+            if (f==DXGI_FORMAT_B8G8R8A8_TYPELESS || f==DXGI_FORMAT_B8G8R8X8_TYPELESS) return DXGI_FORMAT_B8G8R8A8_UNORM;
++            if (f==DXGI_FORMAT_B8G8R8A8_TYPELESS || f==DXGI_FORMAT_B8G8R8X8_TYPELESS ||
++                f==DXGI_FORMAT_B8G8R8X8_UNORM || f==DXGI_FORMAT_B8G8R8X8_UNORM_SRGB) return DXGI_FORMAT_B8G8R8A8_UNORM;
 +            if (f==DXGI_FORMAT_R10G10B10A2_TYPELESS) return DXGI_FORMAT_R10G10B10A2_UNORM;
 +            if (f==DXGI_FORMAT_R16G16B16A16_TYPELESS) return DXGI_FORMAT_R16G16B16A16_FLOAT;
 +            return f;
@@ -433,14 +631,15 @@ index 1a7462c7..51798b87 100644
          SrvRequest request{}; HRESULT hr=plan_srv(*desc,layers,samples,plane,request);
          ID3D11ShaderResourceView *view=nullptr;
          if (SUCCEEDED(hr)) {
-@@ -135,10 +143,33 @@ void create_shader_resource_view(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATESHAD
+@@ -135,10 +144,34 @@ void create_shader_resource_view(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATESHAD
                  hr=o.device()->CreateShaderResourceView1(r->object,&request.desc1,&planar);
                  view=planar;
              }
 +            // GitHub #70 (SteamVR ImportTextureFromNativeTexture): shared textures opened as concrete UNORM
 +            // may be sampled with an sRGB/sibling view format; retry with the texture's concrete format so
 +            // DXVK does not fail with E_INVALIDARG and trigger D3DDDIERR_DEVICEREMOVED.
-+            if (FAILED(hr) && actual==D3D11_RESOURCE_DIMENSION_TEXTURE2D && r->runtime_surface) {
++            if (FAILED(hr) && actual==D3D11_RESOURCE_DIMENSION_TEXTURE2D &&
++                (r->runtime_surface || r->shared_buffer_alloc.allocation)) {
 +                const DXGI_FORMAT fb=concrete_fmt(texFmt);
 +                if (fb!=DXGI_FORMAT_UNKNOWN) {
 +                    if (view) { view->Release(); view=nullptr; }
@@ -469,10 +668,60 @@ index 1a7462c7..51798b87 100644
          else s->object=view;
      },DdiErrorClass::out_of_memory);
 diff --git a/driver/umd/dxvk/ddi-uav.cpp b/driver/umd/dxvk/ddi-uav.cpp
-index f499c7f1..1827b852 100644
+index f499c7f1..fa354f0d 100644
 --- a/driver/umd/dxvk/ddi-uav.cpp
 +++ b/driver/umd/dxvk/ddi-uav.cpp
-@@ -112,7 +112,8 @@ void create_unordered_access_view(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATEUNO
+@@ -83,7 +83,8 @@ void create_unordered_access_view(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATEUNO
+         auto &o=owner(h); auto *r=desc ? static_cast<DdiResource *>(desc->hDrvResource.pDrvPrivate) : nullptr;
+         const auto refuse=[&] { report_ddi_error(o,D3DDDIERR_DEVICEREMOVED,DdiErrorClass::out_of_memory); };
+         if (!s || !r || !r->object || !o.device()) { refuse(); return; }
+-        UINT layers=1,samples=1; D3D11_RESOURCE_DIMENSION actual{}; r->object->GetType(&actual);
++        UINT layers=1,samples=1; DXGI_FORMAT texFmt=DXGI_FORMAT_UNKNOWN;
++        D3D11_RESOURCE_DIMENSION actual{}; r->object->GetType(&actual);
+         switch(desc->ResourceDimension) {
+         case D3D10DDIRESOURCE_BUFFER: case D3D11DDIRESOURCE_BUFFEREX:
+             if (actual!=D3D11_RESOURCE_DIMENSION_BUFFER) { refuse(); return; } break;
+@@ -93,12 +94,19 @@ void create_unordered_access_view(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATEUNO
+         }
+         case D3D10DDIRESOURCE_TEXTURE2D: {
+             if (actual!=D3D11_RESOURCE_DIMENSION_TEXTURE2D) { refuse(); return; }
+-            D3D11_TEXTURE2D_DESC d{}; static_cast<ID3D11Texture2D *>(r->object)->GetDesc(&d); layers=d.ArraySize; samples=d.SampleDesc.Count; break;
++            D3D11_TEXTURE2D_DESC d{}; static_cast<ID3D11Texture2D *>(r->object)->GetDesc(&d); layers=d.ArraySize; samples=d.SampleDesc.Count; texFmt=d.Format; break;
+         }
+         case D3D10DDIRESOURCE_TEXTURE3D:
+             if (actual!=D3D11_RESOURCE_DIMENSION_TEXTURE3D) { refuse(); return; } break;
+         default: refuse(); return;
+         }
++        auto concrete_fmt=[](DXGI_FORMAT f) -> DXGI_FORMAT {
++            if (f==DXGI_FORMAT_R8G8B8A8_TYPELESS) return DXGI_FORMAT_R8G8B8A8_UNORM;
++            if (f==DXGI_FORMAT_B8G8R8A8_TYPELESS || f==DXGI_FORMAT_B8G8R8X8_TYPELESS) return DXGI_FORMAT_B8G8R8A8_UNORM;
++            if (f==DXGI_FORMAT_R10G10B10A2_TYPELESS) return DXGI_FORMAT_R10G10B10A2_UNORM;
++            if (f==DXGI_FORMAT_R16G16B16A16_TYPELESS) return DXGI_FORMAT_R16G16B16A16_FLOAT;
++            return f;
++        };
+         UavRequest request{}; HRESULT hr=plan_uav(*desc,layers,samples,plane,request);
+         ID3D11UnorderedAccessView *created=nullptr;
+         if (SUCCEEDED(hr)) {
+@@ -109,10 +117,27 @@ void create_unordered_access_view(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATEUNO
+                 hr=o.device()->CreateUnorderedAccessView1(r->object,&request.desc1,&planar);
+                 created=planar;
+             }
++            if (FAILED(hr) && actual==D3D11_RESOURCE_DIMENSION_TEXTURE2D &&
++                (r->runtime_surface || r->shared_buffer_alloc.allocation)) {
++                const DXGI_FORMAT fb=concrete_fmt(texFmt);
++                if (fb!=DXGI_FORMAT_UNKNOWN) {
++                    if (created) { created->Release(); created=nullptr; }
++                    if (request.derive_plane) {
++                        request.legacy.Format=fb;
++                        hr=o.device()->CreateUnorderedAccessView(r->object,&request.legacy,&created);
++                    } else {
++                        request.desc1.Format=fb;
++                        ID3D11UnorderedAccessView1 *planar=nullptr;
++                        hr=o.device()->CreateUnorderedAccessView1(r->object,&request.desc1,&planar);
++                        created=planar;
++                    }
++                }
++            }
          }
          if (FAILED(hr)) {
              if (created) created->Release();
