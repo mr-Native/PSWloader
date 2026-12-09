@@ -1,4 +1,4 @@
-name: Moderate and notify issues for v1.3.4-beta-r10
+name: Notify issues #70 and #111 about fixed v1.3.4-beta-r10 updater
 
 on:
   workflow_dispatch:
@@ -12,18 +12,22 @@ permissions:
   issues: write
 
 jobs:
-  moderate-beta-r10:
+  notify-r10-updater-fix:
     runs-on: ubuntu-latest
     steps:
-      - name: Notify addressed issues for v1.3.4-beta-r10
+      - name: Post update fix notice on issues #70 and #111
         uses: actions/github-script@v7
         with:
           script: |
             const { owner, repo } = context.repo;
             const r10Url = `https://github.com/${owner}/${repo}/releases/tag/v1.3.4-beta-r10`;
-            const msg = `A new version (PSWloader v1.3.4-beta-r10) is now available that addresses this issue. Could you please update (including PSWloader.elf) and test it again? ${r10Url}`;
+            const marker = 'natural version comparison';
+            const msg =
+              `Good catch! Because beta-r9 compared pre-release names alphabetically, it treated beta-r10 as older than beta-r9 and stayed on r9.\n\n` +
+              `This is now fixed (natural version comparison in Dashboard and PSWUpdater, plus direct upgrade bypass from pre-r10 versions) and the files in v1.3.4-beta-r10 have been re-uploaded directly: ${r10Url}\n\n` +
+              `Please re-download pswloader-v1.3.4-beta-r10-Updater.zip from that page, extract it, and run PSWUpdater-v1.3.4-beta-r10.exe directly (and also replace PSWloader.elf on your PS5).`;
 
-            const targets = [70, 98, 99, 111];
+            const targets = [70, 111];
             for (const num of targets) {
               const { data: comments } = await github.rest.issues.listComments({
                 owner,
@@ -31,7 +35,7 @@ jobs:
                 issue_number: num,
                 per_page: 100,
               });
-              const alreadyPosted = comments.some(c => (c.body || '').includes('v1.3.4-beta-r10'));
+              const alreadyPosted = comments.some(c => (c.body || '').includes(marker));
               if (!alreadyPosted) {
                 await github.rest.issues.createComment({
                   owner,
@@ -41,7 +45,7 @@ jobs:
                 });
                 console.log(`#${num}: commented`);
               } else {
-                console.log(`#${num}: already notified for r10`);
+                console.log(`#${num}: already notified`);
               }
               await github.rest.issues.update({
                 owner,
