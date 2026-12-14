@@ -455,7 +455,11 @@ Step 'pswloader check' {
     $dispSt = [string](Get-ItemProperty 'HKLM:\SOFTWARE\PSWloader\Display' -Name State -ErrorAction SilentlyContinue).State
     if ($hmsVal -eq 0 -or $hmVal -eq 0) {
       $srcTxt = if ($dispSt) { " (state=$dispSt)" } else { '' }
-      Chk 1 'Display mode' "Safe display mode (display rescue$srcTxt) is active - Windows is locked to the boot resolution (1920x1080@60) and monitor resolutions are hidden. Run Troubleshoot to restore normal display mode." 'displaymode'
+      $resTxt = if ($vc.Count -and $vc[0].CurrentHorizontalResolution -and $vc[0].CurrentVerticalResolution) {
+        $hzTxt = if ($vc[0].CurrentRefreshRate) { "@$($vc[0].CurrentRefreshRate)" } else { '' }
+        " ($($vc[0].CurrentHorizontalResolution)x$($vc[0].CurrentVerticalResolution)$hzTxt)"
+      } else { '' }
+      Chk 1 'Display mode' "Safe display mode (display rescue$srcTxt) is active - Windows is locked to the boot resolution$resTxt and monitor resolutions are hidden. Run Troubleshoot to restore normal display mode." 'displaymode'
     } elseif ((Test-Path "$gp\SharedState\StateV2") -and $null -eq $edidVal) {
       Chk 1 'Display mode' 'Monitor EDID mode setting (Ps5EdidDescriptor) is missing - run Troubleshoot to restore native monitor resolutions.' 'displaymode'
     } else {
@@ -999,7 +1003,7 @@ Prog 91 'Removing personal details'
 # replaced in every text file; raw event logs (.evtx, binary, carry the computer name) are not kept - their readable copies are
 Step 'anonymize' {
   $map = [ordered]@{}
-  $skipAnon = @('system', 'administrator', 'administrators', 'default', 'defaultaccount', 'guest', 'wdagutilityaccount', 'user', 'admin', 'localservice', 'networkservice')
+  $skipAnon = @('system', 'administrator', 'administrators', 'default', 'defaultaccount', 'guest', 'wdagutilityaccount', 'user', 'admin', 'localservice', 'networkservice', 'ps5', 'ps5pro', 'psw', 'pswloader', 'amd', 'gpu', 'sony', 'oberon', 'viola', 'windows', 'owner', 'gaming')
   $add = { param($v, $t) if ($v -and "$v".Trim().Length -ge 3 -and -not $map.Contains("$v".Trim())) { $map["$v".Trim()] = $t } }
   $addUser = { param($v, $t)
     if ($v) {

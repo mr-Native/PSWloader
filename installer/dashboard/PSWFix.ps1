@@ -687,7 +687,7 @@ function Fix-DisplayMode {
     [void](Reset-GpuBootLoopGuard)
   }
   $cause = if ($hms -eq 0 -or $hm -eq 0) {
-    "safe display mode (display rescue) was active (EnableHotplugModeSet=$hms, HotplugMode=$hm), locking Windows to the boot resolution (1920x1080@60)"
+    "safe display mode (display rescue) was active (EnableHotplugModeSet=$hms, HotplugMode=$hm), locking Windows to the boot resolution"
   } else {
     "monitor EDID descriptor setting was missing (Ps5EdidDescriptor=$edid)"
   }

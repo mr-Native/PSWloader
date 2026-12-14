@@ -443,6 +443,12 @@ $Comp.Boot = @{ Default = $true; Phase = 1   # BCD as on the reference install; 
     if (Set-RegValue Boot $dg 'EnableVirtualizationBasedSecurity' 0 DWord) { $script:RebootNeeded = $true }
   }
 }
+$Comp.Power = @{ Default = $true; Phase = 2   # ps5pwr from the payload (release set: v1.12.0 = v1.10.3 + boost HOLD / above-stock request with readback, or v1.10.3; checked by payload hash) + CLI where ThermalManager v1.6.7 looks for it
+  Detect = { [ordered]@{ DriverCurrent = Test-DriverCurrent 'ps5pwr' 'drivers/ps5pwr/ps5pwr.sys'
+                         Cli = Test-FileHashIs 'C:\BC250\drivers\ps5pwr\v1.10\ps5pwr.ps1' (Get-PayloadEntry 'tools/ps5pwr/ps5pwr.ps1').sha256 } }
+  Install = { if (-not (Test-DriverCurrent 'ps5pwr' 'drivers/ps5pwr/ps5pwr.sys') -or $Force) { Install-DriverPackage Power 'drivers/ps5pwr' 'ps5pwr.inf' -ReinstallAtBootHwId $(if (Test-Ps5PwrBound) { 'PCI\VEN_104D&DEV_9107' } else { '' }) }
+              Install-PayloadFile Power 'tools/ps5pwr/ps5pwr.ps1' 'C:\BC250\drivers\ps5pwr\v1.10\ps5pwr.ps1' | Out-Null }
+}
 $Comp.Gpu = @{ Default = $true; Phase = 2   # bc250kmd v10.14 (release set v1.0, ps5gpu.inf + shipped catalog, VBIOS in System32\drivers), EnableDisplayModes=0 via generation override (ps5-postboot)
   Detect = { [ordered]@{ KmdCurrent = Test-DriverCurrent 'bc250kmd' 'drivers/bc250kmd/bc250kmd.sys'
                          DisplayModesFactory = (Get-RegValue "$CS\Services\bc250kmd\Parameters\DefaultsV2" 'EnableDisplayModes') -eq 2
@@ -525,12 +531,6 @@ $Comp.Gpu = @{ Default = $true; Phase = 2   # bc250kmd v10.14 (release set v1.0,
     foreach ($d in Get-PciDevice 'PCI\VEN_1002&DEV_13EA*') {   # HDMI audio: the inbox INF writes MSISupported=0 -> Code 12
       Set-RegValue Gpu "$CS\Enum\$($d.InstanceId)\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties" 'MSISupported' 1 DWord | Out-Null }
   }
-}
-$Comp.Power = @{ Default = $true; Phase = 2   # ps5pwr from the payload (release set: v1.12.0 = v1.10.3 + boost HOLD / above-stock request with readback, or v1.10.3; checked by payload hash) + CLI where ThermalManager v1.6.7 looks for it
-  Detect = { [ordered]@{ DriverCurrent = Test-DriverCurrent 'ps5pwr' 'drivers/ps5pwr/ps5pwr.sys'
-                         Cli = Test-FileHashIs 'C:\BC250\drivers\ps5pwr\v1.10\ps5pwr.ps1' (Get-PayloadEntry 'tools/ps5pwr/ps5pwr.ps1').sha256 } }
-  Install = { if (-not (Test-DriverCurrent 'ps5pwr' 'drivers/ps5pwr/ps5pwr.sys') -or $Force) { Install-DriverPackage Power 'drivers/ps5pwr' 'ps5pwr.inf' -ReinstallAtBootHwId $(if (Test-Ps5PwrBound) { 'PCI\VEN_104D&DEV_9107' } else { '' }) }
-              Install-PayloadFile Power 'tools/ps5pwr/ps5pwr.ps1' 'C:\BC250\drivers\ps5pwr\v1.10\ps5pwr.ps1' | Out-Null }
 }
 $Comp.SelfCheck = @{ Default = $true; Phase = 2   # v0.5.6: support tool - C:\PSWloader\selfcheck\PSWSelfCheck.cmd writes one zip with every log to ...\results
   Detect = { [ordered]@{ Script = Test-FileHashIs 'C:\PSWloader\selfcheck\PSWSelfCheck.ps1' (Get-PayloadEntry 'tools/selfcheck/PSWSelfCheck.ps1').sha256
@@ -1669,7 +1669,6 @@ try {
             foreach ($uRoot in ($ramUserRoots | Select-Object -Unique)) {
               Remove-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Run" -Name 'OneDrive' -ErrorAction SilentlyContinue
               Remove-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Run" -Name 'OneDriveSetup' -ErrorAction SilentlyContinue
-              if (Test-Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") { Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" -Name EnableTransparency -Value 0 -Type DWord -ErrorAction SilentlyContinue }
               if (Test-Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced") {
                 Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name TaskbarDa -Value 0 -Type DWord -ErrorAction SilentlyContinue
                 Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name ShowCopilotButton -Value 0 -Type DWord -ErrorAction SilentlyContinue

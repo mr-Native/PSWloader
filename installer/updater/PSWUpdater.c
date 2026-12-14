@@ -14,6 +14,9 @@
  *         newest version) instead of the "newer PSWloader is installed" window - with the Dashboard no window of its own.
  * v1.3.1: the result dialog says first that the update is installed and a restart applies it; warnings are listed by their
  *         own text (C:\PSWSetup\Update\last-warnings.txt, first three) instead of a general "could not be updated". */
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0600
+#endif
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -120,7 +123,13 @@ static int nat_wcscmp(const wchar_t *a, const wchar_t *b)
 static int is_pre1_rev(const wchar_t *p)
 {
     if (!p || _wcsnicmp(p, L"PRE1-rev", 8) != 0) return 0;
-    return p[8] >= L'0' && p[8] <= L'9';
+    p += 8;
+    if (*p < L'0' || *p > L'9') return 0;
+    while (*p) {
+        if (*p < L'0' || *p > L'9') return 0;
+        p++;
+    }
+    return 1;
 }
 
 static int ver_cmp(const wchar_t *a, const wchar_t *b)
@@ -136,6 +145,173 @@ static int ver_cmp(const wchar_t *a, const wchar_t *b)
     if (!pa) return 1;
     if (!pb) return -1;
     return nat_wcscmp(pa, pb);   /* rev1: natural pre-release ordering (beta-r10 > beta-r9, beta-rev2 > beta-rev1) */
+}
+
+static long long parse_fw_rev_w(const wchar_t *s)
+{
+    if (!s) return -1;
+    for (const wchar_t *p = s; *p; p++) {
+        if ((*p == L'r' || *p == L'R') && p[1] >= L'0' && p[1] <= L'9') {
+            const wchar_t *q = p + 1;
+            long long a = 0, b = 0, c = 0;
+            while (*q >= L'0' && *q <= L'9') a = a * 10 + (*q++ - L'0');
+            if (*q != L'.' || q[1] < L'0' || q[1] > L'9') continue;
+            q++;
+            while (*q >= L'0' && *q <= L'9') b = b * 10 + (*q++ - L'0');
+            if (*q != L'.' || q[1] < L'0' || q[1] > L'9') continue;
+            q++;
+            while (*q >= L'0' && *q <= L'9') c = c * 10 + (*q++ - L'0');
+            return a * 1000000LL + b * 1000LL + c;
+        }
+    }
+    return -1;
+}
+
+static long long parse_fw_rev_a(const char *s)
+{
+    if (!s) return -1;
+    wchar_t wbuf[128];
+    int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, wbuf, 128);
+    if (n <= 0) return -1;
+    return parse_fw_rev_w(wbuf);
+}
+
+static int reg_read_sz(HKEY root, const wchar_t *subkey, const wchar_t *val, wchar_t *out, size_t cap)
+{
+    out[0] = 0;
+    BYTE raw[1024];
+    DWORD type = 0, cb = sizeof(raw) - sizeof(wchar_t);
+    if (RegGetValueW(root, subkey, val, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_RT_REG_MULTI_SZ, &type, raw, &cb) != ERROR_SUCCESS)
+        return 0;
+    wchar_t *ws = (wchar_t *)raw;
+    size_t wcnt = cb / sizeof(wchar_t);
+    if (wcnt == 0) return 0;
+    if (type == REG_MULTI_SZ) {
+        size_t j = 0;
+        for (size_t i = 0; i < wcnt && j + 1 < cap; i++) {
+            if (ws[i] == 0) {
+                if (i + 1 < wcnt && ws[i + 1] == 0) break;
+                if (j > 0) out[j++] = L' ';
+            } else {
+                out[j++] = ws[i];
+            }
+        }
+        out[j] = 0;
+    } else {
+        ws[wcnt - 1] = 0;
+        wcsncpy(out, ws, cap - 1);
+        out[cap - 1] = 0;
+    }
+    return out[0] != 0;
+}
+
+static int reg_read_dword(HKEY root, const wchar_t *subkey, const wchar_t *val, DWORD *out)
+{
+    DWORD v = 0, cb = sizeof(v);
+    if (RegGetValueW(root, subkey, val, RRF_RT_REG_DWORD, NULL, &v, &cb) != ERROR_SUCCESS)
+        return 0;
+    *out = v;
+    return 1;
+}
+
+static int smbios_find_psw_boot(int *is_elf, long long *rev_out)
+{
+    *is_elf = 0;
+    *rev_out = -1;
+    UINT sz = GetSystemFirmwareTable(0x52534D42 /* 'RSMB' */, 0, NULL, 0);
+    if (sz < 12 || sz > 1048576) return 0;
+    BYTE *buf = (BYTE *)malloc(sz);
+    if (!buf) return 0;
+    UINT got = GetSystemFirmwareTable(0x52534D42, 0, buf, sz);
+    if (got < 12) { free(buf); return 0; }
+    DWORD tbl_len = *(DWORD *)(buf + 4);
+    BYTE *p = buf + 8;
+    BYTE *end = buf + ((8 + tbl_len <= got) ? (8 + tbl_len) : got);
+    int found = 0;
+    while (p + 2 <= end && !found) {
+        BYTE type = p[0];
+        BYTE len = p[1];
+        if (len < 4 || p + len > end) break;
+        BYTE *s = p + len;
+        if (s + 2 <= end && s[0] == 0 && s[1] == 0) {
+            s += 2;
+        } else {
+            while (s < end && *s) {
+                if (type == 11) {
+                    const char *cs = (const char *)s;
+                    if (_strnicmp(cs, "PSW_BOOT=elf:", 13) == 0) {
+                        *is_elf = 1;
+                        *rev_out = parse_fw_rev_a(cs + 13);
+                        found = 1;
+                        break;
+                    }
+                    if (_strnicmp(cs, "PSW_BOOT=esp:", 13) == 0) {
+                        *is_elf = 0;
+                        *rev_out = parse_fw_rev_a(cs + 13);
+                        found = 1;
+                        break;
+                    }
+                }
+                while (s < end && *s) s++;
+                if (s < end) s++;
+            }
+            if (!found && s < end && *s == 0) s++;
+        }
+        p = s;
+        if (type == 127) break;
+    }
+    free(buf);
+    return found;
+}
+
+static int is_ps5_pro_pci(void)
+{
+    HKEY k = NULL;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Enum\\PCI", 0, KEY_ENUMERATE_SUB_KEYS, &k) != ERROR_SUCCESS)
+        return 0;
+    wchar_t name[256];
+    int pro = 0;
+    for (DWORD idx = 0; ; idx++) {
+        DWORD cap = 256;
+        if (RegEnumKeyExW(k, idx, name, &cap, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
+        if (_wcsnicmp(name, L"VEN_1002&DEV_13DA", 17) == 0 || _wcsnicmp(name, L"VEN_1002&DEV_13DC", 17) == 0) {
+            pro = 1;
+            break;
+        }
+    }
+    RegCloseKey(k);
+    return pro;
+}
+
+static int elf_update_needed(int payload_changed, const wchar_t *elf_req_rev)
+{
+    if (!payload_changed && (!elf_req_rev || !elf_req_rev[0])) return 0;
+    long long need = parse_fw_rev_w(elf_req_rev);
+
+    wchar_t conf_rev[64];
+    if (reg_read_sz(HKEY_LOCAL_MACHINE, L"SOFTWARE\\PSWloader", L"ConfirmedElfRev", conf_rev, 64)) {
+        long long cval = parse_fw_rev_w(conf_rev);
+        if (cval >= 0 && (need < 0 || cval >= need)) return 0;
+    }
+
+    int is_elf = 0;
+    long long boot_rev = -1;
+    if (smbios_find_psw_boot(&is_elf, &boot_rev)) {
+        if (boot_rev >= 0 && (need < 0 || boot_rev >= need)) {
+            if (is_elf) return 0;
+            if (!is_ps5_pro_pci()) return 0;
+            DWORD vf = 0;
+            if (reg_read_dword(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\ps5pwr\\Parameters", L"ViolaFirmware", &vf) && vf == 1)
+                return 0;
+        }
+    } else {
+        wchar_t bios_ver[256];
+        if (reg_read_sz(HKEY_LOCAL_MACHINE, L"HARDWARE\\DESCRIPTION\\System\\BIOS", L"BIOSVersion", bios_ver, 256)) {
+            long long bval = parse_fw_rev_w(bios_ver);
+            if (bval >= 0 && (need < 0 || bval >= need)) return 0;
+        }
+    }
+    return 1;
 }
 
 /* v1.3.1: up to three warning lines of the update ("- text\n" each), empty when there were none */
@@ -419,6 +595,7 @@ int wmain(int argc, wchar_t **argv)
     wchar_t cur_ver[64] = L"";
     wchar_t min_ver[64] = L"";
     wchar_t elf_req_rev[64] = L"";
+    wchar_t elf_req_ver[64] = L"";
     int payload_changed = 0;
 
     swprintf(pkg_ver_path, MAX_PATH, L"%ls\\payload\\version.json", dir);
@@ -429,6 +606,7 @@ int wmain(int argc, wchar_t **argv)
         payload_changed = json_get_bool(pkg_json, "payloadChanged");
         json_get_string(pkg_json, "minInstalled", min_ver, 64);
         json_get_string(pkg_json, "elfRequiredRev", elf_req_rev, 64);
+        json_get_string(pkg_json, "elfRequiredVersion", elf_req_ver, 64);
         if (!json_get_string(pkg_json, "payloadVersion", payload_ver, 64))
             wcsncpy(payload_ver, target_ver, 63);
         free(pkg_json);
@@ -438,6 +616,13 @@ int wmain(int argc, wchar_t **argv)
     if (cur_json) {
         json_get_string(cur_json, "version", cur_ver, 64);
         free(cur_json);
+    }
+    if (!cur_ver[0]) {
+        char *setup_json = read_file_utf8(L"C:\\PSWSetup\\payload\\version.json");
+        if (setup_json) {
+            json_get_string(setup_json, "version", cur_ver, 64);
+            free(setup_json);
+        }
     }
 
     wchar_t title[128];
@@ -478,24 +663,10 @@ int wmain(int argc, wchar_t **argv)
     /* v1.6: ALWAYS hand over to the Dashboard (even when started elevated/as admin, and even for unpublished local builds).
      * When already elevated (or via /stage-dashboard), stage the local package directly into ProgramData\PSWloader\update\pkg
      * with status.json phase=ready so the Dashboard runs the exact same native update + full-screen cover flow as a public release.
-     * Exception: v1.3.31's installed Dashboard lacked the 1.3.31 -> 1.3.3.1 SemVer normalization and treats 1.3.31 (patch 31)
-     * as newer than 1.3.4 (patch 4), disabling the install button. Bypass the old Dashboard when cur_ver is v1.3.31 and run
-     * the built-in elevated PSWUpdate.ps1 directly (which knows 1.3.31 == 1.3.3.1 and upgrades the Dashboard to the fixed version). */
-    int old_1331_dash = (cur_ver[0] && (_wcsicmp(cur_ver, L"v1.3.31") == 0 || _wcsicmp(cur_ver, L"1.3.31") == 0));
-    /* Old v1.3.2 / v1.3.3-beta_r1 Dashboards overwrote staged phase=ready on Find-Update or rejected hyphenated tags */
-    const wchar_t *cv = (cur_ver[0] == L'v' || cur_ver[0] == L'V') ? cur_ver + 1 : cur_ver;
-    int old_132_dash = (cv[0] && (_wcsicmp(cv, L"1.3.2") == 0 || _wcsnicmp(cv, L"1.3.2-", 6) == 0 || _wcsicmp(cv, L"1.3.3-beta_r1") == 0));
-    /* Old v1.3.4-beta-* Dashboards used case-sensitive CompareOrdinal ('P' < 'b'): bypass them too if target has an uppercase pre-release tag */
-    int old_case_beta_dash = 0;
-    if (cur_ver[0] && (_wcsnicmp(cur_ver, L"v1.3.4-beta-", 12) == 0 || _wcsnicmp(cur_ver, L"1.3.4-beta-", 11) == 0)) {
-        const wchar_t *dash = wcschr(target_ver, L'-');
-        if (dash) for (const wchar_t *p = dash + 1; *p; p++) {
-            if (*p >= L'A' && *p <= L'Z') { old_case_beta_dash = 1; break; }
-        }
-    }
-    /* v1.4-PRE1-rev* Dashboards treat v1.4-PRE1 as older than v1.4-PRE1-rev1; bypass them and run built-in PSWUpdate.ps1 */
-    int old_pre1_rev_dash = (cv[0] && _wcsnicmp(cv, L"1.4-PRE1-rev", 12) == 0);
-    if (!legacy && !quiet && !old_1331_dash && !old_132_dash && !old_case_beta_dash && !old_pre1_rev_dash) {
+     * Exception: all pre-v1.4-PRE1 Dashboards (v1.3, v1.3.1, v1.3.2, v1.3.3, v1.3.31, v1.3.4-beta-*, v1.4-beta-*, v1.4-PRE1-rev1)
+     * had older version comparison, task, or staging behavior; bypass them cleanly and run the bundled elevated PSWUpdate.ps1 directly. */
+    int old_dash = (!cur_ver[0] || ver_cmp(cur_ver, L"v1.4-PRE1") == -1);
+    if (!legacy && !quiet && !old_dash) {
         wchar_t dash[MAX_PATH], self[MAX_PATH];
         if (stage_only) {
             if (!is_elevated()) return 5;
@@ -583,12 +754,13 @@ int wmain(int argc, wchar_t **argv)
             return 0;
         }
 
-        if (payload_changed) {
+        if (elf_update_needed(payload_changed, elf_req_rev)) {
+            const wchar_t *show_elf_ver = elf_req_ver[0] ? elf_req_ver : (payload_ver[0] ? payload_ver : target_ver);
             wchar_t pmsg[1024];
             swprintf(pmsg, 1024,
-                L"This update also needs PSWloader.elf %ls on your PS5.\n\n"
+                L"This update also needs PSWloader.elf %ls or newer on your PS5.\n\n"
                 L"Replace PSWloader.elf in your Payload Manager after the restart at the end of this update.",
-                payload_ver[0] ? payload_ver : target_ver);
+                show_elf_ver);
             if (pswdlg(title, L"PSWloader.elf needs an update too", pmsg, L"Continue", L"Cancel",
                        MB_YESNO | MB_ICONWARNING) != 1) {
                 return 0;

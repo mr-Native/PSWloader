@@ -304,7 +304,7 @@ static void edid_event(struct ps5_hp *hp, const struct ps5_hp_event *ev, uint64_
     /* v1.18.1 (sink change): the old mode was replayed 500 ms after the new sink's EDID and the KMD's mode change
      * came ~5 s later - the new monitor showed the old mode in between. With a fresh pick the KMD gets PS5_HP_PICK_GRACE_MS;
      * its program cancels this replay, and without a KMD mode change the old mode still comes back afterwards. */
-    unsigned delay = (hp->mode == PS5_HP_PICK && !same && hp->pick_new) ? PS5_HP_PICK_GRACE_MS : PS5_HP_DEBOUNCE_MS;
+    unsigned delay = (hp->mode == PS5_HP_PICK && hp->pick_new) ? PS5_HP_PICK_GRACE_MS : PS5_HP_DEBOUNCE_MS;
     hp->pending = 1; hp->attempt = 0; hp->due_ms = now + delay;
     ps5_hp_log(hp->log_ctx, "hotplug: replay scheduled in %u ms", delay);
 }
