@@ -63,16 +63,21 @@ STATIC BOOLEAN Ps5NvmeMsixGeometryOk (UINT8 Cap, UINT16 Ctl, UINT32 Tbl, UINT32 
   return TRUE;
 }
 
-/* bounded capability walk in the real config; returns the offset or 0 */
-STATIC UINT8 Ps5NvmeFindCap (UINT8 Id, BOOLEAN Shadow)
+/* bounded capability walk in the real or shadow config for any proxy function; returns the offset or 0 */
+STATIC UINT8 Ps5NvmeFindCapAt (UINT32 BaseAddr, UINT8 Id, BOOLEAN Shadow)
 {
-  UINT8 Cap = (UINT8)((Shadow ? PS5_NVME_SHADOW32 (0x34) : PciExpressRead32 (PS5_NVME_REAL (0x34))) & 0xFC);
+  UINT8 Cap = (UINT8)((Shadow ? MmioRead32 ((UINTN)(PS5_NVME_ECAM + BaseAddr + 0x34)) : PciExpressRead32 (BaseAddr + 0x34)) & 0xFC);
   for (UINTN Count = 0; Count < 48 && Cap >= 0x40; Count++) {
-    UINT32 Head = Shadow ? PS5_NVME_SHADOW32 (Cap) : PciExpressRead32 (PS5_NVME_REAL (Cap));
+    UINT32 Head = Shadow ? MmioRead32 ((UINTN)(PS5_NVME_ECAM + BaseAddr + Cap)) : PciExpressRead32 (BaseAddr + Cap);
     if ((Head & 0xFF) == Id) return Cap;
     Cap = (UINT8)((Head >> 8) & 0xFC);
   }
   return 0;
+}
+
+STATIC UINT8 Ps5NvmeFindCap (UINT8 Id, BOOLEAN Shadow)
+{
+  return Ps5NvmeFindCapAt (PS5_NVME_REAL (0), Id, Shadow);
 }
 
 STATIC VOID Ps5NvmeLogViews (VOID)
@@ -199,38 +204,42 @@ STATIC VOID EFIAPI Ps5NvmePreinitAtEbs (IN EFI_EVENT Event, IN VOID *Context)
  * (only the real function is turned on again by the firmware). ps5nvmsi needs the hand-over state: shadow decode + bus
  * master on, MSI-X off in the real config. On a cold boot every value already matches and nothing is written. The
  * firmware's NVMe driver polls, so the real MSI-X going off does not affect it. */
-/* r5.27.1 (other NVMe drives, e.g. 144D:A80C, ended in 0x7B): any NVMe in the slot, like PS5 Linux - the
- * real and the shadow view must show the same vendor/device and the real class must be NVMe (01/08/02); the SanDisk id
- * is no longer required. The geometry probe (Ps5NvmeFixShadowMsix) stays SanDisk-only: it writes a known table layout. */
-STATIC BOOLEAN Ps5NvmeSlotIsNvme (VOID)
+/* r5.27.1 / r6.2.36: scan every function on proxy bus 0x40 (any slot/NVMe brand, e.g. 02.5 or Pro) */
+STATIC BOOLEAN Ps5NvmeFuncIsNvme (UINT32 BaseAddr)
 {
-  UINT32 Real = PciExpressRead32 (PS5_NVME_REAL (0));
-  if (Real == 0 || Real == 0xFFFFFFFFU || Real != PS5_NVME_SHADOW32 (0)) return FALSE;
-  return (PciExpressRead32 (PS5_NVME_REAL (8)) >> 8) == 0x010802U;
+  UINT32 Real = PciExpressRead32 (BaseAddr);
+  if (Real == 0 || Real == 0xFFFFFFFFU || Real != MmioRead32 ((UINTN)(PS5_NVME_ECAM + BaseAddr))) return FALSE;
+  return (PciExpressRead32 (BaseAddr + 8) >> 8) == 0x010802U;
 }
 STATIC VOID Ps5NvmeWarmHandover (VOID)
 {
-  if (!Ps5NvmeSlotIsNvme ()) return;
-  UINTN Fixed = 0;
-  UINT16 SCmd = MmioRead16 ((UINTN)(PS5_NVME_ECAM + PS5_NVME_REAL (PCI_COMMAND_OFFSET)));
-  if ((SCmd & EFI_PCI_COMMAND_MEMORY_SPACE) && !(SCmd & EFI_PCI_COMMAND_BUS_MASTER)) {
-    MmioWrite16 ((UINTN)(PS5_NVME_ECAM + PS5_NVME_REAL (PCI_COMMAND_OFFSET)), (UINT16)(SCmd | EFI_PCI_COMMAND_BUS_MASTER)); Fixed |= 1;
-  }
-  UINT8 S = Ps5NvmeFindCap (0x11, TRUE);
-  if (S) {
-    UINT16 SCtl = MmioRead16 ((UINTN)(PS5_NVME_ECAM + PS5_NVME_REAL (S + 2)));
-    if (SCtl != 0xFFFF && (SCtl & BIT14)) { MmioWrite16 ((UINTN)(PS5_NVME_ECAM + PS5_NVME_REAL (S + 2)), (UINT16)(SCtl & ~BIT14)); Fixed |= 2; }
-  }
-  UINT8 R = Ps5NvmeFindCap (0x11, FALSE);
-  if (R) {
-    UINT16 RCtl = PciExpressRead16 (PS5_NVME_REAL (R + 2));
-    if (RCtl != 0xFFFF && (RCtl & (BIT15 | BIT14))) { PciExpressWrite16 (PS5_NVME_REAL (R + 2), (UINT16)(RCtl & ~(BIT15 | BIT14))); Fixed |= 4; }
-  }
-  UINT16 RCmd = PciExpressRead16 (PS5_NVME_REAL (PCI_COMMAND_OFFSET));
-  if (RCmd != 0xFFFF && (RCmd & BIT10)) { PciExpressWrite16 (PS5_NVME_REAL (PCI_COMMAND_OFFSET), (UINT16)(RCmd & ~BIT10)); Fixed |= 8; }
-  if (Fixed) {
-    DEBUG ((DEBUG_ERROR, "PS5 NVMe warm hand-over: restored (mask %x: 1 shadow bus master, 2 shadow MSI-X fn mask, 4 real MSI-X off, 8 real INTx)\n", (UINT32)Fixed));
-    Ps5NvmeLogViews ();
+  for (UINT32 Dev = 0; Dev < 32; Dev++) {
+    for (UINT32 Fn = 0; Fn < 8; Fn++) {
+      UINT32 Addr = PCI_EXPRESS_LIB_ADDRESS (PS5_NVME_BUS, Dev, Fn, 0);
+      if (!Ps5NvmeFuncIsNvme (Addr)) continue;
+      UINTN Fixed = 0;
+      UINT16 SCmd = MmioRead16 ((UINTN)(PS5_NVME_ECAM + Addr + PCI_COMMAND_OFFSET));
+      if ((SCmd & EFI_PCI_COMMAND_MEMORY_SPACE) && !(SCmd & EFI_PCI_COMMAND_BUS_MASTER)) {
+        MmioWrite16 ((UINTN)(PS5_NVME_ECAM + Addr + PCI_COMMAND_OFFSET), (UINT16)(SCmd | EFI_PCI_COMMAND_BUS_MASTER)); Fixed |= 1;
+      }
+      UINT8 S = Ps5NvmeFindCapAt (Addr, 0x11, TRUE);
+      if (S) {
+        UINT16 SCtl = MmioRead16 ((UINTN)(PS5_NVME_ECAM + Addr + S + 2));
+        if (SCtl != 0xFFFF && (SCtl & BIT14)) { MmioWrite16 ((UINTN)(PS5_NVME_ECAM + Addr + S + 2), (UINT16)(SCtl & ~BIT14)); Fixed |= 2; }
+      }
+      UINT8 R = Ps5NvmeFindCapAt (Addr, 0x11, FALSE);
+      if (R) {
+        UINT16 RCtl = PciExpressRead16 (Addr + R + 2);
+        if (RCtl != 0xFFFF && (RCtl & (BIT15 | BIT14))) { PciExpressWrite16 (Addr + R + 2, (UINT16)(RCtl & ~(BIT15 | BIT14))); Fixed |= 4; }
+      }
+      UINT16 RCmd = PciExpressRead16 (Addr + PCI_COMMAND_OFFSET);
+      if (RCmd != 0xFFFF && (RCmd & BIT10)) { PciExpressWrite16 (Addr + PCI_COMMAND_OFFSET, (UINT16)(RCmd & ~BIT10)); Fixed |= 8; }
+      if (Fixed) {
+        DEBUG ((DEBUG_ERROR, "PS5 NVMe warm hand-over (0x%02x:%02x.%x): restored (mask %x: 1 shadow bus master, 2 shadow MSI-X fn mask, 4 real MSI-X off, 8 real INTx)\n",
+                PS5_NVME_BUS, Dev, Fn, (UINT32)Fixed));
+        Ps5NvmeLogViews ();
+      }
+    }
   }
 }
 

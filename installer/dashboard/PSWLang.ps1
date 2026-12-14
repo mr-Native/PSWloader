@@ -3,7 +3,8 @@
 # Keeps all non-English strings in lang\<id>.json so scripts stay English-only and community-translatable.
 
 $script:PswLangId = 'en'
-$script:PswLangMap = @{}
+$script:PswLangMap = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([StringComparer]::Ordinal)
+$script:PswLangLowMap = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([StringComparer]::OrdinalIgnoreCase)
 
 function Test-PswLangChosen {
   try {
@@ -74,7 +75,8 @@ function Set-PswLangCode([string]$Code) {
 }
 
 function Initialize-PswLang([string]$Override = '') {
-  $script:PswLangMap = @{}
+  $script:PswLangMap = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([StringComparer]::Ordinal)
+  $script:PswLangLowMap = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([StringComparer]::OrdinalIgnoreCase)
   $code = if ($Override) { $Override } else { Get-PswLangCode }
   $script:PswLangId = $code
   if ($code -eq 'en') { return }
@@ -91,20 +93,45 @@ function Initialize-PswLang([string]$Override = '') {
     if (Test-Path -LiteralPath $cand) { $file = $cand; break }
   }
   if (-not $file) { return }
+  $raw = ''
+  try { $raw = Get-Content -LiteralPath $file -Raw -Encoding UTF8 -ErrorAction Stop } catch { return }
+  $addPair = {
+    param([string]$k, [string]$v)
+    if (-not $k -or $k -eq '_meta') { return }
+    $script:PswLangMap[$k] = $v
+    if (-not $script:PswLangLowMap.ContainsKey($k)) { $script:PswLangLowMap[$k] = $v }
+  }
   try {
-    $obj = (Get-Content -LiteralPath $file -Raw -Encoding UTF8 -ErrorAction Stop) | ConvertFrom-Json
+    $obj = $raw | ConvertFrom-Json -ErrorAction Stop
     foreach ($p in $obj.PSObject.Properties) {
-      if ($p.Name -ne '_meta' -and $p.Value -is [string]) { $script:PswLangMap[$p.Name] = $p.Value }
+      if ($p.Value -is [string]) { & $addPair $p.Name $p.Value }
     }
-  } catch { $script:PswLangMap = @{} }
+  } catch {
+    try {
+      Add-Type -AssemblyName System.Web.Extensions -ErrorAction Stop
+      $ser = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+      $ser.MaxJsonLength = [int]::MaxValue
+      $dict = $ser.DeserializeObject($raw)
+      if ($dict -is [System.Collections.IDictionary]) {
+        foreach ($k in $dict.Keys) {
+          if ($dict[$k] -is [string]) { & $addPair ([string]$k) ([string]$dict[$k]) }
+        }
+      }
+    } catch { }
+  }
 }
 
 function L([string]$Text) {
   if (-not $Text -or -not $script:PswLangMap.Count) { return $Text }
+  $hit = $null
   if ($script:PswLangMap.ContainsKey($Text)) {
-    $v = $script:PswLangMap[$Text]
-    if ($Text.Length -ge 3 -and $Text -ceq $Text.ToUpper() -and $Text -cne $Text.ToLower()) { return $v.ToUpper() }
-    return $v
+    $hit = $script:PswLangMap[$Text]
+  } elseif ($script:PswLangLowMap -and $script:PswLangLowMap.ContainsKey($Text)) {
+    $hit = $script:PswLangLowMap[$Text]
+  }
+  if ($null -ne $hit) {
+    if ($Text.Length -ge 3 -and $Text -ceq $Text.ToUpper() -and $Text -cne $Text.ToLower()) { return $hit.ToUpper() }
+    return $hit
   }
   # Parameterized dynamic patterns so interpolated UI lines translate cleanly too
   if ($Text -match '^Updating PSWloader (.+) \.\.\.$' -and $script:PswLangMap.ContainsKey('Updating PSWloader {0} ...')) {
@@ -319,6 +346,36 @@ function L([string]$Text) {
   if ($Text -match "^no automatic repair for '(.+)'$" -and $script:PswLangMap.ContainsKey("no automatic repair for '{0}'")) {
     return ($script:PswLangMap["no automatic repair for '{0}'"] -f $Matches[1])
   }
+  if ($Text -match '^Currently (.+) GB$' -and $script:PswLangMap.ContainsKey('Currently {0} GB')) {
+    return ($script:PswLangMap['Currently {0} GB'] -f $Matches[1])
+  }
+  if ($Text -match '^\(~(.+) GB system memory\)$' -and $script:PswLangMap.ContainsKey('(~{0} GB system memory)')) {
+    return ($script:PswLangMap['(~{0} GB system memory)'] -f $Matches[1])
+  }
+  if ($Text -match '^Saved \((.+?) GB\)\. Restart Windows to apply\.$' -and $script:PswLangMap.ContainsKey('Saved ({0} GB). Restart Windows to apply.')) {
+    return ($script:PswLangMap['Saved ({0} GB). Restart Windows to apply.'] -f $Matches[1])
+  }
+  if ($Text -match '^Could not save VRAM setting \((.+)\)\.$' -and $script:PswLangMap.ContainsKey('Could not save VRAM setting ({0}).')) {
+    return ($script:PswLangMap['Could not save VRAM setting ({0}).'] -f $Matches[1])
+  }
+  if ($Text -match '^Cleared (.+)\.$' -and $script:PswLangMap.ContainsKey('Cleared {0}.')) {
+    return ($script:PswLangMap['Cleared {0}.'] -f $Matches[1])
+  }
+  if ($Text -match '^\((\d+) file\(s\) in use skipped\)$' -and $script:PswLangMap.ContainsKey('({0} file(s) in use skipped)')) {
+    return ($script:PswLangMap['({0} file(s) in use skipped)'] -f $Matches[1])
+  }
+  if ($Text -match '^(.+) \((\d+) programs\)$' -and $script:PswLangMap.ContainsKey('{0} ({1} programs)')) {
+    return ($script:PswLangMap['{0} ({1} programs)'] -f $Matches[1], $Matches[2])
+  }
+  if ($Text -match '^Verdict (.+)$' -and $script:PswLangMap.ContainsKey('Verdict {0}')) {
+    return ($script:PswLangMap['Verdict {0}'] -f $Matches[1])
+  }
+  if ($Text -match '^(\d+) compute units active$' -and $script:PswLangMap.ContainsKey('{0} compute units active')) {
+    return ($script:PswLangMap['{0} compute units active'] -f $Matches[1])
+  }
+  if ($Text -match '^(\d+) of 60 compute units active$' -and $script:PswLangMap.ContainsKey('{0} of 60 compute units active')) {
+    return ($script:PswLangMap['{0} of 60 compute units active'] -f $Matches[1])
+  }
   return $Text
 }
 
@@ -349,6 +406,12 @@ function Translate-PswTree($El) {
     }
   } elseif ($El -is [System.Windows.Controls.ContentControl] -and ($El.Content -is [string]) -and $El.Content) {
     $El.Content = L $El.Content
+  }
+  if ($El -is [System.Windows.Controls.HeaderedContentControl] -and ($El.Header -is [string]) -and $El.Header) {
+    $El.Header = L $El.Header
+  }
+  if ($El -is [System.Windows.Controls.ItemsControl] -and $El.Items) {
+    foreach ($it in @($El.Items)) { Translate-PswTree $it }
   }
   if ($El -is [System.Windows.DependencyObject]) {
     foreach ($ch in [System.Windows.LogicalTreeHelper]::GetChildren($El)) { Translate-PswTree $ch }

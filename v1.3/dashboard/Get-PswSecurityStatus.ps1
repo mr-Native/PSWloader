@@ -18,9 +18,15 @@ try { $sb = [bool](Confirm-SecureBootUEFI) } catch {
 }
 
 $tpmObj = $null
-try { $tpmObj = Get-Tpm } catch { }
+try { $tpmObj = Get-Tpm -ErrorAction Stop } catch { $tpmObj = $null }
 $tpmSpec = ''
-try { $tpmSpec = (Get-CimInstance -Namespace root\cimv2\Security\MicrosoftTpm -ClassName Win32_Tpm).SpecVersion } catch { }
+$wmiTpmReady = $false
+try {
+  $wt = Get-CimInstance -Namespace root\cimv2\Security\MicrosoftTpm -ClassName Win32_Tpm -ErrorAction Stop
+  $tpmSpec = $wt.SpecVersion
+  $rdy = Invoke-CimMethod -InputObject $wt -MethodName IsReady -ErrorAction SilentlyContinue
+  if ($rdy -and $rdy.ReturnValue -eq 0 -and $rdy.IsReady) { $wmiTpmReady = $true }
+} catch { }
 
 $testSigning = $false
 try {
@@ -39,42 +45,53 @@ try {
 } catch { }
 $cksLicensed = ($cksLicVal -eq 1)
 
-$cks = $null
+$cksLockVal = -1
+try {
+  $lv = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Protected' -Name CustomKernelSignerLockedEnabled -ErrorAction Stop).CustomKernelSignerLockedEnabled
+  if ($null -ne $lv) { $cksLockVal = [int]$lv }
+} catch { }
+$cksLocked = ($cksLockVal -eq 1)
+
+$cks = $null; $epPol = $null
 try {
   $ci = CiTool.exe --list-policies -json 2>$null | ConvertFrom-Json
   $cks = $ci.Policies | Where-Object { $_.FriendlyName -like '*PS5-CKS*' } | Select-Object -First 1
+  $epPol = $ci.Policies | Where-Object { $_.PolicyID -eq '60fd87f8-4593-44a0-91b0-2e0da022f248' -and $_.IsEnforced } | Select-Object -First 1
 } catch { }
 
 $vdb = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Config' -Name VulnerableDriverBlocklistEnable -ErrorAction SilentlyContinue).VulnerableDriverBlocklistEnable
 $cv  = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue
 $osStr = if ($cv) { "$($cv.EditionID) $($cv.CurrentBuild).$($cv.UBR)" } else { 'unknown' }
 
-$cksPolicyText = if ($cks -and $cks.IsSignedPolicy -and $cks.IsEnforced -and $cks.IsAuthorized) {
+$cksPolicyText = if ($cks -and $cks.IsSignedPolicy -and $cks.IsEnforced -and $cks.IsAuthorized -and $cksLocked) {
   "$($cks.FriendlyName) (Signed, Authorized & Enforced)"
 } elseif ($cks -and $cksLicVal -eq 0) {
   "$($cks.FriendlyName) (Not Authorized - CustomKernelSigners=0 on $osStr; requires Win 11 Pro/Ent/Edu April 2026+ 26100.8328+)"
+} elseif ($cksLicVal -eq 1 -and -not $cksLocked) {
+  "Deferred (Compat mode: CustomKernelSigners=1, CustomKernelSignerLockedEnabled=$cksLockVal)"
 } elseif ($cks) {
-  "$($cks.FriendlyName) (Not Enforced - IsAuthorized=$($cks.IsAuthorized), IsEnforced=$($cks.IsEnforced))"
+  "$($cks.FriendlyName) (Not Enforced - IsAuthorized=$($cks.IsAuthorized), IsEnforced=$($cks.IsEnforced), LockedEnabled=$cksLockVal)"
 } else {
   'Not Installed'
 }
 
 $status = [ordered]@{
-  Version         = 'PSWloader v1.3.4-beta-r10'
-  OsBuild         = $osStr
-  SecureBoot      = if ($sb) { 'Active (UEFI Secure Boot ON)' } else { 'Inactive (OFF)' }
-  SecureBootOn    = $sb
-  Tpm2            = if ($tpmObj -and $tpmObj.TpmReady) { "Active ($tpmSpec)" } elseif ($tpmObj -and $tpmObj.TpmPresent) { 'Present (Not Ready)' } else { 'Not Present' }
-  Tpm2Ready       = [bool]($tpmObj -and $tpmObj.TpmReady)
-  TestSigning     = if ($testSigning) { 'ON (Test Mode)' } else { 'OFF (Production)' }
-  TestSigningOff  = (-not $testSigning)
-  CksLicensed     = $cksLicensed
-  CksLicenseValue = $cksLicVal
-  CksPolicy       = $cksPolicyText
-  CksAuthorized   = [bool]($cks -and $cks.IsAuthorized)
-  CksEnforced     = [bool]($cks -and $cks.IsEnforced)
-  CksActive       = [bool]($cks -and $cks.IsSignedPolicy -and $cks.IsEnforced -and $cks.IsAuthorized)
-  VulnDriverBlock = if ($vdb -eq 1) { 'Enabled (1)' } else { "Not set ($vdb)" }
+  Version          = 'PSWloader v1.4-beta-r7'
+  OsBuild          = $osStr
+  SecureBoot       = if ($sb) { 'Active (UEFI Secure Boot ON)' } else { 'Inactive (OFF)' }
+  SecureBootOn     = $sb
+  Tpm2             = if ($tpmObj -and $tpmObj.TpmReady) { "Active ($tpmSpec)" } elseif ($wmiTpmReady) { "Active ($tpmSpec - update PSWloader.elf for full PPI)" } elseif ($tpmObj -and $tpmObj.TpmPresent) { 'Present (Not Ready)' } else { 'Not Present' }
+  Tpm2Ready        = [bool](($tpmObj -and $tpmObj.TpmReady) -or $wmiTpmReady)
+  TestSigning      = if ($testSigning) { 'ON (Test Mode)' } else { 'OFF (Production)' }
+  TestSigningOff   = (-not $testSigning)
+  CksLicensed      = $cksLicensed
+  CksLicenseValue  = $cksLicVal
+  CksLockedEnabled = $cksLockVal
+  CksPolicy        = $cksPolicyText
+  CksAuthorized    = [bool]($cks -and $cks.IsAuthorized)
+  CksEnforced      = [bool]($cks -and $cks.IsEnforced)
+  CksActive        = [bool]($cks -and $cks.IsSignedPolicy -and $cks.IsEnforced -and $cks.IsAuthorized -and $cksLocked)
+  VulnDriverBlock  = if ($vdb -eq 1) { 'Enabled (1)' } else { "Not set ($vdb)" }
 }
 
 if ($Json) {

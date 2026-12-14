@@ -1,6 +1,17 @@
 /*
  * ps5pwr - PS5 platform power/indicator driver for native Windows 11.
  *
+ * ps5pwr v1.36.13 (PS5 Pro warm-reentry SMU wake & shutdown ordering): probe RESP==0 via GET_VERSION (ps5_smu_wake_if_zero),
+ *       and run oc_safe_reset/s5_quiesce in IRP_MJ_SHUTDOWN before bc250kmd enters D3 and halts RLC.
+ * ps5pwr v1.36.12 (PS5 Pro warm-reentry SMU poison fix): defer CPU bridge SMU access until IOCTL_PS5PWR_GPU_FW reports
+ *       viola_fw=1, unpoison g_smu up to 3 times on viola=1, and revive CPU bridge once WGP unlock succeeds.
+ * ps5pwr v1.36.11 (#94: 76 C GameOS-quiet EMC backup table + unified Default/Custom fan curve).
+ * ps5pwr v1.36.7 (r11 warm-restart freeze on "Restarting" at ~77 W, only with preset efficiency): the S5 IRP of a
+ *       restart was passed on at once while the hotplug thread was still leaving (btn_off/fc_stop over the ICC and the
+ *       per-core P-state reset over the SMU), so those transactions raced the firmware ResetSystem; the CPU boost window
+ *       (efficiency: ceiling 2400 MHz, cores remapped to P1..P7) stayed open into the firmware. Now S5 first stops the
+ *       LED and hotplug threads (bounded wait, 15 s), then closes the window and puts every core back to P0 - all
+ *       synchronously, before ICC power or the warm hand-over; nothing of ps5pwr touches ICC/SMU after that.
  * ps5pwr v1.33.0 (GitHub #33 #40 #43 #44, selfcheck 2026-12-01 of a PS5 Slim):
  *  - VERDE re-detection: the converter reports unplug + the EDID of the unchanged sink after every output start and after
  *       events-on. They are its own report, not a replug: no replay, no echo, no verdict count; a replay or program is no
@@ -301,7 +312,7 @@ typedef struct { PS5PWR_GFXCLK_OUT b; ULONG query_mhz, freq_mhz; } PS5PWR_GFXCLK
 typedef struct { ULONG size, major, minor, patch, caps; } PS5PWR_VERSION_OUT;
 #define PS5PWR_VER_MAJOR 1u
 #define PS5PWR_VER_MINOR 36u
-#define PS5PWR_VER_PATCH 6u
+#define PS5PWR_VER_PATCH 15u
 #define PS5PWR_CAPS (0x10000000u | 0x8000000u | 0x4000000u | 0x2000000u | 0x1000000u | 0x800000u | 0x400000u | 0x200000u | 0x100000u | 0x08u | 0x10u | 0x20u | 0x40u | 0x80u | 0x100u | 0x200u | 0x400u | 0x800u | 0x1000u | 0x2000u | 0x4000u | 0x8000u | 0x10000u | 0x20000u | 0x40000u | 0x80000u)   /* v1.36.0: 0x1000000 per-core MP1 CPU P-states 0x0B/0x0C, 0x2000000 read-only PS5 hardware RTC, 0x4000000 VERDE HDR EDID strip, 0x8000000 PS5 hardware buzzer IOCTL, 0x10000000 VERDE hotplug storm guard */   /* v1.35.0: 0x800000 FLAVA3 native FRL 4K100/120 + high-refresh TMDS */   /* v1.27.0: 0x80000 GPU_FW (Viola WGPs / SMU block) */   /* v1.24.0: 0x40000 own LED mix (Led\Mix) */   /* v1.23.0: 0x20000 LED colour + brightness */   /* v1.22.0: 0x10000 CPU clock bridge */   /* v1.21.0: 0x8000 CpbDis cleared at start */   /* v1.18.0: 0x4000 hotplug FLAVA3+VERDE, on by default */   /* v1.17.0: 0x2000 PS5 Linux fan curve in the driver */   /* v1.16.0: 0x1000 warm restart left to the firmware */   /* v1.15.0: 0x400 op 21 boost window ceiling, 0x800 BAPM op 3 GFX CAC scale */   /* v1.14.0: 0x200 OC ops 7..20 */   /* v1.13: 0x100 hotplug pick + program */
 #define IOCTL_PS5PWR_RTC_READ     CTL_CODE(0x8002, 0x913, METHOD_BUFFERED, FILE_READ_ACCESS)  /* v1.36.0: read-only PS5 hardware RTC = 0x8002644c */
 #define IOCTL_PS5PWR_CORE_PSTATE  CTL_CODE(0x8002, 0x914, METHOD_BUFFERED, FILE_READ_ACCESS)  /* v1.36.0: live per-core MP1 P-state query = 0x80026450 */
@@ -372,6 +383,7 @@ typedef struct _EXT {
     PKTHREAD led_thread; volatile LONG led_stop; HANDLE led_evt;   /* v1.23.0: LED thread, woken by a change of Parameters\Led */
     KEVENT hp_wake;
     volatile LONG hp_stop;
+    volatile LONG s5_quiet;                                /* v1.36.7: s5_quiesce ran */
     ULONG hp_cfg, hp_state, relax_n;
     KSPIN_LOCK log_lock;
     ULONG log_next;
@@ -400,10 +412,11 @@ typedef struct _EXT {
     PKEVENT pick_event; HANDLE pick_handle;   /* \BaseNamedObjects\PswHotplug */
     /* v1.17 PS5 Linux fan curve (thread + S5 path, always under icc_lock) */
     ULONG fc_cfg, fc_preset, fc_tries, fc_errors, fc_ticks, fc_polls;
+    ULONG fc_backup_target, fc_backup_min;
     UCHAR fc_custom[PS5_FC_CUSTOM_BYTES];
     BOOLEAN fc_custom_ok;
     LONG fc_phase, fc_wire_mode, fc_last_temp;
-    BOOLEAN fc_original_ok, fc_fault;
+    BOOLEAN fc_original_ok, fc_fault, fc_backup_on_emc;
     ULONGLONG fc_retry_at;
     struct ps5_fc_state fc;
     KBUGCHECK_CALLBACK_RECORD fc_bug;
@@ -621,6 +634,8 @@ static volatile LONG g_win_p2 = (LONG)PS5_SMU_BOOST_P2;   /* v1.22.0: floor of t
 static volatile LONG g_br_cur_p3, g_br_cur_p2, g_br_open;   /* window state as the bridge sent it; 0 = not sent / dropped */
 static volatile LONG g_last_gfx_req;                         /* last successful RequestGfxclk (op 1/6) - sent again after an entry */
 static volatile LONG g_is_viola;
+static volatile LONG g_viola_fw_ready = 0;
+static LONG g_viola_unpoison_tries = 0;
 static NTSTATUS gfxclk_call(const PS5PWR_GFXCLK_IN *in, PS5PWR_GFXCLK_OUT *o, ULONG *query_mhz, ULONG *freq_mhz)
 {
     PCI_SLOT_NUMBER slot; ULONG id = 0; uint32_t resp = 0, value = 0, q = 0, f = 0, queue = 0;
@@ -764,7 +779,7 @@ static void cpb_enable(void)
 #define PS5_MSR_PSTATE_DEF0   0xC0010064u
 #define PS5_CPU_CORES         8u
 static struct ps5_pstate g_br_ps[PS5_PSS_MAX];
-static ULONG g_br_n, g_br_init, g_br_dead, g_br_errs, g_br_low, g_br_ticks, g_br_entries, g_br_logged_ceiling = 0xffffffffu, g_br_logged_idx = 0xffffffffu;
+static ULONG g_br_n, g_br_init, g_br_dead, g_br_errs, g_br_low, g_br_high, g_br_ticks, g_br_entries, g_br_logged_ceiling = 0xffffffffu, g_br_logged_idx = 0xffffffffu;
 static ULONG g_br_cfg_on = 1, g_br_cfg_pause, g_br_cfg_cpu_max = 3500, g_br_cfg_cpu_min = 800, g_br_cfg_gpu_min = 500, g_br_cfg_gpu_max = 2230;
 static ULONG g_br_cpupstate_hw, g_br_cpupstate_cfg = 1, g_br_cpupstate_dead, g_br_cpupstate_updates, g_br_cpupstate_logged_mask = 0xffffffffu;
 static volatile LONG g_br_minidx;
@@ -789,8 +804,8 @@ static ULONG cpu_is_ps5_pstate_model(void)
     ULONG base_fam = (eax >> 8) & 0xFu;
     ULONG fam = base_fam == 0xFu ? base_fam + ((eax >> 20) & 0xFFu) : base_fam;
     ULONG model = ((eax >> 4) & 0xFu) | (((eax >> 16) & 0xFu) << 4);
-    /* 0x46: PS5 Launch (Oberon), 0x48: PS5 Slim (CFI-2000) - same P-state table (ps5-linux 768f934b) */
-    return (fam == 0x17u && (model == 0x46u || model == 0x48u)) ? 1u : 0u;
+    /* 0x46: PS5 Launch (Oberon), 0x48: PS5 Slim (CFI-2000), 0x4D: PS5 Pro (Viola) - per-core MP1 P-state control (0x0B/0x0C) */
+    return (fam == 0x17u && (model == 0x46u || model == 0x48u || model == 0x4Du)) ? 1u : 0u;
 }
 static ULONG cpu_phys_core_id(void)
 {
@@ -878,7 +893,7 @@ static ULONG br_pack_core_mask(void)
 }
 static void br_tick(int second)                               /* hotplug thread, every 250 ms */
 {
-    if (ps5_smu_blocked()) return;                            /* v1.27.0: PS5 Pro without the Viola firmware */
+    if (ps5_smu_blocked() || (g_is_viola && !g_viola_fw_ready)) return;   /* v1.27.0 / v1.36.12: wait on PS5 Pro until Viola firmware loads */
     ULONG idx, want, cur; uint32_t p2, p3; int rc;
     if (second) br_reload();
     if (g_br_dead) return;
@@ -893,11 +908,13 @@ static void br_tick(int second)                               /* hotplug thread,
         { ULONG v = g_br_cpupstate_hw; reg_set(L"CpuCorePstatesHw", REG_DWORD, &v, sizeof(v)); }
     }
     if (!g_br_cfg_on || g_br_n < 2) {
+        g_br_low = g_br_high = 0;
         if (g_br_open && !g_br_cfg_on) { (void)br_send(0, 0, 0); InterlockedExchange(&g_br_open, 0); g_br_cur_p3 = g_br_cur_p2 = 0; }
         if (!g_br_cfg_on) br_cores_reset_p0();
         return;
     }
     if (g_br_cfg_pause) {                                     /* window closed (the ThermalManager asks for it under full GPU load) */
+        g_br_low = g_br_high = 0;
         if (g_br_open) { (void)br_send(0, 0, 0); InterlockedExchange(&g_br_open, 0); g_br_cur_p3 = g_br_cur_p2 = 0; }
         br_cores_reset_p0();
         return;
@@ -906,11 +923,20 @@ static void br_tick(int second)                               /* hotplug thread,
     for (ULONG c = 0; c < PS5_CPU_CORES; c++) g_br_core_min[c] = 7;
     KeIpiGenericCall(br_ipi, 0);
     idx = (ULONG)g_br_minidx;
+    ULONG p0_cores = 0;
+    for (ULONG c = 0; c < PS5_CPU_CORES; c++) { if (g_br_core_min[c] == 0) p0_cores++; }
+    int want_boost = 0;
+    if (idx == 0) {
+        if (g_br_open || p0_cores >= 2) { g_br_high = 2; want_boost = 1; }
+        else if (++g_br_high >= 2) { want_boost = 1; }
+    } else {
+        g_br_high = 0;
+    }
 
-    /* v1.36.0 (ps5-linux 0f615dc9 / 768f934b): per-core MP1 P-state scaling when no core demands P0 boost */
+    /* v1.36.0 (ps5-linux 0f615dc9 / 768f934b): per-core MP1 P-state scaling when no multi-core/sustained P0 boost is active */
     int use_percore = (g_br_cpupstate_hw && g_br_cpupstate_cfg && !g_br_cpupstate_dead) ? 1 : 0;
     if (use_percore) {
-        if (idx == 0) {
+        if (want_boost) {
             /* Boost needed: put every core at P0 first so none stays stuck in a remapped SMU state, then enter boost window */
             g_br_low = 0;
             p2 = (g_br_cfg_gpu_min << 16) | g_br_cfg_cpu_min;
@@ -925,8 +951,8 @@ static void br_tick(int second)                               /* hotplug thread,
             }
             goto report;
         }
-        /* No core asks for P0: hold boost briefly (2 s) to prevent rapid flapping, then drop to per-core P-states */
-        if (g_br_open && ++g_br_low < 8) goto report;
+        /* No sustained/multi-core P0 request: hold boost briefly (1 s) to prevent flapping, then drop to per-core P-states */
+        if (g_br_open && ++g_br_low < 4) goto report;
         g_br_low = 0;
         if (g_br_open) {
             (void)br_send(0, 0, 0);
@@ -962,15 +988,14 @@ static void br_tick(int second)                               /* hotplug thread,
         }
     }
 
-    want = idx == 0 || idx >= g_br_n ? g_br_cfg_cpu_max : g_br_ps[idx].mhz;
-    if (idx >= g_br_n) want = g_br_cfg_cpu_max;
+    want = (want_boost || idx >= g_br_n) ? g_br_cfg_cpu_max : g_br_ps[idx].mhz;
     if (want > g_br_cfg_cpu_max) want = g_br_cfg_cpu_max;
     if (want < g_br_cfg_cpu_min) want = g_br_cfg_cpu_min;
     p2 = (g_br_cfg_gpu_min << 16) | g_br_cfg_cpu_min; p3 = (g_br_cfg_gpu_max << 16) | want;
     cur = (ULONG)g_br_cur_p3;
     if (++g_br_ticks >= 240) { g_br_ticks = 0; if (g_br_open) { g_br_cur_p3 = g_br_cur_p2 = 0; cur = 0; } }   /* v1.22.1: every 60 s again (the window may have been closed elsewhere) */
     if (g_br_open && cur == p3 && (ULONG)g_br_cur_p2 == p2) { g_br_low = 0; goto report; }
-    if (g_br_open && (ULONG)g_br_cur_p2 == p2 && (cur >> 16) == (p3 >> 16) && (p3 & 0xffffu) < (cur & 0xffffu) && ++g_br_low < 8) goto report;   /* down after 2 s (fewer switches under changing load) */
+    if (g_br_open && (ULONG)g_br_cur_p2 == p2 && (cur >> 16) == (p3 >> 16) && (p3 & 0xffffu) < (cur & 0xffffu) && ++g_br_low < 4) goto report;   /* down after 1 s (fewer switches under changing load) */
     g_br_low = 0;
     rc = br_send(1, p2, p3);
     if (rc == 0) { g_br_cur_p3 = (LONG)p3; g_br_cur_p2 = (LONG)p2; InterlockedExchange(&g_br_open, 1); g_br_errs = 0; g_br_entries++; }
@@ -1835,9 +1860,12 @@ static NTSTATUS fc_start(PEXT e, const uint8_t *table)
     if (!NT_SUCCESS(st)) return st;
     e->fc_original_ok = !ps5_fc_quiet_left(e->fc_original);
     if (!e->fc_original_ok) ps5_hp_log(e, "fan: servo table already quiet (earlier run), not restoring it");
-    ps5_fc_prepare_backup(e->fc_backup, e->fc_original);
+    ULONG b_tgt = e->fc_backup_target ? e->fc_backup_target : 80u;
+    ULONG b_min = e->fc_backup_min ? e->fc_backup_min : 10u;
+    ps5_fc_prepare_backup_ex(e->fc_backup, e->fc_original, b_tgt, b_min);
     st = fc_upload(e, e->fc_backup);
     if (!NT_SUCCESS(st)) { (void)fc_upload(e, e->fc_original); ps5_hp_log(e, "fan: backup table rejected 0x%08lx", st); return st; }
+    e->fc_backup_on_emc = TRUE;
     st = fc_read_duty(e, &duty);
     if (!NT_SUCCESS(st)) return st;
     ps5_fc_init(&e->fc, ps5_fc_duty_to_pwm(e->fc_original[2] | e->fc_original[3] << 8), ps5_fc_duty_to_pwm(duty));
@@ -1845,20 +1873,36 @@ static NTSTATUS fc_start(PEXT e, const uint8_t *table)
     else ps5_fc_set_preset(&e->fc, e->fc_preset);
     e->fc_phase = FC_RUNNING;
     if (!e->fc_bug_reg) e->fc_bug_reg = KeRegisterBugCheckCallback(&e->fc_bug, fc_bugcheck, e, sizeof(*e), (PUCHAR)"ps5pwr-fan");
-    ps5_hp_log(e, "fan: quiet curve on (preset %lu), MainSoC %d mC, duty %u", e->fc_preset, t, duty);
+    ps5_hp_log(e, "fan: quiet curve on (preset %lu, backup %lu C / %lu%%), MainSoC %d mC, duty %u", e->fc_preset, b_tgt, b_min, t, duty);
     return fc_tick(e);
+}
+static void fc_restore_original_locked(PEXT e, const char *why)
+{
+    if (!e->fc_backup_on_emc) return;
+    e->fc_backup_on_emc = FALSE;
+    const UCHAR *restore = e->fc_original_ok ? e->fc_original : e->fc_board_table;
+    NTSTATUS st = restore ? fc_upload(e, restore) : STATUS_SUCCESS;
+    e->fc_wire_mode = -1;
+    NTSTATUS st2 = fc_set_mode(e, PS5_FC_MODE_AUTO);
+    ps5_hp_log(e, "fan: GameOS table restored (%s): table 0x%08lx, auto 0x%08lx", why, st, st2);
+}
+static void fc_restore_original(PEXT e, const char *why)
+{
+    if (!e->fc_backup_on_emc || !e->mbox) return;
+    icc_acquire(e); fc_restore_original_locked(e, why); icc_release(e);
 }
 static void fc_stop_locked(PEXT e, const char *why, int keep_quiet)
 {
     if (e->fc_phase != FC_RUNNING) return;
     e->fc_phase = FC_IDLE;
-    /* v1.36.5 (#94): restore GameOS 4-zone table (PswFanOriginal or compiled-in board table fallback) and force EMC AUTO
-     * so neither GameOS nor an interrupted restart can ever inherit MANUAL 10% PWM or a 1-zone backup table. */
+    /* v1.36.5 (#94) / v1.4-PRE1: keep active profile's quiet backup table + AUTO across warm re-entry,
+     * and restore GameOS 4-zone table + AUTO on power-off / GameOS reboot / unload. */
     const UCHAR *restore = e->fc_original_ok ? e->fc_original : e->fc_board_table;
     NTSTATUS st = keep_quiet ? fc_upload(e, e->fc_backup) : restore ? fc_upload(e, restore) : STATUS_SUCCESS;
+    if (!keep_quiet) e->fc_backup_on_emc = FALSE;
     e->fc_wire_mode = -1;
     NTSTATUS st2 = fc_set_mode(e, PS5_FC_MODE_AUTO);
-    ps5_hp_log(e, "fan: curve off (%s): table 0x%08lx, auto 0x%08lx", why, st, st2);
+    ps5_hp_log(e, "fan: curve off (%s, %s): table 0x%08lx, auto 0x%08lx", why, keep_quiet ? "quiet-auto" : "gameos-auto", st, st2);
 }
 static void fc_stop(PEXT e, const char *why, int keep_quiet)
 {
@@ -1869,25 +1913,40 @@ static void fc_service(PEXT e)                               /* hotplug thread, 
 {
     if (!(e->fc_polls++ & 1)) {                              /* once per second */
         e->fc_cfg = reg_dword(L"FanCurve", 1) ? 1 : 0;
-        ULONG pr = reg_dword(L"FanPreset", PS5_FC_PRESET_EFFICIENCY);   /* v1.21.1: silent curve when unset */
-        if (pr > PS5_FC_PRESET_CUSTOM) pr = PS5_FC_PRESET_STANDARD;
+        ULONG pr = reg_dword(L"FanPreset", PS5_FC_PRESET_DEFAULT);    /* v1.36.11 (#94): unified Default (0) / Custom (3) */
+        if (pr != PS5_FC_PRESET_CUSTOM) pr = PS5_FC_PRESET_DEFAULT;
+        ULONG b_tgt = reg_dword(L"FanBackupTargetC", 80u);
+        if (b_tgt < 50u) b_tgt = 50u; else if (b_tgt > 85u) b_tgt = 85u;
+        ULONG b_min = reg_dword(L"FanBackupMinPct", 10u);
+        if (b_min < 10u) b_min = 10u; else if (b_min > 60u) b_min = 60u;
+        BOOLEAN backup_changed = (b_tgt != e->fc_backup_target || b_min != e->fc_backup_min);
+        e->fc_backup_target = b_tgt; e->fc_backup_min = b_min;
         UCHAR raw[PS5_FC_CUSTOM_BYTES];
         BOOLEAN has_custom = (pr == PS5_FC_PRESET_CUSTOM) && reg_binary(L"FanCustomCurve", raw, PS5_FC_CUSTOM_BYTES);
         BOOLEAN custom_changed = has_custom && (!e->fc_custom_ok || RtlCompareMemory(raw, e->fc_custom, PS5_FC_CUSTOM_BYTES) != PS5_FC_CUSTOM_BYTES);
         if (has_custom) { RtlCopyMemory(e->fc_custom, raw, PS5_FC_CUSTOM_BYTES); e->fc_custom_ok = TRUE; }
-        if (pr != e->fc_preset || custom_changed) {
+        if (pr != e->fc_preset || custom_changed || backup_changed) {
             if (e->fc_phase == FC_RUNNING) {
                 icc_acquire(e);
-                if (pr == PS5_FC_PRESET_CUSTOM && e->fc_custom_ok) ps5_fc_set_custom(&e->fc, e->fc_custom);
-                else ps5_fc_set_preset(&e->fc, pr);
+                if (pr != e->fc_preset || custom_changed) {
+                    if (pr == PS5_FC_PRESET_CUSTOM && e->fc_custom_ok) ps5_fc_set_custom(&e->fc, e->fc_custom);
+                    else ps5_fc_set_preset(&e->fc, pr);
+                }
+                if (backup_changed) {
+                    ps5_fc_prepare_backup_ex(e->fc_backup, e->fc_original, b_tgt, b_min);
+                    (void)fc_upload(e, e->fc_backup);
+                }
                 icc_release(e);
-                ps5_hp_log(e, "fan: preset %lu -> %lu%s", e->fc_preset, pr, custom_changed ? " (custom updated)" : "");
+                if (pr != e->fc_preset || custom_changed)
+                    ps5_hp_log(e, "fan: preset %lu -> %lu%s", e->fc_preset, pr, custom_changed ? " (custom updated)" : "");
+                if (backup_changed)
+                    ps5_hp_log(e, "fan: backup table updated (target %lu C, min %lu%%)", b_tgt, b_min);
             }
             e->fc_preset = pr;
         }
     }
     if (e->btn_sx) return;                                    /* leaving S0: dispatch_power restored the table */
-    if (!e->fc_cfg) { fc_stop(e, "FanCurve 0", 0); e->fc_tries = 0; return; }
+    if (!e->fc_cfg) { fc_stop(e, "FanCurve 0", 0); fc_restore_original(e, "FanCurve 0"); e->fc_tries = 0; return; }
     if (e->fc_phase == FC_RUNNING) { icc_acquire(e); (void)fc_tick(e); icc_release(e); return; }
     if (e->fc_tries >= 3 || now_ms() < e->fc_retry_at) return;
     const uint8_t *table = fc_board(e);
@@ -1947,6 +2006,7 @@ static VOID hp_thread(PVOID ctx)
     }
     btn_off(e, "thread stops");                          /* v1.10: stop/remove/unload/S5 - mbox still mapped here */
     fc_stop(e, "thread stops", 0);                          /* v1.17: original servo table + firmware auto */
+    fc_restore_original(e, "thread stops");
     br_cores_reset_p0();                                 /* v1.36.0: leave every CPU core at P0 on stop/S5 */
     ps5_hp_log(e, "hotplug: thread stops");
     PsTerminateSystemThread(STATUS_SUCCESS);
@@ -2185,6 +2245,26 @@ static NTSTATUS dispatch_pnp(PDEVICE_OBJECT d, PIRP irp)
     }
 }
 
+/* v1.36.7: PASSIVE, once per S5 - threads stopped and waited for (at most 15 s each: one ICC deadline of 12 s + margin),
+ * then the clock bridge is left like at power-on: window closed, every core at P0. A thread that does not stop in time
+ * keeps its reference (stop/remove/unload wait for it again). */
+static void s5_quiesce(PEXT e)
+{
+    LARGE_INTEGER to; to.QuadPart = -10LL * 1000 * 1000 * 15;
+    if (InterlockedExchange(&e->s5_quiet, 1)) return;
+    InterlockedExchange(&e->led_stop, 1);
+    if (e->led_evt) (void)ZwSetEvent(e->led_evt, NULL);
+    if (e->led_thread && KeWaitForSingleObject(e->led_thread, Executive, KernelMode, FALSE, &to) == STATUS_SUCCESS) {
+        ObDereferenceObject(e->led_thread); e->led_thread = NULL;
+    }
+    InterlockedExchange(&e->hp_stop, 1);
+    KeSetEvent(&e->hp_wake, IO_NO_INCREMENT, FALSE);
+    if (e->hp_thread && KeWaitForSingleObject(e->hp_thread, Executive, KernelMode, FALSE, &to) == STATUS_SUCCESS) {
+        ObDereferenceObject(e->hp_thread); e->hp_thread = NULL;
+    }
+    if (InterlockedExchange(&g_br_open, 0)) { (void)br_send(0, 0, 0); g_br_cur_p3 = g_br_cur_p2 = 0; }
+    br_cores_reset_p0();
+}
 /* ---------------------------------------------------------------- power: S5 -> ICC off / reboot */
 static NTSTATUS dispatch_power(PDEVICE_OBJECT d, PIRP irp)
 {
@@ -2207,8 +2287,18 @@ static NTSTATUS dispatch_power(PDEVICE_OBJECT d, PIRP irp)
         else {
             InterlockedExchange(&e->btn_sx, 1);
             if (KeGetCurrentIrql() == PASSIVE_LEVEL) {
+                int is_s5 = (s->Parameters.Power.State.SystemState == PowerSystemShutdown);
+                int reboot = (s->Parameters.Power.ShutdownType == PowerActionShutdownReset);
+                UCHAR warm = 0; ULONG wl = sizeof(warm);
+                int is_warm = is_s5 && reboot && NT_SUCCESS(fw_var(L"PswWarmReentry", &warm, &wl)) && warm == 1;
                 btn_off(e, s->Parameters.Power.State.SystemState == PowerSystemShutdown ? "S5" : "Sx");
-                fc_stop(e, s->Parameters.Power.State.SystemState == PowerSystemShutdown ? "S5" : "Sx", 0);   /* v1.36.5 (#94): always restore GameOS 4-zone table + AUTO */
+                if (is_warm) {
+                    fc_stop(e, "S5 warm", 1);                  /* keep active profile's quiet backup + AUTO across warm reboot */
+                } else {
+                    fc_stop(e, is_s5 ? "S5" : "Sx", 0);
+                    fc_restore_original(e, is_s5 ? "S5" : "Sx");
+                }
+                if (is_s5) s5_quiesce(e);   /* v1.36.7 */
             }
         }
     }
@@ -2270,6 +2360,7 @@ static NTSTATUS dispatch_ctl(PDEVICE_OBJECT d, PIRP irp)
         if (what > 1) return complete(irp, STATUS_INVALID_PARAMETER, 0);
         icc_acquire(e);
         fc_stop_locked(e, "IOCTL power", 0);           /* v1.36.5 (#94): never cut power/reboot to GameOS while EMC is in MANUAL */
+        fc_restore_original_locked(e, "IOCTL power");
         btn_off_locked(e, "IOCTL power");              /* v1.10: F20 on the direct path as well */
         e->power_result = icc_power_robust(e, (int)what);
         icc_release(e);
@@ -2469,14 +2560,45 @@ static NTSTATUS dispatch_ctl(PDEVICE_OBJECT d, PIRP irp)
         if (!g_is_viola) {
             o->state = 0;                                     /* Fat/Slim: the SMU stays as it is */
         } else {
-            uint32_t b = 0, a = 0;
+            uint32_t b = 0, a = 0, smu_ver = 0;
+            int wake_rc = 0, wake_ran = 0;
             ExAcquireFastMutex(&g_smn_lock);
-            if (viola) { ps5_smu_set_blocked(0); o->result = ps5_smu_viola_enable_wgps(&g_smu_ops, &g_smu, &b, &a); o->state = 1; }
-            else { ps5_smu_set_blocked(1); o->result = -7; o->state = 2; }
+            if (viola) {
+                ps5_smu_set_blocked(0);
+                if (!g_smu.poisoned || g_viola_unpoison_tries < 3) {
+                    if (g_smu.poisoned) {
+                        g_smu.poisoned = 0;
+                        g_viola_unpoison_tries++;
+                    }
+                    wake_rc = ps5_smu_wake_if_zero(&g_smu_ops, &g_smu, &smu_ver);
+                    wake_ran = 1;
+                    if (wake_rc == 0) o->result = ps5_smu_viola_enable_wgps(&g_smu_ops, &g_smu, &b, &a);
+                    else o->result = wake_rc;
+                } else {
+                    wake_rc = -2;
+                    o->result = -2;
+                }
+                o->state = 1;
+                if (o->result == 0) {
+                    InterlockedExchange(&g_viola_fw_ready, 1);
+                    g_br_dead = 0;
+                    g_br_errs = 0;
+                }
+            } else {
+                InterlockedExchange(&g_viola_fw_ready, 0);
+                ps5_smu_set_blocked(1);
+                o->result = -7;
+                o->state = 2;
+            }
             ExReleaseFastMutex(&g_smn_lock);
             o->before = b; o->after = a;
-            if (g_fdo_ext) ps5_hp_log(g_fdo_ext, "viola: GPU %04lx viola firmware %lu -> %s, WGPs %u -> %u (rc %ld)", gpu, viola,
-                                      viola ? "WGPs enabled" : "SMU blocked", b, a, o->result);
+            if (g_fdo_ext) ps5_hp_log(g_fdo_ext, "viola: %04lx fw=%lu %s wgp=%u->%u rc=%ld wake=%d ver=%08lx", gpu, viola,
+                                      viola ? "WGPs enabled" : "SMU blocked", b, a, o->result, wake_rc, (unsigned long)smu_ver);
+            if (wake_ran) {
+                ULONG w = (ULONG)(LONG)wake_rc, sv = (ULONG)smu_ver;
+                reg_set(L"ViolaSmuWakeRc", REG_DWORD, &w, sizeof(w));
+                reg_set(L"ViolaSmuVer", REG_DWORD, &sv, sizeof(sv));
+            }
         }
         reg_set(L"ViolaFirmware", REG_DWORD, &viola, sizeof(viola));
         reg_set(L"ViolaState", REG_DWORD, &o->state, sizeof(o->state));
@@ -2569,7 +2691,13 @@ static NTSTATUS dispatch_shutdown(PDEVICE_OBJECT d, PIRP irp)
             InterlockedExchange(&e->hp_stop, 1);
             KeSetEvent(&e->hp_wake, IO_NO_INCREMENT, FALSE);
             btn_off(e, "IRP_MJ_SHUTDOWN");             /* v1.36.6: turn off + drain button ICC notifications early so queued presses never stall restart */
-            fc_stop(e, "IRP_MJ_SHUTDOWN", 0);          /* v1.36.5 (#94): restore EMC AUTO + GameOS table early */
+            {
+                UCHAR warm = 0; ULONG wl = sizeof(warm);
+                int is_warm = NT_SUCCESS(fw_var(L"PswWarmReentry", &warm, &wl)) && warm == 1;
+                fc_stop(e, "IRP_MJ_SHUTDOWN", is_warm ? 1 : 0);
+            }
+            oc_safe_reset("IRP_MJ_SHUTDOWN");          /* v1.36.13: finish SMU cleanup before bc250kmd enters D3 and halts RLC */
+            s5_quiesce(e);
         }
     }
     return complete(irp, STATUS_SUCCESS, 0);
@@ -2590,6 +2718,7 @@ static NTSTATUS add_device(PDRIVER_OBJECT drv, PDEVICE_OBJECT pdo)
     if (!NT_SUCCESS(st)) return st;
     PEXT e = d->DeviceExtension;
     RtlZeroMemory(e, sizeof(*e));
+    e->fc_backup_target = 80u; e->fc_backup_min = 10u;
     ExInitializeFastMutex(&e->icc_lock);
     e->self = d; e->hp.log_ctx = e;                 /* v1.4 */
     e->hp.extra_note = btn_note; e->hp.extra_ctx = e;   /* v1.10 power button tap */

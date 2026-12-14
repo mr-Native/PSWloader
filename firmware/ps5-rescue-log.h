@@ -371,7 +371,7 @@ STATIC VOID Ps5RescueDumpDisksAndVolumes(EFI_FILE_PROTOCOL *Out, EFI_HANDLE Sele
         }
       }
 
-      Ps5RescueCheckEfiFile(Out, Root, L"\\pswloader.txt", "pswloader.txt (rescue trigger)");
+      Ps5RescueCheckEfiFile(Out, Root, L"\\PSWLOGS\\pswloader.txt", "PSWLOGS\\pswloader.txt (rescue log)");
       Ps5RescueCheckEfiFile(Out, Root, L"\\PSW\\pswloader-upl.bin", "PSW\\pswloader-upl.bin");
       Ps5RescueCheckEfiFile(Out, Root, L"\\PSW\\pswloader-kernel.bin", "PSW\\pswloader-kernel.bin");
       Ps5RescueCheckEfiFile(Out, Root, L"\\PSW\\lib\\firmware\\amdgpu\\viola_rlc.bin", "PSW\\lib\\firmware\\amdgpu\\viola_rlc.bin");
@@ -382,9 +382,10 @@ STATIC VOID Ps5RescueDumpDisksAndVolumes(EFI_FILE_PROTOCOL *Out, EFI_HANDLE Sele
       Ps5RescueCheckEfiFile(Out, Root, L"\\PS5UEFI.CFG", "PS5UEFI.CFG");
       Ps5RescueCheckEfiFile(Out, Root, L"\\autounattend.xml", "autounattend.xml");
 
-      /* List root directory entries on volumes carrying \pswloader.txt */
+      /* List root directory entries on volumes carrying \PSWLOGS\pswloader.txt or legacy \pswloader.txt */
       EFI_FILE_PROTOCOL *Probe = NULL;
-      if (!EFI_ERROR(Root->Open(Root, &Probe, L"\\pswloader.txt", EFI_FILE_MODE_READ, 0)) && Probe != NULL) {
+      if ((!EFI_ERROR(Root->Open(Root, &Probe, L"\\PSWLOGS\\pswloader.txt", EFI_FILE_MODE_READ, 0)) ||
+           !EFI_ERROR(Root->Open(Root, &Probe, L"\\pswloader.txt", EFI_FILE_MODE_READ, 0))) && Probe != NULL) {
         Probe->Close(Probe);
         Ps5RescueAppendStr(Out, "    Root directory entries:\n");
         Root->SetPosition(Root, 0);
@@ -457,8 +458,9 @@ STATIC VOID Ps5RescueLogWrite(CONST CHAR8 *Stage, EFI_HANDLE Selected, CONST CHA
       continue;
     if (EFI_ERROR(Fs->OpenVolume(Fs, &Root)) || Root == NULL)
       continue;
-    /* Strictly opt-in: NEVER create \pswloader.txt, only open if it already exists in root */
-    if (EFI_ERROR(Root->Open(Root, &File, L"\\pswloader.txt", EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, 0)) || File == NULL) {
+    /* Strictly opt-in: try \PSWLOGS\pswloader.txt first, fall back to legacy \pswloader.txt */
+    if ((EFI_ERROR(Root->Open(Root, &File, L"\\PSWLOGS\\pswloader.txt", EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, 0)) &&
+         EFI_ERROR(Root->Open(Root, &File, L"\\pswloader.txt", EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, 0))) || File == NULL) {
       Root->Close(Root);
       continue;
     }

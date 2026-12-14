@@ -38,8 +38,6 @@ static inline int ps5_fan_duty(const unsigned char *reply, unsigned bytes, unsig
     *duty = (unsigned)reply[2] | (unsigned)reply[3] << 8;
     return *duty <= 1024u ? 0 : -1;
 }
-/* preset (Ps5PowerPreset 0 efficiency, 1 standard, 2 oc) -> target C. r5.23: 72 / 70 / 66 = the FanTargetC of
- * ThermalManager v1.6+ presets, so the fan is as quiet before Windows (and in Windows Setup, where no ThermalManager runs)
- * as in Windows; before: 65 / 60 / 50, noticeably louder during setup. */
-static inline unsigned ps5_fan_target_for_preset(unsigned preset) { return preset == 0 ? 72u : preset == 2 ? 66u : 70u; }
+/* preset (Ps5PowerPreset) -> GameOS-quiet 80 C target for UEFI, setup, and freeze failsafe (#94). */
+static inline unsigned ps5_fan_target_for_preset(unsigned preset) { (void)preset; return 80u; }
 #endif

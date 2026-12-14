@@ -8,7 +8,7 @@ Class       = System
 ClassGUID   = {4d36e97d-e325-11ce-bfc1-08002be10318}
 Provider    = %Mfg%
 CatalogFile = ps5btx.cat
-DriverVer   = 12/08/2026,0.10.2.0
+DriverVer   = 12/13/2026,0.10.4.0
 PnpLockdown = 1
 
 [Manufacturer]
@@ -24,6 +24,7 @@ PnpLockdown = 1
 ps5btx.sys = 1
 BT_RAM_CODE_MT7961_1_2_hdr.bin = 1
 BT_RAM_CODE_MT7961_1a_2_hdr.bin = 1
+BT_RAM_CODE_MT7925_1_1_hdr.bin = 1
 
 [DestinationDirs]
 DefaultDestDir = 13
@@ -38,6 +39,7 @@ ps5btx.sys
 [PS5BTX.FwFiles]
 BT_RAM_CODE_MT7961_1_2_hdr.bin
 BT_RAM_CODE_MT7961_1a_2_hdr.bin
+BT_RAM_CODE_MT7925_1_1_hdr.bin
 
 [PS5BTX.HW]
 AddReg = PS5BTX.HW.Reg

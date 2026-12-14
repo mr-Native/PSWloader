@@ -155,9 +155,13 @@ static int PhyStep2(int n)
     ULONG o = UsbPhyOff(n), m = 0;
     XSet(o + 0x814, 15); KeStallExecutionProcessor(2); XSet(o + 0x110, 8);
     XAnd(o + 0x100, 0xff000000); XOr(o + 0x100, 0x400); XSet(o + 0x100, 24);
-    for (int a = 100; a; a--) { m = XR(o + 0x10c); KeStallExecutionProcessor(2); if (m) break; }
+    for (int a = 1000; a; a--) { m = XR(o + 0x10c); KeStallExecutionProcessor(2); if (m) break; }
     XClr(o + 0x100, 24); XClr(o + 0x110, 8);
-    if (!m) return -1;
+    if (!m) {
+        XClr(o + 0x814, 15);
+        LogF("phy%d: no calibration measurement (using default trim)", n);
+        return 0;
+    }
     ULONG cal = (ULONG)((0xb9000ULL / m) / 1000);
     XAnd(o + 0x814, 0xffff8fff); XOr(o + 0x814, cal << 12); XClr(o + 0x814, 15);
     return 0;
@@ -380,9 +384,13 @@ static int DeviceUp(void)
     c = (ULONG *)Ctx(gInCtx, 1 + gDciBout); c[1] = (3 << 1) | (2 << 3) | ((ULONG)gMpsBout << 16);
     c[2] = (ULONG)gBulkOut.p | 1; c[3] = (ULONG)(gBulkOut.p >> 32); c[4] = 512;
     if (Command((ULONG)gInPa, (ULONG)(gInPa >> 32), 0, (12 << 10) | (gSlot << 24), NULL)) return -1;
-    LogF("device: configured, int %02x/%u bulk in %02x/%u bulk out %02x/%u", gEpInt, gMpsInt, gEpBin, gMpsBin, gEpBout, gMpsBout);
+    LogF("device: configured, int %02x/%u(iv %u) bulk in %02x/%u bulk out %02x/%u", gEpInt, gMpsInt, gIvInt, gEpBin, gMpsBin, gEpBout, gMpsBout);
     return 0;
 }
+
+static void ArmEvent(void);
+static void FreeRings(void);
+static void MtkBtInit(int allowReset);
 
 /* ------------------------------------------------------------------------------------------------ MediaTek WMT init (0E8D:3603/3605) */
 static int MtkRegRead(ULONG reg, ULONG *val)
@@ -392,10 +400,64 @@ static int MtkRegRead(ULONG reg, ULONG *val)
     *val = (ULONG)gBuf[0] | ((ULONG)gBuf[1] << 8) | ((ULONG)gBuf[2] << 16) | ((ULONG)gBuf[3] << 24);
     return 0;
 }
+static int MtkUhwRegRead(ULONG reg, ULONG *val)
+{
+    ULONG got = 0;
+    if (Control(0xDE, 0x01, (USHORT)(reg >> 16), (USHORT)(reg & 0xFFFF), 4, 1, NULL, &got) || got < 4) return -1;
+    *val = (ULONG)gBuf[0] | ((ULONG)gBuf[1] << 8) | ((ULONG)gBuf[2] << 16) | ((ULONG)gBuf[3] << 24);
+    return 0;
+}
 static int MtkUhwRegWrite(ULONG reg, ULONG val)
 {
     UCHAR b[4] = { (UCHAR)val, (UCHAR)(val >> 8), (UCHAR)(val >> 16), (UCHAR)(val >> 24) };
     return Control(0x5E, 0x02, (USHORT)(reg >> 16), (USHORT)(reg & 0xFFFF), 4, 0, b, NULL);
+}
+static void MtkClearEndpoints(void)
+{
+    if (gEpInt) (void)Control(0x02, 0x01, 0, gEpInt, 0, 0, NULL, NULL);
+    if (gEpBin) (void)Control(0x02, 0x01, 0, gEpBin, 0, 0, NULL, NULL);
+    if (gEpBout) (void)Control(0x02, 0x01, 0, gEpBout, 0, 0, NULL, NULL);
+}
+static int MtkProbeHciReset(void)
+{
+    static const UCHAR rst[3] = { 0x03, 0x0C, 0x00 };
+    TRB ev;
+    ArmEvent();
+    if (Control(0x20, 0, 0, 0, 3, 0, rst, NULL)) return -1;
+    if (WaitEvent(32, gDciInt, 500, &ev)) {
+        LogF("mtk: hci_reset probe timed out on ep %02x", gEpInt);
+        return -1;
+    }
+    gEvArmed = 0;
+    ULONG cc = ev.d[2] >> 24;
+    ULONG n = (cc == 1 || cc == 13) ? (gMpsInt - (ev.d[2] & 0xFFFFFF)) : 0;
+    LogF("mtk: hci_reset probe ok (cc=%u len=%u first=%02x %02x %02x)",
+         cc, n, n > 0 ? EVB[0] : 0, n > 1 ? EVB[1] : 0, n > 2 ? EVB[2] : 0);
+    return (cc == 1 || cc == 13) ? 0 : -1;
+}
+static void MtkSubsysReset7925(void)
+{
+    ULONG val = 0;
+    if (MtkUhwRegRead(0x70028610, &val) == 0) {
+        val |= (1UL << 5);
+        (void)MtkUhwRegWrite(0x70028610, val);
+    }
+    if (MtkUhwRegRead(0x70028610, &val) == 0) {
+        val = (val & 0xFFFF00FFUL) | (1UL << 13);
+        (void)MtkUhwRegWrite(0x70028610, val);
+    }
+    (void)MtkUhwRegWrite(0x74011890, 0x00010001UL);
+    if (MtkUhwRegRead(0x70028610, &val) == 0) {
+        val |= (1UL << 0);
+        (void)MtkUhwRegWrite(0x70028610, val);
+    }
+    Sleep(100000);
+    if (MtkUhwRegRead(0x70028610, &val) == 0) {
+        val |= (1UL << 31);
+        (void)MtkUhwRegWrite(0x70028610, val);
+    }
+    LogF("mtk: 7925 connv3 subsys reset issued");
+    Sleep(300000);
 }
 static int MtkWmtSync(UCHAR op, UCHAR flag, const UCHAR *data, USHORT dlen, UCHAR *outFlag, USHORT *outStatus)
 {
@@ -446,7 +508,7 @@ static UCHAR *MtkReadFwFile(PCWSTR path, ULONG *outSize)
     *outSize = sz;
     return buf;
 }
-static void MtkBtInit(void)
+static void MtkBtInit(int allowReset)
 {
     ULONG devId = 0, fwVer = 0, fwFlav = 0;
     MtkRegRead(0x70010200, &devId);
@@ -457,9 +519,11 @@ static void MtkBtInit(void)
 
     /* Optional ROM patch download (79xx format, mirrors Linux btmtk_setup_firmware_79xx):
      * if GameOS already loaded the BT firmware, the chip replies PATCH_DONE (flag=2) per section and we skip. */
-    if (devId == 0x7961 || devId == 0x7921) {
-        PCWSTR fwPath = fwFlav ? L"\\SystemRoot\\System32\\drivers\\BT_RAM_CODE_MT7961_1a_2_hdr.bin"
-                               : L"\\SystemRoot\\System32\\drivers\\BT_RAM_CODE_MT7961_1_2_hdr.bin";
+    if (devId == 0x7961 || devId == 0x7921 || devId == 0x7925) {
+        PCWSTR fwPath = (devId == 0x7925)
+            ? L"\\SystemRoot\\System32\\drivers\\BT_RAM_CODE_MT7925_1_1_hdr.bin"
+            : (fwFlav ? L"\\SystemRoot\\System32\\drivers\\BT_RAM_CODE_MT7961_1a_2_hdr.bin"
+                      : L"\\SystemRoot\\System32\\drivers\\BT_RAM_CODE_MT7961_1_2_hdr.bin");
         ULONG fwSz = 0;
         UCHAR *fw = MtkReadFwFile(fwPath, &fwSz);
         if (fw) {
@@ -511,6 +575,23 @@ static void MtkBtInit(void)
     UCHAR on = 1, fl = 0xFF; USHORT st = 0;
     int rcFc = MtkWmtSync(0x06, 0x00, &on, 1, &fl, &st);
     LogF("mtk: ep_rst=%d func_ctrl=%d flag=%u status=%04x", rcEp, rcFc, fl, st);
+
+    if (devId == 0x7925 && MtkProbeHciReset() != 0) {
+        UCHAR off = 0;
+        (void)MtkWmtSync(0x06, 0x00, &off, 1, &fl, &st);
+        Sleep(50000);
+        MtkClearEndpoints();
+        (void)MtkWmtSync(0x06, 0x00, &on, 1, &fl, &st);
+        if (MtkProbeHciReset() != 0 && allowReset) {
+            MtkSubsysReset7925();
+            FreeRings();
+            if (!PhyInit() && !XhciStart() && !DeviceUp() && gVid == 0x0E8D) {
+                MtkBtInit(0);
+            } else {
+                LogF("mtk: 7925 re-init after connv3 subsys reset failed");
+            }
+        }
+    }
 }
 static void Halt(void)
 {
@@ -609,7 +690,7 @@ static int RecoverController(const char *why)
         LogF("recover: failed");
         return -1;
     }
-    if (gVid == 0x0E8D) MtkBtInit();
+    if (gVid == 0x0E8D) MtkBtInit(1);
     ps5_iw620_bt_clear_key(&gIwQuirks);
     ArmEvent(); ArmAcl();
     LogF("recover: ok (slot %u port %u)", gSlot, gPort);
@@ -657,7 +738,7 @@ static VOID PollThread(PVOID ctx)
     LARGE_INTEGER ms1; ms1.QuadPart = -10000; ULONG tick = 0, recFail = 0;
     ExSetTimerResolution(10000, TRUE);
     while (!gStop) {
-        if (!gLog && tick % 1000 == 0) { LogOpen(); if (gLog) LogF("==== ps5btx v0.10.2 log opened late (boot start: C: was not ready)"); }   /* v0.10 */
+        if (!gLog && tick % 1000 == 0) { LogOpen(); if (gLog) LogF("==== ps5btx v0.10.4 log opened late (boot start: C: was not ready)"); }   /* v0.10.4 */
         WDFREQUEST r;
         while (NT_SUCCESS(WdfIoQueueRetrieveNextRequest(gWriteQ, &r))) {   /* v0.4: Information = sizeof(ULONG) (bytes written in the output) */
             NTSTATUS ws = DoWrite(r); WdfRequestCompleteWithInformation(r, ws, NT_SUCCESS(ws) ? sizeof(ULONG) : 0); }
@@ -774,7 +855,7 @@ static void FreeAll(void)
 static NTSTATUS PrepareHw(WDFDEVICE dev, WDFCMRESLIST raw, WDFCMRESLIST tr)
 {
     UNREFERENCED_PARAMETER(raw);
-    LogOpen(); LogF("==== ps5btx v0.10.2 start");
+    LogOpen(); LogF("==== ps5btx v0.10.4 start");
     for (ULONG i = 0; i < WdfCmResourceListGetCount(tr); i++) {
         PCM_PARTIAL_RESOURCE_DESCRIPTOR d = WdfCmResourceListGetDescriptor(tr, i);
         if (d->Type == CmResourceTypeMemory && !gXhci && d->u.Memory.Length >= 0x130000) {
@@ -795,7 +876,7 @@ static NTSTATUS PrepareHw(WDFDEVICE dev, WDFCMRESLIST raw, WDFCMRESLIST tr)
     LogF("salina chip %06x trace length word %08x", gChip, gLenWord);
     if (!gChip) { FreeAll(); return STATUS_DEVICE_CONFIGURATION_ERROR; }
     if (PhyInit() || XhciStart() || DeviceUp()) { LogF("start failed"); FreeAll(); return STATUS_DEVICE_NOT_READY; }
-    if (gVid == 0x0E8D) MtkBtInit();
+    if (gVid == 0x0E8D) MtkBtInit(1);
     {
         ULONG leFix = RegReadDword(L"Iw620LeFix", 1u);
         ULONG lkFix = RegReadDword(L"Iw620LinkKeyFix", 1u);
@@ -831,7 +912,7 @@ static NTSTATUS D0Entry(WDFDEVICE dev, WDF_POWER_DEVICE_STATE prev)
     if (prev == WdfPowerDeviceD3Final || gThread) return STATUS_SUCCESS;
     LogF("d0entry: resuming from D%d", (int)(prev - WdfPowerDeviceD0));
     if (PhyInit() || XhciStart() || DeviceUp()) { LogF("d0entry: failed"); return STATUS_DEVICE_NOT_READY; }
-    if (gVid == 0x0E8D) MtkBtInit();
+    if (gVid == 0x0E8D) MtkBtInit(1);
     gStop = 0; HANDLE h; OBJECT_ATTRIBUTES oa; InitializeObjectAttributes(&oa, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
     NTSTATUS st = PsCreateSystemThread(&h, THREAD_ALL_ACCESS, &oa, NULL, NULL, PollThread, NULL);
     if (NT_SUCCESS(st)) { ObReferenceObjectByHandle(h, THREAD_ALL_ACCESS, *PsThreadType, KernelMode, (PVOID *)&gThread, NULL); ZwClose(h); }

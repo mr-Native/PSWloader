@@ -7,7 +7,8 @@ Class       = Extension
 ClassGuid   = {e2f84ce7-8efa-411c-aa69-97454ca4cb57}
 ExtensionId = {12ea1901-7342-487c-bbca-f4744b82d03a}
 Provider    = %Provider%
-DriverVer   = 11/30/2026,0.9.0.0
+; v1.4-beta-r6: PS5 Pro xHCI (1022:13DE/13DD) Stage 2 1-MSI on CPU 0 single-descriptor resource clamp
+DriverVer   = 12/13/2026,0.9.6.0
 CatalogFile = ps5nvmsi.cat
 PnpLockdown = 1
 
@@ -53,7 +54,7 @@ DisplayName    = %Desc%
 ServiceType    = 1
 StartType      = 0
 ErrorControl   = 1
-LoadOrderGroup = "SCSI miniport"
+LoadOrderGroup = "System Bus Extender"
 ServiceBinary  = %13%\ps5nvmsi.sys
 AddReg         = ServiceReg
 

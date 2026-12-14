@@ -1,5 +1,5 @@
 <#
-PSWSelfCheck.ps1 v1.15.2 (v1.15.2: HDMI sound - a display without speakers is no finding any more, only real faults of the HDMI audio path are; v1.15.1: the drive read/write test gets its random seed again - the assignment sat inside a comment; v1.15: PS5 Pro GPU check - Viola firmware and 60 compute units; v1.14: dedicated HDMI audio check (controller, codec, graphics driver audio start, HDMI output, audio services); v1.13: Free space and Network carry fix keys for troubleshooting (freespace, network), no "Troubleshooting does ..." sentences in the findings; v1.12: -ChecksOnly reports each finished check to dashboard\check-progress.txt; v1.11: checks.json carries the drive read/write results for the Dashboard, Network check names Wi-Fi/Ethernet; v1.10: read/write check of every drive; v1.7: -ChecksOnly [-ResultFile] for the PSWloader Dashboard; v1.6: console identity, ps5pwr live log, driver parameters, start history, summary.json, anonymized zip; v1.5: -Gui - window in the PSWloader look with progress, then Open folder / Open an issue on GitHub; Start menu "PSWloader Support"; v1.4: NVMe of any vendor; v1.3: SetupComplete and specialize logs; v1.2: memory integrity / VBS state in the summary) - collects everything support needs into one zip.
+PSWSelfCheck.ps1 v1.15.4 (v1.15.4: the registry keys of every USB 3 host controller (MSI limit, CPU affinity); v1.15.3: the graphics driver's start logs in full - every start record of the driver (dev\kmd-startrecord-*.txt, params-bc250kmd.txt cuts them to "...") and its log ring files Logs\ring-*.log (dev\kmd-ring), which hold the early lines such as why a PS5 Pro did not load the Viola firmware; v1.15.2: HDMI sound - a display without speakers is no finding any more, only real faults of the HDMI audio path are; v1.15.1: the drive read/write test gets its random seed again - the assignment sat inside a comment; v1.15: PS5 Pro GPU check - Viola firmware and 60 compute units; v1.14: dedicated HDMI audio check (controller, codec, graphics driver audio start, HDMI output, audio services); v1.13: Free space and Network carry fix keys for troubleshooting (freespace, network), no "Troubleshooting does ..." sentences in the findings; v1.12: -ChecksOnly reports each finished check to dashboard\check-progress.txt; v1.11: checks.json carries the drive read/write results for the Dashboard, Network check names Wi-Fi/Ethernet; v1.10: read/write check of every drive; v1.7: -ChecksOnly [-ResultFile] for the PSWloader Dashboard; v1.6: console identity, ps5pwr live log, driver parameters, start history, summary.json, anonymized zip; v1.5: -Gui - window in the PSWloader look with progress, then Open folder / Open an issue on GitHub; Start menu "PSWloader Support"; v1.4: NVMe of any vendor; v1.3: SetupComplete and specialize logs; v1.2: memory integrity / VBS state in the summary) - collects everything support needs into one zip.
 Writes C:\PSWloader\selfcheck\results\PSW-selfcheck-<yyyy-MM-dd_HH-mm-ss>.zip and opens the folder.
 Read-only on the system; the only change is a temporary drive letter for the EFI system partition (removed again).
 Run as administrator (PSWSelfCheck.cmd does that).
@@ -232,6 +232,7 @@ function Chk([int]$State, [string]$Name, [string]$Detail, [string]$Fix = '') {  
 # numbers; 16 MiB blocks read faster than 4 MiB blocks on NVMe.)
 $PswDriveTestCs = @'
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 public static class PswDriveTest {
@@ -244,10 +245,18 @@ public static class PswDriveTest {
   [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr VirtualAlloc(IntPtr a, UIntPtr s, uint t, uint p);
   [DllImport("kernel32.dll", SetLastError = true)] static extern bool VirtualFree(IntPtr a, UIntPtr s, uint t);
   const int Block = 16 << 20;
-  public class Result { public int Error; public string Stage = ""; public long Written; public long ReadBack; public double WriteSec; public double ReadSec; public long BadOffset = -1; }
+  public class Result { public int Error; public string Stage = ""; public long Written; public long ReadBack; public double WriteSec; public double ReadSec; public double WritePeakMedMBs; public double ReadPeakMedMBs; public long BadOffset = -1; }
   static void Fill(long[] w, long block, long seed) {
     ulong x = ((ulong)seed ^ ((ulong)(block + 1) * 0x9E3779B97F4A7C15UL)) | 1UL;
     for (int i = 0; i < w.Length; i++) { x ^= x << 13; x ^= x >> 7; x ^= x << 17; w[i] = (long)x; }
+  }
+  static double TrimmedRate(List<double> rates, double fallbackMBs) {
+    if (rates == null || rates.Count < 4) return fallbackMBs;
+    rates.Sort();
+    int lo = rates.Count / 4;
+    int hi = rates.Count - 2;
+    if (hi < lo) hi = lo;
+    return rates[(lo + hi) / 2];
   }
   public static Result Run(string path, long maxBytes, int maxWriteMs, long seed) {
     Result r = new Result();
@@ -256,27 +265,42 @@ public static class PswDriveTest {
     if (h == new IntPtr(-1)) { r.Error = Marshal.GetLastWin32Error(); r.Stage = "open"; return r; }
     IntPtr buf = VirtualAlloc(IntPtr.Zero, (UIntPtr)(uint)Block, 0x3000, 4);
     long[] w = new long[Block / 8], c = new long[Block / 8];
+    List<double> wRates = new List<double>(), rRates = new List<double>();
     Stopwatch sw = new Stopwatch();
+    Stopwatch blkSw = new Stopwatch();
     try {
       for (long b = 0; (b + 1) * Block <= maxBytes && sw.ElapsedMilliseconds < maxWriteMs; b++) {
         Fill(w, b, seed); Marshal.Copy(w, 0, buf, w.Length);
-        uint done; sw.Start(); bool ok = WriteFile(h, buf, (uint)Block, out done, IntPtr.Zero); sw.Stop();
+        uint done; blkSw.Restart(); sw.Start(); bool ok = WriteFile(h, buf, (uint)Block, out done, IntPtr.Zero); sw.Stop(); blkSw.Stop();
         if (!ok || done != Block) { r.Error = ok ? 112 : Marshal.GetLastWin32Error(); r.Stage = "write"; break; }
         r.Written += Block;
+        double bs = blkSw.Elapsed.TotalSeconds;
+        if (bs > 0.0001) wRates.Add((Block / 1e6) / bs);
       }
+      double writeIoSec = sw.Elapsed.TotalSeconds;
       if (r.Error == 0 && r.Written > 0) { sw.Start(); bool fl = FlushFileBuffers(h); sw.Stop(); if (!fl) { r.Error = Marshal.GetLastWin32Error(); r.Stage = "write"; } }
       r.WriteSec = sw.Elapsed.TotalSeconds;
+      double flushSec = r.WriteSec - writeIoSec;
+      if (r.WriteSec > 0 && r.Written > 0) {
+        double wTotal = (r.Written / 1e6) / r.WriteSec;
+        r.WritePeakMedMBs = (flushSec > 0.15 && flushSec > writeIoSec * 0.25) ? wTotal : TrimmedRate(wRates, wTotal);
+      }
       if (r.Error != 0 || r.Written == 0) return r;
       long np; SetFilePointerEx(h, 0, out np, 0); sw.Reset();
       for (long b = 0; b * Block < r.Written; b++) {
-        uint done; sw.Start(); bool ok = ReadFile(h, buf, (uint)Block, out done, IntPtr.Zero); sw.Stop();
+        uint done; blkSw.Restart(); sw.Start(); bool ok = ReadFile(h, buf, (uint)Block, out done, IntPtr.Zero); sw.Stop(); blkSw.Stop();
         if (!ok || done != Block) { r.Error = ok ? 38 : Marshal.GetLastWin32Error(); r.Stage = "read"; break; }
+        double bs = blkSw.Elapsed.TotalSeconds;
+        if (bs > 0.0001) rRates.Add((Block / 1e6) / bs);
         Marshal.Copy(buf, c, 0, c.Length); Fill(w, b, seed);
         for (int i = 0; i < w.Length; i++) if (c[i] != w[i]) { r.BadOffset = b * Block + i * 8L; break; }
         r.ReadBack += Block;
         if (r.BadOffset >= 0) break;
       }
       r.ReadSec = sw.Elapsed.TotalSeconds;
+      if (r.ReadSec > 0 && r.ReadBack > 0) {
+        r.ReadPeakMedMBs = TrimmedRate(rRates, (r.ReadBack / 1e6) / r.ReadSec);
+      }
     } finally { VirtualFree(buf, UIntPtr.Zero, 0x8000); CloseHandle(h); }
     return r;
   }
@@ -298,16 +322,20 @@ Step 'pswloader check' {
     # v1.8 ("PlayStation 5 (Slim / Fat / Pro)"): the third byte of a retail board id (30 02 xx ...) is the chassis
     # generation - 1 = A, 2 = B, 3 = C (the three original "Fat" generations), 4 = D and later = Slim (PS5 Linux names its
     # tables A-/B-/D-Eiger/Denali the same way); the Pro is known by its GPU (Viola, 13DA)
+    $prefix = [int](($be -shr 48) -band 0xFFFF)
     $gen = [int](($be -shr 40) -band 0xFF)
-    if ((($be -shr 48) -band 0xFFFF) -eq 0x3002 -and $gen -ge 1 -and $gen -le 9) {
+    if ($prefix -in @(0x3002, 0x6002) -and $gen -ge 1 -and $gen -le 9) {
       $script:Console.chassis = [string][char](64 + $gen)
-      if ($script:Console.gpu -notin @('13DA','13DC')) { $script:Console.model = if ($gen -le 3) { 'PlayStation 5 (Fat)' } else { 'PlayStation 5 (Slim)' } } }
+      if ($prefix -eq 0x6002 -or $script:Console.gpu -in @('13DA','13DC')) { $script:Console.model = 'PlayStation 5 (Pro)' }
+      else { $script:Console.model = if ($gen -le 3) { 'PlayStation 5 (Fat)' } else { 'PlayStation 5 (Slim)' } } }
     $mem = @{ 1 = 'Samsung'; 6 = 'Hynix'; 15 = 'Micron' }[$v]
     $script:Console.board = switch ($true) {
+      ($prefix -eq 0x6002 -or $script:Console.gpu -in @('13DA','13DC')) { if ($mem) { "Trinity (PS5 Pro) $mem" } else { 'Trinity (PS5 Pro)' }; break }
       ($a -in [uint64]'0x2001010104010400', [uint64]'0x2001010104010500') { 'Sancarlo'; break }
       ($a -in [uint64]'0x3002010104010400', [uint64]'0x3002010104010500') { "A-Eiger $mem"; break }
       ($a -in [uint64]'0x3002010104030400', [uint64]'0x3002010104030500') { "A-Denali $mem"; break }
       ($b -in [uint64]'0x3002020101000400', [uint64]'0x3002020101000500') { "B-Eiger/Denali $mem"; break }
+      ($b -in [uint64]'0x3002030101000400', [uint64]'0x3002030101000500') { "C-Eiger/Denali $mem"; break }
       ($b -in [uint64]'0x3002040101000400', [uint64]'0x3002040101000500') { "D-Eiger/Denali $mem"; break }
       default { 'unknown board' } }
   }
@@ -445,6 +473,7 @@ Step 'pswloader check' {
   # active StateV2 generation: "dpaudio: start refused: <reason>" or "AUDIO_ENABLED set"), an HDMI output device and the
   # Windows audio services. A driver without HDMI audio (v1.2.1 / first v1.3 build) leaves Windows without any HDMI device.
   try {
+    $gpuDev = @(Get-PnpDevice -Class Display -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'PCI\VEN_1002*' }) | Select-Object -First 1
     $hctl = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'PCI\VEN_1002*' -and @($_.CompatibleID) -match 'CC_0403' }) | Select-Object -First 1
     $hcod = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'HDAUDIO\FUNC_01&VEN_1002&DEV_AA01*' }) | Select-Object -First 1
     $heps = @(Get-PnpDevice -Class AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -match 'HDMI|High Definition Audio' })
@@ -455,7 +484,9 @@ Step 'pswloader check' {
           if ($glog -match 'dpaudio: start refused: ([^;|]+)') { $kmdAudio = "refused: $($Matches[1].Trim())" } elseif ($glog -match 'AUDIO_ENABLED set') { $kmdAudio = 'on' } } catch { }
     $asrv = @(Get-Service Audiosrv, AudioEndpointBuilder -ErrorAction SilentlyContinue | Where-Object { $_.Status -ne 'Running' })
     $hver = if ($hcod) { (Get-PnpDeviceProperty -InstanceId $hcod.InstanceId -KeyName DEVPKEY_Device_DriverVersion -ErrorAction SilentlyContinue).Data } else { '' }
-    if (-not $hctl) { Chk 2 'HDMI audio' 'The HDMI audio controller of the GPU is not there - the graphics driver may not run.' 'hdmiaudio' }
+    if (-not $gpuDev) { Chk 2 'HDMI audio' 'No HDMI sound - graphics adapter not detected.' 'hdmiaudio' }
+    elseif ($gpuDev.Status -ne 'OK') { Chk 2 'HDMI audio' "No HDMI sound - the graphics driver is not running ($($gpuDev.Problem)), so HDMI audio cannot initialize." 'hdmiaudio' }
+    elseif (-not $hctl) { Chk 2 'HDMI audio' 'The HDMI audio controller of the GPU is not there - the graphics driver may not run.' 'hdmiaudio' }
     elseif ($hctl.Status -ne 'OK') { Chk 2 'HDMI audio' "The HDMI audio controller reports a problem ($($hctl.Status))." 'hdmiaudio' }
     elseif (-not $hcod) { Chk 2 'HDMI audio' 'The HDMI audio codec was not found on the GPU audio controller.' 'hdmiaudio' }
     elseif ($hcod.Status -ne 'OK') { Chk 2 'HDMI audio' "The HDMI audio codec reports a problem ($($hcod.Status))." 'hdmiaudio' }
@@ -471,10 +502,14 @@ Step 'pswloader check' {
   # ViolaState 1 = Viola firmware, WGPs enabled (ViolaWgpAfter of 30); 2 = base firmware, SMU blocked. Only on a Pro.
   if ($script:Console.gpu -in @('13DA', '13DC')) {
     $vp = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters' -ErrorAction SilentlyContinue
+    $vAllPresent = (@('viola_ce.bin','viola_me.bin','viola_mec.bin','viola_mec2.bin','viola_pfp.bin','viola_rlc.bin','viola_sdma.bin','viola_sdma1.bin') | Where-Object {
+      $p = "$env:SystemRoot\System32\drivers\$_"; (Test-Path -LiteralPath $p) -and (Get-Item -LiteralPath $p).Length -gt 0
+    }).Count -eq 8
     if ($null -eq $vp -or $null -eq $vp.ViolaState) { Chk 1 'PS5 Pro GPU' 'No report from the graphics driver about the PS5 Pro GPU firmware yet (graphics driver 0.7.216.1233 and ps5pwr 1.27 report it).' }
     elseif ([int]$vp.ViolaState -eq 1 -and [int]$vp.ViolaWgpAfter -ge 30) { Chk 0 'PS5 Pro GPU' 'Native PS5 Pro GPU firmware - all 60 compute units are active.' }
-    elseif ([int]$vp.ViolaState -eq 1) { Chk 1 'PS5 Pro GPU' "Native PS5 Pro GPU firmware, but only $([int]$vp.ViolaWgpAfter * 2) compute units are active (60 requested, result $([int]$vp.ViolaWgpResult))." }
-    else { Chk 2 'PS5 Pro GPU' 'The PS5 Pro GPU runs with the base PS5 firmware - fewer compute units and no GPU clock control. The PS5 Pro firmware files come from the PSWloader stick (PSW\lib\firmware\amdgpu, written by PSWloader.elf on system software with a known offset): keep the stick connected and restart.' }
+    elseif ([int]$vp.ViolaState -eq 1) { $vRes = if ($null -ne $vp.ViolaWgpResult) { $v64 = [int64]$vp.ViolaWgpResult; if ($v64 -gt 2147483647) { [int]($v64 - 4294967296) } else { [int]$v64 } } else { -1 }; Chk 1 'PS5 Pro GPU' "Native PS5 Pro GPU firmware, but only $([int]$vp.ViolaWgpAfter * 2) compute units are active (60 requested, result $vRes)." }
+    elseif ($vAllPresent) { Chk 1 'PS5 Pro GPU' 'PS5 Pro GPU firmware files are staged - restart Windows once to activate all 60 compute units.' }
+    else { Chk 2 'PS5 Pro GPU' 'The PS5 Pro GPU runs with the base PS5 firmware - fewer compute units and no GPU clock control. Boot once from GameOS with the latest PSWloader.elf (on system software with a known offset such as 11.60, 13.00, 13.20, 13.60) so PSWloader exports the Viola firmware automatically to the Windows EFI partition.' }
   }
   # internal M.2: the PS5 NVMe filter on every NVMe in the slot
   $nv = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'PCI\*' -and @($_.CompatibleID) -contains 'PCI\CC_010802' })
@@ -600,13 +635,27 @@ Step 'pswloader check' {
                          testedMB = 0; writeMBs = $null; readMBs = $null; writeSec = $null; readSec = $null; verified = $false; result = ''; error = $null }
       if (((Get-Date) - $dStart).TotalSeconds -gt 30) { $rec.result = 'skipped: time limit'; Chk 1 "Drive $dl" "$desc - not tested, the drive check reached its time limit."; $drv.Add($rec); continue }
       if ($v.SizeRemaining -lt 1GB) { $rec.result = 'skipped: less than 1 GB free'; Chk 1 "Drive $dl" "$desc - not tested, less than 1 GB free."; $drv.Add($rec); continue }
-      $size = [int64]([math]::Min([double]512MB, [math]::Floor(([double]$v.SizeRemaining - 512MB) / 4MB) * 4MB))   # [double]: PS 5.1 picks Min(Int32, Int32) otherwise
+      $size = [int64]([math]::Min([double]256MB, [math]::Floor(([double]$v.SizeRemaining - 512MB) / 4MB) * 4MB))   # [double]: PS 5.1 picks Min(Int32, Int32) otherwise
       $seed = [int64](Get-Random -Minimum 1 -Maximum 2147483647)   # v1.15.1: was inside the comment above - the test ran with seed 0
+      $useTemp = $false
       $r = [PswDriveTest]::Run("$dl\.pswloader-drivecheck-$PID.tmp", $size, 2500, $seed)
-      if ($r.Stage -eq 'open' -and $r.Error -eq 5 -and $dl -eq $env:SystemDrive) { $r = [PswDriveTest]::Run((Join-Path $env:TEMP "pswloader-drivecheck-$PID.tmp"), $size, 2500, $seed) }   # no admin: the root of C: is not writable
+      if ($r.Stage -eq 'open' -and $r.Error -eq 5 -and $dl -eq $env:SystemDrive) { $useTemp = $true; $r = [PswDriveTest]::Run((Join-Path $env:TEMP "pswloader-drivecheck-$PID.tmp"), $size, 2500, $seed) }   # no admin: the root of C: is not writable
       $rec.testedMB = [math]::Round($r.ReadBack / 1e6)
-      if ($r.WriteSec -gt 0) { $rec.writeMBs = [math]::Round($r.Written / 1e6 / $r.WriteSec); $rec.writeSec = [math]::Round($r.WriteSec, 3) }
-      if ($r.ReadSec -gt 0) { $rec.readMBs = [math]::Round($r.ReadBack / 1e6 / $r.ReadSec); $rec.readSec = [math]::Round($r.ReadSec, 3) }
+      if ($r.WriteSec -gt 0) { $rec.writeMBs = [math]::Round($(if ($r.WritePeakMedMBs -gt 0) { $r.WritePeakMedMBs } else { $r.Written / 1e6 / $r.WriteSec })); $rec.writeSec = [math]::Round($r.WriteSec, 3) }
+      if ($r.ReadSec -gt 0) { $rec.readMBs = [math]::Round($(if ($r.ReadPeakMedMBs -gt 0) { $r.ReadPeakMedMBs } else { $r.ReadBack / 1e6 / $r.ReadSec })); $rec.readSec = [math]::Round($r.ReadSec, 3) }
+      if ($r.Error -eq 0 -and $r.BadOffset -lt 0 -and $bus -eq 'NVMe' -and ($rec.readMBs -lt 600 -or $rec.writeMBs -lt 400)) {
+        Start-Sleep -Milliseconds 1500
+        $seed2 = [int64](Get-Random -Minimum 1 -Maximum 2147483647)
+        $p2 = if ($useTemp) { Join-Path $env:TEMP "pswloader-drivecheck-$PID-r.tmp" } else { "$dl\.pswloader-drivecheck-$PID-r.tmp" }
+        $r2 = [PswDriveTest]::Run($p2, [int64]([math]::Min($size, [int64]128MB)), 2500, $seed2)
+        if ($r2.Error -eq 0 -and $r2.BadOffset -lt 0 -and $r2.ReadSec -gt 0 -and $r2.WriteSec -gt 0) {
+          $w2 = [math]::Round($(if ($r2.WritePeakMedMBs -gt 0) { $r2.WritePeakMedMBs } else { $r2.Written / 1e6 / $r2.WriteSec }))
+          $rd2 = [math]::Round($(if ($r2.ReadPeakMedMBs -gt 0) { $r2.ReadPeakMedMBs } else { $r2.ReadBack / 1e6 / $r2.ReadSec }))
+          if ($rd2 -gt $rec.readMBs -and $w2 -gt $rec.writeMBs) {
+            $rec.writeMBs = $w2; $rec.readMBs = $rd2; $rec.writeSec = [math]::Round($r2.WriteSec, 3); $rec.readSec = [math]::Round($r2.ReadSec, 3)
+          }
+        }
+      }
       $why = if ($errText.ContainsKey($r.Error)) { $errText[$r.Error] } else { "error $($r.Error)" }
       if ($r.BadOffset -ge 0) {
         $rec.result = 'data mismatch'; $rec.error = "first wrong byte at $($r.BadOffset)"
@@ -660,8 +709,10 @@ Step 'summary' {
     'language'              = (Get-Culture).Name + ' / UI ' + (Get-UICulture).Name
     'last boot'             = $os.LastBootUpTime.ToString('yyyy-MM-dd HH:mm:ss')
     'model'                 = "$($cs.Manufacturer) $($cs.Model)"
+    'console'               = $(if ($script:Console) { "$($script:Console.model)$(if ($script:Console.chassis) { ", chassis $($script:Console.chassis)" }), board $($script:Console.board), GPU $($script:Console.gpu)" } else { 'unknown' })
     'memory GB'             = [math]::Round($cs.TotalPhysicalMemory / 1GB, 1)
     'gpu'                   = $(if ($gpu) { "$($gpu.FriendlyName) | $($gpu.Status) $($gpu.Problem) | driver $(& $drv $gpu) | $($gpu.InstanceId)" } else { 'not found' })
+    'viola gpu'             = $(if ($script:Console.gpu -in @('13DA','13DC')) { $vp = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters' -ErrorAction SilentlyContinue; if ($vp) { $vResStr = if ($null -ne $vp.ViolaWgpResult) { $v64 = [int64]$vp.ViolaWgpResult; if ($v64 -gt 2147483647) { [int]($v64 - 4294967296) } else { [int]$v64 } } else { '' }; "state=$($vp.ViolaState) wgp=$($vp.ViolaWgpBefore)->$($vp.ViolaWgpAfter) ($([int]$vp.ViolaWgpAfter * 2) CU) result=$vResStr fw=$($vp.ViolaFirmware)" } else { 'no ps5pwr parameters' } } else { 'n/a (Oberon non-Pro)' })
     'ps5pwr'                = $(if ($pwr) { "$($pwr.Status) | driver $(& $drv $pwr)" } else { 'not found' })
     'devices not ok'        = $bad.Count
     'testsigning'           = ((bcdedit /enum '{current}' 2>$null | Select-String -Pattern 'testsigning') -join ' ').Trim()
@@ -675,12 +726,30 @@ Prog 12 'Collecting PSWloader files and logs'
 Step 'pswloader logs' {
   $d = Join-Path $Work 'pswloader'
   foreach ($p in 'C:\ProgramData\PSWloader\version.json', 'C:\ProgramData\PSWloader\journal.json', 'C:\ProgramData\PSWloader\updater.json',
-                 'C:\ProgramData\PSWloader\logs', 'C:\PSWloader\logs\watch', 'C:\ProgramData\PSWloader\update\update-run.log',
+                 'C:\ProgramData\PSWloader\language.txt', 'C:\ProgramData\PSWloader\install', 'C:\ProgramData\PSWloader\logs',
+                 'C:\PSWloader\logs\watch', 'C:\ProgramData\PSWloader\update\update-run.log',
                  'C:\ProgramData\PSWloader\update\status.json', 'C:\ProgramData\PSWloader\update\result.json', 'C:\PSWloader\logs\ps5btx.log', 'C:\ps5-work\ps5-postboot.log', 'C:\ps5-work\swap-kmd.log') { Copy-IfThere $p $d }
   if (Test-Path 'C:\PSWSetup') { Get-ChildItem 'C:\PSWSetup' -File -Include *.log, *.txt, *.json -Recurse -ErrorAction SilentlyContinue |
       Where-Object { $_.Length -lt 20MB } | ForEach-Object { Copy-IfThere $_.FullName (Join-Path $d 'PSWSetup') } }
   Get-ChildItem 'C:\ps5-work' -Filter *.log -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -lt 20MB } |
     ForEach-Object { Copy-IfThere $_.FullName (Join-Path $d 'ps5-work') }
+  try {
+    foreach ($dr in (Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) {
+      $pl = Join-Path $dr.Root 'PSWLOGS'
+      if (Test-Path -LiteralPath $pl) {
+        $dstPl = Join-Path $d 'winpe-pswlogs'
+        New-Item -ItemType Directory -Force -Path $dstPl | Out-Null
+        Get-ChildItem -LiteralPath $pl -File -Recurse -ErrorAction SilentlyContinue |
+          Where-Object { $_.Extension -notin '.zip' -and $_.Length -lt 16MB } |
+          ForEach-Object {
+            $relPl = $_.FullName.Substring($pl.Length).TrimStart('\')
+            $tPl = Join-Path $dstPl $relPl
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $tPl) | Out-Null
+            Copy-Item -LiteralPath $_.FullName -Destination $tPl -Force -ErrorAction SilentlyContinue
+          }
+      }
+    }
+  } catch { }
 }
 
 Prog 20 'Reading devices and drivers'
@@ -710,9 +779,10 @@ Step 'registry' {
   foreach ($k in 'HKLM\SOFTWARE\amdgpu-wddm', 'HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers', 'HKLM\SYSTEM\Setup', 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion') {
     $n = ($k -replace '[\\ ]', '_') + '.reg'; reg export $k (Join-Path $d $n) /y 2>$null | Out-Null
   }
+  # v1.15.4: also every USB 3 host controller (class 0C/03/30 - its MSI limit / CPU affinity, UsbMsi)
   # v1.4: GPU, Sony, Wi-Fi and every NVMe in the M.2 slot (any vendor - class 01/08/02 in the CompatibleIDs)
   Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Enum\PCI" -ErrorAction SilentlyContinue |
-    Where-Object { $_.PSChildName -match '^VEN_(1002|104D|1B4B|14C3)&' -or @(Get-ChildItem $_.PSPath -ErrorAction SilentlyContinue | Where-Object { @($_.GetValue('CompatibleIDs')) -like 'PCI\CC_010802*' }).Count } |
+    Where-Object { $_.PSChildName -match '^VEN_(1002|104D|1B4B|14C3)&' -or @(Get-ChildItem $_.PSPath -ErrorAction SilentlyContinue | Where-Object { @($_.GetValue('CompatibleIDs')) -like 'PCI\CC_010802*' -or @($_.GetValue('CompatibleIDs')) -like 'PCI\CC_0C0330*' }).Count } |
     ForEach-Object { reg export ($_.Name) (Join-Path $d ("enum-" + $_.PSChildName.Replace('&', '_') + '.reg')) /y 2>$null | Out-Null }
 }
 
@@ -828,6 +898,71 @@ Step 'developer details' {
     $sv2 = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2'; $ga = (Get-ItemProperty $sv2 -ErrorAction Stop).Active
     @((Get-ItemProperty "$sv2\Generations\$ga\Data\Ps5Modes" -ErrorAction Stop).DisplayTrail) | Set-Content (Join-Path $d 'display-trail.txt') -Encoding UTF8
   } catch { }
+  # v1.15.3: the GPU driver's start records in full (Format-List above cuts the Log lines to "..."). A record keeps only the
+  # last lines of the driver's log ring; the ring files (KeepLog) in the driver's shared service directory hold a whole
+  # start, with the early lines (for example "psp: PS5 Pro viola_*.bin incomplete/absent (<file>: <status>)").
+  try {
+    foreach ($g in @(Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2\Generations' -ErrorAction Stop)) {
+      $sr = Get-ItemProperty "$($g.PSPath)\Data\StartRecord" -ErrorAction SilentlyContinue
+      if (-not $sr) { continue }
+      $o = @("generation $($g.PSChildName)")
+      foreach ($pn in @($sr.PSObject.Properties.Name | Where-Object { $_ -notlike 'PS*' -and $_ -ne 'Log' })) { $o += "$pn = $($sr.$pn)" }
+      $o += 'Log:'; $o += @($sr.Log)
+      $o | Set-Content (Join-Path $d "kmd-startrecord-$($g.PSChildName).txt") -Encoding UTF8
+    }
+  } catch { }
+  try {
+    $hr = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters\HangRecovery' -ErrorAction SilentlyContinue
+    if ($hr) {
+      $ho = @('HKLM\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters\HangRecovery')
+      foreach ($pn in @($hr.PSObject.Properties.Name | Where-Object { $_ -notlike 'PS*' })) {
+        $val = $hr.$pn
+        if ($pn -eq 'LastTime' -and ($val -is [long] -or $val -is [int]) -and [long]$val -gt 0) {
+          try { $val = "$val (" + [DateTime]::FromFileTimeUtc([long]$val).ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture) + ")" } catch { }
+        }
+        $ho += "$pn = $val"
+      }
+      $ho | Set-Content (Join-Path $d 'kmd-hangrecovery.txt') -Encoding UTF8
+    }
+  } catch { }
+  try {
+    $kdirs = @()
+    try {
+      if (-not ('PswSvcDir' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class PswSvcDir {
+  [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern IntPtr OpenSCManagerW(string m, string d, uint a);
+  [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern IntPtr OpenServiceW(IntPtr m, string n, uint a);
+  [DllImport("advapi32.dll")] static extern bool CloseServiceHandle(IntPtr h);
+  [DllImport("api-ms-win-service-core-l1-1-5.dll", CharSet = CharSet.Unicode)] static extern uint GetSharedServiceDirectory(IntPtr s, int t, StringBuilder b, uint n, out uint need);
+  public static string Get(string name) {
+    IntPtr m = OpenSCManagerW(null, null, 1); if (m == IntPtr.Zero) return null;
+    IntPtr s = OpenServiceW(m, name, 1);
+    string r = null;
+    if (s != IntPtr.Zero) { var b = new StringBuilder(520); uint need; if (GetSharedServiceDirectory(s, 0, b, 520, out need) == 0) r = b.ToString(); CloseServiceHandle(s); }
+    CloseServiceHandle(m); return r;
+  }
+}
+'@
+      }
+      $sd = [PswSvcDir]::Get('bc250kmd'); if ($sd) { $kdirs += (Join-Path $sd 'Logs') }
+    } catch { L "kmd ring: shared service directory not resolved: $($_.Exception.Message)" }
+    if (-not @($kdirs | Where-Object { Test-Path $_ }).Count) {
+      $kdirs += @(Get-ChildItem "$env:SystemRoot\System32\drivers\DriverData", "$env:SystemRoot\ServiceState" -Recurse -Depth 5 -Filter 'ring-*.log' -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -match 'bc250' } | ForEach-Object { $_.DirectoryName } | Select-Object -Unique)
+    }
+    $rings = @($kdirs | Where-Object { $_ -and (Test-Path $_) } | ForEach-Object { Get-ChildItem $_ -Filter 'ring-*.log' -File -ErrorAction SilentlyContinue } |
+      Sort-Object LastWriteTime -Descending | Select-Object -First 15)
+    $rd = Join-Path $d 'kmd-ring'; $sum = 0
+    foreach ($f in $rings) {
+      if ($sum + $f.Length -gt 30MB) { break }
+      New-Item -ItemType Directory -Force $rd | Out-Null; Copy-Item -LiteralPath $f.FullName $rd -Force -ErrorAction SilentlyContinue; $sum += $f.Length
+    }
+    L "kmd ring: $($rings.Count) file(s) from $(@($kdirs) -join ', ')"
+  } catch { L "kmd ring: $($_.Exception.Message)" }
   # last 10 starts: start time, how the previous run ended, bug check code
   $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 12, 41, 6008, 1001, 1074 } -MaxEvents 400 -ErrorAction SilentlyContinue | Sort-Object TimeCreated)
   # Windows logs how the previous run ended (41 power lost/hang, 6008 unexpected shutdown, 1001 bug check) during the NEXT start,
@@ -864,11 +999,18 @@ Prog 91 'Removing personal details'
 # replaced in every text file; raw event logs (.evtx, binary, carry the computer name) are not kept - their readable copies are
 Step 'anonymize' {
   $map = [ordered]@{}
+  $skipAnon = @('system', 'administrator', 'administrators', 'default', 'defaultaccount', 'guest', 'wdagutilityaccount', 'user', 'admin', 'localservice', 'networkservice')
   $add = { param($v, $t) if ($v -and "$v".Trim().Length -ge 3 -and -not $map.Contains("$v".Trim())) { $map["$v".Trim()] = $t } }
+  $addUser = { param($v, $t)
+    if ($v) {
+      $tv = "$v".Trim()
+      if ($tv.Length -ge 3 -and ($tv.ToLowerInvariant() -notin $skipAnon) -and -not $tv.EndsWith('$')) { & $add $tv $t }
+    }
+  }
   & $add $env:COMPUTERNAME '<computer>'
-  $i = 0; foreach ($u in Get-ChildItem C:\Users -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin 'Public', 'Default', 'Default User', 'All Users' }) { $i++; & $add $u.Name "<user$i>" }
-  & $add $env:USERNAME '<user>'
-  try { foreach ($lu in Get-LocalUser -ErrorAction Stop) { if ($lu.FullName) { & $add $lu.FullName '<user-name>' } } } catch { }
+  $i = 0; foreach ($u in Get-ChildItem C:\Users -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin 'Public', 'Default', 'Default User', 'All Users' }) { $i++; & $addUser $u.Name "<user$i>" }
+  & $addUser $env:USERNAME '<user>'
+  try { foreach ($lu in Get-LocalUser -ErrorAction Stop) { if ($lu.FullName) { & $addUser $lu.FullName '<user-name>' } } } catch { }
   $j = 0; foreach ($l in (netsh wlan show profiles 2>$null)) { if ($l -match ':\s*(.+)$' -and $l -match 'All User Profile|Profil f') { $j++; & $add $Matches[1].Trim() "<wifi$j>" } }
   $k = 0; foreach ($sn in @((Get-PhysicalDisk -ErrorAction SilentlyContinue).SerialNumber) + @((Get-Disk -ErrorAction SilentlyContinue).SerialNumber) + @((Get-CimInstance Win32_BIOS).SerialNumber)) { if ($sn -and "$sn".Trim().Length -ge 4) { $k++; & $add "$sn".Trim() "<serial$k>" } }
   & $add (Get-CimInstance Win32_ComputerSystemProduct).UUID '<device-uuid>'

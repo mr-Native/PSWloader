@@ -152,6 +152,22 @@ STATIC VOID Ps5CpuNameSmbios (VOID)
   H = SMBIOS_HANDLE_PI_RESERVED;
   Status = Smbios->Add (Smbios, NULL, &H, (EFI_SMBIOS_TABLE_HEADER *)Buf);
   DEBUG ((DEBUG_ERROR, "PS5 name: SMBIOS type 19 add %r (handle %x)\n", Status, H));
+  { /* r6.2.33: Type 11 OEM Strings - reports whether UEFI booted natively from PSWloader.elf or chainloaded from ESP */
+    volatile UINT64 *U = (volatile UINT64 *)(UINTN)0x111806480ULL;
+    BOOLEAN FromEsp = (U[0] == 0x3154445055575350ULL && U[3] == 2);
+    ZeroMem (Buf, sizeof (Buf));
+    SMBIOS_TABLE_TYPE11 *T11 = (SMBIOS_TABLE_TYPE11 *)Buf;
+    T11->Hdr.Type = EFI_SMBIOS_TYPE_OEM_STRINGS;
+    T11->Hdr.Length = sizeof (SMBIOS_TABLE_TYPE11);
+    T11->Hdr.Handle = SMBIOS_HANDLE_PI_RESERVED;
+    T11->StringCount = 1;
+    P = Buf + T11->Hdr.Length;
+    Ps5AddSmbiosString (&P, FromEsp ? ("PSW_BOOT=esp:" PS5_FW_RELEASE_SMBIOS) : ("PSW_BOOT=elf:" PS5_FW_RELEASE_SMBIOS));
+    *P++ = 0;
+    H = SMBIOS_HANDLE_PI_RESERVED;
+    Status = Smbios->Add (Smbios, NULL, &H, (EFI_SMBIOS_TABLE_HEADER *)Buf);
+    DEBUG ((DEBUG_ERROR, "PS5 name: SMBIOS type 11 add %r (%a)\n", Status, FromEsp ? "esp" : "elf"));
+  }
 }
 STATIC VOID Ps5CpuNameApply (VOID)
 {

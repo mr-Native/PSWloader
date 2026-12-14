@@ -18,6 +18,12 @@
 param([switch]$Restore, [switch]$Edition)
 if ($Edition) {
   $ErrorActionPreference = 'Stop'
+  # When native PSWEdition.exe (PSW-HideEditionSys) is already running, skip spawning a duplicate PowerShell watcher (~66 MB RAM).
+  if (-not ([Security.Principal.WindowsIdentity]::GetCurrent()).IsSystem) {
+    if (Get-Process -Name 'PSWEdition' -ErrorAction SilentlyContinue) {
+      exit 0
+    }
+  }
   $ELog = if (([Security.Principal.WindowsIdentity]::GetCurrent()).IsSystem) { 'C:\ProgramData\PSWloader\logs\hide-edition-system.log' } else { Join-Path $env:LOCALAPPDATA 'PSWloader\hide-edition.log' }
   New-Item -ItemType Directory (Split-Path $ELog) -Force | Out-Null
   function EL($m) { try { "$(Get-Date -Format s) $m" | Add-Content $ELog; $c = Get-Content $ELog; if ($c.Count -gt 100) { $c[-100..-1] | Set-Content $ELog } } catch { } }
@@ -29,9 +35,6 @@ public static class PswEdition {
   [DllImport("kernel32.dll")] static extern bool ReadProcessMemory(IntPtr h, IntPtr a, byte[] b, int n, out IntPtr r);
   [DllImport("kernel32.dll")] static extern bool WriteProcessMemory(IntPtr h, IntPtr a, byte[] b, int n, out IntPtr r);
   [DllImport("user32.dll")] public static extern bool RedrawWindow(IntPtr h, IntPtr r, IntPtr g, int f);
-  [DllImport("kernel32.dll")] public static extern bool SetProcessWorkingSetSize(IntPtr h, IntPtr min, IntPtr max);
-  [DllImport("kernel32.dll")] public static extern IntPtr GetCurrentProcess();
-  public static void TrimSelf() { GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect(); SetProcessWorkingSetSize(GetCurrentProcess(), (IntPtr)(-1), (IntPtr)(-1)); }
   static byte[] d; static int nsec, sect;
   static int I32(int o) { return BitConverter.ToInt32(d, o); }
   static int Off(int rva) { for (int i = 0; i < nsec; i++) { int s = sect + 40 * i, va = I32(s + 12), rs = I32(s + 16), ra = I32(s + 20);
@@ -134,28 +137,23 @@ public static class PswEdition {
   }
   if ($sys) {
     foreach ($p in [Diagnostics.Process]::GetProcessesByName('explorer')) { [void](Patch-Explorer $p) }
-    [PswEdition]::TrimSelf()
     Register-CimIndicationEvent -Query "SELECT ProcessID FROM Win32_ProcessStartTrace WHERE ProcessName='explorer.exe'" -SourceIdentifier PswExplorer
     while ($true) {
       $ev = Wait-Event -SourceIdentifier PswExplorer -Timeout 3600
-      if (-not $ev) { [PswEdition]::TrimSelf(); continue }
+      if (-not $ev) { continue }
       $xpid = [int]$ev.SourceEventArgs.NewEvent.ProcessID; Remove-Event -EventIdentifier $ev.EventIdentifier
       for ($t = 0; $t -lt 600; $t++) {   # up to 15 s
         try { $p = [Diagnostics.Process]::GetProcessById($xpid) } catch { break }
         if (Patch-Explorer $p) { break }
         Start-Sleep -Milliseconds 25
       }
-      [PswEdition]::TrimSelf()
     }
   }
-  $first = $true; $t0 = Get-Date; $trimCnt = 0
+  $first = $true; $t0 = Get-Date
   while ($true) {
     foreach ($p in @(Get-Process explorer -ErrorAction SilentlyContinue | Where-Object SessionId -eq $sess)) { [void](Patch-Explorer $p) }
-    if ($first -and $done.Count) { $first = $false; Start-Sleep -Milliseconds 300; [void][PswEdition]::RedrawWindow([IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]::Zero, 0x0485); [PswEdition]::TrimSelf() }
-    if (((Get-Date) - $t0).TotalSeconds -lt 60) { Start-Sleep -Milliseconds 250 } else {
-      if ((++$trimCnt) % 20 -eq 1) { [PswEdition]::TrimSelf() }
-      Start-Sleep -Seconds 15
-    }
+    if ($first -and $done.Count) { $first = $false; Start-Sleep -Milliseconds 300; [void][PswEdition]::RedrawWindow([IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]::Zero, 0x0485) }
+    if (((Get-Date) - $t0).TotalSeconds -lt 60) { Start-Sleep -Milliseconds 250 } else { Start-Sleep -Seconds 15 }
   }
 }
 $ErrorActionPreference = 'Stop'

@@ -21,31 +21,16 @@ typedef char ps5_fc_size_check[sizeof(autoservo_param_sancarlo) == PS5_FC_SERVO_
 #define BOARD_D_EIGER_DENALI_1 0x3002040101000400ull
 #define BOARD_D_EIGER_DENALI_2 0x3002040101000500ull
 
-/* v1.34.0: benchmark-tuned, rock-steady GameOS-like fan curves for PS5 native Windows.
- * The PS5 SoC operates completely stably at 82..89 C without throttling; old v1.20.0 curves had a steep
- * +16%/C cliff at 84..89 C and zero spin-down hysteresis, causing constant low->high->low->high pumping.
- * New curves use a gentle ~2.5..3.5%/C slope across the 76..90 C gaming band so every profile settles onto
- * one steady, pleasant RPM and holds it cleanly:
- *   Silent (Efficiency): whisper-quiet 10% up to 70 C, 24..46% in 81..89 C gaming band, 100% at 95 C
- *   Balanced (Standard): quiet 10..12% idle, 28..54% in 79..88 C gaming band, 100% at 94 C
- *   Performance (OC):    steady 34..58% in 78..87 C gaming band (full 2219 MHz 40-CU load, zero throttling), 100% at 94 C */
-static const struct ps5_fc_curve curve_efficiency = {
+/* #94 / v1.36.11: unified GameOS-like smooth fan curve ("Default").
+ * Whisper-quiet 10% up to 70 C, 16% at 76 C, GameOS-like 24..34% in the 81..85 C gaming band,
+ * smooth ramp up to 100% at 95 C; combined with +4/-2 slew and 4s/10s hold timers to eliminate pumping. */
+static const struct ps5_fc_curve curve_default = {
     { 55000, 70000, 76000, 81000, 85000, 89000, 92000, 95000 },
-    { 26,    26,    46,    71,    97,    133,   189,   255 },   /* 10, 10, 18, 28, 38, 52, 74, 100 % */
-    45000,
-};
-static const struct ps5_fc_curve curve_standard = {
-    { 55000, 68000, 74000, 79000, 84000, 88000, 91000, 94000 },
-    { 26,    36,    56,    82,    112,   153,   204,   255 },   /* 10, 14, 22, 32, 44, 60, 80, 100 % */
-    45000,
-};
-static const struct ps5_fc_curve curve_oc = {
-    { 55000, 66000, 72000, 78000, 83000, 87000, 91000, 94000 },
-    { 31,    46,    66,    97,    128,   168,   214,   255 },   /* 12, 18, 26, 38, 50, 66, 84, 100 % */
+    { 26,    26,    41,    61,    87,    117,   163,   255 },   /* 10, 10, 16, 24, 34, 46, 64, 100 % */
     45000,
 };
 static const struct { unsigned offset, value; } quiet_servo[] = {
-    { 0, 50 * 256 }, { 4, 5243 }, { 8, 0 }, { 12, 0 }, { 16, 64 }, { 20, 16 },
+    { 0, 80 * 256 }, { 4, 5243 }, { 8, 0 }, { 12, 0 }, { 16, 64 }, { 20, 16 },
     { 24, 0x0fffffff }, { 28, 0x0fffffff }, { 32, 0x0fffffff }, { 36, 0x0fffffff },
     { 40, 0 }, { 56, 70 * 256 }, { 60, 0 }, { 64, 2621 }, { 68, 0 },
 };
@@ -100,17 +85,17 @@ const uint8_t *ps5_fc_board_table(uint64_t board_id_raw, uint16_t gddr6_id, cons
 
 void ps5_fc_preset_curve(struct ps5_fc_curve *c, unsigned preset, unsigned minimum_pwm)
 {
-    if (preset == PS5_FC_PRESET_EFFICIENCY) *c = curve_efficiency;
-    else if (preset == PS5_FC_PRESET_OC) *c = curve_oc;
-    else *c = curve_standard;
+    (void)preset;
+    *c = curve_default;
     if (minimum_pwm > 255) minimum_pwm = 255;
     for (int i = 0; i < PS5_FC_POINTS; i++)
         if (c->pwm[i] < minimum_pwm) c->pwm[i] = minimum_pwm;
+    c->pwm[PS5_FC_POINTS - 1] = 255;
 }
 
 void ps5_fc_board_curve(struct ps5_fc_curve *c, unsigned minimum_pwm)
 {
-    ps5_fc_preset_curve(c, PS5_FC_PRESET_STANDARD, minimum_pwm);
+    ps5_fc_preset_curve(c, PS5_FC_PRESET_DEFAULT, minimum_pwm);
 }
 
 unsigned ps5_fc_interpolate(const struct ps5_fc_curve *c, int temp)
@@ -145,18 +130,32 @@ unsigned ps5_fc_slew(unsigned wanted, unsigned previous)
 unsigned ps5_fc_pwm_to_duty(unsigned pwm) { return (pwm * 1024 + 127) / 255; }
 unsigned ps5_fc_duty_to_pwm(unsigned duty) { return (duty * 255 + 512) / 1024; }
 
-void ps5_fc_prepare_backup(uint8_t backup[PS5_FC_SERVO_SIZE], const uint8_t original[PS5_FC_SERVO_SIZE])
+void ps5_fc_prepare_backup_ex(uint8_t backup[PS5_FC_SERVO_SIZE], const uint8_t original[PS5_FC_SERVO_SIZE], unsigned target_c, unsigned min_pct)
 {
+    if (target_c < 50u) target_c = 50u;
+    if (target_c > 85u) target_c = 85u;
+    if (min_pct < 10u) min_pct = 10u;
+    if (min_pct > 60u) min_pct = 60u;
+    unsigned min_duty = (min_pct * 1024u + 50u) / 100u;
+    if (min_duty < 103u) min_duty = 103u;
     for (unsigned i = 0; i < PS5_FC_SERVO_SIZE; i++) backup[i] = original[i];
     for (int block = 0; block < 4; block++) {
         uint8_t *head = backup + block * 0x160, *record = head + 0x20;
         for (int zone = 1; zone < 4; zone++) put16(head + zone * 4 + 2, 0);
         put16(head, 1024);
-        if (get16(head + 2) < 103) put16(head + 2, 103);
+        put16(head + 2, (uint16_t)(get16(head + 2) > min_duty ? get16(head + 2) : min_duty));
         put16(head + 0x10, 1024);
-        for (unsigned f = 0; f < QUIET_FIELDS; f++) put32(record + quiet_servo[f].offset, quiet_servo[f].value);
+        for (unsigned f = 0; f < QUIET_FIELDS; f++) {
+            uint32_t val = (quiet_servo[f].offset == 0) ? (uint32_t)(target_c * 256u) : quiet_servo[f].value;
+            put32(record + quiet_servo[f].offset, val);
+        }
     }
     put16(backup + 0x583, 0);
+}
+
+void ps5_fc_prepare_backup(uint8_t backup[PS5_FC_SERVO_SIZE], const uint8_t original[PS5_FC_SERVO_SIZE])
+{
+    ps5_fc_prepare_backup_ex(backup, original, 80u, 10u);
 }
 
 int ps5_fc_quiet_left(const uint8_t table[PS5_FC_SERVO_SIZE])
@@ -165,9 +164,8 @@ int ps5_fc_quiet_left(const uint8_t table[PS5_FC_SERVO_SIZE])
         const uint8_t *record = table + block * 0x160 + 0x20;
         for (unsigned f = 0; f < QUIET_FIELDS; f++) {
             uint32_t v = get32(record + quiet_servo[f].offset);
-            /* v1.18.4: the firmware (r5.28.10) puts up the quiet table with the power preset's target (50..80 C, whole
-             * degrees) instead of 50 C - still the quiet table, not GameOS' own (that comes from PswFanOriginal) */
-            if (quiet_servo[f].offset == 0 ? ((v & 0xff) != 0 || v < 50 * 256 || v > 80 * 256) : v != quiet_servo[f].value) return 0;
+            /* v1.18.4 / v1.4-PRE1: quiet table carries active profile's target (50..85 C, whole degrees) */
+            if (quiet_servo[f].offset == 0 ? ((v & 0xff) != 0 || v < 50 * 256 || v > 85 * 256) : v != quiet_servo[f].value) return 0;
         }
     }
     return 1;
@@ -183,11 +181,11 @@ int ps5_fc_decode_temp(const uint8_t reply[4], int *milli)
 
 void ps5_fc_set_preset(struct ps5_fc_state *s, unsigned preset)
 {
-    if (preset > PS5_FC_PRESET_OC) preset = PS5_FC_PRESET_STANDARD;
-    s->preset = preset;
-    s->rise_now_mc = (preset == PS5_FC_PRESET_OC) ? PS5_FC_RISE_NOW_OC_MC : PS5_FC_RISE_NOW_MC;
-    s->emergency_mc = (preset == PS5_FC_PRESET_OC) ? PS5_FC_EMERGENCY_OC_MC : PS5_FC_EMERGENCY_MC;
-    ps5_fc_preset_curve(&s->curve, preset, s->min_pwm);
+    (void)preset;
+    s->preset = PS5_FC_PRESET_DEFAULT;
+    s->rise_now_mc = PS5_FC_RISE_NOW_MC;
+    s->emergency_mc = PS5_FC_EMERGENCY_MC;
+    ps5_fc_preset_curve(&s->curve, PS5_FC_PRESET_DEFAULT, s->min_pwm);
 }
 
 void ps5_fc_set_custom(struct ps5_fc_state *s, const uint8_t raw[PS5_FC_CUSTOM_BYTES])
@@ -224,7 +222,7 @@ void ps5_fc_set_custom(struct ps5_fc_state *s, const uint8_t raw[PS5_FC_CUSTOM_B
 void ps5_fc_init(struct ps5_fc_state *s, unsigned minimum_pwm, unsigned current_pwm)
 {
     s->min_pwm = minimum_pwm;
-    ps5_fc_set_preset(s, PS5_FC_PRESET_STANDARD);
+    ps5_fc_set_preset(s, PS5_FC_PRESET_DEFAULT);
     s->filtered_temp = 0; s->filtered_valid = 0; s->running = 0; s->emergency = 0;
     s->rise_steps = 0; s->fall_steps = 0; s->emergency_steps = 0;
     s->requested_pwm = current_pwm;

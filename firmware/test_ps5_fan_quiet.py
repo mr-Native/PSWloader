@@ -9,9 +9,12 @@ SRC = r'''
 void fw_prepare(unsigned char *q, const unsigned char *o) { ps5_fq_prepare(q, o); }
 int fw_quiet(const unsigned char *t) { return ps5_fq_is_quiet(t); }
 void pwr_prepare(unsigned char *q, const unsigned char *o) { ps5_fc_prepare_backup(q, o); }
+void pwr_prepare_ex(unsigned char *q, const unsigned char *o, unsigned c, unsigned m) { ps5_fc_prepare_backup_ex(q, o, c, m); }
 int pwr_quiet(const unsigned char *t) { return ps5_fc_quiet_left(t); }
 void fw_set_target(unsigned char *q, unsigned c) { ps5_fq_set_target(q, c); }
 unsigned fw_target(const unsigned char *t) { return ps5_fq_target_of(t); }
+void fw_set_min(unsigned char *q, unsigned m) { ps5_fq_set_min_duty(q, m); }
+unsigned fw_min_duty(const unsigned char *t) { return ps5_fq_min_duty_of(t); }
 '''
 class QuietTableTests(unittest.TestCase):
     @classmethod
@@ -32,6 +35,7 @@ class QuietTableTests(unittest.TestCase):
             a, b = self.run_both(orig)
             self.assertEqual(a, b)
             q = (C.c_ubyte * 0x6ae)(*a)
+            self.assertEqual(self.lib.fw_target(q), 80)
             self.assertEqual(self.lib.fw_quiet(q), 1); self.assertEqual(self.lib.pwr_quiet(q), 1)
             o = (C.c_ubyte * 0x6ae)(*orig)
             self.assertEqual(self.lib.fw_quiet(o), self.lib.pwr_quiet(o))
@@ -44,10 +48,10 @@ class QuietTableTests(unittest.TestCase):
         self.assertNotIn('ps5pwr-fancurve', driver)
 
 
-class PresetTargetTests(QuietTableTests):   # r5.28.10 / ps5pwr 1.18.4
+class PresetTargetTests(QuietTableTests):   # r5.28.10 / ps5pwr 1.18.4 / v1.4-PRE1
     def test_preset_targets_still_count_as_the_quiet_table(self):
         a, _ = self.run_both(bytes(0x6ae))
-        for c, ok in ((50, 1), (66, 1), (70, 1), (72, 1), (80, 1), (49, 0), (81, 0)):
+        for c, ok in ((50, 1), (66, 1), (70, 1), (72, 1), (80, 1), (85, 1), (49, 0), (86, 0)):
             q = (C.c_ubyte * 0x6ae)(*a)
             for b in range(4):   # write the raw target, also outside the clamp
                 C.memmove(C.addressof(q) + b * 0x160 + 0x20, (c * 256).to_bytes(4, 'little'), 4)
@@ -56,7 +60,21 @@ class PresetTargetTests(QuietTableTests):   # r5.28.10 / ps5pwr 1.18.4
         self.assertEqual(self.lib.fw_target(q), 70); self.assertEqual(self.lib.pwr_quiet(q), 1)
         q[0x20 + 1] = 70; q[0x20] = 0x80   # 70.5 C: not a whole degree -> not ours
         self.assertEqual(self.lib.fw_quiet(q), 0); self.assertEqual(self.lib.pwr_quiet(q), 0)
-        self.lib.fw_set_target(q, 99); self.assertEqual(self.lib.fw_target(q), 80)
+        self.lib.fw_set_target(q, 99); self.assertEqual(self.lib.fw_target(q), 85)
+
+    def test_min_duty_matches_ps5pwr_ex(self):
+        orig = bytes([0] * 0x6ae)
+        for tgt, mp in ((50, 10), (72, 25), (85, 60), (40, 5), (95, 90)):
+            q = (C.c_ubyte * 0x6ae)()
+            p = (C.c_ubyte * 0x6ae)()
+            o = (C.c_ubyte * 0x6ae)(*orig)
+            self.lib.fw_prepare(q, o)
+            self.lib.fw_set_target(q, tgt)
+            self.lib.fw_set_min(q, mp)
+            self.lib.pwr_prepare_ex(p, o, tgt, mp)
+            self.assertEqual(bytes(q), bytes(p))
+            self.assertEqual(self.lib.fw_quiet(q), 1)
+            self.assertEqual(self.lib.pwr_quiet(p), 1)
 
 
 class GameOsTableOnEspTests(unittest.TestCase):
@@ -75,11 +93,11 @@ class GameOsTableOnEspTests(unittest.TestCase):
         for when in ('"settings loaded"', '"no medium setup"', '"before bootmgr"', '"boot menu"'):
             self.assertTrue(any(when in c for c in calls), when)
         body = src[src.index('STATIC VOID Ps5ApplyFanTarget(CONST CHAR8 *When,EFI_HANDLE Esp) {'):src.index('STATIC VOID Ps5InstallPStateSsdt(VOID) {')]
-        self.assertIn('Target=ps5_fan_target_for_preset(mPs5Set.preset)', body)
-        self.assertIn('Flags=Target<<24;', body)
+        self.assertIn('ps5_fan_target_for_preset(mPs5Set.preset)', body)
+        self.assertIn('Flags=(Target<<24)|(MinPct<<16);', body)
         drv = (HERE / 'Ps5PlatformPkg/HdmiProbeDxe/HdmiProbeDxe.c').read_text()
         self.assertIn('unsigned Target=(*Flags>>24)&0xFFu;', drv)
-        self.assertIn('ps5_fq_prepare(mFcBackup,Original); ps5_fq_set_target(mFcBackup,Target);', drv)
+        self.assertIn('ps5_fq_prepare(mFcBackup,Original); ps5_fq_set_target(mFcBackup,Target); ps5_fq_set_min_duty(mFcBackup,MinPct);', drv)
 
 
 if __name__ == '__main__':

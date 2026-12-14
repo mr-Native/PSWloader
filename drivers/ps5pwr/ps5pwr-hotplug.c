@@ -591,6 +591,11 @@ int ps5_hp_program_timing(struct ps5_hp *hp, const struct ps5_icc_io *io, struct
             hp->source = PS5_HP_SRC_PROGRAM;
             ps5_hp_log(hp->log_ctx, "hotplug: FLAVA3 FRL %ux%u %u kHz active", t->h, t->v, t->clock_khz);
         } else {
+            if (step >= 12u && (!gate || !gate(ctx, 0, 7, 0))) {
+                (void)ps5_flava3_frl_cleanup(&hp->cfg, io, packet, ps5_hp_note, hp);
+                if (gate) gate(ctx, 0, 7, 1);
+                ps5_hp_log(hp->log_ctx, "hotplug: FLAVA3 FRL cleanup after step %u failure", step);
+            }
             hp->frl_active = 0; hp->last_stage = step;
             ps5_hp_log(hp->log_ctx, "hotplug: FLAVA3 FRL failed at step %u (%d)", step, result);
         }

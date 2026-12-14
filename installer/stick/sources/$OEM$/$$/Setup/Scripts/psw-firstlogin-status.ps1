@@ -9,7 +9,7 @@ $setupExe = "$env:SystemDrive\PSWSetup\PSWSetup.exe"
 $zipDir = 'C:\PSWloader\selfcheck\results'
 $issues = 'https://github.com/mr-Native/PSWloader/issues'
 $names = @{ Gpu = 'GPU driver'; Power = 'Power and fan driver'; Network = 'Ethernet driver'; WiFi = 'Wi-Fi driver'; Bluetooth = 'Bluetooth driver'
-            Storage = 'M.2 storage drivers'; Boot = 'Boot settings'; Cmos = 'Clock driver'; Tpm = 'TPM 2.0'; NetMsi = 'Wi-Fi interrupts'; PowerButton = 'Power button'; Thermal = 'Fan and power manager'
+            Storage = 'M.2 storage drivers'; Boot = 'Boot settings'; Cmos = 'Clock driver'; Tpm = 'TPM 2.0'; NetMsi = 'Wi-Fi interrupts'; UsbMsi = 'USB 3 interrupts'; PowerButton = 'Power button'; Thermal = 'Fan and power manager'
             VCRedist = 'Visual C++ runtime'; SelfCheck = 'Support tool'; Tasks = 'Start tasks'; System = 'System settings'; PowerPlan = 'Power plan'
             Names = 'Device names'; Watermark = 'Desktop text'; BootMenu = 'Boot Manager shortcut'; Display = 'PSWloader Display'; Signing = 'Driver signing' }
 function Get-Name([string]$c) { if ($names.ContainsKey($c)) { $names[$c] } else { $c } }
@@ -34,6 +34,87 @@ function Get-Page([int]$rc) {
      body = "The automatic driver installation $what.`n`nReason: $(($why | Select-Object -First 4) -join "`n")`n`n" +
             "Retry the installation with the button below, or create a support zip and attach it to an issue on GitHub.`n`nLog: $log" }
 }
+
+function Initialize-Ps5DisplayScaling {
+  $flag = "$env:ProgramData\PSWloader\dpi-initialized.flag"
+  if (Test-Path -LiteralPath $flag) { return }
+  try {
+    $gpuReal = @(Get-PnpDevice -Class Display -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -match 'VEN_1002&DEV_13' -and $_.Status -eq 'OK' }).Count -gt 0
+    if (-not ('PswDpiInit.Scaler' -as [type])) {
+      Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+namespace PswDpiInit {
+  [StructLayout(LayoutKind.Sequential)] public struct LUID { public uint LowPart; public int HighPart; }
+  [StructLayout(LayoutKind.Sequential)] public struct RATIONAL { public uint Numerator; public uint Denominator; }
+  [StructLayout(LayoutKind.Sequential)] public struct PATH_SOURCE { public LUID adapterId; public uint id; public uint modeInfoIdx; public uint statusFlags; }
+  [StructLayout(LayoutKind.Sequential)] public struct PATH_TARGET { public LUID adapterId; public uint id; public uint modeInfoIdx; public uint outputTechnology; public uint rotation; public uint scaling; public RATIONAL refreshRate; public uint scanLineOrdering; public int targetAvailable; public uint statusFlags; }
+  [StructLayout(LayoutKind.Sequential)] public struct PATH_INFO { public PATH_SOURCE sourceInfo; public PATH_TARGET targetInfo; public uint flags; }
+  [StructLayout(LayoutKind.Sequential)] public struct MODE_INFO { public uint infoType; public uint id; public LUID adapterId; public uint w; public uint h; [MarshalAs(UnmanagedType.ByValArray, SizeConst = 10)] public uint[] pad; }
+  [StructLayout(LayoutKind.Sequential)] public struct DEV_HDR { public int type; public uint size; public LUID adapterId; public uint id; }
+  [StructLayout(LayoutKind.Sequential)] public struct DPI_GET { public DEV_HDR hdr; public int minRel; public int curRel; public int maxRel; }
+  [StructLayout(LayoutKind.Sequential)] public struct DPI_SET { public DEV_HDR hdr; public int scaleRel; }
+  public static class Scaler {
+    [DllImport("user32.dll")] public static extern int GetDisplayConfigBufferSizes(uint flags, out uint numPath, out uint numMode);
+    [DllImport("user32.dll")] public static extern int QueryDisplayConfig(uint flags, ref uint numPath, [Out] PATH_INFO[] paths, ref uint numMode, [Out] MODE_INFO[] modes, IntPtr top);
+    [DllImport("user32.dll")] public static extern int DisplayConfigGetDeviceInfo(ref DPI_GET pkt);
+    [DllImport("user32.dll")] public static extern int DisplayConfigSetDeviceInfo(ref DPI_SET pkt);
+    public static string Apply() {
+      int[] scales = new int[] { 100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500 };
+      uint np = 0, nm = 0;
+      int rc = GetDisplayConfigBufferSizes(2, out np, out nm);
+      if (rc != 0 || np == 0) return "sizes rc=" + rc + " np=" + np;
+      PATH_INFO[] paths = new PATH_INFO[np];
+      MODE_INFO[] modes = new MODE_INFO[nm];
+      rc = QueryDisplayConfig(2, ref np, paths, ref nm, modes, IntPtr.Zero);
+      if (rc != 0) return "query rc=" + rc;
+      List<string> notes = new List<string>();
+      for (int i = 0; i < np; i++) {
+        uint mid = paths[i].sourceInfo.modeInfoIdx;
+        if (mid >= nm || modes[mid].infoType != 1) continue;
+        uint w = modes[mid].w, h = modes[mid].h;
+        if (w == 0 || h == 0) continue;
+        DPI_GET g = new DPI_GET();
+        g.hdr.type = -3; g.hdr.size = (uint)Marshal.SizeOf(typeof(DPI_GET));
+        g.hdr.adapterId = paths[i].sourceInfo.adapterId; g.hdr.id = paths[i].sourceInfo.id;
+        int grc = DisplayConfigGetDeviceInfo(ref g);
+        if (grc != 0) { notes.Add("p" + i + ":get=" + grc); continue; }
+        int recIdx = -g.minRel;
+        if (recIdx < 0 || recIdx >= scales.Length) { notes.Add("p" + i + ":recIdx=" + recIdx); continue; }
+        if (g.curRel != 0) { notes.Add("p" + i + ":manual curRel=" + g.curRel); continue; }
+        int curPct = scales[recIdx];
+        if ((h * 100) / (uint)curPct >= 900) { notes.Add("p" + i + ":" + w + "x" + h + "@" + curPct + "% ok"); continue; }
+        int wantPct = (w >= 3840) ? 150 : (w >= 2560) ? 125 : (w >= 1920) ? 100 : curPct;
+        int wantIdx = Array.IndexOf(scales, wantPct);
+        if (wantIdx < 0) continue;
+        int targetRel = wantIdx - recIdx;
+        if (targetRel < g.minRel) targetRel = g.minRel;
+        if (targetRel > 0) targetRel = 0;
+        if (targetRel < g.curRel) {
+          DPI_SET sp = new DPI_SET();
+          sp.hdr.type = -4; sp.hdr.size = (uint)Marshal.SizeOf(typeof(DPI_SET));
+          sp.hdr.adapterId = paths[i].sourceInfo.adapterId; sp.hdr.id = paths[i].sourceInfo.id;
+          sp.scaleRel = targetRel;
+          int src = DisplayConfigSetDeviceInfo(ref sp);
+          notes.Add("p" + i + ":" + w + "x" + h + " " + curPct + "%->" + scales[recIdx + targetRel] + "% rc=" + src);
+        }
+      }
+      return string.Join("; ", notes.ToArray());
+    }
+  }
+}
+'@ -ErrorAction Stop
+    }
+    $res = [PswDpiInit.Scaler]::Apply()
+    try {
+      New-Item -ItemType Directory -Force "$env:ProgramData\PSWloader\logs" -ErrorAction SilentlyContinue | Out-Null
+      Add-Content -LiteralPath "$env:ProgramData\PSWloader\logs\dpi-init.log" -Value ("{0:s} firstlogin gpu={1} {2}" -f (Get-Date), $gpuReal, $res) -Encoding UTF8
+      if ($gpuReal) { Set-Content -LiteralPath $flag -Value (Get-Date).ToString('s') -Encoding ASCII }
+    } catch { }
+  } catch { }
+}
+if (-not $Preview) { Initialize-Ps5DisplayScaling }
 
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
 try { [System.Windows.Media.RenderOptions]::ProcessRenderMode = [System.Windows.Interop.RenderMode]::SoftwareOnly } catch { }   # v1.2: software rendering, independent of the GPU driver
@@ -151,7 +232,9 @@ while ($true) {
   $root.FindName('A').Add_Click({ $script:act = 'A'; $w.Close() })
   $b = $root.FindName('B'); if ($b) { $b.Add_Click({ $script:act = 'B'; $w.Close() }) }
   $root.FindName('C').Add_Click({ $w.Close() })
-  Set-PswDarkTitle $w; [void]$w.ShowDialog()
+  Set-PswDarkTitle $w
+  $w.Add_ContentRendered({ try { $a = $root.FindName('A'); if ($a) { [void][System.Windows.Input.Keyboard]::Focus($a) } } catch { } })
+  [void]$w.ShowDialog()
   if ($script:act -eq 'A' -and $pg.ok) { Start-Process "$env:SystemRoot\System32\shutdown.exe" -ArgumentList '/r /t 3' -WindowStyle Hidden; break }
   if ($script:act -eq 'A') {   # retry: PSWSetup as administrator (UAC), its own window shows the progress
     try { $p = Start-Process $setupExe -ArgumentList '-NoRestart' -Verb RunAs -Wait -PassThru; $rc = $p.ExitCode } catch { }

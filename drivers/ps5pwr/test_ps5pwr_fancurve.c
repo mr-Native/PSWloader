@@ -11,25 +11,24 @@ static uint64_t le_of_be(uint64_t id) { uint64_t r = 0; for (int i = 0; i < 8; i
 int main(void)
 {
     struct ps5_fc_curve c; ps5_fc_board_curve(&c, 0);
-    /* v1.34.0 standard (Balanced): 10%@55, 12%@68, 20%@74, 28%@79, 40%@84, 54%@88, 72%@91, 100%@94 */
+    /* #94 / v1.36.11 Default (GameOS-like smooth curve): 10%@55, 10%@70, 16%@76, 24%@81, 34%@85, 46%@89, 64%@92, 100%@95 */
     CHECK(ps5_fc_interpolate(&c, 40000) == 26);
     CHECK(ps5_fc_interpolate(&c, 55000) == 26);
-    CHECK(ps5_fc_interpolate(&c, 68000) == 36);
-    CHECK(ps5_fc_interpolate(&c, 74000) == 56);
-    CHECK(ps5_fc_interpolate(&c, 79000) == 82);
-    CHECK(ps5_fc_interpolate(&c, 84000) == 112);
-    CHECK(ps5_fc_interpolate(&c, 88000) == 153);
-    CHECK(ps5_fc_interpolate(&c, 91000) == 204);
-    CHECK(ps5_fc_interpolate(&c, 94000) == 255);
+    CHECK(ps5_fc_interpolate(&c, 70000) == 26);
+    CHECK(ps5_fc_interpolate(&c, 76000) == 41);
+    CHECK(ps5_fc_interpolate(&c, 81000) == 61);
+    CHECK(ps5_fc_interpolate(&c, 85000) == 87);
+    CHECK(ps5_fc_interpolate(&c, 89000) == 117);
+    CHECK(ps5_fc_interpolate(&c, 92000) == 163);
+    CHECK(ps5_fc_interpolate(&c, 95000) == 255);
     CHECK(ps5_fc_interpolate(&c, 98000) == 255);
 
-    /* efficiency (Silent) < standard (Balanced) < oc (Performance) across gaming band */
+    /* Legacy presets 0/1/2 all normalize to the single GameOS-quiet Default curve */
     struct ps5_fc_curve ce, co;
     ps5_fc_preset_curve(&ce, PS5_FC_PRESET_EFFICIENCY, 0);
     ps5_fc_preset_curve(&co, PS5_FC_PRESET_OC, 0);
-    CHECK(ps5_fc_interpolate(&ce, 70000) == 26);
-    CHECK(ps5_fc_interpolate(&ce, 85000) == 97 && ps5_fc_interpolate(&co, 83000) == 128);
-    CHECK(ps5_fc_interpolate(&ce, 85000) < ps5_fc_interpolate(&c, 85000) && ps5_fc_interpolate(&c, 85000) < ps5_fc_interpolate(&co, 85000));
+    CHECK(memcmp(&ce, &c, sizeof(c)) == 0 && memcmp(&co, &c, sizeof(c)) == 0);
+    CHECK(ps5_fc_interpolate(&ce, 70000) == 26 && ps5_fc_interpolate(&co, 85000) == 87);
 
     ps5_fc_board_curve(&c, 40);   /* board minimum from servo table raises low points */
     CHECK(c.pwm[0] == 40 && c.pwm[1] == 40);
@@ -64,10 +63,10 @@ int main(void)
     /* Spin-up hold (4 s = 8 steps) below rise_now_mc (88 C) */
     ps5_fc_init(&s, 0, 36);
     for (int i = 0; i < PS5_FC_RISE_HOLD_STEPS; i++) {
-        CHECK(ps5_fc_step(&s, 82000, &pwm) == PS5_FC_MODE_MANUAL && pwm == 36);
+        CHECK(ps5_fc_step(&s, 84000, &pwm) == PS5_FC_MODE_MANUAL && pwm == 36);
         s.requested_pwm = pwm;
     }
-    CHECK(ps5_fc_step(&s, 82000, &pwm) == PS5_FC_MODE_MANUAL && pwm == 40);  /* +4 smooth ramp */
+    CHECK(ps5_fc_step(&s, 84000, &pwm) == PS5_FC_MODE_MANUAL && pwm == 40);  /* +4 smooth ramp */
 
     /* Sustained emergency: single 95 C spike does NOT slam to 100%; 4 consecutive ticks DO; clears below 88 C */
     ps5_fc_init(&s, 0, 120);
@@ -89,6 +88,7 @@ int main(void)
         struct ps5_fc_state g; unsigned w = 0, min_w = 255, max_w = 0;
         ps5_fc_init(&g, 0, 100);
         ps5_fc_set_preset(&g, pr);
+        CHECK(g.preset == PS5_FC_PRESET_DEFAULT);
         /* Warm up 40 steps at 84 C */
         for (int i = 0; i < 40; i++) { (void)ps5_fc_step(&g, 84000, &w); g.requested_pwm = w; }
         /* Wobble 82 C (5 s = 10 steps) <-> 86 C (5 s = 10 steps) for 60 s */
@@ -123,13 +123,26 @@ int main(void)
     CHECK(ps5_fc_board_table(le_of_be(0x3002010104010400ull), 0x05, &n) == NULL);
     CHECK(ps5_fc_board_table(0, 0, &n) == NULL && !strcmp(n, "unknown board"));
 
-    /* backup table */
+    /* backup table (#94 / v1.4-PRE1: default 80 C / 10%, dynamic ex 50..85 C / 10..60 %) */
     uint8_t b[PS5_FC_SERVO_SIZE];
     CHECK(!ps5_fc_quiet_left(autoservo_param_a_eiger_samsung));
     ps5_fc_prepare_backup(b, autoservo_param_a_eiger_samsung);
     CHECK(ps5_fc_quiet_left(b));
     CHECK(b[0] == 0x00 && b[1] == 0x04 && b[0x10] == 0x00 && b[0x11] == 0x04 && b[0x583] == 0 && b[0x584] == 0);
-    CHECK(b[0x20] == 0 && b[0x21] == 50);
+    CHECK(b[0x20] == 0 && b[0x21] == 80);
+    CHECK((b[2] | (b[3] << 8)) >= 103);
+    for (int blk = 0; blk < 4; blk++) b[blk * 0x160 + 0x21] = 50;
+    CHECK(ps5_fc_quiet_left(b));
+    for (int blk = 0; blk < 4; blk++) b[blk * 0x160 + 0x21] = 85;
+    CHECK(ps5_fc_quiet_left(b));
+    for (int blk = 0; blk < 4; blk++) b[blk * 0x160 + 0x21] = 86;
+    CHECK(!ps5_fc_quiet_left(b));
+    for (int blk = 0; blk < 4; blk++) b[blk * 0x160 + 0x21] = 49;
+    CHECK(!ps5_fc_quiet_left(b));
+    ps5_fc_prepare_backup_ex(b, autoservo_param_a_eiger_samsung, 68, 25);
+    CHECK(ps5_fc_quiet_left(b) && b[0x20] == 0 && b[0x21] == 68 && (b[2] | (b[3] << 8)) >= 256);
+    ps5_fc_prepare_backup_ex(b, autoservo_param_a_eiger_samsung, 99, 90);
+    CHECK(ps5_fc_quiet_left(b) && b[0x20] == 0 && b[0x21] == 85 && (b[2] | (b[3] << 8)) >= 614);
     printf(fails ? "%d FAILED\n" : "all fancurve tests passed\n", fails);
     return fails != 0;
 }

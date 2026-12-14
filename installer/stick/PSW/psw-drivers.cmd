@@ -4,7 +4,7 @@ rem starts. Trusts the public PSWloader certificate for this Windows Setup sessi
 rem drivers (ps5nvmsi: interrupts through the console's MSI proxy, ps5m2flt: internal M.2 layout), so Windows Setup lists
 rem the internal M.2. Copies the drivers to X:\PSWDRV (offlineServicing DriverPaths) and starts pswdisk, which
 rem reports USB disks as internal SATA disks, so Windows Setup accepts a USB SSD as target. Changes nothing on any disk. Needs test signing in the stick's boot entry (set by PSWloader
-rem firmware r5.22+ before Windows Boot Manager starts). Log: X:\psw-drivers.log, copied to PSW\psw-drivers.log.
+rem firmware r5.22+ before Windows Boot Manager starts). Log: X:\psw-drivers.log, copied to PSWLOGS\run-N\psw-drivers.log.
 rem Changes:
 rem v3.1: "only the installer drive" asks for a cold start through GameOS instead of Refresh - a drive added while Setup runs can stop the installation part way.
 rem v3.0: full-screen "Checking the system" over Windows Setup until the test-signing check is done; when test signing was off (an NTFS stick: the firmware can only prepare a FAT32 stick) PSWloader restarts the console by itself (wpeutil reboot) instead of asking for it.
@@ -40,9 +40,13 @@ echo.
 echo   Welcome to PSWloader %PSWVER%
 echo.
 echo   Loading the PS5 drivers for Windows Setup ...
-set "SRC=%~d0"
+set "SRC=%~1"
+if not defined SRC set "SRC=%~d0"
 set "LOG=X:\psw-drivers.log"
 echo psw-drivers v2.7 src=%SRC% > %LOG%
+reg add "HKLM\SYSTEM\Setup\MoSetup" /v AllowUpgradesWithUnsupportedTPMOrCPU /t REG_DWORD /d 1 /f >> %LOG% 2>&1
+reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\HwReqChk" /v HwReqChkVars /t REG_MULTI_SZ /d "SQ_CpuCoreCount=8\0SQ_CpuMhz=3500\0SQ_RamMB=8192\0SQ_SystemDiskSizeMB=100000\0SQ_SecureBootCapable=TRUE\0SQ_SecureBootEnabled=TRUE\0SQ_TpmVersion=2" /f >> %LOG% 2>&1
+echo hwreqchk bypass exit !errorlevel! >> %LOG%
 rem v2.7: status window in the look of the PSWloader windows (PSW\pswui.exe, plain Win32 - Windows PE has no PowerShell). This
 rem console keeps working as before and is hidden while the window shows its lines; without pswui.exe nothing changes.
 set "UI=X:\psw-ui.txt"
@@ -55,19 +59,35 @@ if exist "%SRC%\PSW\pswsvc.exe" copy /y "%SRC%\PSW\pswsvc.exe" X:\PSW\pswsvc.exe
 if exist "%SRC%\PSW\pswcks.exe" copy /y "%SRC%\PSW\pswcks.exe" X:\PSW\pswcks.exe > nul 2>&1
 rem v3.0: F = full screen "Checking the system ..." until the test-signing check below is done
 > "%UI%" echo F
+>> "%UI%" echo I%SRC:~0,1%
 >> "%UI%" echo HWelcome to PSWloader %PSWVER%
 >> "%UI%" echo SLoading the PS5 drivers for Windows Setup
-if exist "%PSWUI%" ( start "" "%PSWUI%" "%UI%" "PSWloader %PSWVER% - Windows Setup" & echo pswui started ^(%PSWUI%^) >> %LOG% )
-rem v2.4: the logs of the last 10 Setup starts are kept in PSW\logs\psw-drivers-N.log (a failed start used to be
-rem overwritten by the next one, for example after a restart)
-if not exist "%SRC%\PSW\logs" md "%SRC%\PSW\logs" > nul 2>&1
+if exist "%PSWUI%" ( start "" "%PSWUI%" "%UI%" "PSWloader %PSWVER% - Windows Setup" "%SRC:~0,1%" & echo pswui started ^(%PSWUI%^) >> %LOG% )
+rem v3.0 / v1.3.4: centralize ALL Setup/WinPE/driver/firmware logs into %SRC%\PSWLOGS\run-N (N=0..9)
+set "LOGBASE=%SRC%\PSWLOGS"
+if not exist "%LOGBASE%" md "%LOGBASE%" > nul 2>&1
+if not exist "%LOGBASE%\firmware" md "%LOGBASE%\firmware" > nul 2>&1
 set "RUNN=0"
-if exist "%SRC%\PSW\logs\count.txt" set /p RUNN=<"%SRC%\PSW\logs\count.txt"
+if exist "%LOGBASE%\last-run.txt" set /p RUNN=<"%LOGBASE%\last-run.txt"
+set /a "CHKRUN=RUNN" 2> nul
+if not "!CHKRUN!"=="!RUNN!" set "RUNN=0"
 set /a RUNN=(RUNN+1) %% 10
-> "%SRC%\PSW\logs\count.txt" echo !RUNN!
-set "HIST=%SRC%\PSW\logs\psw-drivers-!RUNN!.log"
+> "%LOGBASE%\last-run.txt" echo !RUNN!
+set "RUNDIR=%LOGBASE%\run-!RUNN!"
+if not exist "!RUNDIR!" md "!RUNDIR!" > nul 2>&1
+> X:\PSW\run-dir.txt echo !RUNDIR!
+> "!RUNDIR!\run.txt" ( echo PSWloader %PSWVER% Setup run !RUNN! & echo Date: %DATE% %TIME% & echo Source: %SRC% )
+set "HIST=!RUNDIR!\psw-drivers.log"
 echo setup start !RUNN! of 0-9, %DATE% %TIME% >> %LOG%
 if exist "%PSWSVC%" ( "%PSWSVC%" hidetestmode >> %LOG% 2>&1 )
+cd /d X:\
+rem v1.4-beta-r3: pin BOT/HID-only PS5 Pro xHCI controllers (no UASPStor children) to 1 MSI on CPU 0 immediately
+rem BEFORE checkts/spawnreboot/filterwim/xcopy; UASPStor controllers are skipped here and pinned after switchstick+usbcycle.
+if exist "%PSWSVC%" (
+  >> "%UI%" echo SConfiguring USB controllers ...
+  "%PSWSVC%" xhcimsi %SRC:~0,1% --bot-only >> %LOG% 2>&1
+  echo pswsvc xhcimsi pre-check exit !ERRORLEVEL! >> %LOG%
+)
 rem r6.2.25: fast-path test-signing check BEFORE slow drvload/USB work so NTFS sticks warm-restart immediately
 set "NVRC=0"
 if exist "%PSWSVC%" (
@@ -76,6 +96,8 @@ if exist "%PSWSVC%" (
   echo pswsvc checkts exit !NVRC! >> %LOG%
 )
 if "!NVRC!"=="577" goto need_testsigning
+copy /y %LOG% "!HIST!" > nul 2>&1
+if "!NVRC!"=="0" del /q "%LOGBASE%\restarted-for-testsigning.txt" > nul 2>&1
 rem v2.0: no TRIM in Windows Setup (RAM registry of Windows PE only; the installed Windows keeps TRIM)
 fsutil behavior set DisableDeleteNotify 1 >> %LOG% 2>&1
 reg add HKLM\SYSTEM\CurrentControlSet\Control\FileSystem /v DisableDeleteNotification /t REG_DWORD /d 1 /f >> %LOG% 2>&1
@@ -95,12 +117,61 @@ reg add HKLM\SYSTEM\CurrentControlSet\Services\USB /v DisableSelectiveSuspend /t
   powercfg /setactive SCHEME_CURRENT >> %LOG% 2>&1
   echo usb+pcie power saving off exit !ERRORLEVEL! >> %LOG%
 )
-rem r6.2.25: if the installer drive itself is a 10 Gbps UASP USB-NVMe SSD (e.g. PS5 Pro USB 3.2 Gen 2),
-rem switch it from UASPStor -> USBSTOR (BOT) while WinPE runs from RAM (X:\PSW\) to prevent UAS read stalls/freezes
 if exist "%PSWSVC%" (
+  "%PSWSVC%" usb2lpm %SRC:~0,1% >> %LOG% 2>&1
+  echo pswsvc usb2lpm exit !ERRORLEVEL! >> %LOG%
+)
+copy /y %LOG% "!HIST!" > nul 2>&1
+rem r6.2.24 / v1.4-beta-r4: switch UASP -> BOT (pswbot.sys = USBSTOR.SYS) and pin ALL xHCI controllers to
+rem 1 MSI on CPU 0 BEFORE filterwim / drvload / nvmeinit / xcopy so 1022:13DE never runs heavy I/O at 9 MSI!
+if exist X:\Windows\System32\drivers\USBSTOR.SYS (
+  copy /y X:\Windows\System32\drivers\USBSTOR.SYS X:\Windows\System32\drivers\pswbot.sys > nul 2>&1
+  if exist X:\Windows\System32\drivers\pswbot.sys (
+    reg add HKLM\SYSTEM\CurrentControlSet\Services\UASPStor /v ImagePath /t REG_EXPAND_SZ /d \SystemRoot\System32\drivers\pswbot.sys /f >> %LOG% 2>&1
+    echo winpe UASPStor -^> pswbot.sys ^(BOT^) exit !ERRORLEVEL! >> %LOG%
+  )
+)
+if exist "%PSWSVC%" (
+  >> "%UI%" echo SSwitching USB storage to safe mode ...
   "%PSWSVC%" switchstick %SRC:~0,1% >> %LOG% 2>&1
   echo pswsvc switchstick exit !ERRORLEVEL! >> %LOG%
 )
+copy /y %LOG% "!HIST!" > nul 2>&1
+set "STICKDISK="
+if exist "%PSWSVC%" for /f %%n in ('"%PSWSVC%" stickdisk %SRC:~0,1% 2^>nul') do set "STICKDISK=%%n"
+if defined STICKDISK ( set /a "STICKNUM=STICKDISK" 2> nul & if not "!STICKNUM!"=="!STICKDISK!" set "STICKDISK=" )
+if exist "%PSWSVC%" if defined STICKDISK (
+  "%PSWSVC%" usbcycle !STICKDISK! >> %LOG% 2>&1
+  copy /y %LOG% "!HIST!" > nul 2>&1
+)
+if exist "%PSWSVC%" (
+  "%PSWSVC%" xhcimsi %SRC:~0,1% >> %LOG% 2>&1
+  echo pswsvc xhcimsi exit !ERRORLEVEL! >> %LOG%
+)
+copy /y %LOG% "!HIST!" > nul 2>&1
+rem v1.16 (PSWloader v1.3.4): hide unsupported Windows editions (Home Core* / Windows 10) from install.wim before Setup lists editions
+if exist "%PSWSVC%" (
+  >> "%UI%" echo SFiltering Windows editions ...
+  "%PSWSVC%" filterwim %SRC:~0,1% >> %LOG% 2>&1
+  set "FWRC=!ERRORLEVEL!"
+  echo pswsvc filterwim exit !FWRC! >> %LOG%
+  if "!FWRC!"=="2" >> "%UI%" echo SNote: Windows 11 Home is not supported - select Pro, Enterprise, or LTSC ^(non-N^).
+  if "!FWRC!"=="3" >> "%UI%" echo WOnly unsupported Windows editions were found. Use Windows 11 Pro, Enterprise, or LTSC ^(non-N^).
+  >> "%UI%" echo SChecking Secure Boot / CKS compatibility ...
+  "%PSWSVC%" checkcks %SRC:~0,1% >> %LOG% 2>&1
+  set "CKSRC=!ERRORLEVEL!"
+  echo pswsvc checkcks exit !CKSRC! >> %LOG%
+  if !CKSRC! GEQ 10 (
+    if exist X:\PSW\cks-fallback.txt (
+      set "CKSINFO="
+      set /p CKSINFO=<X:\PSW\cks-fallback.txt
+      if defined CKSINFO >> "%UI%" echo K!CKSINFO!
+    ) else (
+      >> "%UI%" echo KOLDBUILD^|unknown
+    )
+  )
+)
+copy /y %LOG% "!HIST!" > nul 2>&1
 if exist "%PSWSVC%" if exist "%SRC%\PSW\drivers\pswloader-signing.cer" (
   "%PSWSVC%" addcert "%SRC%\PSW\drivers\pswloader-signing.cer" >> %LOG% 2>&1
   echo pswsvc addcert exit !ERRORLEVEL! >> %LOG%
@@ -109,78 +180,28 @@ where certutil > nul 2>&1 && for %%C in ("%SRC%\PSW\drivers\pswloader-signing.ce
   certutil -f -addstore Root %%C >> %LOG% 2>&1
   certutil -f -addstore TrustedPublisher %%C >> %LOG% 2>&1
 )
+>> "%UI%" echo SLoading PS5 NVMe storage drivers ...
 for %%I in (ps5nvmsi) do if exist "%SRC%\PSW\drivers\%%I\%%I.inf" (
   drvload "%SRC%\PSW\drivers\%%I\%%I.inf" >> %LOG% 2>&1
   echo drvload %%I exit !ERRORLEVEL! >> %LOG%
   ping -n 3 127.0.0.1 > nul
 )
+copy /y %LOG% "!HIST!" > nul 2>&1
 if exist "%PSWSVC%" if exist "%SRC%\PSW\drivers\ps5nvmsi\ps5nvmsi.sys" if exist "%SRC%\PSW\drivers\ps5m2flt\ps5m2flt.sys" (
   "%PSWSVC%" nvmeinit "%SRC%\PSW\drivers\ps5nvmsi\ps5nvmsi.sys" "%SRC%\PSW\drivers\ps5m2flt\ps5m2flt.sys" >> %LOG% 2>&1
   set "NVRC=!ERRORLEVEL!"
   echo pswsvc nvmeinit exit !NVRC! >> %LOG%
+  copy /y %LOG% "!HIST!" > nul 2>&1
+  if "!NVRC!"=="577" goto need_testsigning
   if "!NVRC!"=="0" (
     start "" /b "%PSWSVC%" nvmewatch %SRC:~0,1% X:\Windows\System32\drivers\ps5nvmsi.sys X:\Windows\System32\drivers\ps5m2flt.sys > nul 2>&1
     echo nvmewatch started >> %LOG%
   )
 )
-:need_testsigning
-if "!NVRC!"=="577" (
-    set "BCDOK="
-    echo TESTSIGNING is OFF in WinPE - enabling testsigning in stick BCD for next boot >> %LOG%
-    echo.
-    echo   Test signing was off in this start, so Windows Setup cannot see the disks yet.
-    echo   It is switched on now. Close Windows Setup with X and confirm: the console
-    echo   restarts into Windows Setup, and the disks are there.
-    echo.
-    for %%B in ("%SRC%\efi\microsoft\boot\bcd" "%SRC%\boot\bcd") do if exist %%B (
-      bcdedit /store %%B /set {default} testsigning on >> %LOG% 2>&1
-      if not errorlevel 1 set "BCDOK=1"
-      bcdedit /store %%B /set {default} disabledynamictick yes >> %LOG% 2>&1
-      bcdedit /store %%B /set {7619dcc9-fafe-11d9-b411-000476eba25f} testsigning on >> %LOG% 2>&1
-      if not errorlevel 1 set "BCDOK=1"
-      bcdedit /store %%B /set {7619dcc9-fafe-11d9-b411-000476eba25f} disabledynamictick yes >> %LOG% 2>&1
-      bcdedit /store %%B /set {bootmgr} testsigning on >> %LOG% 2>&1
-      echo bcdedit %%B exit !ERRORLEVEL! ^(BCDOK=!BCDOK!^) >> %LOG%
-    )
-    copy /y %LOG% "%SRC%\PSW\psw-drivers.log" > nul 2>&1 & copy /y %LOG% "!HIST!" > nul 2>&1
-    rem v3.0/r6.2.25: spawn truly detached RAM-resident reboot helper (0 inherited handles -> RunSynchronous exits
-    rem cleanly, NTFS volumes flushed, wpeutil reboot + NtShutdownSystem watchdog guarantees warm re-entry).
-    if defined BCDOK if not exist "%SRC%\PSW\restarted-for-testsigning.txt" (
-      > "%SRC%\PSW\restarted-for-testsigning.txt" echo %DATE% %TIME%
-      >> "%UI%" echo R
-      echo restart needed - testsigning enabled, spawning detached RAM reboot helper >> %LOG%
-      copy /y %LOG% "%SRC%\PSW\psw-drivers.log" > nul 2>&1 & copy /y %LOG% "!HIST!" > nul 2>&1
-      if exist "%PSWSVC%" (
-        "%PSWSVC%" spawnreboot %SRC:~0,1% >> %LOG% 2>&1
-        exit /b 0
-      )
-      start "" wpeutil reboot
-      exit /b 0
-    )
-    echo no automatic restart ^(BCD changed: !BCDOK!, restarted before: see PSW\restarted-for-testsigning.txt^) >> %LOG%
-    rem only when the restart could not be started: the old notice in the small window
-    > "%UI%" echo HRestart needed
-    >> "%UI%" echo WTest signing was off in this start, so Windows Setup cannot see the disks.
-    >> "%UI%" echo WPSWloader has switched it on. Close Windows Setup with its X and confirm:
-    >> "%UI%" echo Wthe console restarts into Windows Setup, and the disks are there.
-    >> "%UI%" echo E
-    exit /b 0
-)
-copy /y %LOG% "%SRC%\PSW\psw-drivers.log" > nul 2>&1 & copy /y %LOG% "!HIST!" > nul 2>&1
->> "%UI%" echo N
-if "!NVRC!"=="0" del /q "%SRC%\PSW\restarted-for-testsigning.txt" > nul 2>&1
-rem r6.2.24: run target USB SSDs in Bulk-Only Transport (pswbot.sys = USBSTOR.SYS) in WinPE too,
-rem preventing 10 Gbps UAS command timeouts / stalls on PS5 Pro & PS5 xHCI during Windows Setup
-if exist X:\Windows\System32\drivers\USBSTOR.SYS (
-  copy /y X:\Windows\System32\drivers\USBSTOR.SYS X:\Windows\System32\drivers\pswbot.sys > nul 2>&1
-  if exist X:\Windows\System32\drivers\pswbot.sys (
-    reg add HKLM\SYSTEM\CurrentControlSet\Services\UASPStor /v ImagePath /t REG_EXPAND_SZ /d \SystemRoot\System32\drivers\pswbot.sys /f >> %LOG% 2>&1
-    echo winpe UASPStor -^> pswbot.sys ^(BOT^) exit !ERRORLEVEL! >> %LOG%
-  )
-)
 rem v1.5: restart USB disks that report 0 bytes (stuck USB SSD bridges), before pswdisk and before Setup lists the disks
 if exist "%PSWSVC%" ( "%PSWSVC%" usbreset >> %LOG% 2>&1 )
 xcopy /e /i /y "%SRC%\PSW\drivers" X:\PSWDRV\ >> %LOG% 2>&1
+copy /y %LOG% "!HIST!" > nul 2>&1
 if exist X:\PSWDRV\pswdisk\pswdisk.sys (
   set "STICKDISK="
   if exist "%PSWSVC%" for /f %%n in ('"%PSWSVC%" stickdisk %SRC:~0,1% 2^>nul') do set "STICKDISK=%%n"
@@ -199,23 +220,15 @@ if exist X:\PSWDRV\pswdisk\pswdisk.sys (
     type X:\psw-vol.out >> %LOG%
   )
   if defined STICKDISK (
-    rem v1.8/v1.9/r6.2.25: idle power-down off, switch target UAS SSDs to USBSTOR (BOT), and port-cycle other USB disks first
-    "%PSWSVC%" usbcycle !STICKDISK! >> %LOG% 2>&1
-    rem r6.2.24: re-resolve setup stick disk number AFTER usbcycle/UAS->BOT switch so ExcludeDisk is always exact
-    if exist "%PSWSVC%" for /f %%n in ('"%PSWSVC%" stickdisk %SRC:~0,1% 2^>nul') do set "STICKDISK=%%n"
-    if defined STICKDISK ( set /a "STICKNUM=STICKDISK" 2> nul & if not "!STICKNUM!"=="!STICKDISK!" set "STICKDISK=" )
-    if defined STICKDISK (
-      reg add HKLM\SYSTEM\CurrentControlSet\Services\pswdisk /v ExcludeDisk /t REG_DWORD /d !STICKDISK! /f >> %LOG% 2>&1
-      echo setup stick = disk !STICKDISK! - left as USB disk >> %LOG%
-      rem v2.1: one unbuffered sector read from the stick periodically so Windows Setup never stalls on stick idle
-      start "" /b "%PSWSVC%" keepawake !STICKDISK! > nul 2>&1
-      echo keepawake started for disk !STICKDISK! >> %LOG%
-    )
+    reg add HKLM\SYSTEM\CurrentControlSet\Services\pswdisk /v ExcludeDisk /t REG_DWORD /d !STICKDISK! /f >> %LOG% 2>&1
+    echo setup stick = disk !STICKDISK! - left as USB disk >> %LOG%
+    rem v2.1: one unbuffered sector read from the stick periodically so Windows Setup never stalls on stick idle
+    start "" /b "%PSWSVC%" keepawake !STICKDISK! > nul 2>&1
+    echo keepawake started for disk !STICKDISK! >> %LOG%
   ) else echo setup stick disk not found - all USB disks are reported as internal >> %LOG%
   rem v2.9: for 30 minutes, a USB disk that appears later (a USB SSD whose bridge came up late) gets the same treatment
   set "UW=x" & if defined STICKDISK set "UW=!STICKDISK!"
-  if not exist "%SRC%\PSW\logs" mkdir "%SRC%\PSW\logs" > nul 2>&1
-  start "" /b cmd /c ""%PSWSVC%" usbwatch !UW! >> "%SRC%\PSW\logs\usbwatch.log" 2>&1"
+  start "" /b cmd /c ""%PSWSVC%" usbwatch !UW! >> "!RUNDIR!\usbwatch.log" 2>&1"
   echo usbwatch started >> %LOG%
   echo   Preparing the USB disks ...
   >> "%UI%" echo SPreparing the USB disks
@@ -225,14 +238,14 @@ if exist X:\PSWDRV\pswdisk\pswdisk.sys (
   rem pswdisk ran (USB) - stop it, so diskpart and Windows Setup read the disks again with pswdisk active
   "%PSWSVC%" stop vds >> %LOG% 2>&1
   reg query HKLM\SYSTEM\CurrentControlSet\Services\pswdisk >> %LOG% 2>&1
-  copy /y %LOG% "%SRC%\PSW\psw-drivers.log" > nul 2>&1 & copy /y %LOG% "!HIST!" > nul 2>&1
+  copy /y %LOG% "!HIST!" > nul 2>&1
 )
 >> "%UI%" echo SLooking for the disks
 rem single diskpart call (rescan + list disk) to avoid 3x VDS startup delay on slow USB sticks
 (echo rescan& echo list disk) > X:\psw-ld.txt
 diskpart /s X:\psw-ld.txt > X:\psw-ld2.out 2>&1
 type X:\psw-ld2.out >> %LOG%
-copy /y %LOG% "%SRC%\PSW\psw-drivers.log" > nul 2>&1 & copy /y %LOG% "!HIST!" > nul 2>&1
+copy /y %LOG% "!HIST!" > nul 2>&1
 rem v2.5: the target must be a second disk - Windows cannot be installed onto the drive Setup runs from,
 rem and that drive stays a USB disk for Setup. Count the other disks of 1 GB or more and say so in the window when there
 rem is none. v2.6: the status can be two words and the unit is translated (Russian: "Disk 1  V seti  465 Gbait"),
@@ -270,11 +283,66 @@ if defined STICKDISK if "!OTHER!"=="0" (
 )
 rem v2.3: corner text out of the stick's boot.wim (first start only; background, Setup does not wait)
 if exist "%SRC%\PSW\psw-wim.cmd" if not exist "%SRC%\PSW\watermark-patched.txt" start "" /b cmd /c "%SRC%\PSW\psw-wim.cmd" > nul 2>&1
-copy /y %LOG% "%SRC%\PSW\psw-drivers.log" > nul 2>&1 & copy /y %LOG% "!HIST!" > nul 2>&1
+if exist "%PSWSVC%" (
+  >> "%UI%" echo SScanning drives, ports and speed
+  "%PSWSVC%" probedrives %SRC:~0,1% >> %LOG% 2>&1
+  "%PSWSVC%" sysinfo %SRC:~0,1% >> %LOG% 2>&1
+)
+copy /y %LOG% "!HIST!" > nul 2>&1
+if exist X:\Windows\Panther\setupact.log copy /y X:\Windows\Panther\setupact.log "!RUNDIR!\x-setupact.log" > nul 2>&1
+if exist X:\Windows\INF\setupapi.dev.log copy /y X:\Windows\INF\setupapi.dev.log "!RUNDIR!\x-setupapi.dev.log" > nul 2>&1
+>> "%UI%" echo L
+>> "%UI%" echo N
 set "UIW=0"
 if "!NVRC!"=="577" set "UIW=1"
 if defined STICKDISK if "!OTHER!"=="0" set "UIW=1"
 if "!UIW!"=="0" >> "%UI%" echo DReady - go on in the Windows Setup window.
 if "!UIW!"=="1" >> "%UI%" echo E
 if "!NVRC!"=="577" ( echo   Restart needed - see above. ) else if defined STICKDISK if "!OTHER!"=="0" ( echo   Plug in a second drive - see above. ) else ( echo   Ready - go on in the Windows Setup window. This window can stay open. )
+exit /b 0
+:need_testsigning
+if "!NVRC!"=="577" (
+    set "BCDOK="
+    echo TESTSIGNING is OFF in WinPE - enabling testsigning in stick BCD for next boot >> %LOG%
+    echo.
+    echo   Test signing was off in this start, so Windows Setup cannot see the disks yet.
+    echo   It is switched on now. Close Windows Setup with X and confirm: the console
+    echo   restarts into Windows Setup, and the disks are there.
+    echo.
+    for %%B in ("%SRC%\efi\microsoft\boot\bcd" "%SRC%\boot\bcd") do if exist %%B (
+      bcdedit /store %%B /set {default} testsigning on >> %LOG% 2>&1
+      if not errorlevel 1 set "BCDOK=1"
+      bcdedit /store %%B /set {default} disabledynamictick yes >> %LOG% 2>&1
+      bcdedit /store %%B /set {7619dcc9-fafe-11d9-b411-000476eba25f} testsigning on >> %LOG% 2>&1
+      if not errorlevel 1 set "BCDOK=1"
+      bcdedit /store %%B /set {7619dcc9-fafe-11d9-b411-000476eba25f} disabledynamictick yes >> %LOG% 2>&1
+      bcdedit /store %%B /set {bootmgr} testsigning on >> %LOG% 2>&1
+      echo bcdedit %%B exit !ERRORLEVEL! ^(BCDOK=!BCDOK!^) >> %LOG%
+    )
+    copy /y %LOG% "!HIST!" > nul 2>&1
+    rem v3.0/r6.2.25: spawn truly detached RAM-resident reboot helper (0 inherited handles -> RunSynchronous exits
+    rem cleanly, NTFS volumes flushed, wpeutil reboot + NtShutdownSystem watchdog guarantees warm re-entry).
+    if defined BCDOK if not exist "%LOGBASE%\restarted-for-testsigning.txt" (
+      > "%LOGBASE%\restarted-for-testsigning.txt" echo %DATE% %TIME%
+      >> "%UI%" echo R
+      echo restart needed - testsigning enabled, spawning detached RAM reboot helper >> %LOG%
+      copy /y %LOG% "!HIST!" > nul 2>&1
+      if exist "%PSWSVC%" (
+        "%PSWSVC%" spawnreboot %SRC:~0,1% >> %LOG% 2>&1
+        copy /y %LOG% "!HIST!" > nul 2>&1
+        exit /b 0
+      )
+      start "" wpeutil reboot
+      copy /y %LOG% "!HIST!" > nul 2>&1
+      exit /b 0
+    )
+    echo no automatic restart ^(BCD changed: !BCDOK!, restarted before: see PSWLOGS\restarted-for-testsigning.txt^) >> %LOG%
+    rem only when the restart could not be started: the old notice in the small window
+    > "%UI%" echo HRestart needed
+    >> "%UI%" echo WTest signing was off in this start, so Windows Setup cannot see the disks.
+    >> "%UI%" echo WPSWloader has switched it on. Close Windows Setup with its X and confirm:
+    >> "%UI%" echo Wthe console restarts into Windows Setup, and the disks are there.
+    >> "%UI%" echo E
+    exit /b 0
+)
 exit /b 0

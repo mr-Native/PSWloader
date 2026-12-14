@@ -47,9 +47,15 @@
 #include <setupapi.h>
 #include <winioctl.h>
 #include <cfgmgr32.h>
+#include <usbioctl.h>
+#include <winver.h>
 #include <wincrypt.h>
+#include <tlhelp32.h>
+#include <psapi.h>
 #include <stddef.h>
+#include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 /* GUID_DEVINTERFACE_USB_HUB {F18A0E88-C30C-11D0-8815-00A0C906BED8} */
 static const GUID PswHubIf = { 0xf18a0e88, 0xc30c, 0x11d0, { 0x88, 0x15, 0x00, 0xa0, 0xc9, 0x06, 0xbe, 0xd8 } };
@@ -285,17 +291,601 @@ static void flush_volume_letter(wchar_t letter)
     }
 }
 
-static void flush_all_volumes(wchar_t priority_letter)
+static long volume_disk(wchar_t v)
 {
-    if (priority_letter) flush_volume_letter(priority_letter);
-    DWORD mask = GetLogicalDrives();
-    for (wchar_t d = L'C'; d <= L'Z'; d++) {
-        if (d == L'X' || towupper(d) == towupper(priority_letter)) continue;
-        if (!(mask & (1u << (d - L'A')))) continue;
-        wchar_t root[4] = { d, L':', L'\\', 0 };
-        UINT dt = GetDriveTypeW(root);
-        if (dt == DRIVE_FIXED || dt == DRIVE_REMOVABLE) flush_volume_letter(d);
+    wchar_t dev[8] = { L'\\', L'\\', L'.', L'\\', towupper(v), L':', 0 };
+    HANDLE h = CreateFileW(dev, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    BYTE eb[256]; DWORD n = 0; long d = -1;
+    if (DeviceIoControl(h, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, eb, sizeof eb, &n, NULL) &&
+        ((VOLUME_DISK_EXTENTS *)eb)->NumberOfDiskExtents >= 1) {
+        d = (long)((VOLUME_DISK_EXTENTS *)eb)->Extents[0].DiskNumber;
     }
+    CloseHandle(h);
+    return d;
+}
+
+static int usb_port_speed(HANDLE hub, ULONG port, int exSpeed, int *v2ok)
+{
+    USB_NODE_CONNECTION_INFORMATION_EX_V2 v; ZeroMemory(&v, sizeof v); DWORD n = 0;
+    v.ConnectionIndex = port; v.Length = sizeof v; v.SupportedUsbProtocols.Usb300 = 1;
+    *v2ok = DeviceIoControl(hub, IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX_V2, &v, sizeof v, &v, sizeof v, &n, NULL) ? 1 : 0;
+    if (*v2ok && v.Flags.DeviceIsOperatingAtSuperSpeedPlusOrHigher) return 4;
+    if (*v2ok && v.Flags.DeviceIsOperatingAtSuperSpeedOrHigher) return 3;
+    return exSpeed;
+}
+
+static int stick_wait_back(wchar_t letter, const wchar_t *orig_guid, const wchar_t *tag, const wchar_t *note)
+{
+    wchar_t root[4] = { letter, L':', L'\\', 0 };
+    wchar_t probe[64];
+    swprintf(probe, 64, L"%lc:\\PSW\\psw-drivers.cmd", letter);
+    Sleep(2500);
+    for (int s = 0; s < 35; s++) {
+        if (GetFileAttributesW(probe) != INVALID_FILE_ATTRIBUTES) {
+            wprintf(L"pswsvc %ls: %lc: back online%ls after %ds\n", tag, letter, note ? note : L"", s + 3); fflush(stdout);
+            return 0;
+        }
+        wchar_t vname[128] = L"";
+        HANDLE fv = FindFirstVolumeW(vname, 128);
+        if (fv != INVALID_HANDLE_VALUE) {
+            do {
+                int match = (orig_guid && orig_guid[0] && !_wcsicmp(vname, orig_guid));
+                if (!match) {
+                    wchar_t vp[256];
+                    swprintf(vp, 256, L"%lsPSW\\psw-drivers.cmd", vname);
+                    if (GetFileAttributesW(vp) != INVALID_FILE_ATTRIBUTES) match = 1;
+                }
+                if (match) {
+                    wchar_t paths[512] = L""; DWORD plen = 0;
+                    int already_root = 0;
+                    if (GetVolumePathNamesForVolumeNameW(vname, paths, 512, &plen)) {
+                        for (wchar_t *p = paths; *p; p += wcslen(p) + 1) {
+                            if (_wcsicmp(p, root) == 0) already_root = 1;
+                            else DeleteVolumeMountPointW(p);
+                        }
+                    }
+                    if (already_root || SetVolumeMountPointW(root, vname)) {
+                        wprintf(L"pswsvc %ls: %ls ready at %ls after %ds\n", tag, vname, root, s + 3); fflush(stdout);
+                        FindVolumeClose(fv);
+                        return 0;
+                    }
+                }
+            } while (FindNextVolumeW(fv, vname, 128));
+            FindVolumeClose(fv);
+        }
+        Sleep(1000);
+    }
+    wprintf(L"pswsvc %ls: WARNING %lc: did not return within 38s\n", tag, letter); fflush(stdout);
+    return 1;
+}
+
+typedef struct {
+    int had_limit; DWORD old_limit;
+    int had_pol;   DWORD old_pol;
+    int had_aff;   DWORD old_aff_type; DWORD old_aff_len; BYTE old_aff[16];
+} PSW_XHCI_SAVE;
+
+static int msi_count(DEVINST d)
+{
+    int n = 0; LOG_CONF lc = 0; RES_DES rd = 0, nx = 0; RESOURCEID rid = 0;
+    if (CM_Get_First_Log_Conf(&lc, d, ALLOC_LOG_CONF) != CR_SUCCESS) return -1;
+    if (CM_Get_Next_Res_Des(&rd, lc, ResType_IRQ, &rid, 0) == CR_SUCCESS) {
+        for (;;) {
+            ULONG sz = 0; BYTE b[256];
+            if (CM_Get_Res_Des_Data_Size(&sz, rd, 0) == CR_SUCCESS && sz <= sizeof b && sz >= sizeof(IRQ_DES) &&
+                CM_Get_Res_Des_Data(rd, b, sz, 0) == CR_SUCCESS && ((IRQ_DES *)b)->IRQD_Alloc_Num >= 0xFFFF0000u) {
+                n++;
+            }
+            if (CM_Get_Next_Res_Des(&nx, rd, ResType_IRQ, &rid, 0) != CR_SUCCESS) {
+                CM_Free_Res_Des_Handle(rd);
+                break;
+            }
+            CM_Free_Res_Des_Handle(rd);
+            rd = nx;
+        }
+    }
+    CM_Free_Log_Conf_Handle(lc);
+    return n;
+}
+
+static int usb_parent_xhci_msi(DEVINST dev)
+{
+    DEVINST cur = dev, parent = 0;
+    for (int depth = 0; depth < 12 && cur; depth++) {
+        wchar_t svc[128] = L""; ULONG sz = sizeof svc;
+        if (CM_Get_DevNode_Registry_PropertyW(cur, CM_DRP_SERVICE, NULL, svc, &sz, 0) == CR_SUCCESS &&
+            !_wcsicmp(svc, L"USBXHCI")) {
+            return msi_count(cur);
+        }
+        if (CM_Get_Parent(&parent, cur, 0) != CR_SUCCESS) break;
+        cur = parent;
+    }
+    return -1;
+}
+
+static int xhci_set_regs(const wchar_t *id, PSW_XHCI_SAVE *sv, int apply)
+{
+    DEVINST dn = 0;
+    if (CM_Locate_DevNodeW(&dn, (DEVINSTID_W)id, CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS) return -1;
+    HKEY dp = NULL, msi = NULL, aff = NULL; LONG e = 0;
+    if (CM_Open_DevNode_Key(dn, KEY_ALL_ACCESS, 0, RegDisposition_OpenAlways, &dp, CM_REGISTRY_HARDWARE) != CR_SUCCESS) return -1;
+    if (RegCreateKeyExW(dp, L"Interrupt Management\\MessageSignaledInterruptProperties", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &msi, NULL) ||
+        RegCreateKeyExW(dp, L"Interrupt Management\\Affinity Policy", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &aff, NULL)) {
+        if (msi) RegCloseKey(msi);
+        RegCloseKey(dp);
+        return -2;
+    }
+    if (apply) {
+        ZeroMemory(sv, sizeof *sv);
+        DWORD sz = sizeof sv->old_limit, tp = 0;
+        if (RegQueryValueExW(msi, L"MessageNumberLimit", NULL, &tp, (BYTE *)&sv->old_limit, &sz) == ERROR_SUCCESS && tp == REG_DWORD) sv->had_limit = 1;
+        sz = sizeof sv->old_pol;
+        if (RegQueryValueExW(aff, L"DevicePolicy", NULL, &tp, (BYTE *)&sv->old_pol, &sz) == ERROR_SUCCESS && tp == REG_DWORD) sv->had_pol = 1;
+        sv->old_aff_len = sizeof sv->old_aff;
+        if (RegQueryValueExW(aff, L"AssignmentSetOverride", NULL, &sv->old_aff_type, sv->old_aff, &sv->old_aff_len) == ERROR_SUCCESS) sv->had_aff = 1;
+
+        DWORD one = 1, pol = 4; ULONGLONG cpu0 = 1;
+        e |= RegSetValueExW(msi, L"MessageNumberLimit", 0, REG_DWORD, (const BYTE *)&one, sizeof one);
+        e |= RegSetValueExW(aff, L"DevicePolicy", 0, REG_DWORD, (const BYTE *)&pol, sizeof pol);
+        e |= RegSetValueExW(aff, L"AssignmentSetOverride", 0, REG_BINARY, (const BYTE *)&cpu0, sizeof cpu0);
+    } else {
+        if (sv->had_limit) RegSetValueExW(msi, L"MessageNumberLimit", 0, REG_DWORD, (const BYTE *)&sv->old_limit, sizeof sv->old_limit);
+        else RegDeleteValueW(msi, L"MessageNumberLimit");
+        if (sv->had_pol) RegSetValueExW(aff, L"DevicePolicy", 0, REG_DWORD, (const BYTE *)&sv->old_pol, sizeof sv->old_pol);
+        else RegDeleteValueW(aff, L"DevicePolicy");
+        if (sv->had_aff) RegSetValueExW(aff, L"AssignmentSetOverride", 0, sv->old_aff_type, sv->old_aff, sv->old_aff_len);
+        else RegDeleteValueW(aff, L"AssignmentSetOverride");
+    }
+    RegCloseKey(aff); RegCloseKey(msi); RegCloseKey(dp);
+    return e ? -3 : 0;
+}
+
+static void xhci_ensure_enabled(const wchar_t *id)
+{
+    for (int attempt = 0; attempt < 5; attempt++) {
+        DEVINST dn = 0; ULONG st = 0, prob = 0;
+        if (CM_Locate_DevNodeW(&dn, (DEVINSTID_W)id, CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS) break;
+        CM_Get_DevNode_Status(&st, &prob, dn, 0);
+        if (prob == 0 && (st & DN_STARTED)) return;
+
+        CONFIGRET cre = CM_Enable_DevNode(dn, 0);
+        HDEVINFO s = SetupDiCreateDeviceInfoList(NULL, NULL);
+        SP_DEVINFO_DATA dev; ZeroMemory(&dev, sizeof dev); dev.cbSize = sizeof dev;
+        BOOL d_en = FALSE; DWORD d_err = 0;
+        if (s != INVALID_HANDLE_VALUE && SetupDiOpenDeviceInfoW(s, id, NULL, 0, &dev)) {
+            SP_PROPCHANGE_PARAMS pc; ZeroMemory(&pc, sizeof pc);
+            pc.ClassInstallHeader.cbSize = sizeof(SP_CLASSINSTALL_HEADER);
+            pc.ClassInstallHeader.InstallFunction = DIF_PROPERTYCHANGE;
+            pc.Scope = DICS_FLAG_GLOBAL;
+            pc.StateChange = DICS_ENABLE;
+            d_en = SetupDiSetClassInstallParamsW(s, &dev, &pc.ClassInstallHeader, sizeof pc) &&
+                   SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, s, &dev);
+            if (!d_en) d_err = GetLastError();
+        }
+        if (s != INVALID_HANDLE_VALUE) SetupDiDestroyDeviceInfoList(s);
+        CONFIGRET crr = CM_Reenumerate_DevNode(dn, CM_REENUMERATE_SYNCHRONOUS);
+        Sleep(1500);
+        CM_Get_DevNode_Status(&st, &prob, dn, 0);
+        wprintf(L"pswsvc xhcimsi:   ensure_enabled %ls (try %d): cm_en=0x%lX d_en=%d(err=%lu) re=0x%lX -> st=0x%lX prob=%lu msi=%d\n",
+                id, attempt + 1, (unsigned long)cre, (int)d_en, d_err, (unsigned long)crr, st, prob, msi_count(dn));
+        fflush(stdout);
+        if (prob == 0 && (st & DN_STARTED)) return;
+    }
+}
+
+#ifndef DN_DISABLEABLE
+#define DN_DISABLEABLE 0x00002000
+#endif
+
+static int xhci_read_state(const wchar_t *id, ULONG *out_st, ULONG *out_prob)
+{
+    DEVINST dn = 0; ULONG st = 0, prob = 0; int msi = -1;
+    if (CM_Locate_DevNodeW(&dn, (DEVINSTID_W)id, CM_LOCATE_DEVNODE_NORMAL) == CR_SUCCESS) {
+        CM_Get_DevNode_Status(&st, &prob, dn, 0);
+        msi = msi_count(dn);
+    }
+    if (out_st) *out_st = st;
+    if (out_prob) *out_prob = prob;
+    return msi;
+}
+
+static int xhci_scan_children_rec(DEVINST dn, int depth, int *visited, int *out_storage, int *out_uasp)
+{
+    if (!dn || depth > 10 || *visited >= 256) return 0;
+    (*visited)++;
+
+    wchar_t svc[128] = L"", cls[128] = L"", id[512] = L"";
+    ULONG sz = sizeof svc;
+    if (CM_Get_DevNode_Registry_PropertyW(dn, CM_DRP_SERVICE, NULL, svc, &sz, 0) == CR_SUCCESS) {
+        if (!_wcsicmp(svc, L"UASPStor")) {
+            if (out_uasp) *out_uasp = 1;
+            if (out_storage) *out_storage = 1;
+        } else if (!_wcsicmp(svc, L"USBSTOR") || !_wcsicmp(svc, L"disk") ||
+                   !_wcsicmp(svc, L"cdrom") || !_wcsicmp(svc, L"volume")) {
+            if (out_storage) *out_storage = 1;
+        }
+    }
+    sz = sizeof cls;
+    if (CM_Get_DevNode_Registry_PropertyW(dn, CM_DRP_CLASS, NULL, cls, &sz, 0) == CR_SUCCESS) {
+        if (!_wcsicmp(cls, L"DiskDrive") || !_wcsicmp(cls, L"Volume") || !_wcsicmp(cls, L"SCSIAdapter")) {
+            if (out_storage) *out_storage = 1;
+        }
+    }
+    if (CM_Get_Device_IDW(dn, id, 512, 0) == CR_SUCCESS) {
+        if (!_wcsnicmp(id, L"USBSTOR\\", 8) || !_wcsnicmp(id, L"SCSI\\DISK", 9)) {
+            if (out_storage) *out_storage = 1;
+        }
+    }
+
+    DEVINST ch = 0;
+    if (CM_Get_Child(&ch, dn, 0) == CR_SUCCESS) {
+        while (ch) {
+            xhci_scan_children_rec(ch, depth + 1, visited, out_storage, out_uasp);
+            DEVINST sib = 0;
+            if (CM_Get_Sibling(&sib, ch, 0) != CR_SUCCESS) break;
+            ch = sib;
+        }
+    }
+    return 0;
+}
+
+static void xhci_scan_children(DEVINST dn, int *out_storage, int *out_uasp)
+{
+    if (out_storage) *out_storage = 0;
+    if (out_uasp) *out_uasp = 0;
+    if (!dn) return;
+    DEVINST ch = 0;
+    int visited = 0;
+    if (CM_Get_Child(&ch, dn, 0) != CR_SUCCESS) return;
+    while (ch) {
+        xhci_scan_children_rec(ch, 1, &visited, out_storage, out_uasp);
+        DEVINST sib = 0;
+        if (CM_Get_Sibling(&sib, ch, 0) != CR_SUCCESS) break;
+        ch = sib;
+    }
+}
+
+static int count_present_usb_disks(void)
+{
+    int count = 0;
+    HDEVINFO set = SetupDiGetClassDevsW(&PswDiskIf, NULL, NULL, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+    if (set == INVALID_HANDLE_VALUE) return 0;
+    SP_DEVICE_INTERFACE_DATA ifd; ZeroMemory(&ifd, sizeof ifd); ifd.cbSize = sizeof ifd;
+    for (DWORD i = 0; SetupDiEnumDeviceInterfaces(set, NULL, &PswDiskIf, i, &ifd); i++) {
+        BYTE dbuf[2048]; SP_DEVICE_INTERFACE_DETAIL_DATA_W *det = (SP_DEVICE_INTERFACE_DETAIL_DATA_W *)dbuf; det->cbSize = sizeof *det;
+        SP_DEVINFO_DATA dev; ZeroMemory(&dev, sizeof dev); dev.cbSize = sizeof dev;
+        if (!SetupDiGetDeviceInterfaceDetailW(set, &ifd, det, sizeof dbuf, NULL, &dev)) continue;
+        STORAGE_BUS_TYPE bus = BusTypeUnknown; BOOLEAN rem = FALSE;
+        ULONGLONG len = disk_len(det->DevicePath, &bus, &rem);
+        if (len > 0 && is_usb_disk(dev.DevInst, bus)) count++;
+    }
+    SetupDiDestroyDeviceInfoList(set);
+    return count;
+}
+
+static int xhci_restart(const wchar_t *id, int has_storage, int has_uasp, ULONG *out_prob, int *out_reboot, int *out_msi)
+{
+    HDEVINFO s = SetupDiCreateDeviceInfoList(NULL, NULL);
+    SP_DEVINFO_DATA dev; ZeroMemory(&dev, sizeof dev); dev.cbSize = sizeof dev;
+    if (s == INVALID_HANDLE_VALUE || !SetupDiOpenDeviceInfoW(s, id, NULL, 0, &dev)) {
+        if (s != INVALID_HANDLE_VALUE) SetupDiDestroyDeviceInfoList(s);
+        return -1;
+    }
+
+    ULONG st0 = 0, prob0 = 0;
+    int msi0 = xhci_read_state(id, &st0, &prob0);
+    int disableable = (st0 & DN_DISABLEABLE) ? 1 : 0;
+    wprintf(L"pswsvc xhcimsi:   %ls pre-check: st=0x%lX disableable=%d storage=%d uasp=%d msi=%d\n",
+            id, st0, disableable, has_storage, has_uasp, msi0); fflush(stdout);
+
+    ULONG st = st0, prob = prob0;
+    int msi = msi0, reboot = 0, live_ok = 0;
+
+    SP_PROPCHANGE_PARAMS pc; ZeroMemory(&pc, sizeof pc);
+    pc.ClassInstallHeader.cbSize = sizeof(SP_CLASSINSTALL_HEADER);
+    pc.ClassInstallHeader.InstallFunction = DIF_PROPERTYCHANGE;
+    pc.Scope = DICS_FLAG_GLOBAL;
+    SP_DEVINSTALL_PARAMS_W ip;
+
+    if (has_uasp) {
+        if (!disableable) {
+            wprintf(L"pswsvc xhcimsi:   %ls skipping live restart (DN_DISABLEABLE=0 with active UASPStor) to prevent DRIVER_PNP_WATCHDOG\n",
+                    id); fflush(stdout);
+            SetupDiDestroyDeviceInfoList(s);
+            if (out_prob) *out_prob = prob0;
+            if (out_reboot) *out_reboot = 0;
+            if (out_msi) *out_msi = msi0;
+            return -3;
+        }
+        /* Active UASPStor on a DN_DISABLEABLE=1 controller: use ONLY polite DICS_DISABLE -> DICS_ENABLE;
+         * never send DICS_PROPCHANGE / SetupDiRestartDevices which sends synchronous IRP_MN_STOP_DEVICE and
+         * hangs inside USBXHCI -> USBHUB3 -> UASPStor until DRIVER_PNP_WATCHDOG (0x1D5). */
+        pc.StateChange = DICS_DISABLE;
+        BOOL d_ok = SetupDiSetClassInstallParamsW(s, &dev, &pc.ClassInstallHeader, sizeof pc) &&
+                    SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, s, &dev);
+        DWORD d_err = d_ok ? 0 : GetLastError();
+        Sleep(1000);
+        pc.StateChange = DICS_ENABLE;
+        BOOL e_ok = SetupDiSetClassInstallParamsW(s, &dev, &pc.ClassInstallHeader, sizeof pc) &&
+                    SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, s, &dev);
+        DWORD e_err = e_ok ? 0 : GetLastError();
+        ZeroMemory(&ip, sizeof ip); ip.cbSize = sizeof ip;
+        if (SetupDiGetDeviceInstallParamsW(s, &dev, &ip) && (ip.Flags & (DI_NEEDREBOOT | DI_NEEDRESTART))) reboot = 1;
+        for (int w = 0; w < 10; w++) {
+            Sleep(500);
+            msi = xhci_read_state(id, &st, &prob);
+            if (msi == 1 && prob == 0 && (st & DN_STARTED)) break;
+        }
+        if (prob != 0 || !(st & DN_STARTED)) {
+            xhci_ensure_enabled(id);
+            msi = xhci_read_state(id, &st, &prob);
+        }
+        live_ok = (msi == 1 && prob == 0 && (st & DN_STARTED));
+        if (live_ok) reboot = 0;
+        wprintf(L"pswsvc xhcimsi:   %ls uasp disable=%d(err=%lu) enable=%d(err=%lu)%ls, prob=%lu, msi=%d\n",
+                id, (int)d_ok, d_err, (int)e_ok, e_err, reboot ? L" [NEEDREBOOT]" : L"", prob, msi); fflush(stdout);
+    } else {
+        /* BOT (USBSTOR) or HID-only/empty controller: try DICS_PROPCHANGE FIRST (live-proven <1s 9->1 MSI on BOT
+         * USB sticks without disabling the controller), falling back to polite disable/enable only if needed. */
+        pc.StateChange = DICS_PROPCHANGE;
+        BOOL p_ok = SetupDiSetClassInstallParamsW(s, &dev, &pc.ClassInstallHeader, sizeof pc) &&
+                    SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, s, &dev);
+        DWORD p_err = p_ok ? 0 : GetLastError();
+        ZeroMemory(&ip, sizeof ip); ip.cbSize = sizeof ip;
+        if (SetupDiGetDeviceInstallParamsW(s, &dev, &ip) && (ip.Flags & (DI_NEEDREBOOT | DI_NEEDRESTART))) reboot = 1;
+        for (int w = 0; w < 6; w++) {
+            Sleep(500);
+            msi = xhci_read_state(id, &st, &prob);
+            if (msi == 1 && prob == 0 && (st & DN_STARTED)) break;
+        }
+        live_ok = (msi == 1 && prob == 0 && (st & DN_STARTED));
+        if (live_ok) reboot = 0;
+        wprintf(L"pswsvc xhcimsi:   %ls propchange=%d (err=%lu) st0=0x%lX->0x%lX%ls, prob=%lu, msi=%d\n",
+                id, (int)p_ok, p_err, st0, st, reboot ? L" [NEEDREBOOT]" : L"", prob, msi); fflush(stdout);
+
+        if (!live_ok && disableable) {
+            reboot = 0;
+            pc.StateChange = DICS_DISABLE;
+            BOOL d_ok = SetupDiSetClassInstallParamsW(s, &dev, &pc.ClassInstallHeader, sizeof pc) &&
+                        SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, s, &dev);
+            DWORD d_err = d_ok ? 0 : GetLastError();
+            Sleep(1000);
+            pc.StateChange = DICS_ENABLE;
+            BOOL e_ok = SetupDiSetClassInstallParamsW(s, &dev, &pc.ClassInstallHeader, sizeof pc) &&
+                        SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, s, &dev);
+            DWORD e_err = e_ok ? 0 : GetLastError();
+            ZeroMemory(&ip, sizeof ip); ip.cbSize = sizeof ip;
+            if (SetupDiGetDeviceInstallParamsW(s, &dev, &ip) && (ip.Flags & (DI_NEEDREBOOT | DI_NEEDRESTART))) reboot = 1;
+            for (int w = 0; w < 10; w++) {
+                Sleep(500);
+                msi = xhci_read_state(id, &st, &prob);
+                if (msi == 1 && prob == 0 && (st & DN_STARTED)) break;
+            }
+            live_ok = (msi == 1 && prob == 0 && (st & DN_STARTED));
+            if (live_ok) reboot = 0;
+            wprintf(L"pswsvc xhcimsi:   %ls disable=%d(err=%lu) enable=%d(err=%lu)%ls, prob=%lu, msi=%d\n",
+                    id, (int)d_ok, d_err, (int)e_ok, e_err, reboot ? L" [NEEDREBOOT]" : L"", prob, msi); fflush(stdout);
+        }
+    }
+
+    SetupDiDestroyDeviceInfoList(s);
+    if (prob != 0 || !(st & DN_STARTED)) {
+        xhci_ensure_enabled(id);
+        msi = xhci_read_state(id, &st, &prob);
+    }
+    live_ok = (msi == 1 && prob == 0 && (st & DN_STARTED));
+    if (live_ok) reboot = 0;
+    if (out_prob) *out_prob = prob;
+    if (out_reboot) *out_reboot = reboot;
+    if (out_msi) *out_msi = msi;
+    return live_ok ? 0 : -2;
+}
+
+/* v1.15 / v1.4-beta-r3 (PS5 Pro 1022:13DD/13DE 9-MSI & DRIVER_PNP_WATCHDOG 0x1D5 fix):
+ * Force EVERY USBXHCI controller with > 1 allocated MSI/MSI-X message down to 1 MSI on CPU 0 in WinPE
+ * (matching PS5 Linux interrupter 0 only) AFTER switchstick/usbcycle switched UASPStor -> USBSTOR.
+ * Never send DICS_PROPCHANGE / SetupDiRestartDevices or live-restart DN_DISABLEABLE=0 UASPStor controllers. */
+static int xhcimsi(wchar_t letter, int bot_only)
+{
+    if (letter) {
+        letter = towupper(letter);
+        if (letter < L'C' || letter > L'Z' || letter == L'X') return 87;
+    }
+    wchar_t orig_guid[128] = L"";
+    if (letter) {
+        wchar_t root[4] = { letter, L':', L'\\', 0 };
+        GetVolumeNameForVolumeMountPointW(root, orig_guid, 128);
+    }
+
+    int usb_disks_before = count_present_usb_disks();
+
+    HDEVINFO set = SetupDiGetClassDevsW(NULL, L"PCI", NULL, DIGCF_PRESENT | DIGCF_ALLCLASSES);
+    if (set == INVALID_HANDLE_VALUE) {
+        wprintf(L"pswsvc xhcimsi: SetupDiGetClassDevs error %lu\n", GetLastError());
+        return 1;
+    }
+    wchar_t xids[8][512];
+    int xm0[8];
+    int nx = 0;
+    SP_DEVINFO_DATA dev; ZeroMemory(&dev, sizeof dev); dev.cbSize = sizeof dev;
+    for (DWORD i = 0; SetupDiEnumDeviceInfo(set, i, &dev) && nx < 8; i++) {
+        wchar_t svc[128] = L""; ULONG sz = sizeof svc;
+        if (CM_Get_DevNode_Registry_PropertyW(dev.DevInst, CM_DRP_SERVICE, NULL, svc, &sz, 0) != CR_SUCCESS ||
+            _wcsicmp(svc, L"USBXHCI") != 0) continue;
+        if (SetupDiGetDeviceInstanceIdW(set, &dev, xids[nx], 512, NULL)) {
+            xm0[nx] = msi_count(dev.DevInst);
+            nx++;
+        }
+    }
+    SetupDiDestroyDeviceInfoList(set);
+
+    int changed = 0, any_restarted = 0;
+    for (int i = 0; i < nx; i++) {
+        if (xm0[i] <= 1 && xm0[i] >= 0) {
+            wprintf(L"pswsvc xhcimsi: %ls: already %d MSI message(s) - left as it is\n", xids[i], xm0[i]); fflush(stdout);
+            continue;
+        }
+        DEVINST dn = 0; ULONG st0 = 0, prob0 = 0;
+        int has_storage = 1, has_uasp = 1;
+        if (CM_Locate_DevNodeW(&dn, xids[i], CM_LOCATE_DEVNODE_NORMAL) == CR_SUCCESS) {
+            CM_Get_DevNode_Status(&st0, &prob0, dn, 0);
+            xhci_scan_children(dn, &has_storage, &has_uasp);
+        }
+        if (bot_only && has_uasp) {
+            wprintf(L"pswsvc xhcimsi:   %ls pre-check: st=0x%lX disableable=%d storage=%d uasp=1 msi=%d -> skipping in --bot-only pre-pass (will pin after switchstick/usbcycle)\n",
+                    xids[i], st0, (st0 & DN_DISABLEABLE) ? 1 : 0, has_storage, xm0[i]); fflush(stdout);
+            continue;
+        }
+        if (has_uasp && !(st0 & DN_DISABLEABLE)) {
+            wprintf(L"pswsvc xhcimsi:   %ls pre-check: st=0x%lX disableable=0 storage=%d uasp=%d msi=%d -> skipping live restart (DN_DISABLEABLE=0 with active UASPStor) to prevent DRIVER_PNP_WATCHDOG\n",
+                    xids[i], st0, has_storage, has_uasp, xm0[i]); fflush(stdout);
+            continue;
+        }
+        any_restarted = 1;
+        if (letter) flush_volume_letter(letter);
+        PSW_XHCI_SAVE sv;
+        if (xhci_set_regs(xids[i], &sv, 1) != 0) {
+            wprintf(L"pswsvc xhcimsi: %ls: failed writing MSI/Affinity registry keys\n", xids[i]); fflush(stdout);
+            continue;
+        }
+        ULONG prob = 0; int reboot = 0, m1 = -1;
+        int rc = xhci_restart(xids[i], has_storage, has_uasp, &prob, &reboot, &m1);
+        if (rc != 0 || reboot || prob != 0 || m1 != 1) {
+            wprintf(L"pswsvc xhcimsi: %ls: verify failed (rc=%d reboot=%d prob=%lu msi=%d) -> restoring reg keys\n",
+                    xids[i], rc, reboot, prob, m1); fflush(stdout);
+            (void)xhci_set_regs(xids[i], &sv, 0);
+            /* Never invoke a second DICS_DISABLE cycle when controller is already running (prob=0);
+             * doing so caused CM_PROB_DISABLED (prob=22) and dropped USB drives! */
+            if (prob != 0) {
+                xhci_ensure_enabled(xids[i]);
+            }
+        } else {
+            wprintf(L"pswsvc xhcimsi: %ls: OK (%d -> 1 MSI on CPU 0)\n", xids[i], xm0[i]); fflush(stdout);
+            changed++;
+        }
+    }
+    if (any_restarted && letter) {
+        wchar_t probe[64];
+        swprintf(probe, 64, L"%lc:\\PSW\\psw-drivers.cmd", letter);
+        Sleep(500);
+        if (GetFileAttributesW(probe) == INVALID_FILE_ATTRIBUTES) {
+            if (stick_wait_back(letter, orig_guid, L"xhcimsi", L" after xHCI single-MSI restart") != 0) return 2;
+        } else {
+            Sleep(500);
+            if (GetFileAttributesW(probe) == INVALID_FILE_ATTRIBUTES) {
+                if (stick_wait_back(letter, orig_guid, L"xhcimsi", L" after xHCI single-MSI restart") != 0) return 2;
+            }
+        }
+    }
+    if (any_restarted && usb_disks_before > 0) {
+        int cur_disks = count_present_usb_disks();
+        for (int w = 0; w < 15 && cur_disks < usb_disks_before; w++) {
+            Sleep(1000);
+            cur_disks = count_present_usb_disks();
+        }
+        wprintf(L"pswsvc xhcimsi: %d/%d USB disk(s) present after xHCI restart\n", cur_disks, usb_disks_before); fflush(stdout);
+    }
+    wprintf(L"pswsvc xhcimsi: %d/%d xHCI controller(s) pinned to 1 MSI on CPU 0\n", changed, nx); fflush(stdout);
+    return 0;
+}
+
+/* v1.15 (ported from probeta v0.3/v0.4): USB 2.0 link power management (LPM, L1) off for USB 2.0 installer drives.
+ * Uses IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX_V2 so USB 3 SuperSpeed drives are never touched. */
+static int usb2lpm(wchar_t letter)
+{
+    letter = towupper(letter);
+    if (letter < L'C' || letter > L'Z' || letter == L'X') return 87;
+    long disk = volume_disk(letter);
+    DEVINST udev = 0; wchar_t uid[512] = L"";
+    HDEVINFO set = SetupDiGetClassDevsW(&PswDiskIf, NULL, NULL, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+    if (set != INVALID_HANDLE_VALUE && disk >= 0) {
+        SP_DEVICE_INTERFACE_DATA ifd; ZeroMemory(&ifd, sizeof ifd); ifd.cbSize = sizeof ifd;
+        for (DWORD i = 0; SetupDiEnumDeviceInterfaces(set, NULL, &PswDiskIf, i, &ifd); i++) {
+            BYTE dbuf[2048]; SP_DEVICE_INTERFACE_DETAIL_DATA_W *det = (SP_DEVICE_INTERFACE_DETAIL_DATA_W *)dbuf; det->cbSize = sizeof *det;
+            SP_DEVINFO_DATA dev; ZeroMemory(&dev, sizeof dev); dev.cbSize = sizeof dev;
+            if (!SetupDiGetDeviceInterfaceDetailW(set, &ifd, det, sizeof dbuf, NULL, &dev) || disk_number(det->DevicePath) != disk) continue;
+            if (find_usb_devnode(dev.DevInst, &udev, uid, 512) != 0) udev = 0;
+            break;
+        }
+    }
+    if (set != INVALID_HANDLE_VALUE) SetupDiDestroyDeviceInfoList(set);
+    if (!udev) {
+        wprintf(L"pswsvc usb2lpm: %lc: (disk %ld) is not a USB device - nothing to do\n", letter, disk); fflush(stdout);
+        return 0;
+    }
+    ULONG port = 0, len = sizeof port; DEVINST hub = 0; wchar_t hubid[512], list[2048] = L"";
+    if (CM_Get_DevNode_Registry_PropertyW(udev, CM_DRP_ADDRESS, NULL, &port, &len, 0) != CR_SUCCESS || !port ||
+        CM_Get_Parent(&hub, udev, 0) != CR_SUCCESS || CM_Get_Device_IDW(hub, hubid, 512, 0) != CR_SUCCESS ||
+        CM_Get_Device_Interface_ListW((LPGUID)&PswHubIf, hubid, list, 2048, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) != CR_SUCCESS || !list[0]) {
+        wprintf(L"pswsvc usb2lpm: %ls: hub port not found\n", uid); fflush(stdout);
+        return 2;
+    }
+    HANDLE hh = CreateFileW(list, GENERIC_WRITE, FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (hh == INVALID_HANDLE_VALUE) {
+        wprintf(L"pswsvc usb2lpm: hub %ls not opened (error %lu)\n", hubid, GetLastError()); fflush(stdout);
+        return 3;
+    }
+    BYTE cb[1024]; ZeroMemory(cb, sizeof cb); DWORD n = 0;
+    USB_NODE_CONNECTION_INFORMATION_EX *ci = (USB_NODE_CONNECTION_INFORMATION_EX *)cb; ci->ConnectionIndex = port;
+    if (!DeviceIoControl(hh, IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX, cb, sizeof cb, cb, sizeof cb, &n, NULL)) {
+        DWORD e = GetLastError(); CloseHandle(hh);
+        wprintf(L"pswsvc usb2lpm: %ls: connection query failed (error %lu)\n", uid, e); fflush(stdout);
+        return 4;
+    }
+    USHORT vid = ci->DeviceDescriptor.idVendor, pid = ci->DeviceDescriptor.idProduct, rev = ci->DeviceDescriptor.bcdDevice;
+    USHORT bcd = ci->DeviceDescriptor.bcdUSB; int v2ok = 0; int speed = usb_port_speed(hh, port, ci->Speed, &v2ok);
+    if (!v2ok && bcd >= 0x0300) speed = 5;
+    int lpm = -1, besl = 0, bos_len = 0; DWORD bos_err = 0;
+    if (speed == 2 && bcd >= 0x0201) {
+        BYTE rb[sizeof(USB_DESCRIPTOR_REQUEST) + 512];
+        for (int pass = 0; pass < 2; pass++) {
+            ZeroMemory(rb, sizeof rb);
+            USB_DESCRIPTOR_REQUEST *r = (USB_DESCRIPTOR_REQUEST *)rb;
+            r->ConnectionIndex = port; r->SetupPacket.bmRequest = 0x80; r->SetupPacket.bRequest = USB_REQUEST_GET_DESCRIPTOR;
+            r->SetupPacket.wValue = (USHORT)(0x0F << 8); r->SetupPacket.wIndex = 0;
+            r->SetupPacket.wLength = (USHORT)(pass == 0 ? 5 : (bos_len < 512 ? bos_len : 512));
+            n = 0;
+            if (!DeviceIoControl(hh, IOCTL_USB_GET_DESCRIPTOR_FROM_NODE_CONNECTION, rb, sizeof rb, rb, sizeof rb, &n, NULL)) { bos_err = GetLastError(); break; }
+            const BYTE *d = r->Data; DWORD got = n > sizeof(USB_DESCRIPTOR_REQUEST) ? n - (DWORD)sizeof(USB_DESCRIPTOR_REQUEST) : 0;
+            if (got < 5 || d[1] != 0x0F) { bos_err = 13; break; }
+            if (pass == 0) { bos_len = d[2] | (d[3] << 8); if (bos_len < 5) { bos_err = 13; break; } continue; }
+            for (DWORD o = d[0]; o + 3 <= got && d[o] >= 3; o += d[o]) {
+                if (d[o + 1] == 0x10 && d[o + 2] == 0x02 && o + 7 <= got) {
+                    DWORD a = d[o + 3] | (d[o + 4] << 8) | ((DWORD)d[o + 5] << 16) | ((DWORD)d[o + 6] << 24);
+                    lpm = (a >> 1) & 1; besl = (a >> 2) & 1;
+                }
+            }
+            if (lpm < 0) lpm = 0;
+        }
+    }
+    CloseHandle(hh);
+    wprintf(L"pswsvc usb2lpm: %lc: %ls port %lu speed=%d bcd=%x.%02x bos=%lu lpm=%d besl=%d\n",
+            letter, uid, port, speed, bcd >> 8, bcd & 0xFF, bos_err, lpm, besl); fflush(stdout);
+    if (speed != 2 || bcd < 0x0201 || lpm == 0) {
+        wprintf(L"pswsvc usb2lpm: no USB 2.0 LPM on this drive - nothing to do\n"); fflush(stdout);
+        return 0;
+    }
+    wchar_t key[160]; HKEY k = NULL; DWORD one = 1, old = 0, ol = sizeof old;
+    swprintf(key, 160, L"SYSTEM\\CurrentControlSet\\Control\\usbflags\\%04X%04X%04X", vid, pid, rev);
+    LONG e = RegCreateKeyExW(HKEY_LOCAL_MACHINE, key, 0, NULL, 0, KEY_SET_VALUE | KEY_QUERY_VALUE, NULL, &k, NULL);
+    if (e == ERROR_SUCCESS) {
+        if (RegQueryValueExW(k, L"SkipBOSDescriptorQuery", NULL, NULL, (BYTE *)&old, &ol) != ERROR_SUCCESS) old = 0;
+        e = RegSetValueExW(k, L"SkipBOSDescriptorQuery", 0, REG_DWORD, (const BYTE *)&one, sizeof one);
+        RegCloseKey(k);
+    }
+    wprintf(L"pswsvc usb2lpm: SkipBOSDescriptorQuery=1 (%04X%04X%04X): err=%ld (was %lu)\n", vid, pid, rev, e, old); fflush(stdout);
+    if (e != ERROR_SUCCESS) return 5;
+    wchar_t root[4] = { letter, L':', L'\\', 0 }, orig_guid[128] = L"";
+    GetVolumeNameForVolumeMountPointW(root, orig_guid, 128);
+    flush_volume_letter(letter);
+    int r = cycle_usb_port_dev(udev);
+    if (r) {
+        wprintf(L"pswsvc usb2lpm: port cycle failed (%d)\n", r); fflush(stdout);
+        return 6;
+    }
+    int w = stick_wait_back(letter, orig_guid, L"usb2lpm", L" without USB 2.0 LPM");
+    return w ? 7 : 1;
 }
 
 /* r6.2.25: switch a 10 Gbps UASP installer stick/SSD itself from UASPStor -> USBSTOR (BOT) while WinPE runs from RAM (X:).
@@ -355,51 +945,14 @@ static int switchstick(wchar_t letter)
 
     int b = switch_uas_to_bot(stick_disk);
     if (b == 1) Sleep(1000);
-    if (udev) {
+    int xmsi = udev ? usb_parent_xhci_msi(udev) : -1;
+    if (b == 1 && xmsi > 1) {
+        wprintf(L"pswsvc switchstick:   parent xHCI has %d MSI - deferring port reset to xhcimsi (avoiding 9-MSI port-cycle stall)\n", xmsi); fflush(stdout);
+    } else if (udev) {
         int r = cycle_usb_port_dev(udev);
         if (r) wprintf(L"pswsvc switchstick:   port cycle returned %d\n", r);
     }
-
-    wchar_t probe[64];
-    swprintf(probe, 64, L"%lc:\\PSW\\psw-drivers.cmd", letter);
-    Sleep(2500);
-    for (int s = 0; s < 35; s++) {
-        if (GetFileAttributesW(probe) != INVALID_FILE_ATTRIBUTES) {
-            wprintf(L"pswsvc switchstick: %lc: back online as BOT after %ds\n", letter, s + 3); fflush(stdout);
-            return 0;
-        }
-        wchar_t vname[128] = L"";
-        HANDLE fv = FindFirstVolumeW(vname, 128);
-        if (fv != INVALID_HANDLE_VALUE) {
-            do {
-                int match = (orig_guid[0] && !_wcsicmp(vname, orig_guid));
-                if (!match) {
-                    wchar_t vp[256];
-                    swprintf(vp, 256, L"%lsPSW\\psw-drivers.cmd", vname);
-                    if (GetFileAttributesW(vp) != INVALID_FILE_ATTRIBUTES) match = 1;
-                }
-                if (match) {
-                    wchar_t paths[512] = L""; DWORD plen = 0;
-                    int already_root = 0;
-                    if (GetVolumePathNamesForVolumeNameW(vname, paths, 512, &plen)) {
-                        for (wchar_t *p = paths; *p; p += wcslen(p) + 1) {
-                            if (_wcsicmp(p, root) == 0) already_root = 1;
-                            else DeleteVolumeMountPointW(p);
-                        }
-                    }
-                    if (already_root || SetVolumeMountPointW(root, vname)) {
-                        wprintf(L"pswsvc switchstick: %ls ready at %ls after %ds\n", vname, root, s + 3); fflush(stdout);
-                        FindVolumeClose(fv);
-                        return 0;
-                    }
-                }
-            } while (FindNextVolumeW(fv, vname, 128));
-            FindVolumeClose(fv);
-        }
-        Sleep(1000);
-    }
-    wprintf(L"pswsvc switchstick: WARNING %lc: did not return within 38s\n", letter); fflush(stdout);
-    return 1;
+    return stick_wait_back(letter, orig_guid, L"switchstick", L" as BOT");
 }
 
 static BOOL WINAPI reboot_ctrl_ignore(DWORD ctrlType)
@@ -433,11 +986,17 @@ static int usbcycle(long stick)
         int has_uid = (find_usb_devnode(dev.DevInst, &udev, uid, 512) == 0);
         int b = switch_uas_to_bot(dev.DevInst);
         /* r6.2.25: ALWAYS port-cycle after switching UAS -> USBSTOR too so the USB 3 bridge resets out of
-         * UAS AltSetting 1 (xHCI streams) and renegotiates the USB 3 link with U1/U2 LPM OFF. Use the
-         * pre-resolved udev handle because the old SCSI\DISK child devnode disappears during the switch. */
+         * UAS AltSetting 1 (xHCI streams) and renegotiates the USB 3 link with U1/U2 LPM OFF. On a >1 MSI
+         * PS5 Pro xHCI, defer the port reset to xhcimsi (which resets all ports when pinning 9->1 MSI). */
         if (b == 1) Sleep(1000);
-        int r = has_uid ? cycle_usb_port_dev(udev) : cycle_usb_port(dev.DevInst);
-        if (r) wprintf(L"pswsvc usbcycle:   port cycle not possible (%d)\n", r);
+        int xmsi = has_uid ? usb_parent_xhci_msi(udev) : -1;
+        int r = 0;
+        if (b == 1 && xmsi > 1) {
+            wprintf(L"pswsvc usbcycle:   parent xHCI has %d MSI - deferring port reset to xhcimsi (avoiding 9-MSI port-cycle stall)\n", xmsi); fflush(stdout);
+        } else {
+            r = has_uid ? cycle_usb_port_dev(udev) : cycle_usb_port(dev.DevInst);
+            if (r) wprintf(L"pswsvc usbcycle:   port cycle not possible (%d)\n", r);
+        }
         if (b == 1 || r == 0) {
             if (has_uid && cycled < 16) lstrcpynW(cids[cycled], uid, 512);
             cycled++;
@@ -923,6 +1482,7 @@ static int nvmeinit(const wchar_t *nvmsi_src, const wchar_t *m2flt_src)
 }
 
 /* v2.1: enable SeBackupPrivilege + SeRestorePrivilege so RegLoadKeyW / RegUnLoadKeyW work in WinPE */
+static int is_ps5_pro_hw(wchar_t *gpu_id_out, size_t gpu_cap);
 static void enable_reg_privs(void)
 {
     HANDLE tok = NULL;
@@ -939,6 +1499,102 @@ static void enable_reg_privs(void)
     CloseHandle(tok);
 }
 
+static int offline_pe_version(const wchar_t *path, WORD *build, WORD *ubr)
+{
+    DWORD dummy = 0, sz = GetFileVersionInfoSizeW(path, &dummy);
+    if (!sz || sz > 2 * 1024 * 1024) return 0;
+    BYTE *buf = (BYTE *)HeapAlloc(GetProcessHeap(), 0, sz);
+    if (!buf) return 0;
+    int ok = 0;
+    if (GetFileVersionInfoW(path, 0, sz, buf)) {
+        VS_FIXEDFILEINFO *ffi = NULL; UINT len = 0;
+        if (VerQueryValueW(buf, L"\\", (LPVOID *)&ffi, &len) && ffi && len >= sizeof(VS_FIXEDFILEINFO)) {
+            *build = HIWORD(ffi->dwFileVersionLS);
+            *ubr   = LOWORD(ffi->dwFileVersionLS);
+            ok = 1;
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, buf);
+    return ok;
+}
+
+/* Returns 1 = eligible (Win 11 Pro/Ent/Edu >= 26100.8300 or >= 26300), 0 = ineligible, -1 = hive locked/unreadable */
+static int offline_cks_eligible(wchar_t drive, FILE *logf)
+{
+    wchar_t pKrnl[MAX_PATH], pCi[MAX_PATH], swHive[MAX_PATH];
+    swprintf(pKrnl, MAX_PATH, L"%lc:\\Windows\\System32\\ntoskrnl.exe", drive);
+    swprintf(pCi,   MAX_PATH, L"%lc:\\Windows\\System32\\ci.dll", drive);
+    WORD b1 = 0, u1 = 0, b2 = 0, u2 = 0;
+    int ok1 = offline_pe_version(pKrnl, &b1, &u1);
+    int ok2 = offline_pe_version(pCi, &b2, &u2);
+    if (!ok1 && !ok2) return -1;
+    WORD build = ok1 ? b1 : b2;
+    if (ok2 && b2 > build) build = b2;
+    WORD ubr = (ok1 && u1 > u2) ? u1 : u2;
+    if (ok2 && !ok1) ubr = u2;
+    if (build < 26100 || (build < 26300 && ubr < 8300)) {
+        if (logf) { fwprintf(logf, L"nvmewatch: %lc:\\ CKS ineligible (build 10.0.%u.%u predates 26100.8300 / 26300)\n", drive, build, ubr); fflush(logf); }
+        return 0;
+    }
+
+    swprintf(swHive, MAX_PATH, L"%lc:\\Windows\\System32\\config\\SOFTWARE", drive);
+    if (GetFileAttributesW(swHive) == INVALID_FILE_ATTRIBUTES) return -1;
+    static const wchar_t kSwKey[] = L"PSW_OFFLINE_SW";
+    RegUnLoadKeyW(HKEY_LOCAL_MACHINE, kSwKey);
+    LONG swrc = RegLoadKeyW(HKEY_LOCAL_MACHINE, kSwKey, swHive);
+    if (swrc != ERROR_SUCCESS) {
+        if (logf) { fwprintf(logf, L"nvmewatch: %lc:\\ CKS deferred (SOFTWARE hive busy rc=%ld)\n", drive, swrc); fflush(logf); }
+        return -1;
+    }
+    wchar_t ed[128] = L"";
+    int gotEd = 0;
+    HKEY hk = NULL;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"PSW_OFFLINE_SW\\Microsoft\\Windows NT\\CurrentVersion", 0, KEY_READ, &hk) == ERROR_SUCCESS) {
+        DWORD tp = 0, cb = sizeof(ed) - sizeof(wchar_t);
+        if (RegQueryValueExW(hk, L"EditionID", NULL, &tp, (LPBYTE)ed, &cb) == ERROR_SUCCESS && tp == REG_SZ && ed[0]) gotEd = 1;
+        RegCloseKey(hk);
+    }
+    RegUnLoadKeyW(HKEY_LOCAL_MACHINE, kSwKey);
+    if (!gotEd) return -1;
+    if (_wcsnicmp(ed, L"Core", 4) == 0) {
+        if (logf) { fwprintf(logf, L"nvmewatch: %lc:\\ CKS ineligible (EditionID=%ls, build 10.0.%u.%u)\n", drive, ed, build, ubr); fflush(logf); }
+        return 0;
+    }
+    if (logf) { fwprintf(logf, L"nvmewatch: %lc:\\ CKS eligible (EditionID=%ls, build 10.0.%u.%u)\n", drive, ed, build, ubr); fflush(logf); }
+    return 1;
+}
+
+/* Find the target ESP volume on targetDisk (has bootmgfw.efi, NOT sources\boot.wim). Returns 1 if found. */
+static int find_esp_on_disk(long targetDisk, wchar_t *outVol, size_t outCap)
+{
+    if (targetDisk < 0 || !outVol || outCap < 16) return 0;
+    outVol[0] = 0;
+    wchar_t vol[MAX_PATH];
+    HANDLE hv = FindFirstVolumeW(vol, MAX_PATH);
+    if (hv == INVALID_HANDLE_VALUE) return 0;
+    int found = 0;
+    do {
+        wchar_t vdev[MAX_PATH];
+        lstrcpynW(vdev, vol, MAX_PATH);
+        size_t n = wcslen(vdev);
+        while (n > 0 && vdev[n - 1] == L'\\') vdev[--n] = 0;
+        if (disk_number(vdev) != targetDisk) continue;
+        wchar_t pBoot[MAX_PATH + 64], pWim[MAX_PATH + 64];
+        swprintf(pBoot, MAX_PATH + 64, L"%lsEFI\\Microsoft\\Boot\\bootmgfw.efi", vol);
+        swprintf(pWim,  MAX_PATH + 64, L"%lssources\\boot.wim", vol);
+        if (GetFileAttributesW(pBoot) != INVALID_FILE_ATTRIBUTES &&
+            GetFileAttributesW(pWim)  == INVALID_FILE_ATTRIBUTES) {
+            lstrcpynW(outVol, vol, (int)outCap);
+            found = 1;
+            break;
+        }
+    } while (FindNextVolumeW(hv, vol, MAX_PATH));
+    FindVolumeClose(hv);
+    return found;
+}
+
+static void mirror_to_rundir(wchar_t stick, const wchar_t *src, const wchar_t *name);
+
 /* v2.1: inject ps5nvmsi + ps5m2flt as boot-start drivers into an offline Windows installation on <drive>:\ */
 /* v2.4 (PSWloader v1.3.4, LTSC 2024 support): also disable offline VBS/HVCI and stage the CKS .cip policy
  * into System32\CodeIntegrity\CiPolicies\Active so Windows 11 Enterprise/IoT LTSC 2024 boots cleanly on first start. */
@@ -949,9 +1605,16 @@ static int inject_offline_nvme(wchar_t drive, wchar_t stick_drive, const wchar_t
     swprintf(dst_nv, MAX_PATH, L"%lc:\\Windows\\System32\\drivers\\ps5nvmsi.sys", drive);
     swprintf(dst_m2, MAX_PATH, L"%lc:\\Windows\\System32\\drivers\\ps5m2flt.sys", drive);
 
-    /* v1.11 (USB-NVMe Windows 0x7B): the bus of the target disk decides the SCSIAdapter class filter (4b) */
+    /* v1.11 (USB-NVMe Windows 0x7B): the bus of the target disk decides the SCSIAdapter class filter (4b) and USB boot-critical flags (3c) */
     wchar_t vol[16]; STORAGE_BUS_TYPE bus = BusTypeUnknown; BOOLEAN rem = FALSE;
     swprintf(vol, 16, L"\\\\.\\%lc:", drive); disk_len(vol, &bus, &rem);
+    if (bus == BusTypeUnknown) {
+        long dn = disk_number(vol);
+        if (dn >= 0) {
+            wchar_t dpath[64]; swprintf(dpath, 64, L"\\\\.\\PhysicalDrive%ld", dn);
+            disk_len(dpath, &bus, &rem);
+        }
+    }
     enable_reg_privs();
     LONG rc = RegLoadKeyW(HKEY_LOCAL_MACHINE, L"PSW_OFFLINE_SYS", hive);
     if (rc != ERROR_SUCCESS) {
@@ -974,11 +1637,12 @@ static int inject_offline_nvme(wchar_t drive, wchar_t stick_drive, const wchar_t
         wchar_t cs[64]; swprintf(cs, 64, L"ControlSet%03lu", (unsigned long)(csnum ? csnum : 1));
         wchar_t sub[512]; HKEY hk = NULL, pk = NULL;
 
-        /* 1. Services\ps5nvmsi (boot-start) */
+        /* 1. Services\ps5nvmsi (boot-start, BootFlags=0x14 for winload USB/Stage-2 boot) */
         swprintf(sub, 512, L"%ls\\Services\\ps5nvmsi", cs);
         if (RegCreateKeyExW(root, sub, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &hk, NULL) == ERROR_SUCCESS) {
             reg_set_dw(hk, L"Type", 1); reg_set_dw(hk, L"Start", 0); reg_set_dw(hk, L"ErrorControl", 1);
-            reg_set_str(hk, L"Group", REG_SZ, L"SCSI miniport");
+            reg_set_dw(hk, L"BootFlags", 0x14U);
+            reg_set_str(hk, L"Group", REG_SZ, L"System Bus Extender");
             reg_set_str(hk, L"ImagePath", REG_EXPAND_SZ, L"System32\\drivers\\ps5nvmsi.sys");
             reg_set_str(hk, L"DisplayName", REG_SZ, L"PS5 NVMe MSI proxy filter (ps5nvmsi)");
             if (RegCreateKeyExW(hk, L"Parameters", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &pk, NULL) == ERROR_SUCCESS) {
@@ -1012,26 +1676,9 @@ static int inject_offline_nvme(wchar_t drive, wchar_t stick_drive, const wchar_t
             RegCloseKey(hk);
         }
 
-        /* 3b. v1.13 / r6.2.26: USB targets need BootDriverFlags=0x14 + boot-start on USBXHCI/USBHUB3/USBSTOR/UASPStor
-         * (prevents 0x7B INACCESSIBLE_BOOT_DEVICE on first reboot after Windows Setup copies files) AND Bulk-Only
-         * Transport via pswbot.sys (copy of target USBSTOR.SYS) so 10 Gbps UAS bridges never reset/hang. */
-        if (bus != BusTypeNvme) {
-            swprintf(sub, 512, L"%ls\\Control\\HardwareConfig", cs);
-            if (RegCreateKeyExW(root, sub, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &hk, NULL) == ERROR_SUCCESS) {
-                reg_set_dw(hk, L"BootDriverFlags", 0x14U);
-                RegCloseKey(hk);
-            }
-            static const wchar_t *usb_svcs[] = { L"USBXHCI", L"USBHUB3", L"USBSTOR", L"UASPStor" };
-            for (int ui = 0; ui < 4; ui++) {
-                swprintf(sub, 512, L"%ls\\Services\\%ls", cs, usb_svcs[ui]);
-                if (RegOpenKeyExW(root, sub, 0, KEY_ALL_ACCESS, &hk) == ERROR_SUCCESS) {
-                    reg_set_dw(hk, L"Start", 0);
-                    RegDeleteKeyW(hk, L"StartOverride");
-                    RegCloseKey(hk);
-                }
-            }
-            if (logf) { fwprintf(logf, L"nvmewatch: %lc:\\ USB boot-critical (BootDriverFlags=0x14, USBXHCI/USBHUB3/USBSTOR/UASPStor Start=0) ok\n", drive); fflush(logf); }
-        }
+        /* 3b. v1.13 (PSWloader v1.2): USB disks run Bulk-Only from the first start - UASPStor loads pswbot.sys, a copy
+         * of the target's own USBSTOR.SYS (a USB SSD at 10 Gbit/s with UAS: UASPStor resets, BUGCODE_USB3_DRIVER, 0x7B; as BOT stable).
+         * Generic for every UAS disk; PSWWatch keeps it in the installed Windows. */
         {
             wchar_t us[MAX_PATH], pb[MAX_PATH];
             swprintf(us, MAX_PATH, L"%lc:\\Windows\\System32\\drivers\\USBSTOR.SYS", drive);
@@ -1040,9 +1687,40 @@ static int inject_offline_nvme(wchar_t drive, wchar_t stick_drive, const wchar_t
             swprintf(sub, 512, L"%ls\\Services\\UASPStor", cs);
             if (cb && RegOpenKeyExW(root, sub, 0, KEY_ALL_ACCESS, &hk) == ERROR_SUCCESS) {
                 reg_set_str(hk, L"ImagePath", REG_EXPAND_SZ, L"\\SystemRoot\\System32\\drivers\\pswbot.sys");
+                RegDeleteKeyW(hk, L"StartOverride");
                 RegCloseKey(hk);
             }
             if (logf) { fwprintf(logf, L"nvmewatch: %lc:\\ USB disks as BOT (pswbot.sys copy %d)\n", drive, (int)cb); fflush(logf); }
+        }
+
+        /* 3c. v2.5 (PSWloader v1.3.4, 79% first-reboot 0x7B fix): because pswdisk.sys spoofs USB target drives as SATA
+         * during WinPE Setup, Windows Setup leaves Control\BootDriverFlags=0 and the USB storage stack at Start=3
+         * (Demand). For any non-NVMe target (USB SSD/HDD), promote USBXHCI/UCX01000/USBHUB3/USBSTOR/UASPStor to boot-start. */
+        if (bus != BusTypeNvme) {
+            swprintf(sub, 512, L"%ls\\Control", cs);
+            if (RegOpenKeyExW(root, sub, 0, KEY_ALL_ACCESS, &hk) == ERROR_SUCCESS) {
+                reg_set_dw(hk, L"BootDriverFlags", 0x14U);
+                RegCloseKey(hk);
+            }
+            static const wchar_t * const usb_svcs[] = { L"USBXHCI", L"UCX01000", L"USBHUB3", L"USBSTOR", L"UASPStor" };
+            int usb_ok = 0;
+            for (int u = 0; u < 5; u++) {
+                swprintf(sub, 512, L"%ls\\Services\\%ls", cs, usb_svcs[u]);
+                if (RegOpenKeyExW(root, sub, 0, KEY_ALL_ACCESS, &hk) == ERROR_SUCCESS) {
+                    reg_set_dw(hk, L"Start", 0U);
+                    reg_set_dw(hk, L"BootFlags", 0x14U);
+                    RegDeleteKeyW(hk, L"StartOverride");
+                    RegCloseKey(hk);
+                    usb_ok++;
+                }
+            }
+            if (logf) { fwprintf(logf, L"nvmewatch: %lc:\\ USB boot-critical flags set (bus=%d, BootDriverFlags=0x14, %d/5 USB services boot-start)\n", drive, (int)bus, usb_ok); fflush(logf); }
+            swprintf(sub, 512, L"%ls\\Services\\USB", cs);
+            if (RegCreateKeyExW(root, sub, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &hk, NULL) == ERROR_SUCCESS) {
+                reg_set_dw(hk, L"DisableSelectiveSuspend", 1U);
+                RegCloseKey(hk);
+                if (logf) { fwprintf(logf, L"nvmewatch: %lc:\\ Services\\USB DisableSelectiveSuspend=1\n", drive); fflush(logf); }
+            }
         }
 
         /* 4. DiskDrive class UpperFilters = ps5m2flt before PartMgr */
@@ -1064,6 +1742,21 @@ static int inject_offline_nvme(wchar_t drive, wchar_t stick_drive, const wchar_t
             RegCloseKey(hk);
         }
 
+        /* 4b2. v1.4-beta-r3: On PS5 Pro, attach ps5nvmsi temporarily to USB class LowerFilters so 1022:13DE/13DD
+         * are clamped to 1 MSI on CPU 0 ALREADY during Stage 2 ("Getting devices ready") before psw-specialize runs.
+         * ps5nvmsi 0.9.4+ attaches ONLY to 1022:13DE/13DD as ClampOnly (no ARI/SFC); psw-specialize strips this class filter. */
+        {
+            wchar_t pro_gpu[128] = L"";
+            if (is_ps5_pro_hw(pro_gpu, 128)) {
+                swprintf(sub, 512, L"%ls\\Control\\Class\\{36fc9e60-c465-11cf-8056-444553540000}", cs);
+                if (RegCreateKeyExW(root, sub, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &hk, NULL) == ERROR_SUCCESS) {
+                    reg_prepend_multisz(hk, L"LowerFilters", L"ps5nvmsi");
+                    RegCloseKey(hk);
+                    if (logf) { fwprintf(logf, L"nvmewatch: %lc:\\ PS5 Pro detected -> USB class LowerFilters += ps5nvmsi (Stage 2 1-MSI CPU0 clamp)\n", drive); fflush(logf); }
+                }
+            }
+        }
+
         /* 4c. v2.4 (Windows 11 LTSC 2024 / Enterprise): ensure VBS + HVCI (Memory Integrity) are disabled in the
          * offline SYSTEM hive so CKS/test-signed ps5nvmsi.sys & ps5m2flt.sys can load on the very first boot. */
         swprintf(sub, 512, L"%ls\\Control\\DeviceGuard", cs);
@@ -1077,20 +1770,27 @@ static int inject_offline_nvme(wchar_t drive, wchar_t stick_drive, const wchar_t
             RegCloseKey(hk);
         }
 
-        /* 4d. v2.4: stage signed PS5-CKS-2026 policy (.cip) into target CodeIntegrity\CiPolicies\Active if present on stick */
+        /* 4d. v2.4 / v2.5: stage signed PS5-CKS-2026 policy (.cip) into target CodeIntegrity\CiPolicies\Active
+         * ONLY when target OS build & EditionID are confirmed eligible (non-Core, >= 26100.8300 or >= 26300). */
         if (stick_drive) {
             wchar_t cks_src[MAX_PATH], ci_dir[MAX_PATH], cks_dst[MAX_PATH];
             swprintf(cks_src, MAX_PATH, L"%lc:\\PSW\\cks\\{C8424424-16CB-4E5F-A0D9-4B7DDF387BFE}.cip", stick_drive);
+            swprintf(cks_dst, MAX_PATH, L"%lc:\\Windows\\System32\\CodeIntegrity\\CiPolicies\\Active\\{C8424424-16CB-4E5F-A0D9-4B7DDF387BFE}.cip", drive);
             if (GetFileAttributesW(cks_src) != INVALID_FILE_ATTRIBUTES) {
-                swprintf(ci_dir, MAX_PATH, L"%lc:\\Windows\\System32\\CodeIntegrity", drive);
-                CreateDirectoryW(ci_dir, NULL);
-                swprintf(ci_dir, MAX_PATH, L"%lc:\\Windows\\System32\\CodeIntegrity\\CiPolicies", drive);
-                CreateDirectoryW(ci_dir, NULL);
-                swprintf(ci_dir, MAX_PATH, L"%lc:\\Windows\\System32\\CodeIntegrity\\CiPolicies\\Active", drive);
-                CreateDirectoryW(ci_dir, NULL);
-                swprintf(cks_dst, MAX_PATH, L"%ls\\{C8424424-16CB-4E5F-A0D9-4B7DDF387BFE}.cip", ci_dir);
-                BOOL cc = CopyFileW(cks_src, cks_dst, FALSE);
-                if (logf) { fwprintf(logf, L"nvmewatch: %lc:\\ CKS policy staged=%d\n", drive, (int)cc); fflush(logf); }
+                int elig = offline_cks_eligible(drive, logf);
+                if (elig == 1) {
+                    swprintf(ci_dir, MAX_PATH, L"%lc:\\Windows\\System32\\CodeIntegrity", drive);
+                    CreateDirectoryW(ci_dir, NULL);
+                    swprintf(ci_dir, MAX_PATH, L"%lc:\\Windows\\System32\\CodeIntegrity\\CiPolicies", drive);
+                    CreateDirectoryW(ci_dir, NULL);
+                    swprintf(ci_dir, MAX_PATH, L"%lc:\\Windows\\System32\\CodeIntegrity\\CiPolicies\\Active", drive);
+                    CreateDirectoryW(ci_dir, NULL);
+                    BOOL cc = CopyFileW(cks_src, cks_dst, FALSE);
+                    if (logf) { fwprintf(logf, L"nvmewatch: %lc:\\ CKS policy staged=%d\n", drive, (int)cc); fflush(logf); }
+                } else {
+                    if (elig == 0 && GetFileAttributesW(cks_dst) != INVALID_FILE_ATTRIBUTES) DeleteFileW(cks_dst);
+                    if (logf) { fwprintf(logf, L"nvmewatch: %lc:\\ CKS policy NOT staged (elig=%d)\n", drive, elig); fflush(logf); }
+                }
             }
         }
 
@@ -1105,7 +1805,97 @@ static int inject_offline_nvme(wchar_t drive, wchar_t stick_drive, const wchar_t
 
     LONG urc = RegUnLoadKeyW(HKEY_LOCAL_MACHINE, L"PSW_OFFLINE_SYS");
     if (logf) { fwprintf(logf, L"nvmewatch: RegUnLoadKey=%ld\n", urc); fflush(logf); }
+    if (stick_drive) mirror_to_rundir(stick_drive, L"X:\\psw-nvmewatch.log", L"psw-nvmewatch.log");
+
+    /* v1.4-beta-r3: synchronously deploy CKS to the target ESP once hives are unloaded so pswcks/nvmewatch
+     * never race on the SOFTWARE hive lock right before the 79% Phase-1 reboot. */
+    if (stick_drive && GetFileAttributesW(L"X:\\PSW\\pswcks.exe") != INVALID_FILE_ATTRIBUTES) {
+        long td = volume_disk(drive);
+        wchar_t espVol[MAX_PATH] = L"";
+        if (td >= 0 && find_esp_on_disk(td, espVol, MAX_PATH)) {
+            wchar_t cmdLine[MAX_PATH * 4];
+            swprintf(cmdLine, MAX_PATH * 4, L"\"X:\\PSW\\pswcks.exe\" --deploy %lc: %lc:\\ \"%ls\"",
+                     towupper(stick_drive), towupper(drive), espVol);
+            STARTUPINFOW si; ZeroMemory(&si, sizeof si); si.cb = sizeof si;
+            PROCESS_INFORMATION pi; ZeroMemory(&pi, sizeof pi);
+            if (CreateProcessW(L"X:\\PSW\\pswcks.exe", cmdLine, NULL, NULL, FALSE,
+                               CREATE_NO_WINDOW, NULL, L"X:\\PSW", &si, &pi)) {
+                DWORD ec = (DWORD)-1;
+                WaitForSingleObject(pi.hProcess, 15000);
+                GetExitCodeProcess(pi.hProcess, &ec);
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+                if (logf) { fwprintf(logf, L"nvmewatch: %lc:\\ synchronous pswcks --deploy -> exit %lu (esp=%ls)\n", drive, (unsigned long)ec, espVol); fflush(logf); }
+            }
+        }
+    }
+
+    /* v1.3.4: persist WinPE language choice + hardware/drive/install telemetry onto target Windows volume */
+    {
+        wchar_t pdDir[MAX_PATH], instDir[MAX_PATH];
+        swprintf(pdDir, MAX_PATH, L"%lc:\\ProgramData", drive); CreateDirectoryW(pdDir, NULL);
+        swprintf(pdDir, MAX_PATH, L"%lc:\\ProgramData\\PSWloader", drive); CreateDirectoryW(pdDir, NULL);
+        swprintf(instDir, MAX_PATH, L"%lc:\\ProgramData\\PSWloader\\install", drive); CreateDirectoryW(instDir, NULL);
+        wchar_t langDst[MAX_PATH], langStk[MAX_PATH];
+        swprintf(langDst, MAX_PATH, L"%ls\\language.txt", pdDir);
+        if (GetFileAttributesW(L"X:\\PSW\\language.txt") != INVALID_FILE_ATTRIBUTES) {
+            CopyFileW(L"X:\\PSW\\language.txt", langDst, FALSE);
+        } else if (stick_drive) {
+            swprintf(langStk, MAX_PATH, L"%lc:\\PSW\\winpe-language.txt", stick_drive);
+            if (GetFileAttributesW(langStk) != INVALID_FILE_ATTRIBUTES) CopyFileW(langStk, langDst, FALSE);
+        }
+        static const wchar_t * const tfiles[][2] = {
+            { L"X:\\PSW\\winpe-telemetry.json", L"winpe-telemetry.json" },
+            { L"X:\\PSW\\drives.json",          L"winpe-drives.json" },
+            { L"X:\\PSW\\sysinfo.json",         L"winpe-sysinfo.json" },
+            { L"X:\\PSW\\install-timeline.csv", L"install-timeline.csv" },
+            { L"X:\\PSW\\install-monitor.log",  L"install-monitor.log" },
+            { L"X:\\psw-drivers.log",           L"psw-drivers.log" },
+            { L"X:\\psw-nvmewatch.log",         L"psw-nvmewatch.log" }
+        };
+        for (int tf = 0; tf < 7; tf++) {
+            if (GetFileAttributesW(tfiles[tf][0]) != INVALID_FILE_ATTRIBUTES) {
+                wchar_t dstf[MAX_PATH];
+                swprintf(dstf, MAX_PATH, L"%ls\\%ls", instDir, tfiles[tf][1]);
+                CopyFileW(tfiles[tf][0], dstf, FALSE);
+            }
+        }
+        if (logf) { fwprintf(logf, L"nvmewatch: %lc:\\ persisted language + WinPE telemetry to ProgramData\\PSWloader\\install\n", drive); fflush(logf); }
+    }
     return (c1 && c2 && urc == ERROR_SUCCESS) ? 1 : 0;
+}
+
+static void get_pswlogs_rundir(wchar_t stick, wchar_t *out, size_t cap)
+{
+    out[0] = 0;
+    HANDLE h = CreateFileW(L"X:\\PSW\\run-dir.txt", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h != INVALID_HANDLE_VALUE) {
+        char buf[MAX_PATH] = ""; DWORD rd = 0;
+        if (ReadFile(h, buf, sizeof(buf) - 1, &rd, NULL) && rd > 0) {
+            buf[rd] = 0;
+            while (rd > 0 && (buf[rd - 1] == '\r' || buf[rd - 1] == '\n' || buf[rd - 1] == ' ')) buf[--rd] = 0;
+            MultiByteToWideChar(CP_ACP, 0, buf, -1, out, (int)cap);
+        }
+        CloseHandle(h);
+    }
+    if (!out[0] && stick >= L'C' && stick <= L'Z' && stick != L'X') {
+        wchar_t base[MAX_PATH];
+        swprintf(base, MAX_PATH, L"%lc:\\PSWLOGS", towupper(stick));
+        CreateDirectoryW(base, NULL);
+        lstrcpynW(out, base, (int)cap);
+    } else if (out[0]) {
+        CreateDirectoryW(out, NULL);
+    }
+}
+
+static void mirror_to_rundir(wchar_t stick, const wchar_t *src, const wchar_t *name)
+{
+    wchar_t rd[MAX_PATH];
+    get_pswlogs_rundir(stick, rd, MAX_PATH);
+    if (!rd[0] || !src || !name) return;
+    wchar_t dst[MAX_PATH];
+    swprintf(dst, MAX_PATH, L"%ls\\%ls", rd, name);
+    CopyFileW(src, dst, FALSE);
 }
 
 /* v2.1: background watcher in WinPE - waits for Windows Setup to finish copying files to any drive and injects
@@ -1114,37 +1904,1455 @@ static int nvmewatch(const wchar_t *stick_drive, const wchar_t *nvmsi_src, const
 {
     wchar_t skip = (stick_drive && stick_drive[0]) ? towupper(stick_drive[0]) : 0;
     wchar_t stick_log[MAX_PATH] = L"";
-    if (skip) swprintf(stick_log, MAX_PATH, L"%lc:\\PSW\\psw-nvmewatch.log", skip);
+    if (skip) {
+        wchar_t rd[MAX_PATH];
+        get_pswlogs_rundir(skip, rd, MAX_PATH);
+        if (rd[0]) swprintf(stick_log, MAX_PATH, L"%ls\\psw-nvmewatch.log", rd);
+    }
     FILE *logf = _wfopen(L"X:\\psw-nvmewatch.log", L"w");
     if (logf) { fwprintf(logf, L"nvmewatch v2.3 started (skip=%lc)\n", skip ? skip : L'-'); fflush(logf); }
-    DWORD patched_mask = 0;
     for (;;) {
         for (wchar_t d = L'C'; d <= L'Z'; d++) {
             if (d == L'X' || d == skip) continue;
-            DWORD bit = 1UL << (d - L'A');
-            if (patched_mask & bit) continue;
-            wchar_t sys[MAX_PATH], spec[MAX_PATH], mark[MAX_PATH];
+            wchar_t sys[MAX_PATH], spec[MAX_PATH], drv[MAX_PATH];
             swprintf(sys, MAX_PATH, L"%lc:\\Windows\\System32\\config\\SYSTEM", d);
             swprintf(spec, MAX_PATH, L"%lc:\\Windows\\Setup\\Scripts\\psw-specialize.cmd", d);
-            swprintf(mark, MAX_PATH, L"%lc:\\Windows\\Setup\\Scripts\\.psw-offline-patched", d);
+            swprintf(drv, MAX_PATH, L"%lc:\\Windows\\System32\\drivers\\ps5nvmsi.sys", d);
             if (GetFileAttributesW(sys) != INVALID_FILE_ATTRIBUTES &&
                 GetFileAttributesW(spec) != INVALID_FILE_ATTRIBUTES &&
-                GetFileAttributesW(mark) == INVALID_FILE_ATTRIBUTES) {
-                if (inject_offline_nvme(d, skip, nvmsi_src, m2flt_src, logf)) {
-                    FILE *mf = _wfopen(mark, L"w");
-                    if (mf) { fputs("ok\n", mf); fclose(mf); }
-                    patched_mask |= bit;
-                    if (stick_log[0]) CopyFileW(L"X:\\psw-nvmewatch.log", stick_log, FALSE);
+                GetFileAttributesW(drv) == INVALID_FILE_ATTRIBUTES) {
+                inject_offline_nvme(d, skip, nvmsi_src, m2flt_src, logf);
+                if (logf) fflush(logf);
+                if (stick_log[0]) {
+                    CopyFileW(L"X:\\psw-nvmewatch.log", stick_log, FALSE);
                 }
             }
         }
-        Sleep(1500);   /* r6.2.26: fast enough to never miss Setup's post-copy reboot window */
+        Sleep(2000);   /* v2.5: fast enough to catch the pre-reboot window after $OEM$ copy */
     }
+}
+
+static int xml_tag_w(const wchar_t *start, const wchar_t *end, const wchar_t *tag, wchar_t *out, size_t cap)
+{
+    out[0] = 0;
+    wchar_t open_t[64], close_t[64];
+    swprintf(open_t, 64, L"<%ls>", tag);
+    swprintf(close_t, 64, L"</%ls>", tag);
+    size_t olen = wcslen(open_t);
+    const wchar_t *p = wcsstr(start, open_t);
+    if (!p || p >= end) return 0;
+    p += olen;
+    const wchar_t *q = wcsstr(p, close_t);
+    if (!q || q > end) return 0;
+    while (p < q && (*p == L' ' || *p == L'\t' || *p == L'\r' || *p == L'\n')) p++;
+    while (q > p && (q[-1] == L' ' || q[-1] == L'\t' || q[-1] == L'\r' || q[-1] == L'\n')) q--;
+    size_t len = (size_t)(q - p);
+    if (len >= cap) len = cap - 1;
+    memcpy(out, p, len * sizeof(wchar_t));
+    out[len] = 0;
+    return 1;
+}
+
+/* v1.16 (PSWloader v1.3.4 / v1.4-beta-r4): hide unsupported Windows editions — allow only Windows 11
+ * (build >= 22000) Pro, Enterprise, and IoT Enterprise / LTSC (non-N) in sources\install.wim using fast
+ * metadata-only DISM /Delete-Image before Windows Setup lists editions.
+ * Returns: 0 = ok / all supported / hid unsupported in WIM; 2 = read-only ESD/SWM still contains unsupported + supported;
+ *          3 = ONLY unsupported editions present (not deleted); 1 = DISM/I/O error. */
+static int is_supported_win11_edition(const wchar_t *ed, const wchar_t *fl,
+                                      const wchar_t *dn, const wchar_t *nm)
+{
+    const wchar_t *id = ed[0] ? ed : fl;
+    if (id[0]) {
+        static const wchar_t *const kAllowed[] = {
+            L"Professional",
+            L"Enterprise",
+            L"EnterpriseS",
+            L"EnterpriseEval",
+            L"EnterpriseSEval",
+            L"IoTEnterprise",
+            L"IoTEnterpriseS",
+            L"IoTEnterpriseK",
+            L"IoTEnterpriseSK"
+        };
+        for (size_t i = 0; i < sizeof(kAllowed) / sizeof(kAllowed[0]); i++) {
+            if (_wcsicmp(id, kAllowed[i]) == 0) return 1;
+        }
+        return 0;
+    }
+    /* Fallback when stripped custom WIMs omit both EDITIONID and FLAGS */
+    const wchar_t *name = dn[0] ? dn : nm;
+    if (!name[0]) return 0;
+    if (wcsstr(name, L"Home") || wcsstr(name, L"Education") || wcsstr(name, L"Workstation") ||
+        wcsstr(name, L" N ") || (wcslen(name) >= 2 && wcscmp(name + wcslen(name) - 2, L" N") == 0)) {
+        return 0;
+    }
+    return (wcsstr(name, L"Pro") || wcsstr(name, L"Enterprise") || wcsstr(name, L"LTSC")) ? 1 : 0;
+}
+
+static int filterwim(wchar_t letter)
+{
+    letter = towupper(letter);
+    if (letter < L'C' || letter > L'Z' || letter == L'X') return 87;
+
+    wchar_t wim_path[MAX_PATH];
+    int can_delete = 1;
+    swprintf(wim_path, MAX_PATH, L"%lc:\\sources\\install.wim", letter);
+    if (GetFileAttributesW(wim_path) == INVALID_FILE_ATTRIBUTES) {
+        can_delete = 0;
+        swprintf(wim_path, MAX_PATH, L"%lc:\\sources\\install.esd", letter);
+        if (GetFileAttributesW(wim_path) == INVALID_FILE_ATTRIBUTES) {
+            swprintf(wim_path, MAX_PATH, L"%lc:\\sources\\install.swm", letter);
+            if (GetFileAttributesW(wim_path) == INVALID_FILE_ATTRIBUTES) {
+                wprintf(L"pswsvc filterwim: no install.wim/.esd/.swm on %lc:\n", letter); fflush(stdout);
+                return 0;
+            }
+        }
+    }
+
+    HANDLE hf = CreateFileW(wim_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (hf == INVALID_HANDLE_VALUE) {
+        wprintf(L"pswsvc filterwim: cannot open %ls (err=%lu)\n", wim_path, GetLastError()); fflush(stdout);
+        return 1;
+    }
+    BYTE hdr[208]; DWORD rd = 0;
+    if (!ReadFile(hf, hdr, sizeof hdr, &rd, NULL) || rd < 0x60 || memcmp(hdr, "MSWIM\0\0\0", 8) != 0) {
+        CloseHandle(hf);
+        wprintf(L"pswsvc filterwim: %ls: invalid WIM header\n", wim_path); fflush(stdout);
+        return 1;
+    }
+    ULONGLONG xml_sz = (*(const ULONGLONG *)(hdr + 0x48)) & 0x00FFFFFFFFFFFFFFULL;
+    ULONGLONG xml_off = *(const ULONGLONG *)(hdr + 0x50);
+    if (xml_sz < 32 || xml_sz > (4ULL << 20)) {
+        CloseHandle(hf);
+        wprintf(L"pswsvc filterwim: %ls: invalid XML size %llu\n", wim_path, xml_sz); fflush(stdout);
+        return 1;
+    }
+    LARGE_INTEGER pos; pos.QuadPart = (LONGLONG)xml_off;
+    BYTE *raw = (BYTE *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (SIZE_T)xml_sz + 4);
+    if (!raw || !SetFilePointerEx(hf, pos, NULL, FILE_BEGIN) ||
+        !ReadFile(hf, raw, (DWORD)xml_sz, &rd, NULL) || rd != (DWORD)xml_sz) {
+        if (raw) HeapFree(GetProcessHeap(), 0, raw);
+        CloseHandle(hf);
+        wprintf(L"pswsvc filterwim: %ls: failed reading XML metadata\n", wim_path); fflush(stdout);
+        return 1;
+    }
+    CloseHandle(hf);
+
+    const wchar_t *xml = (const wchar_t *)raw;
+    if (*xml == 0xFEFF) xml++;
+    int unsup[64], n_unsup = 0, n_sup = 0;
+    const wchar_t *cur = xml;
+    while ((cur = wcsstr(cur, L"<IMAGE ")) != NULL) {
+        const wchar_t *gt = wcschr(cur, L'>');
+        const wchar_t *end = wcsstr(cur, L"</IMAGE>");
+        if (!gt || !end || gt > end) break;
+        int idx = 0;
+        const wchar_t *ix = wcsstr(cur, L"INDEX=\"");
+        if (ix && ix < gt) idx = (int)wcstol(ix + 7, NULL, 10);
+
+        wchar_t ed[128], fl[128], dn[256], nm[256], bld_s[32], sp_s[32];
+        xml_tag_w(cur, end, L"EDITIONID", ed, 128);
+        xml_tag_w(cur, end, L"FLAGS", fl, 128);
+        xml_tag_w(cur, end, L"DISPLAYNAME", dn, 256);
+        xml_tag_w(cur, end, L"NAME", nm, 256);
+        xml_tag_w(cur, end, L"BUILD", bld_s, 32);
+        xml_tag_w(cur, end, L"SPBUILD", sp_s, 32);
+        long bld = wcstol(bld_s, NULL, 10);
+
+        int sup_ed = is_supported_win11_edition(ed, fl, dn, nm);
+        int is_old_win = (bld > 0 && bld < 22000);
+        int bad = (idx > 0) && (!sup_ed || is_old_win);
+        wprintf(L"pswsvc filterwim:   index %d: edition=%ls build=%ls.%ls '%ls' -> %ls\n",
+                idx, ed[0] ? ed : L"-", bld_s[0] ? bld_s : L"?", sp_s[0] ? sp_s : L"?",
+                dn[0] ? dn : nm, bad ? L"UNSUPPORTED (hide)" : L"SUPPORTED"); fflush(stdout);
+        if (idx > 0) {
+            if (bad) { if (n_unsup < 64) unsup[n_unsup++] = idx; }
+            else n_sup++;
+        }
+        cur = end + 8;
+    }
+    HeapFree(GetProcessHeap(), 0, raw);
+
+    if (n_unsup == 0) {
+        wprintf(L"pswsvc filterwim: all %d edition(s) supported - nothing to hide\n", n_sup); fflush(stdout);
+        return 0;
+    }
+    if (n_sup == 0) {
+        wprintf(L"pswsvc filterwim: WARNING only unsupported edition(s) (%d) found in %ls - keeping intact\n", n_unsup, wim_path); fflush(stdout);
+        return 3;
+    }
+    if (!can_delete) {
+        wprintf(L"pswsvc filterwim: %ls is read-only ESD/SWM (%d unsupported, %d supported) - cannot strip indexes\n",
+                wim_path, n_unsup, n_sup); fflush(stdout);
+        return 2;
+    }
+
+    /* Delete highest index first so remaining lower indexes never renumber under us */
+    for (int i = 0; i < n_unsup; i++) {
+        for (int j = i + 1; j < n_unsup; j++) {
+            if (unsup[j] > unsup[i]) { int tmp = unsup[i]; unsup[i] = unsup[j]; unsup[j] = tmp; }
+        }
+    }
+    DWORD t0 = GetTickCount();
+    int fail = 0;
+    int used_wimgapi = 0;
+
+    typedef HANDLE (WINAPI *PFN_WIMCreateFile)(LPCWSTR, DWORD, DWORD, DWORD, DWORD, LPDWORD);
+    typedef BOOL   (WINAPI *PFN_WIMSetTemporaryPath)(HANDLE, LPCWSTR);
+    typedef BOOL   (WINAPI *PFN_WIMDeleteImage)(HANDLE, DWORD);
+    typedef BOOL   (WINAPI *PFN_WIMCloseHandle)(HANDLE);
+
+    HMODULE hWimDll = LoadLibraryW(L"X:\\Windows\\System32\\wimgapi.dll");
+    if (!hWimDll) hWimDll = LoadLibraryW(L"wimgapi.dll");
+    if (hWimDll) {
+        PFN_WIMCreateFile pWIMCreateFile = (PFN_WIMCreateFile)GetProcAddress(hWimDll, "WIMCreateFile");
+        PFN_WIMSetTemporaryPath pWIMSetTemp = (PFN_WIMSetTemporaryPath)GetProcAddress(hWimDll, "WIMSetTemporaryPath");
+        PFN_WIMDeleteImage pWIMDeleteImage = (PFN_WIMDeleteImage)GetProcAddress(hWimDll, "WIMDeleteImage");
+        PFN_WIMCloseHandle pWIMCloseHandle = (PFN_WIMCloseHandle)GetProcAddress(hWimDll, "WIMCloseHandle");
+        if (pWIMCreateFile && pWIMSetTemp && pWIMDeleteImage && pWIMCloseHandle) {
+            wchar_t tmpdir[MAX_PATH] = L"X:\\Windows\\Temp";
+            if (GetFileAttributesW(L"X:\\Windows") != INVALID_FILE_ATTRIBUTES) {
+                CreateDirectoryW(tmpdir, NULL);
+            } else {
+                DWORD tn = GetTempPathW(MAX_PATH, tmpdir);
+                if (tn == 0 || tn >= MAX_PATH) wcscpy(tmpdir, L".");
+            }
+            DWORD cr = 0;
+            HANDLE hw = pWIMCreateFile(wim_path, GENERIC_READ | GENERIC_WRITE, OPEN_EXISTING, 0, 0, &cr);
+            if (hw && hw != INVALID_HANDLE_VALUE) {
+                if (pWIMSetTemp(hw, tmpdir)) {
+                    used_wimgapi = 1;
+                    for (int i = 0; i < n_unsup; i++) {
+                        BOOL ok = pWIMDeleteImage(hw, (DWORD)unsup[i]);
+                        DWORD err = ok ? 0 : GetLastError();
+                        wprintf(L"pswsvc filterwim:   wimgapi DeleteImage index %d -> %ls (err=%lu)\n",
+                                unsup[i], ok ? L"ok" : L"FAIL", err); fflush(stdout);
+                        if (!ok) fail++;
+                    }
+                } else {
+                    wprintf(L"pswsvc filterwim:   WIMSetTemporaryPath('%ls') failed (%lu) -> falling back to dism\n",
+                            tmpdir, GetLastError()); fflush(stdout);
+                }
+                pWIMCloseHandle(hw);
+            } else {
+                wprintf(L"pswsvc filterwim:   WIMCreateFile failed (%lu) -> falling back to dism\n",
+                        GetLastError()); fflush(stdout);
+            }
+        }
+        FreeLibrary(hWimDll);
+    }
+
+    if (!used_wimgapi) {
+        wchar_t dism[MAX_PATH];
+        if (GetFileAttributesW(L"X:\\Windows\\System32\\dism.exe") != INVALID_FILE_ATTRIBUTES) {
+            wcscpy(dism, L"X:\\Windows\\System32\\dism.exe");
+        } else {
+            wchar_t sysdir[MAX_PATH] = L"";
+            if (GetSystemDirectoryW(sysdir, MAX_PATH)) swprintf(dism, MAX_PATH, L"%ls\\dism.exe", sysdir);
+            else wcscpy(dism, L"dism.exe");
+        }
+        for (int i = 0; i < n_unsup; i++) {
+            if (GetTickCount() - t0 > 90000U) {
+                wprintf(L"pswsvc filterwim:   dism budget (90s) exceeded with %d index(es) remaining - aborting fallback cleanly\n",
+                        n_unsup - i); fflush(stdout);
+                fail += (n_unsup - i);
+                break;
+            }
+            wchar_t cmd[MAX_PATH + 128];
+            swprintf(cmd, MAX_PATH + 128, L"\"%ls\" /English /Delete-Image /ImageFile:\"%ls\" /Index:%d", dism, wim_path, unsup[i]);
+            STARTUPINFOW si; PROCESS_INFORMATION pi; ZeroMemory(&si, sizeof si); ZeroMemory(&pi, sizeof pi); si.cb = sizeof si;
+            DWORD erc = (DWORD)-1;
+            if (CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+                DWORD wr = WaitForSingleObject(pi.hProcess, 45000);
+                if (wr == WAIT_TIMEOUT) {
+                    TerminateProcess(pi.hProcess, ERROR_TIMEOUT);
+                    WaitForSingleObject(pi.hProcess, 5000);
+                    erc = ERROR_TIMEOUT;
+                    wprintf(L"pswsvc filterwim:   Delete-Image index %d -> TIMEOUT (terminated)\n", unsup[i]); fflush(stdout);
+                    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+                    fail += (n_unsup - i);
+                    break;
+                }
+                GetExitCodeProcess(pi.hProcess, &erc);
+                CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+            } else {
+                erc = GetLastError();
+            }
+            wprintf(L"pswsvc filterwim:   Delete-Image index %d -> exit %lu\n", unsup[i], erc); fflush(stdout);
+            if (erc != 0) fail++;
+        }
+    }
+    flush_volume_letter(letter);
+    wprintf(L"pswsvc filterwim: hid %d unsupported edition(s), %d supported edition(s) remain (fail=%d, done via %ls in %.1fs)\n",
+            n_unsup - fail, n_sup, fail, used_wimgapi ? L"wimgapi" : L"dism",
+            (double)(GetTickCount() - t0) / 1000.0); fflush(stdout);
+    return fail ? 1 : 0;
+}
+
+static int write_cks_fallback_file(wchar_t letter, const char *code, const wchar_t *detail)
+{
+    char detA[96] = "unknown", line[160] = "";
+    if (detail && detail[0]) {
+        WideCharToMultiByte(CP_ACP, 0, detail, -1, detA, sizeof(detA) - 1, NULL, NULL);
+        detA[sizeof(detA) - 1] = 0;
+    }
+    snprintf(line, sizeof(line), "%s|%s\r\n", code, detA);
+    CreateDirectoryW(L"X:\\PSW", NULL);
+    HANDLE hf = CreateFileW(L"X:\\PSW\\cks-fallback.txt", GENERIC_WRITE, FILE_SHARE_READ,
+                            NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hf != INVALID_HANDLE_VALUE) {
+        DWORD wr = 0;
+        WriteFile(hf, line, (DWORD)strlen(line), &wr, NULL);
+        FlushFileBuffers(hf);
+        CloseHandle(hf);
+    }
+    if (letter) {
+        wchar_t rd[MAX_PATH] = L"";
+        get_pswlogs_rundir(letter, rd, MAX_PATH);
+        if (rd[0]) {
+            wchar_t dst[MAX_PATH];
+            swprintf(dst, MAX_PATH, L"%ls\\cks-fallback.txt", rd);
+            CopyFileW(L"X:\\PSW\\cks-fallback.txt", dst, FALSE);
+        }
+    }
+    return 0;
+}
+
+/* Pre-install compatibility warning check:
+ * Returns: 0 = CKS 2026 eligible (or WIM absent/unreadable),
+ *         10 = supported Windows 11 edition found, but build < April 2026 CKS (26100.8328 / 26300+),
+ *         11 = no supported Win11 Pro/Enterprise/LTSC (non-N) edition found,
+ *         12 = source PS5-CKS-2026 .cip missing on installer drive. */
+static int checkcks(wchar_t letter)
+{
+    letter = towupper(letter);
+    if (letter < L'C' || letter > L'Z' || letter == L'X') return 87;
+
+    DeleteFileW(L"X:\\PSW\\cks-fallback.txt");
+
+    static const wchar_t kCipName[] = L"{C8424424-16CB-4E5F-A0D9-4B7DDF387BFE}.cip";
+    wchar_t cipPath[MAX_PATH];
+    swprintf(cipPath, MAX_PATH, L"%lc:\\PSW\\cks\\%ls", letter, kCipName);
+    if (GetFileAttributesW(cipPath) == INVALID_FILE_ATTRIBUTES) {
+        swprintf(cipPath, MAX_PATH, L"%lc:\\EFI\\Microsoft\\Boot\\CiPolicies\\Active\\%ls", letter, kCipName);
+        if (GetFileAttributesW(cipPath) == INVALID_FILE_ATTRIBUTES) {
+            wprintf(L"pswsvc checkcks: missing %ls on %lc:\\ -> fallback required\n", kCipName, letter); fflush(stdout);
+            write_cks_fallback_file(letter, "NOCIP", L"missing");
+            return 12;
+        }
+    }
+
+    wchar_t wim_path[MAX_PATH];
+    swprintf(wim_path, MAX_PATH, L"%lc:\\sources\\install.wim", letter);
+    if (GetFileAttributesW(wim_path) == INVALID_FILE_ATTRIBUTES) {
+        swprintf(wim_path, MAX_PATH, L"%lc:\\sources\\install.esd", letter);
+        if (GetFileAttributesW(wim_path) == INVALID_FILE_ATTRIBUTES) {
+            swprintf(wim_path, MAX_PATH, L"%lc:\\sources\\install.swm", letter);
+            if (GetFileAttributesW(wim_path) == INVALID_FILE_ATTRIBUTES) {
+                wprintf(L"pswsvc checkcks: no install.wim/.esd/.swm on %lc:\n", letter); fflush(stdout);
+                return 0;
+            }
+        }
+    }
+
+    HANDLE hf = CreateFileW(wim_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (hf == INVALID_HANDLE_VALUE) {
+        wprintf(L"pswsvc checkcks: cannot open %ls (err=%lu)\n", wim_path, GetLastError()); fflush(stdout);
+        return 0;
+    }
+    BYTE hdr[208]; DWORD rd = 0;
+    if (!ReadFile(hf, hdr, sizeof hdr, &rd, NULL) || rd < 0x60 || memcmp(hdr, "MSWIM\0\0\0", 8) != 0) {
+        CloseHandle(hf);
+        wprintf(L"pswsvc checkcks: %ls: invalid WIM header\n", wim_path); fflush(stdout);
+        return 0;
+    }
+    ULONGLONG xml_sz = (*(const ULONGLONG *)(hdr + 0x48)) & 0x00FFFFFFFFFFFFFFULL;
+    ULONGLONG xml_off = *(const ULONGLONG *)(hdr + 0x50);
+    if (xml_sz < 32 || xml_sz > (4ULL << 20)) {
+        CloseHandle(hf);
+        return 0;
+    }
+    LARGE_INTEGER pos; pos.QuadPart = (LONGLONG)xml_off;
+    BYTE *raw = (BYTE *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (SIZE_T)xml_sz + 4);
+    if (!raw || !SetFilePointerEx(hf, pos, NULL, FILE_BEGIN) ||
+        !ReadFile(hf, raw, (DWORD)xml_sz, &rd, NULL) || rd != (DWORD)xml_sz) {
+        if (raw) HeapFree(GetProcessHeap(), 0, raw);
+        CloseHandle(hf);
+        return 0;
+    }
+    CloseHandle(hf);
+
+    const wchar_t *xml = (const wchar_t *)raw;
+    if (*xml == 0xFEFF) xml++;
+    int n_sup = 0, n_cks_ok = 0, n_total = 0;
+    long best_sup_bld = -1, best_sup_sp = -1, any_bld = -1, any_sp = -1;
+    wchar_t ok_ver[64] = L"", sup_ver[64] = L"", any_ed[128] = L"";
+    const wchar_t *cur = xml;
+    while ((cur = wcsstr(cur, L"<IMAGE ")) != NULL) {
+        const wchar_t *gt = wcschr(cur, L'>');
+        const wchar_t *end = wcsstr(cur, L"</IMAGE>");
+        if (!gt || !end || gt > end) break;
+        n_total++;
+
+        wchar_t ed[128], fl[128], dn[256], nm[256], bld_s[32], sp_s[32];
+        xml_tag_w(cur, end, L"EDITIONID", ed, 128);
+        xml_tag_w(cur, end, L"FLAGS", fl, 128);
+        xml_tag_w(cur, end, L"DISPLAYNAME", dn, 256);
+        xml_tag_w(cur, end, L"NAME", nm, 256);
+        xml_tag_w(cur, end, L"BUILD", bld_s, 32);
+        xml_tag_w(cur, end, L"SPBUILD", sp_s, 32);
+        long bld = wcstol(bld_s, NULL, 10);
+        long sp  = wcstol(sp_s, NULL, 10);
+
+        if (bld > any_bld || (bld == any_bld && sp > any_sp)) {
+            any_bld = bld; any_sp = sp;
+            lstrcpynW(any_ed, ed[0] ? ed : (fl[0] ? fl : (dn[0] ? dn : nm)), 128);
+        }
+        int sup_ed = is_supported_win11_edition(ed, fl, dn, nm);
+        if (sup_ed && (bld == 0 || bld >= 22000)) {
+            n_sup++;
+            if (bld > best_sup_bld || (bld == best_sup_bld && sp > best_sup_sp)) {
+                best_sup_bld = bld; best_sup_sp = sp;
+                swprintf(sup_ver, 64, L"10.0.%ld.%ld", bld, sp);
+            }
+            if (bld >= 26300 || (bld >= 26100 && sp >= 8300)) {
+                n_cks_ok++;
+                if (!ok_ver[0]) swprintf(ok_ver, 64, L"10.0.%ld.%ld", bld, sp);
+            }
+        }
+        cur = end + 8;
+    }
+    HeapFree(GetProcessHeap(), 0, raw);
+
+    if (n_total == 0) return 0;
+    if (n_sup == 0) {
+        wchar_t det[96];
+        swprintf(det, 96, L"%ls (10.0.%ld.%ld)", any_ed[0] ? any_ed : L"unsupported",
+                 any_bld > 0 ? any_bld : 0L, any_sp >= 0 ? any_sp : 0L);
+        wprintf(L"pswsvc checkcks: no supported edition found (%ls) -> compatibility fallback required\n", det); fflush(stdout);
+        write_cks_fallback_file(letter, "EDITION", det);
+        return 11;
+    }
+    if (n_cks_ok == 0) {
+        if (!sup_ver[0]) lstrcpynW(sup_ver, L"unknown", 64);
+        wprintf(L"pswsvc checkcks: build %ls predates April 2026 CKS (26100.8328+ / 26300+) -> Test Mode fallback required\n", sup_ver); fflush(stdout);
+        write_cks_fallback_file(letter, "OLDBUILD", sup_ver);
+        return 10;
+    }
+    wprintf(L"pswsvc checkcks: CKS 2026 eligible (%d image(s), e.g. %ls)\n", n_cks_ok, ok_ver); fflush(stdout);
+    return 0;
+}
+
+static int do_shutdown(void)
+{
+    SetConsoleCtrlHandler(reboot_ctrl_ignore, TRUE);
+    SetProcessShutdownParameters(0x100, SHUTDOWN_NORETRY);
+    HANDLE tok = NULL;
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &tok)) {
+        TOKEN_PRIVILEGES tp; ZeroMemory(&tp, sizeof tp);
+        if (LookupPrivilegeValueW(NULL, SE_SHUTDOWN_NAME, &tp.Privileges[0].Luid)) {
+            tp.PrivilegeCount = 1;
+            tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+            AdjustTokenPrivileges(tok, FALSE, &tp, 0, NULL, NULL);
+        }
+        CloseHandle(tok);
+    }
+    for (wchar_t d = L'C'; d <= L'Z'; d++) {
+        if (d == L'X') continue;
+        wchar_t root[4] = { d, L':', L'\\', 0 };
+        UINT dt = GetDriveTypeW(root);
+        if (dt == DRIVE_FIXED || dt == DRIVE_REMOVABLE) flush_volume_letter(d);
+    }
+    wchar_t wpe[] = L"X:\\Windows\\System32\\wpeutil.exe shutdown";
+    STARTUPINFOW si; PROCESS_INFORMATION pi;
+    ZeroMemory(&si, sizeof si); ZeroMemory(&pi, sizeof pi);
+    si.cb = sizeof si;
+    if (CreateProcessW(L"X:\\Windows\\System32\\wpeutil.exe", wpe, NULL, NULL, FALSE,
+                       DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
+                       NULL, L"X:\\", &si, &pi)) {
+        WaitForSingleObject(pi.hProcess, 5000);
+        CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    }
+    ExitWindowsEx(EWX_SHUTDOWN | EWX_POWEROFF | EWX_FORCE | EWX_FORCEIFHUNG, 0);
+    Sleep(1500);
+    typedef LONG (NTAPI *PFN_NtShutdownSystem)(ULONG Action);
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    PFN_NtShutdownSystem fn = ntdll ? (PFN_NtShutdownSystem)GetProcAddress(ntdll, "NtShutdownSystem") : NULL;
+    if (fn) fn(2 /* ShutdownPowerOff */);
+    return 0;
+}
+
+/* ==== v1.3.4 Intelligent WinPE Diagnostics: probedrives, sysinfo, supportzip ==== */
+typedef struct {
+    DWORD Version;
+    DWORD Size;
+    BOOLEAN IncursSeekPenalty;
+} PSW_SEEK_PENALTY_DESC;
+
+static void json_esc(FILE *f, const wchar_t *ws)
+{
+    char utf8[2048] = "";
+    if (ws && ws[0]) WideCharToMultiByte(CP_UTF8, 0, ws, -1, utf8, sizeof utf8, NULL, NULL);
+    fputc('"', f);
+    for (const unsigned char *p = (const unsigned char *)utf8; *p; p++) {
+        if (*p == '"' || *p == '\\') { fputc('\\', f); fputc(*p, f); }
+        else if (*p == '\r') fputs("\\r", f);
+        else if (*p == '\n') fputs("\\n", f);
+        else if (*p == '\t') fputs("\\t", f);
+        else if (*p < 0x20) fprintf(f, "\\u%04x", *p);
+        else fputc(*p, f);
+    }
+    fputc('"', f);
+}
+
+static void trim_ws(wchar_t *s)
+{
+    size_t len = wcslen(s);
+    while (len > 0 && (s[len - 1] == L' ' || s[len - 1] == L'\t' || s[len - 1] == L'\r' || s[len - 1] == L'\n')) s[--len] = 0;
+    wchar_t *p = s;
+    while (*p == L' ' || *p == L'\t') p++;
+    if (p != s) memmove(s, p, (wcslen(p) + 1) * sizeof(wchar_t));
+}
+
+static int is_ps5_pro_hw(wchar_t *gpu_id_out, size_t gpu_cap)
+{
+    int is_pro = 0;
+    if (gpu_id_out && gpu_cap) gpu_id_out[0] = 0;
+    HDEVINFO set = SetupDiGetClassDevsW(NULL, L"PCI", NULL, DIGCF_PRESENT | DIGCF_ALLCLASSES);
+    if (set == INVALID_HANDLE_VALUE) return 0;
+    SP_DEVINFO_DATA dev; ZeroMemory(&dev, sizeof dev); dev.cbSize = sizeof dev;
+    for (DWORD i = 0; SetupDiEnumDeviceInfo(set, i, &dev); i++) {
+        wchar_t id[512] = L"";
+        if (!SetupDiGetDeviceInstanceIdW(set, &dev, id, 512, NULL)) continue;
+        if (gpu_id_out && gpu_cap && !gpu_id_out[0] && wcsstr(id, L"VEN_1002&DEV_13")) {
+            /* Match PS5 / PS5 Pro GPU PCI IDs directly — in WinPE uninitialized VGA controllers
+             * (prob=28) have no CM_DRP_CLASS yet, which previously left gpu= empty. */
+            if (wcsstr(id, L"DEV_13DA") || wcsstr(id, L"DEV_13DC") ||
+                wcsstr(id, L"DEV_13FC") || wcsstr(id, L"DEV_13DB") || wcsstr(id, L"DEV_13FE") ||
+                wcsstr(id, L"DEV_13F9") || wcsstr(id, L"DEV_13FA") || wcsstr(id, L"DEV_13FB")) {
+                lstrcpynW(gpu_id_out, id, (int)gpu_cap);
+            } else {
+                wchar_t cls[64] = L""; ULONG sz = sizeof cls;
+                if (CM_Get_DevNode_Registry_PropertyW(dev.DevInst, CM_DRP_CLASS, NULL, cls, &sz, 0) == CR_SUCCESS &&
+                    !_wcsicmp(cls, L"Display")) {
+                    lstrcpynW(gpu_id_out, id, (int)gpu_cap);
+                }
+            }
+        }
+        if (wcsstr(id, L"VEN_1002&DEV_13DA") || wcsstr(id, L"VEN_1002&DEV_13DC") ||
+            wcsstr(id, L"VEN_1022&DEV_13DD") || wcsstr(id, L"VEN_1022&DEV_13DE")) {
+            is_pro = 1;
+        }
+    }
+    SetupDiDestroyDeviceInfoList(set);
+    return is_pro;
+}
+
+static void query_disk_meta(const wchar_t *path, wchar_t *model, size_t mcap, STORAGE_BUS_TYPE *bus, int *is_hdd)
+{
+    model[0] = 0; *bus = BusTypeUnknown; *is_hdd = 0;
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) h = CreateFileW(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+
+    BYTE buf[1024]; DWORD n = 0;
+    STORAGE_PROPERTY_QUERY q; ZeroMemory(&q, sizeof q);
+    q.PropertyId = StorageDeviceProperty; q.QueryType = PropertyStandardQuery;
+    if (DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q, sizeof q, buf, sizeof buf, &n, NULL) && n >= sizeof(STORAGE_DEVICE_DESCRIPTOR)) {
+        STORAGE_DEVICE_DESCRIPTOR *d = (STORAGE_DEVICE_DESCRIPTOR *)buf;
+        *bus = d->BusType;
+        char mbuf[256] = "";
+        if (d->VendorIdOffset && d->VendorIdOffset < n) { strncat(mbuf, (char *)buf + d->VendorIdOffset, 100); strcat(mbuf, " "); }
+        if (d->ProductIdOffset && d->ProductIdOffset < n) strncat(mbuf, (char *)buf + d->ProductIdOffset, 120);
+        MultiByteToWideChar(CP_ACP, 0, mbuf, -1, model, (int)mcap);
+        trim_ws(model);
+    }
+    if (*bus != BusTypeUsb) {
+        ZeroMemory(&q, sizeof q); q.PropertyId = StorageAdapterProperty; q.QueryType = PropertyStandardQuery;
+        STORAGE_ADAPTER_DESCRIPTOR ad; ZeroMemory(&ad, sizeof ad); n = 0;
+        if (DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q, sizeof q, &ad, sizeof ad, &n, NULL) &&
+            n >= offsetof(STORAGE_ADAPTER_DESCRIPTOR, BusType) + sizeof(ad.BusType) && ad.BusType == BusTypeUsb) {
+            *bus = BusTypeUsb;
+        }
+    }
+    ZeroMemory(&q, sizeof q); q.PropertyId = (STORAGE_PROPERTY_ID)7; q.QueryType = PropertyStandardQuery;
+    PSW_SEEK_PENALTY_DESC sp; ZeroMemory(&sp, sizeof sp); n = 0;
+    if (DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q, sizeof q, &sp, sizeof sp, &n, NULL) &&
+        n >= sizeof(PSW_SEEK_PENALTY_DESC) && sp.IncursSeekPenalty) {
+        *is_hdd = 1;
+    }
+    CloseHandle(h);
+}
+
+static void detect_ps5_usb_port(DEVINST disk_dev, int is_pro,
+                                wchar_t *port_key, size_t pkcap,
+                                wchar_t *port_label, size_t plcap,
+                                int *out_speed, int *out_bcd, int *out_fast, int *out_hub)
+{
+    wcscpy(port_key, L"usb_generic"); wcscpy(port_label, L"USB");
+    *out_speed = 0; *out_bcd = 0; *out_fast = 0; *out_hub = 0;
+
+    DEVINST udev = 0; wchar_t uid[512] = L"";
+    if (find_usb_devnode(disk_dev, &udev, uid, 512) != 0) return;
+
+    /* Query immediate upstream hub for negotiated speed & bcdUSB */
+    DEVINST imm_hub = 0; ULONG imm_port = 0, len = sizeof imm_port;
+    wchar_t imm_hub_id[512] = L"";
+    if (CM_Get_DevNode_Registry_PropertyW(udev, CM_DRP_ADDRESS, NULL, &imm_port, &len, 0) == CR_SUCCESS && imm_port &&
+        CM_Get_Parent(&imm_hub, udev, 0) == CR_SUCCESS && CM_Get_Device_IDW(imm_hub, imm_hub_id, 512, 0) == CR_SUCCESS) {
+        wchar_t iflist[2048] = L"";
+        if (CM_Get_Device_Interface_ListW((LPGUID)&PswHubIf, imm_hub_id, iflist, 2048, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) == CR_SUCCESS && iflist[0]) {
+            HANDLE hh = CreateFileW(iflist, GENERIC_WRITE, FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+            if (hh != INVALID_HANDLE_VALUE) {
+                BYTE cb[1024]; ZeroMemory(cb, sizeof cb); DWORD n = 0;
+                USB_NODE_CONNECTION_INFORMATION_EX *ci = (USB_NODE_CONNECTION_INFORMATION_EX *)cb;
+                ci->ConnectionIndex = imm_port;
+                if (DeviceIoControl(hh, IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX, cb, sizeof cb, cb, sizeof cb, &n, NULL)) {
+                    *out_bcd = (int)ci->DeviceDescriptor.bcdUSB;
+                    int v2ok = 0;
+                    *out_speed = usb_port_speed(hh, imm_port, ci->Speed, &v2ok);
+                }
+                CloseHandle(hh);
+            }
+        }
+    }
+
+    /* Walk parent chain up to ROOT_HUB30 -> PCI xHCI controller, detecting external hubs & root link cap */
+    DEVINST cur = udev, child = udev, root_child = 0, root_hub = 0, xhci = 0;
+    wchar_t xhci_id[512] = L"";
+    for (int depth = 0; depth < 12; depth++) {
+        DEVINST par = 0; wchar_t pid[512] = L"";
+        if (CM_Get_Parent(&par, cur, 0) != CR_SUCCESS) break;
+        if (CM_Get_Device_IDW(par, pid, 512, 0) == CR_SUCCESS) {
+            if (!_wcsnicmp(pid, L"USB\\ROOT_HUB", 12)) {
+                root_hub = par; root_child = cur;
+                DEVINST gp = 0;
+                if (CM_Get_Parent(&gp, par, 0) == CR_SUCCESS && CM_Get_Device_IDW(gp, xhci_id, 512, 0) == CR_SUCCESS) xhci = gp;
+                break;
+            }
+            if (!_wcsnicmp(pid, L"USB\\VID_", 8)) *out_hub = 1;
+        }
+        child = cur; cur = par;
+        (void)child;
+    }
+
+    /* If behind an external hub, cap effective speed by root port speed too */
+    if (*out_hub && root_hub && root_child) {
+        ULONG rport = 0; len = sizeof rport; wchar_t rhid[512] = L"", rlist[2048] = L"";
+        if (CM_Get_DevNode_Registry_PropertyW(root_child, CM_DRP_ADDRESS, NULL, &rport, &len, 0) == CR_SUCCESS && rport &&
+            CM_Get_Device_IDW(root_hub, rhid, 512, 0) == CR_SUCCESS &&
+            CM_Get_Device_Interface_ListW((LPGUID)&PswHubIf, rhid, rlist, 2048, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) == CR_SUCCESS && rlist[0]) {
+            HANDLE hh = CreateFileW(rlist, GENERIC_WRITE, FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+            if (hh != INVALID_HANDLE_VALUE) {
+                BYTE cb[1024]; ZeroMemory(cb, sizeof cb); DWORD n = 0;
+                USB_NODE_CONNECTION_INFORMATION_EX *ci = (USB_NODE_CONNECTION_INFORMATION_EX *)cb;
+                ci->ConnectionIndex = rport;
+                if (DeviceIoControl(hh, IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX, cb, sizeof cb, cb, sizeof cb, &n, NULL)) {
+                    int v2ok = 0; int rs = usb_port_speed(hh, rport, ci->Speed, &v2ok);
+                    if (rs > 0 && (*out_speed == 0 || rs < *out_speed)) *out_speed = rs;
+                }
+                CloseHandle(hh);
+            }
+        }
+    }
+
+    int is_back = 0, is_front = 0;
+    if (xhci && xhci_id[0]) {
+        if (wcsstr(xhci_id, L"DEV_13EE") || wcsstr(xhci_id, L"DEV_13DE")) is_back = 1;
+        else if (wcsstr(xhci_id, L"DEV_13ED") || wcsstr(xhci_id, L"DEV_13DD")) is_front = 1;
+    }
+    int sp = *out_speed;
+    *out_fast = (sp >= 3) ? 1 : 0;
+
+    if (is_back) {
+        if (sp >= 4)      { lstrcpynW(port_key, L"usb32_back", (int)pkcap); lstrcpynW(port_label, L"USB 3.2 (10G) Back", (int)plcap); }
+        else if (sp == 3) { lstrcpynW(port_key, L"usb30_back", (int)pkcap); lstrcpynW(port_label, L"USB 3.0 (5G) Back", (int)plcap); }
+        else              { lstrcpynW(port_key, L"usb20_back", (int)pkcap); lstrcpynW(port_label, L"USB Back (USB 2.0)", (int)plcap); }
+    } else if (is_front) {
+        if (sp >= 4)      { lstrcpynW(port_key, L"typec_front_10g", (int)pkcap); lstrcpynW(port_label, L"Type-C Front (10G)", (int)plcap); }
+        else if (sp == 3) { lstrcpynW(port_key, L"typec_front_5g", (int)pkcap);  lstrcpynW(port_label, L"Type-C Front (5G)", (int)plcap); }
+        else if (is_pro || *out_bcd >= 0x0300) { lstrcpynW(port_key, L"typec_front_20", (int)pkcap); lstrcpynW(port_label, L"Type-C / Front (USB 2.0)", (int)plcap); }
+        else              { lstrcpynW(port_key, L"usb20_front", (int)pkcap);     lstrcpynW(port_label, L"USB 2.0 Front", (int)plcap); }
+    } else {
+        if (sp >= 4)      { lstrcpynW(port_key, L"usb32", (int)pkcap); lstrcpynW(port_label, L"USB 3.2 (10G)", (int)plcap); }
+        else if (sp == 3) { lstrcpynW(port_key, L"usb30", (int)pkcap); lstrcpynW(port_label, L"USB 3.0 (5G)", (int)plcap); }
+        else              { lstrcpynW(port_key, L"usb20", (int)pkcap); lstrcpynW(port_label, L"USB 2.0", (int)plcap); }
+    }
+    if (*out_hub && wcslen(port_label) + 10 < plcap) wcscat(port_label, L" (Hub)");
+}
+
+static void bench_disk_read(long disk_num, ULONGLONG disk_bytes, double *out_mbs, DWORD *out_worst_ms, DWORD *out_err)
+{
+    *out_mbs = 0.0; *out_worst_ms = 0; *out_err = 0;
+    wchar_t path[64]; swprintf(path, 64, L"\\\\.\\PhysicalDrive%ld", disk_num);
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING, NULL);
+    if (h == INVALID_HANDLE_VALUE) { *out_err = GetLastError(); return; }
+    const DWORD chunk = 2 * 1024 * 1024;
+    BYTE *buf = (BYTE *)VirtualAlloc(NULL, chunk, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!buf) { CloseHandle(h); *out_err = ERROR_OUTOFMEMORY; return; }
+    if (disk_bytes >= 128ULL * 1024 * 1024) {
+        LARGE_INTEGER off; off.QuadPart = 16LL * 1024 * 1024;
+        (void)SetFilePointerEx(h, off, NULL, FILE_BEGIN);
+    }
+    ULONGLONG total = 0;
+    double rates[32];
+    int nr = 0;
+    LARGE_INTEGER freq, q0, q1;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&q0);
+    DWORD worst = 0;
+    for (int i = 0; i < 32; i++) {
+        LARGE_INTEGER b0, b1;
+        QueryPerformanceCounter(&b0);
+        DWORD rd = 0;
+        if (!ReadFile(h, buf, chunk, &rd, NULL) || rd == 0) {
+            if (i == 0) *out_err = GetLastError();
+            break;
+        }
+        QueryPerformanceCounter(&b1);
+        DWORD dt = (freq.QuadPart > 0) ? (DWORD)(((b1.QuadPart - b0.QuadPart) * 1000LL) / freq.QuadPart) : 0;
+        if (dt > worst) worst = dt;
+        double sec = (freq.QuadPart > 0) ? ((double)(b1.QuadPart - b0.QuadPart) / (double)freq.QuadPart) : 0.0;
+        if (sec > 0.00005 && nr < 32) rates[nr++] = ((double)rd / (1024.0 * 1024.0)) / sec;
+        total += rd;
+        if (freq.QuadPart > 0 && ((b1.QuadPart - q0.QuadPart) * 1000LL) / freq.QuadPart >= 1200 && total >= 4 * 1024 * 1024ULL) break;
+    }
+    QueryPerformanceCounter(&q1);
+    double elapsed_s = (freq.QuadPart > 0) ? ((double)(q1.QuadPart - q0.QuadPart) / (double)freq.QuadPart) : 0.001;
+    if (elapsed_s < 0.0005) elapsed_s = 0.0005;
+    *out_worst_ms = worst;
+    if (nr >= 4) {
+        for (int a = 0; a < nr - 1; a++) {
+            for (int b = a + 1; b < nr; b++) {
+                if (rates[b] < rates[a]) { double tmp = rates[a]; rates[a] = rates[b]; rates[b] = tmp; }
+            }
+        }
+        int lo = nr / 4, hi = nr - 2;
+        if (hi < lo) hi = lo;
+        *out_mbs = rates[(lo + hi) / 2];
+    } else if (total > 0) {
+        *out_mbs = ((double)total / (1024.0 * 1024.0)) / elapsed_s;
+    }
+    VirtualFree(buf, 0, MEM_RELEASE);
+    CloseHandle(h);
+}
+
+static void bench_vol_write(wchar_t letter, double *out_mbs)
+{
+    *out_mbs = -1.0;
+    if (!letter || letter == L'X') return;
+    wchar_t root[4] = { towupper(letter), L':', L'\\', 0 };
+    ULARGE_INTEGER avail = {0}, tot = {0}, totfree = {0};
+    if (!GetDiskFreeSpaceExW(root, &avail, &tot, &totfree) || avail.QuadPart < 128ULL * 1024 * 1024) return;
+    wchar_t tmp[MAX_PATH];
+    swprintf(tmp, MAX_PATH, L"%lc:\\.psw-speed.tmp", towupper(letter));
+    HANDLE h = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_FLAG_NO_BUFFERING | FILE_FLAG_WRITE_THROUGH, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    const DWORD chunk = 512 * 1024;
+    BYTE *buf = (BYTE *)VirtualAlloc(NULL, chunk, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (buf) {
+        for (DWORD k = 0; k < chunk; k += 4) { buf[k] = (BYTE)(k ^ 0x5A); buf[k + 1] = 0xA5; }
+        ULONGLONG total = 0;
+        LARGE_INTEGER freq, q0, q1;
+        QueryPerformanceFrequency(&freq);
+        QueryPerformanceCounter(&q0);
+        for (int i = 0; i < 16; i++) {
+            DWORD wr = 0;
+            if (!WriteFile(h, buf, chunk, &wr, NULL) || wr != chunk) break;
+            total += wr;
+            QueryPerformanceCounter(&q1);
+            if (freq.QuadPart > 0 && ((q1.QuadPart - q0.QuadPart) * 1000LL) / freq.QuadPart >= 1200 && total >= 1024 * 1024ULL) break;
+        }
+        FlushFileBuffers(h);
+        QueryPerformanceCounter(&q1);
+        double elapsed_s = (freq.QuadPart > 0) ? ((double)(q1.QuadPart - q0.QuadPart) / (double)freq.QuadPart) : 0.001;
+        if (elapsed_s < 0.0005) elapsed_s = 0.0005;
+        if (total > 0) *out_mbs = ((double)total / (1024.0 * 1024.0)) / elapsed_s;
+        VirtualFree(buf, 0, MEM_RELEASE);
+    }
+    CloseHandle(h);
+    DeleteFileW(tmp);
+}
+
+static int probedrives(wchar_t stick_letter)
+{
+    CreateDirectoryW(L"X:\\PSW", NULL);
+    stick_letter = towupper(stick_letter);
+    long stick_disk = (stick_letter >= L'C' && stick_letter <= L'Z' && stick_letter != L'X') ? volume_disk(stick_letter) : -1;
+    wchar_t gpu_id[512] = L"";
+    int is_pro = is_ps5_pro_hw(gpu_id, 512);
+
+    typedef struct {
+        long num;
+        double size_gb;
+        wchar_t model[256];
+        wchar_t bus[32];
+        wchar_t role[16];
+        wchar_t port_key[32];
+        wchar_t port_label[64];
+        int is_hdd;
+        int usb_speed;
+        int bcd_usb;
+        int port_fast;
+        int via_hub;
+        double read_mbs;
+        double write_mbs;
+        DWORD worst_ms;
+        DWORD io_err;
+        int verdict_lvl;
+        wchar_t verdict_code[32];
+    } PSW_DISK_PROBE;
+
+    PSW_DISK_PROBE items[16];
+    int n_items = 0;
+    HDEVINFO set = SetupDiGetClassDevsW(&PswDiskIf, NULL, NULL, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+    if (set != INVALID_HANDLE_VALUE) {
+        SP_DEVICE_INTERFACE_DATA ifd; ZeroMemory(&ifd, sizeof ifd); ifd.cbSize = sizeof ifd;
+        for (DWORD i = 0; SetupDiEnumDeviceInterfaces(set, NULL, &PswDiskIf, i, &ifd) && n_items < 16; i++) {
+            BYTE dbuf[2048]; SP_DEVICE_INTERFACE_DETAIL_DATA_W *det = (SP_DEVICE_INTERFACE_DETAIL_DATA_W *)dbuf;
+            det->cbSize = sizeof *det;
+            SP_DEVINFO_DATA dev; ZeroMemory(&dev, sizeof dev); dev.cbSize = sizeof dev;
+            if (!SetupDiGetDeviceInterfaceDetailW(set, &ifd, det, sizeof dbuf, NULL, &dev)) continue;
+            STORAGE_BUS_TYPE bus = BusTypeUnknown; BOOLEAN rem = FALSE;
+            ULONGLONG len = disk_len(det->DevicePath, &bus, &rem);
+            if (len == 0) continue;
+            long dnum = disk_number(det->DevicePath);
+            if (dnum < 0) continue;
+            int dup = 0;
+            for (int k = 0; k < n_items; k++) if (items[k].num == dnum) { dup = 1; break; }
+            if (dup) continue;
+
+            PSW_DISK_PROBE *it = &items[n_items];
+            ZeroMemory(it, sizeof *it);
+            it->num = dnum;
+            it->size_gb = (double)len / (1024.0 * 1024.0 * 1024.0);
+            query_disk_meta(det->DevicePath, it->model, 256, &bus, &it->is_hdd);
+            if (!it->model[0]) wcscpy(it->model, L"Unknown Drive");
+            int usb = is_usb_disk(dev.DevInst, bus);
+            if (bus == BusTypeNvme) wcscpy(it->bus, L"NVMe");
+            else if (usb) wcscpy(it->bus, L"USB");
+            else if (bus == BusTypeSata) wcscpy(it->bus, L"SATA");
+            else wcscpy(it->bus, L"Other");
+
+            if (dnum == stick_disk) wcscpy(it->role, L"install");
+            else if (it->size_gb >= 16.0) wcscpy(it->role, L"target");
+            else wcscpy(it->role, L"other");
+
+            if (bus == BusTypeNvme) {
+                wcscpy(it->port_key, L"nvme_m2");
+                wcscpy(it->port_label, L"Internal M.2 NVMe");
+                it->port_fast = 1;
+            } else if (usb) {
+                detect_ps5_usb_port(dev.DevInst, is_pro, it->port_key, 32, it->port_label, 64,
+                                    &it->usb_speed, &it->bcd_usb, &it->port_fast, &it->via_hub);
+            } else {
+                wcscpy(it->port_key, L"sata"); wcscpy(it->port_label, L"SATA"); it->port_fast = 1;
+            }
+
+            bench_disk_read(dnum, len, &it->read_mbs, &it->worst_ms, &it->io_err);
+            it->write_mbs = -1.0;
+            if (dnum == stick_disk) bench_vol_write(stick_letter, &it->write_mbs);
+
+            /* Intelligent context evaluation */
+            int is_tgt = (wcscmp(it->role, L"target") == 0);
+            if (it->io_err != 0 || it->worst_ms >= 1500) {
+                it->verdict_lvl = 2; wcscpy(it->verdict_code, L"io_stall");
+            } else if (bus == BusTypeNvme) {
+                if (it->read_mbs >= 300.0) { it->verdict_lvl = 0; wcscpy(it->verdict_code, L"nvme_ok"); }
+                else { it->verdict_lvl = 1; wcscpy(it->verdict_code, L"nvme_slow"); }
+            } else if (usb && it->port_fast) {
+                if (it->is_hdd) {
+                    it->verdict_lvl = is_tgt ? 2 : 1; wcscpy(it->verdict_code, L"fast_port_hdd");
+                } else if (it->read_mbs < 140.0 || (it->write_mbs > 0.0 && it->write_mbs < 25.0)) {
+                    it->verdict_lvl = (is_tgt && it->read_mbs < 70.0) ? 2 : 1;
+                    wcscpy(it->verdict_code, L"fast_port_slow_media");
+                } else {
+                    it->verdict_lvl = 0; wcscpy(it->verdict_code, L"usb_fast_ok");
+                }
+            } else if (usb && !it->port_fast) {
+                it->verdict_lvl = is_tgt ? 2 : 1;
+                wcscpy(it->verdict_code, (it->bcd_usb >= 0x0300) ? L"usb3_on_usb2_port" : L"usb2_port_slow");
+            } else {
+                it->verdict_lvl = (it->read_mbs >= 140.0) ? 0 : 1;
+                wcscpy(it->verdict_code, (it->read_mbs >= 140.0) ? L"usb_fast_ok" : L"fast_port_slow_media");
+            }
+
+            wprintf(L"pswsvc probedrives: disk %ld (%ls) '%ls' bus=%ls port='%ls' hdd=%d read=%.1f MB/s write=%.1f MB/s verdict=%ls(%d)\n",
+                    it->num, it->role, it->model, it->bus, it->port_label, it->is_hdd,
+                    it->read_mbs, it->write_mbs, it->verdict_code, it->verdict_lvl);
+            n_items++;
+        }
+        SetupDiDestroyDeviceInfoList(set);
+    }
+
+    /* Simple sort by disk_num ascending */
+    for (int i = 0; i < n_items; i++) {
+        for (int j = i + 1; j < n_items; j++) {
+            if (items[j].num < items[i].num) { PSW_DISK_PROBE tmp = items[i]; items[i] = items[j]; items[j] = tmp; }
+        }
+    }
+
+    FILE *jf = fopen("X:\\PSW\\drives.json", "w");
+    if (jf) {
+        fprintf(jf, "{\n  \"isPro\": %s,\n  \"stickDisk\": %ld,\n  \"disks\": [\n", is_pro ? "true" : "false", stick_disk);
+        for (int i = 0; i < n_items; i++) {
+            PSW_DISK_PROBE *it = &items[i];
+            fprintf(jf, "    {\"disk\":%ld,\"sizeGb\":%.1f,\"role\":", it->num, it->size_gb);
+            json_esc(jf, it->role); fputs(",\"model\":", jf); json_esc(jf, it->model);
+            fputs(",\"bus\":", jf); json_esc(jf, it->bus);
+            fputs(",\"portKey\":", jf); json_esc(jf, it->port_key);
+            fputs(",\"portLabel\":", jf); json_esc(jf, it->port_label);
+            fprintf(jf, ",\"isHdd\":%s,\"portFast\":%s,\"viaHub\":%s,\"usbSpeed\":%d,\"bcdUsb\":%d",
+                    it->is_hdd ? "true" : "false", it->port_fast ? "true" : "false",
+                    it->via_hub ? "true" : "false", it->usb_speed, it->bcd_usb);
+            fprintf(jf, ",\"readMBs\":%.1f,\"writeMBs\":%.1f,\"worstMs\":%lu,\"ioErr\":%lu,\"verdictLevel\":%d,\"verdictCode\":",
+                    it->read_mbs, it->write_mbs, (unsigned long)it->worst_ms, (unsigned long)it->io_err, it->verdict_lvl);
+            json_esc(jf, it->verdict_code);
+            fprintf(jf, "}%s\n", (i + 1 < n_items) ? "," : "");
+        }
+        fprintf(jf, "  ]\n}\n");
+        fclose(jf);
+    }
+
+    FILE *tf = _wfopen(L"X:\\PSW\\drives.txt", L"w, ccs=UTF-8");
+    if (tf) {
+        fwprintf(tf, L"count=%d\nstick_disk=%ld\nis_pro=%d\n", n_items, stick_disk, is_pro);
+        for (int i = 0; i < n_items; i++) {
+            PSW_DISK_PROBE *it = &items[i];
+            fwprintf(tf, L"d%d_num=%ld\nd%d_size=%.0f\nd%d_role=%ls\nd%d_model=%ls\nd%d_bus=%ls\nd%d_pkey=%ls\nd%d_plabel=%ls\nd%d_hdd=%d\nd%d_fast=%d\nd%d_rmbs=%.0f\nd%d_wmbs=%.0f\nd%d_vlvl=%d\nd%d_vcode=%ls\n",
+                     i, it->num, i, it->size_gb, i, it->role, i, it->model, i, it->bus,
+                     i, it->port_key, i, it->port_label, i, it->is_hdd, i, it->port_fast,
+                     i, it->read_mbs, i, it->write_mbs, i, it->verdict_lvl, i, it->verdict_code);
+        }
+        fclose(tf);
+    }
+    mirror_to_rundir(stick_letter, L"X:\\PSW\\drives.json", L"drives.json");
+    mirror_to_rundir(stick_letter, L"X:\\PSW\\drives.txt", L"drives.txt");
+    return 0;
+}
+
+static void read_reg_str(HKEY root, const wchar_t *sub, const wchar_t *val, wchar_t *out, size_t cap)
+{
+    out[0] = 0;
+    HKEY hk = NULL;
+    if (RegOpenKeyExW(root, sub, 0, KEY_READ, &hk) == ERROR_SUCCESS) {
+        DWORD tp = 0, cb = (DWORD)(cap * sizeof(wchar_t));
+        if (RegQueryValueExW(hk, val, NULL, &tp, (BYTE *)out, &cb) == ERROR_SUCCESS && (tp == REG_SZ || tp == REG_EXPAND_SZ || tp == REG_MULTI_SZ)) {
+            out[cap - 1] = 0;
+            trim_ws(out);
+        } else {
+            out[0] = 0;
+        }
+        RegCloseKey(hk);
+    }
+}
+
+static int sysinfo(wchar_t stick_letter)
+{
+    CreateDirectoryW(L"X:\\PSW", NULL);
+    stick_letter = towupper(stick_letter);
+    wchar_t gpu_id[512] = L"", cpu[256] = L"", bios[256] = L"", win_bld[64] = L"", net[128] = L"", nvme_info[128] = L"", xhci_info[256] = L"";
+    int is_pro = is_ps5_pro_hw(gpu_id, 512);
+    read_reg_str(HKEY_LOCAL_MACHINE, L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", L"ProcessorNameString", cpu, 256);
+    read_reg_str(HKEY_LOCAL_MACHINE, L"HARDWARE\\DESCRIPTION\\System\\BIOS", L"BIOSVersion", bios, 256);
+    if (!bios[0] || (!wcsstr(bios, L"PSWloader") && !wcsstr(bios, L"r6."))) {
+        wchar_t sysbios[256] = L"";
+        HKEY hks = NULL;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"HARDWARE\\DESCRIPTION\\System", 0, KEY_READ, &hks) == ERROR_SUCCESS) {
+            DWORD tp = 0, cb = sizeof sysbios - sizeof(wchar_t);
+            if (RegQueryValueExW(hks, L"SystemBiosVersion", NULL, &tp, (BYTE *)sysbios, &cb) == ERROR_SUCCESS && cb > 2) {
+                size_t wc = cb / sizeof(wchar_t); if (wc >= 255) wc = 255;
+                for (size_t k = 0; k + 1 < wc; k++) if (sysbios[k] == 0 && sysbios[k + 1] != 0) sysbios[k] = L' ';
+                sysbios[wc] = 0; trim_ws(sysbios);
+                const wchar_t *r = wcsstr(sysbios, L"PSWloader");
+                if (r) lstrcpynW(bios, r, 256);
+                else if (sysbios[0]) wcscpy(bios, sysbios);
+            }
+            RegCloseKey(hks);
+        }
+    }
+    read_reg_str(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", L"CurrentBuild", win_bld, 64);
+
+    MEMORYSTATUSEX ms; ZeroMemory(&ms, sizeof ms); ms.dwLength = sizeof ms; GlobalMemoryStatusEx(&ms);
+    ULONGLONG ram_tot = ms.ullTotalPhys / (1024ULL * 1024), ram_free = ms.ullAvailPhys / (1024ULL * 1024);
+    int ts = is_testsigning_on();
+    int sb = is_secureboot_on();
+
+    DWORD active_cpus = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+    int max_safe_msi = (active_cpus <= 1) ? 2 : 1;
+    int xhci_cnt = 0, xhci_1msi = 1, has_nvme = 0, nvme_flt = 0;
+    HDEVINFO set = SetupDiGetClassDevsW(NULL, L"PCI", NULL, DIGCF_PRESENT | DIGCF_ALLCLASSES);
+    if (set != INVALID_HANDLE_VALUE) {
+        SP_DEVINFO_DATA dev; ZeroMemory(&dev, sizeof dev); dev.cbSize = sizeof dev;
+        for (DWORD i = 0; SetupDiEnumDeviceInfo(set, i, &dev); i++) {
+            wchar_t id[512] = L"", svc[128] = L"";
+            SetupDiGetDeviceInstanceIdW(set, &dev, id, 512, NULL);
+            ULONG sz = sizeof svc;
+            CM_Get_DevNode_Registry_PropertyW(dev.DevInst, CM_DRP_SERVICE, NULL, svc, &sz, 0);
+            if (!_wcsicmp(svc, L"USBXHCI")) {
+                int mc = msi_count(dev.DevInst);
+                if (mc > max_safe_msi) xhci_1msi = 0;
+                wchar_t part[64];
+                const wchar_t *d = wcsstr(id, L"DEV_");
+                swprintf(part, 64, L"%ls%ls:%dMSI", xhci_cnt ? L", " : L"", d ? d + 4 : L"xHCI", mc);
+                if (wcslen(part) > 10) {
+                    const wchar_t *amp = wcschr(part + (xhci_cnt ? 2 : 0), L'&');
+                    if (amp) {
+                        wchar_t shortd[12] = L""; lstrcpynW(shortd, d ? d + 4 : L"xHCI", (int)((amp - (d ? d + 4 : L"xHCI")) + 1 < 12 ? (amp - (d ? d + 4 : L"xHCI")) + 1 : 5));
+                        swprintf(part, 64, L"%ls%ls(%d MSI)", xhci_cnt ? L", " : L"", shortd, mc);
+                    }
+                }
+                if (wcslen(xhci_info) + wcslen(part) < 250) wcscat(xhci_info, part);
+                xhci_cnt++;
+            } else if (wcsstr(id, L"PCI\\VEN_14C3&DEV_7925")) {
+                if (wcslen(net) + 12 < 128) wcscat(net, net[0] ? L", MT7925 Wi-Fi 7" : L"MT7925 Wi-Fi 7");
+            } else if (wcsstr(id, L"PCI\\VEN_14C3&DEV_7961")) {
+                if (wcslen(net) + 12 < 128) wcscat(net, net[0] ? L", MT7961 Wi-Fi 6" : L"MT7961 Wi-Fi 6");
+            } else if (wcsstr(id, L"PCI\\VEN_1B4B&DEV_2B56")) {
+                if (wcslen(net) + 12 < 128) wcscat(net, net[0] ? L", IW620 Wi-Fi 6" : L"IW620 Wi-Fi 6");
+            } else if (wcsstr(id, L"PCI\\VEN_104D&DEV_9104")) {
+                if (wcslen(net) + 12 < 128) wcscat(net, net[0] ? L", GbE LAN" : L"GbE LAN");
+            } else if (!_wcsicmp(svc, L"stornvme")) {
+                has_nvme = 1;
+                wchar_t lf[512] = L""; DWORD lsz = sizeof lf;
+                if (SetupDiGetDeviceRegistryPropertyW(set, &dev, SPDRP_LOWERFILTERS, NULL, (BYTE *)lf, lsz - 2, &lsz) &&
+                    multi_sz_has_i(lf, lsz / sizeof(wchar_t), L"ps5nvmsi")) nvme_flt = 1;
+            }
+        }
+        SetupDiDestroyDeviceInfoList(set);
+    }
+    if (!has_nvme) wcscpy(nvme_info, L"Not present");
+    else swprintf(nvme_info, 128, L"Present (%ls)", nvme_flt ? L"ps5nvmsi active" : L"filter pending");
+    if (!net[0]) wcscpy(net, L"PS5 LAN/Wi-Fi");
+
+    int cks_ok = 0;
+    if (stick_letter >= L'C' && stick_letter <= L'Z' && stick_letter != L'X') {
+        wchar_t cip[MAX_PATH];
+        swprintf(cip, MAX_PATH, L"%lc:\\PSW\\cks\\{C8424424-16CB-4E5F-A0D9-4B7DDF387BFE}.cip", stick_letter);
+        if (GetFileAttributesW(cip) != INVALID_FILE_ATTRIBUTES) cks_ok = 1;
+    }
+
+    const wchar_t *model = is_pro ? L"PlayStation 5 Pro" : L"PlayStation 5";
+    FILE *tf = _wfopen(L"X:\\PSW\\sysinfo.txt", L"w, ccs=UTF-8");
+    if (tf) {
+        fwprintf(tf, L"model=%ls\nis_pro=%d\ncpu=%ls\ngpu=%ls\nbios=%ls\nwin_build=%ls\nram_tot=%llu\nram_free=%llu\ntestsigning=%d\nsecureboot=%d\nxhci=%ls\nxhci_1msi=%d\nnvme=%ls\nnvme_present=%d\nnvme_flt=%d\nnet=%ls\ncks=%d\n",
+                 model, is_pro, cpu, gpu_id, bios, win_bld, ram_tot, ram_free, ts, sb, xhci_info, xhci_1msi, nvme_info, has_nvme, nvme_flt, net, cks_ok);
+        fclose(tf);
+    }
+    FILE *jf = fopen("X:\\PSW\\sysinfo.json", "w");
+    if (jf) {
+        fprintf(jf, "{\n  \"model\": "); json_esc(jf, model);
+        fprintf(jf, ",\n  \"isPro\": %s,\n  \"cpu\": ", is_pro ? "true" : "false"); json_esc(jf, cpu);
+        fputs(",\n  \"gpu\": ", jf); json_esc(jf, gpu_id);
+        fputs(",\n  \"bios\": ", jf); json_esc(jf, bios);
+        fputs(",\n  \"winBuild\": ", jf); json_esc(jf, win_bld);
+        fprintf(jf, ",\n  \"ramTotalMB\": %llu,\n  \"ramFreeMB\": %llu,\n  \"testsigning\": %d,\n  \"secureBoot\": %d,\n  \"xhci\": ",
+                ram_tot, ram_free, ts, sb);
+        json_esc(jf, xhci_info);
+        fprintf(jf, ",\n  \"xhciSingleMsi\": %s,\n  \"nvme\": ", xhci_1msi ? "true" : "false"); json_esc(jf, nvme_info);
+        fputs(",\n  \"network\": ", jf); json_esc(jf, net);
+        fprintf(jf, ",\n  \"cksPolicy\": %s\n}\n", cks_ok ? "true" : "false");
+        fclose(jf);
+    }
+    mirror_to_rundir(stick_letter, L"X:\\PSW\\sysinfo.json", L"sysinfo.json");
+    mirror_to_rundir(stick_letter, L"X:\\PSW\\sysinfo.txt", L"sysinfo.txt");
+    wprintf(L"pswsvc sysinfo: %ls, GPU='%ls', BIOS='%ls', xHCI='%ls' (1msi=%d), NVMe='%ls', CKS=%d\n",
+            model, gpu_id, bios, xhci_info, xhci_1msi, nvme_info, cks_ok);
+    return 0;
+}
+
+/* Pure Win32 PKZIP (STORE, CRC32) writer for WinPE Support ZIP */
+typedef struct {
+    FILE *fp;
+    DWORD offset;
+    struct {
+        char name[256];
+        DWORD crc;
+        DWORD size;
+        DWORD local_off;
+        WORD dos_time;
+        WORD dos_date;
+    } entries[512];
+    int count;
+} PSW_ZIP;
+
+static DWORD crc32_buf(const BYTE *buf, DWORD len, DWORD seed)
+{
+    DWORD c = seed ^ 0xFFFFFFFFu;
+    for (DWORD i = 0; i < len; i++) {
+        c ^= buf[i];
+        for (int k = 0; k < 8; k++) c = (c & 1) ? ((c >> 1) ^ 0xEDB88320u) : (c >> 1);
+    }
+    return c ^ 0xFFFFFFFFu;
+}
+
+static void zip_put16(FILE *f, WORD v) { BYTE b[2] = { (BYTE)(v & 0xFF), (BYTE)(v >> 8) }; fwrite(b, 1, 2, f); }
+static void zip_put32(FILE *f, DWORD v) { BYTE b[4] = { (BYTE)(v & 0xFF), (BYTE)((v >> 8) & 0xFF), (BYTE)((v >> 16) & 0xFF), (BYTE)((v >> 24) & 0xFF) }; fwrite(b, 1, 4, f); }
+
+static void zip_add_mem(PSW_ZIP *z, const char *name, const BYTE *data, DWORD len)
+{
+    if (!z || !z->fp || z->count >= 128 || !name || !name[0]) return;
+    DWORD crc = crc32_buf(data, len, 0);
+    SYSTEMTIME st; GetLocalTime(&st);
+    WORD dt = (WORD)(((st.wHour & 0x1F) << 11) | ((st.wMinute & 0x3F) << 5) | ((st.wSecond / 2) & 0x1F));
+    WORD dd = (WORD)((((st.wYear >= 1980 ? st.wYear - 1980 : 0) & 0x7F) << 9) | ((st.wMonth & 0x0F) << 5) | (st.wDay & 0x1F));
+    WORD nlen = (WORD)strlen(name);
+    DWORD loc = z->offset;
+
+    zip_put32(z->fp, 0x04034B50u);
+    zip_put16(z->fp, 20);
+    zip_put16(z->fp, 0x0800); /* UTF-8 */
+    zip_put16(z->fp, 0);      /* STORE */
+    zip_put16(z->fp, dt);
+    zip_put16(z->fp, dd);
+    zip_put32(z->fp, crc);
+    zip_put32(z->fp, len);
+    zip_put32(z->fp, len);
+    zip_put16(z->fp, nlen);
+    zip_put16(z->fp, 0);
+    fwrite(name, 1, nlen, z->fp);
+    if (len > 0 && data) fwrite(data, 1, len, z->fp);
+    z->offset += 30u + nlen + len;
+
+    lstrcpynA(z->entries[z->count].name, name, 256);
+    z->entries[z->count].crc = crc;
+    z->entries[z->count].size = len;
+    z->entries[z->count].local_off = loc;
+    z->entries[z->count].dos_time = dt;
+    z->entries[z->count].dos_date = dd;
+    z->count++;
+}
+
+static void zip_add_file(PSW_ZIP *z, const char *zip_name, const wchar_t *path, DWORD max_bytes)
+{
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    LARGE_INTEGER fsz; ZeroMemory(&fsz, sizeof fsz);
+    if (!GetFileSizeEx(h, &fsz) || fsz.QuadPart <= 0) { CloseHandle(h); return; }
+    DWORD take = (fsz.QuadPart > (LONGLONG)max_bytes) ? max_bytes : (DWORD)fsz.QuadPart;
+    if (fsz.QuadPart > (LONGLONG)max_bytes) {
+        LARGE_INTEGER off; off.QuadPart = fsz.QuadPart - (LONGLONG)max_bytes;
+        SetFilePointerEx(h, off, NULL, FILE_BEGIN);
+    }
+    BYTE *buf = (BYTE *)HeapAlloc(GetProcessHeap(), 0, take);
+    if (buf) {
+        DWORD rd = 0, got = 0;
+        while (got < take && ReadFile(h, buf + got, take - got, &rd, NULL) && rd > 0) got += rd;
+        zip_add_mem(z, zip_name, buf, got);
+        HeapFree(GetProcessHeap(), 0, buf);
+    }
+    CloseHandle(h);
+}
+
+static void zip_close(PSW_ZIP *z)
+{
+    if (!z || !z->fp) return;
+    DWORD cd_off = z->offset;
+    DWORD cd_sz = 0;
+    for (int i = 0; i < z->count; i++) {
+        WORD nlen = (WORD)strlen(z->entries[i].name);
+        zip_put32(z->fp, 0x02014B50u);
+        zip_put16(z->fp, 20);
+        zip_put16(z->fp, 20);
+        zip_put16(z->fp, 0x0800);
+        zip_put16(z->fp, 0);
+        zip_put16(z->fp, z->entries[i].dos_time);
+        zip_put16(z->fp, z->entries[i].dos_date);
+        zip_put32(z->fp, z->entries[i].crc);
+        zip_put32(z->fp, z->entries[i].size);
+        zip_put32(z->fp, z->entries[i].size);
+        zip_put16(z->fp, nlen);
+        zip_put16(z->fp, 0);
+        zip_put16(z->fp, 0);
+        zip_put16(z->fp, 0);
+        zip_put16(z->fp, 0);
+        zip_put32(z->fp, 0);
+        zip_put32(z->fp, z->entries[i].local_off);
+        fwrite(z->entries[i].name, 1, nlen, z->fp);
+        cd_sz += 46u + nlen;
+    }
+    zip_put32(z->fp, 0x06054B50u);
+    zip_put16(z->fp, 0);
+    zip_put16(z->fp, 0);
+    zip_put16(z->fp, (WORD)z->count);
+    zip_put16(z->fp, (WORD)z->count);
+    zip_put32(z->fp, cd_sz);
+    zip_put32(z->fp, cd_off);
+    zip_put16(z->fp, 0);
+    fclose(z->fp);
+    z->fp = NULL;
+}
+
+static void zip_add_dir_rec(PSW_ZIP *z, const wchar_t *dir, const char *prefix, int depth)
+{
+    if (depth > 4 || z->count >= (int)(sizeof(z->entries) / sizeof(z->entries[0]))) return;
+    wchar_t pat[MAX_PATH];
+    swprintf(pat, MAX_PATH, L"%ls\\*", dir);
+    WIN32_FIND_DATAW fd;
+    HANDLE hf = FindFirstFileW(pat, &fd);
+    if (hf == INVALID_HANDLE_VALUE) return;
+    do {
+        if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+        char utf[128] = "";
+        WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, utf, sizeof(utf), NULL, NULL);
+        if (!utf[0]) continue;
+        wchar_t full[MAX_PATH];
+        swprintf(full, MAX_PATH, L"%ls\\%ls", dir, fd.cFileName);
+        char zname[256];
+        if (prefix && prefix[0]) snprintf(zname, sizeof(zname), "%s/%s", prefix, utf);
+        else snprintf(zname, sizeof(zname), "%s", utf);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            zip_add_dir_rec(z, full, zname, depth + 1);
+        } else {
+            size_t nlen = strlen(utf);
+            if (nlen >= 4 && !_stricmp(utf + nlen - 4, ".zip")) continue;   /* avoid nesting old support zips */
+            zip_add_file(z, zname, full, 2 * 1024 * 1024);
+        }
+    } while (FindNextFileW(hf, &fd));
+    FindClose(hf);
+}
+
+static int supportzip(wchar_t dest_letter, wchar_t stick_letter)
+{
+    dest_letter = towupper(dest_letter);
+    stick_letter = towupper(stick_letter);
+    if (dest_letter < L'C' || dest_letter > L'Z' || dest_letter == L'X') return 87;
+
+    /* Ensure sysinfo.json / drives.json exist even if supportzip was invoked standalone */
+    if (GetFileAttributesW(L"X:\\PSW\\sysinfo.json") == INVALID_FILE_ATTRIBUTES) sysinfo(stick_letter);
+    if (GetFileAttributesW(L"X:\\PSW\\drives.json") == INVALID_FILE_ATTRIBUTES) probedrives(stick_letter);
+
+    SYSTEMTIME st; GetLocalTime(&st);
+    wchar_t zpath[MAX_PATH], dest_logs[MAX_PATH];
+    swprintf(dest_logs, MAX_PATH, L"%lc:\\PSWLOGS", dest_letter);
+    if (dest_letter == stick_letter) CreateDirectoryW(dest_logs, NULL);
+    if (GetFileAttributesW(dest_logs) != INVALID_FILE_ATTRIBUTES) {
+        swprintf(zpath, MAX_PATH, L"%ls\\PSW-WinPE-Support-%04u%02u%02u-%02u%02u%02u.zip",
+                 dest_logs, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    } else {
+        swprintf(zpath, MAX_PATH, L"%lc:\\PSW-WinPE-Support-%04u%02u%02u-%02u%02u%02u.zip",
+                 dest_letter, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    }
+    PSW_ZIP z; ZeroMemory(&z, sizeof z);
+    z.fp = _wfopen(zpath, L"wb");
+    if (!z.fp) {
+        DWORD e = GetLastError();
+        wprintf(L"ERR:open %ls failed (%lu)\n", zpath, e);
+        return (int)(e ? e : 5);
+    }
+
+    /* 1. Summary + JSON reports */
+    {
+        char sum[4096];
+        int p = snprintf(sum, sizeof sum,
+                         "PSWloader WinPE Support Archive\r\nCreated: %04u-%02u-%02u %02u:%02u:%02u\r\nDestination: %c:\\\r\nInstaller Stick: %c:\\\r\n",
+                         st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, (char)dest_letter, stick_letter ? (char)stick_letter : '?');
+        wchar_t gpu[256] = L"";
+        snprintf(sum + p, sizeof sum - (size_t)p, "Console Pro Hardware Detected: %s\r\nTestSigning=%d SecureBoot=%d\r\n",
+                 is_ps5_pro_hw(gpu, 256) ? "YES" : "NO", is_testsigning_on(), is_secureboot_on());
+        zip_add_mem(&z, "summary.txt", (const BYTE *)sum, (DWORD)strlen(sum));
+    }
+    zip_add_file(&z, "sysinfo.json", L"X:\\PSW\\sysinfo.json", 1024 * 1024);
+    zip_add_file(&z, "sysinfo.txt", L"X:\\PSW\\sysinfo.txt", 1024 * 1024);
+    zip_add_file(&z, "drives.json", L"X:\\PSW\\drives.json", 1024 * 1024);
+    zip_add_file(&z, "drives.txt", L"X:\\PSW\\drives.txt", 1024 * 1024);
+    zip_add_file(&z, "winpe-telemetry.json", L"X:\\PSW\\winpe-telemetry.json", 1024 * 1024);
+    zip_add_file(&z, "language.txt", L"X:\\PSW\\language.txt", 4096);
+
+    /* 2. PCI / USB / Disk PnP Devices */
+    {
+        DWORD cap = 128 * 1024, pos = 0;
+        char *buf = (char *)HeapAlloc(GetProcessHeap(), 0, cap);
+        if (buf) {
+            HDEVINFO set = SetupDiGetClassDevsW(NULL, NULL, NULL, DIGCF_PRESENT | DIGCF_ALLCLASSES);
+            if (set != INVALID_HANDLE_VALUE) {
+                SP_DEVINFO_DATA dev; ZeroMemory(&dev, sizeof dev); dev.cbSize = sizeof dev;
+                for (DWORD i = 0; SetupDiEnumDeviceInfo(set, i, &dev) && pos + 1024 < cap; i++) {
+                    wchar_t id[512] = L"", fn[256] = L"", svc[128] = L""; ULONG stf = 0, prob = 0; DWORD sz = 0;
+                    SetupDiGetDeviceInstanceIdW(set, &dev, id, 512, NULL);
+                    if (_wcsnicmp(id, L"PCI\\", 4) && _wcsnicmp(id, L"USB\\", 4) &&
+                        _wcsnicmp(id, L"SCSI\\", 5) && _wcsnicmp(id, L"USBSTOR\\", 8) && _wcsnicmp(id, L"ACPI\\", 5)) continue;
+                    SetupDiGetDeviceRegistryPropertyW(set, &dev, SPDRP_FRIENDLYNAME, NULL, (BYTE *)fn, sizeof fn - 2, &sz);
+                    if (!fn[0]) SetupDiGetDeviceRegistryPropertyW(set, &dev, SPDRP_DEVICEDESC, NULL, (BYTE *)fn, sizeof fn - 2, &sz);
+                    SetupDiGetDeviceRegistryPropertyW(set, &dev, SPDRP_SERVICE, NULL, (BYTE *)svc, sizeof svc - 2, &sz);
+                    CM_Get_DevNode_Status(&stf, &prob, dev.DevInst, 0);
+                    int msi = _wcsnicmp(id, L"PCI\\", 4) ? -1 : msi_count(dev.DevInst);
+                    char uid[512] = "", ufn[256] = "", usvc[128] = "";
+                    WideCharToMultiByte(CP_UTF8, 0, id, -1, uid, 512, NULL, NULL);
+                    WideCharToMultiByte(CP_UTF8, 0, fn, -1, ufn, 256, NULL, NULL);
+                    WideCharToMultiByte(CP_UTF8, 0, svc, -1, usvc, 128, NULL, NULL);
+                    pos += (DWORD)snprintf(buf + pos, cap - pos, "%s | %s | svc=%s | prob=%lu | msi=%d\r\n",
+                                           uid, ufn[0] ? ufn : "-", usvc[0] ? usvc : "-", (unsigned long)prob, msi);
+                }
+                SetupDiDestroyDeviceInfoList(set);
+            }
+            zip_add_mem(&z, "pci-usb-devices.txt", (const BYTE *)buf, pos);
+            HeapFree(GetProcessHeap(), 0, buf);
+        }
+    }
+
+    /* 3. Volumes & Processes + I/O */
+    {
+        char vbuf[16384]; DWORD vpos = 0;
+        DWORD mask = GetLogicalDrives();
+        for (wchar_t d = L'C'; d <= L'Z' && vpos + 256 < sizeof vbuf; d++) {
+            if (!(mask & (1u << (d - L'A')))) continue;
+            wchar_t root[4] = { d, L':', L'\\', 0 }, fs[64] = L"", lab[128] = L"";
+            UINT dt = GetDriveTypeW(root);
+            GetVolumeInformationW(root, lab, 128, NULL, NULL, NULL, fs, 64);
+            ULARGE_INTEGER av = {0}, tot = {0}, fr = {0};
+            GetDiskFreeSpaceExW(root, &av, &tot, &fr);
+            long dn = volume_disk(d);
+            char ufs[64] = "", ulab[128] = "";
+            WideCharToMultiByte(CP_UTF8, 0, fs, -1, ufs, 64, NULL, NULL);
+            WideCharToMultiByte(CP_UTF8, 0, lab, -1, ulab, 128, NULL, NULL);
+            vpos += (DWORD)snprintf(vbuf + vpos, sizeof vbuf - vpos,
+                                    "%c:\\ type=%u disk=%ld fs=%s label='%s' free=%llu MB total=%llu MB\r\n",
+                                    (char)d, dt, dn, ufs[0] ? ufs : "-", ulab,
+                                    (unsigned long long)(fr.QuadPart / (1024ULL * 1024)),
+                                    (unsigned long long)(tot.QuadPart / (1024ULL * 1024)));
+        }
+        zip_add_mem(&z, "volumes-disks.txt", (const BYTE *)vbuf, vpos);
+
+        char pbuf[32768]; DWORD ppos = 0;
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap != INVALID_HANDLE_VALUE) {
+            PROCESSENTRY32W pe; ZeroMemory(&pe, sizeof pe); pe.dwSize = sizeof pe;
+            if (Process32FirstW(snap, &pe)) {
+                do {
+                    if (ppos + 256 >= sizeof pbuf) break;
+                    char pn[260] = "";
+                    WideCharToMultiByte(CP_UTF8, 0, pe.szExeFile, -1, pn, 260, NULL, NULL);
+                    ULONGLONG io_r = 0, io_w = 0, ws_mb = 0;
+                    HANDLE ph = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, FALSE, pe.th32ProcessID);
+                    if (!ph) ph = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
+                    if (ph) {
+                        IO_COUNTERS ioc; ZeroMemory(&ioc, sizeof ioc);
+                        if (GetProcessIoCounters(ph, &ioc)) { io_r = ioc.ReadTransferCount / (1024ULL * 1024); io_w = ioc.WriteTransferCount / (1024ULL * 1024); }
+                        PROCESS_MEMORY_COUNTERS pmc; ZeroMemory(&pmc, sizeof pmc);
+                        if (GetProcessMemoryInfo(ph, &pmc, sizeof pmc)) ws_mb = pmc.WorkingSetSize / (1024ULL * 1024);
+                        CloseHandle(ph);
+                    }
+                    ppos += (DWORD)snprintf(pbuf + ppos, sizeof pbuf - ppos,
+                                            "pid=%5lu thr=%3lu ws=%4lluMB read=%6lluMB write=%6lluMB %s\r\n",
+                                            (unsigned long)pe.th32ProcessID, (unsigned long)pe.cntThreads, ws_mb, io_r, io_w, pn);
+                } while (Process32NextW(snap, &pe));
+            }
+            CloseHandle(snap);
+        }
+        zip_add_mem(&z, "processes-io.txt", (const BYTE *)pbuf, ppos);
+    }
+
+    /* 4. WinPE + Setup logs */
+    zip_add_file(&z, "logs/psw-drivers.log", L"X:\\psw-drivers.log", 2 * 1024 * 1024);
+    zip_add_file(&z, "logs/psw-nvmewatch.log", L"X:\\psw-nvmewatch.log", 2 * 1024 * 1024);
+    zip_add_file(&z, "logs/psw-install.log", L"X:\\psw-install.log", 4 * 1024 * 1024);
+    zip_add_file(&z, "logs/install-monitor.log", L"X:\\PSW\\install-monitor.log", 2 * 1024 * 1024);
+    zip_add_file(&z, "logs/install-timeline.csv", L"X:\\PSW\\install-timeline.csv", 2 * 1024 * 1024);
+    zip_add_file(&z, "logs/psw-ui.txt", L"X:\\psw-ui.txt", 256 * 1024);
+    zip_add_file(&z, "logs/psw-ld2.out", L"X:\\psw-ld2.out", 256 * 1024);
+
+    if (stick_letter >= L'C' && stick_letter <= L'Z' && stick_letter != L'X') {
+        wchar_t sp[MAX_PATH];
+        swprintf(sp, MAX_PATH, L"%lc:\\PSWLOGS", stick_letter);
+        if (GetFileAttributesW(sp) != INVALID_FILE_ATTRIBUTES) {
+            zip_add_dir_rec(&z, sp, "pswlogs", 0);
+        }
+        /* Legacy fallback slots in case older stick layout is inspected */
+        static const wchar_t * const fw_logs[] = { L"PS5UEFI.LOG", L"PS5WARM.LOG", L"PS5RESCU.LOG" };
+        static const char * const fw_names[] = { "firmware/legacy-PS5UEFI.LOG", "firmware/legacy-PS5WARM.LOG", "firmware/legacy-PS5RESCU.LOG" };
+        for (int f = 0; f < 3; f++) {
+            swprintf(sp, MAX_PATH, L"%lc:\\%ls", stick_letter, fw_logs[f]);
+            zip_add_file(&z, fw_names[f], sp, 1024 * 1024);
+        }
+    }
+
+    zip_add_file(&z, "windows-setup/x-setupact.log", L"X:\\Windows\\Panther\\setupact.log", 8 * 1024 * 1024);
+    zip_add_file(&z, "windows-setup/x-setuperr.log", L"X:\\Windows\\Panther\\setuperr.log", 2 * 1024 * 1024);
+    zip_add_file(&z, "windows-setup/x-setupapi.dev.log", L"X:\\Windows\\INF\\setupapi.dev.log", 4 * 1024 * 1024);
+    zip_add_file(&z, "windows-setup/x-dism.log", L"X:\\Windows\\Logs\\DISM\\dism.log", 4 * 1024 * 1024);
+
+    DWORD mask2 = GetLogicalDrives();
+    for (wchar_t d = L'C'; d <= L'Z'; d++) {
+        if (d == L'X' || d == stick_letter || !(mask2 & (1u << (d - L'A')))) continue;
+        wchar_t tp[MAX_PATH];
+        char zn[96];
+        swprintf(tp, MAX_PATH, L"%lc:\\$WINDOWS.~BT\\Sources\\Panther\\setupact.log", d);
+        if (GetFileAttributesW(tp) != INVALID_FILE_ATTRIBUTES) {
+            sprintf(zn, "windows-setup/%c-bt-setupact.log", (char)d);
+            zip_add_file(&z, zn, tp, 8 * 1024 * 1024);
+        }
+        swprintf(tp, MAX_PATH, L"%lc:\\$WINDOWS.~BT\\Sources\\Panther\\setuperr.log", d);
+        if (GetFileAttributesW(tp) != INVALID_FILE_ATTRIBUTES) {
+            sprintf(zn, "windows-setup/%c-bt-setuperr.log", (char)d);
+            zip_add_file(&z, zn, tp, 2 * 1024 * 1024);
+        }
+        swprintf(tp, MAX_PATH, L"%lc:\\Windows\\Panther\\setupact.log", d);
+        if (GetFileAttributesW(tp) != INVALID_FILE_ATTRIBUTES) {
+            sprintf(zn, "windows-setup/%c-setupact.log", (char)d);
+            zip_add_file(&z, zn, tp, 8 * 1024 * 1024);
+        }
+    }
+
+    zip_close(&z);
+    flush_volume_letter(dest_letter);
+    wprintf(L"OK:%ls\n", zpath); fflush(stdout);
+    return 0;
+}
+
+static void reboot_log(FILE *rf, const wchar_t *fmt, ...)
+{
+    if (!rf) return;
+    SYSTEMTIME st; GetLocalTime(&st);
+    fwprintf(rf, L"%02u:%02u:%02u.%03u ", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+    va_list ap; va_start(ap, fmt);
+    vfwprintf(rf, fmt, ap);
+    va_end(ap);
+    fputwc(L'\n', rf);
+    fflush(rf);
+}
+
+static void kill_winpe_setup_procs(FILE *rf)
+{
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) { reboot_log(rf, L"snapshot failed err=%lu", GetLastError()); return; }
+    PROCESSENTRY32W pe; ZeroMemory(&pe, sizeof pe); pe.dwSize = sizeof pe;
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            if (!_wcsicmp(pe.szExeFile, L"SetupHost.exe") ||
+                !_wcsicmp(pe.szExeFile, L"SetupPrep.exe") ||
+                !_wcsicmp(pe.szExeFile, L"setup.exe")) {
+                HANDLE hp = OpenProcess(PROCESS_TERMINATE, FALSE, pe.th32ProcessID);
+                if (hp) {
+                    BOOL ok = TerminateProcess(hp, 0);
+                    reboot_log(rf, L"terminate %ls pid=%lu ok=%d err=%lu", pe.szExeFile, pe.th32ProcessID, (int)ok, ok ? 0UL : GetLastError());
+                    CloseHandle(hp);
+                }
+            }
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
 }
 
 int wmain(int argc, wchar_t **argv)
 {
+    if ((argc == 2 || argc == 3) && !_wcsicmp(argv[1], L"probedrives")) return probedrives(argc == 3 ? argv[2][0] : 0);
+    if ((argc == 2 || argc == 3) && !_wcsicmp(argv[1], L"sysinfo")) return sysinfo(argc == 3 ? argv[2][0] : 0);
+    if ((argc == 3 || argc == 4) && !_wcsicmp(argv[1], L"supportzip")) return supportzip(argv[2][0], argc == 4 ? argv[3][0] : 0);
     if (argc == 5 && !_wcsicmp(argv[1], L"nvmewatch")) return nvmewatch(argv[2], argv[3], argv[4]);   /* v2.1 */
+    if ((argc >= 2 && argc <= 4) && !_wcsicmp(argv[1], L"xhcimsi")) {   /* v1.15 / v1.4-beta-r3 */
+        wchar_t letter = 0;
+        int bot_only = 0;
+        for (int a = 2; a < argc; a++) {
+            if (!_wcsicmp(argv[a], L"--bot-only")) bot_only = 1;
+            else if (argv[a][0] && !argv[a][1]) letter = argv[a][0];
+        }
+        return xhcimsi(letter, bot_only);
+    }
+    if (argc == 3 && !_wcsicmp(argv[1], L"usb2lpm")) return usb2lpm(argv[2][0]);   /* v1.15 */
+    if (argc == 3 && !_wcsicmp(argv[1], L"filterwim")) return filterwim(argv[2][0]);   /* v1.16 */
+    if (argc == 3 && !_wcsicmp(argv[1], L"checkcks")) return checkcks(argv[2][0]);   /* v1.4-PRE1-rev1 */
+    if (argc == 2 && !_wcsicmp(argv[1], L"shutdown")) return do_shutdown();   /* v1.4-PRE1-rev1 */
     if (argc == 3 && !_wcsicmp(argv[1], L"addcert")) return addcert(argv[2]);   /* v2.0 */
     if (argc == 4 && !_wcsicmp(argv[1], L"nvmeinit")) return nvmeinit(argv[2], argv[3]);   /* v2.0 */
     if (argc == 2 && !_wcsicmp(argv[1], L"checkts")) return is_testsigning_on() ? 0 : 577;   /* r6.2.25: instant testsigning gate */
@@ -1180,24 +3388,65 @@ int wmain(int argc, wchar_t **argv)
         wprintf(L"pswsvc spawnreboot: %ls (err=%lu)\n", ok ? L"ok" : L"FAILED", ok ? 0UL : GetLastError());
         return ok ? 0 : 1;
     }
-    if ((argc == 2 || argc == 3) && !_wcsicmp(argv[1], L"reboot")) {   /* r6.2.25: flush NTFS/FAT volumes + wpeutil reboot + NtShutdownSystem watchdog */
+    if ((argc == 2 || argc == 3) && !_wcsicmp(argv[1], L"reboot")) {   /* v1.4-beta-r2: persistent psw-reboot.log + SetupHost kill + flush stick only + direct NtShutdownSystem(Reboot) */
         wchar_t drv = (argc == 3 && argv[2][0]) ? towupper(argv[2][0]) : 0;
+        wchar_t rlog_path[MAX_PATH] = L"X:\\PSW\\psw-reboot.log";
+        {
+            FILE *rdf = _wfopen(L"X:\\PSW\\run-dir.txt", L"rb");
+            if (rdf) {
+                char line[MAX_PATH] = "";
+                if (fgets(line, MAX_PATH, rdf)) {
+                    size_t l = strlen(line);
+                    while (l > 0 && (line[l - 1] == '\r' || line[l - 1] == '\n' || line[l - 1] == ' ')) line[--l] = 0;
+                    if (line[0]) {
+                        wchar_t wd[MAX_PATH] = L"";
+                        MultiByteToWideChar(CP_ACP, 0, line, -1, wd, MAX_PATH);
+                        if (wd[0]) swprintf(rlog_path, MAX_PATH, L"%ls\\psw-reboot.log", wd);
+                    }
+                }
+                fclose(rdf);
+            }
+        }
+        FILE *rf = _wfopen(rlog_path, L"a");
+        if (!rf) rf = _wfopen(L"X:\\PSW\\psw-reboot.log", L"a");
+        reboot_log(rf, L"reboot helper start drv=%lc", drv ? drv : L'-');
+
         SetConsoleCtrlHandler(reboot_ctrl_ignore, TRUE);
         SetProcessShutdownParameters(0x100, SHUTDOWN_NORETRY);
         HANDLE tok = NULL;
+        DWORD priv_err = 0;
         if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &tok)) {
             TOKEN_PRIVILEGES tp; ZeroMemory(&tp, sizeof tp);
             if (LookupPrivilegeValueW(NULL, SE_SHUTDOWN_NAME, &tp.Privileges[0].Luid)) {
                 tp.PrivilegeCount = 1;
                 tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
                 AdjustTokenPrivileges(tok, FALSE, &tp, 0, NULL, NULL);
-            }
+                priv_err = GetLastError();
+            } else priv_err = GetLastError();
             CloseHandle(tok);
-        }
-        flush_all_volumes(drv);
-        Sleep(1500);   /* allow psw-drivers.cmd (RunSynchronous) to exit cleanly before initiating reboot */
-        /* 1. Try WinPE's native wpeutil.exe reboot asynchronously (zero inherited handles) */
-        {
+        } else priv_err = GetLastError();
+        reboot_log(rf, L"SeShutdownPrivilege err=%lu", priv_err);
+
+        Sleep(1000);   /* allow psw-drivers.cmd (RunSynchronous) to flush logs and exit cleanly */
+        kill_winpe_setup_procs(rf);
+        if (drv) flush_volume_letter(drv);
+        reboot_log(rf, L"calling NtShutdownSystem(ShutdownReboot) directly");
+        if (rf) { fclose(rf); rf = NULL; }
+        if (drv) flush_volume_letter(drv);
+
+        typedef LONG (NTAPI *PFN_NtShutdownSystem)(ULONG Action);
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        PFN_NtShutdownSystem fn = ntdll ? (PFN_NtShutdownSystem)GetProcAddress(ntdll, "NtShutdownSystem") : NULL;
+        LONG st = fn ? fn(1 /* ShutdownReboot */) : -1;
+
+        rf = _wfopen(rlog_path, L"a");
+        reboot_log(rf, L"NtShutdownSystem(Reboot) returned 0x%08lX -> running Win32 fallbacks", (unsigned long)st);
+        if (rf) { fclose(rf); rf = NULL; }
+        if (drv) flush_volume_letter(drv);
+
+        BOOL ok = InitiateSystemShutdownExW(NULL, NULL, 0, TRUE, TRUE, 0);
+        if (!ok) ok = ExitWindowsEx(EWX_REBOOT | EWX_FORCE | EWX_FORCEIFHUNG, 0);
+        if (!ok) {
             wchar_t wpe[] = L"X:\\Windows\\System32\\wpeutil.exe reboot";
             STARTUPINFOW si; PROCESS_INFORMATION pi;
             ZeroMemory(&si, sizeof si); ZeroMemory(&pi, sizeof pi);
@@ -1206,25 +3455,12 @@ int wmain(int argc, wchar_t **argv)
                                DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
                                NULL, L"X:\\", &si, &pi)) {
                 CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+                ok = TRUE;
             }
         }
-        Sleep(4000);   /* if wpeutil reboot did not complete within 4s, force kernel UEFI ResetSystem(WarmReentry) */
-        flush_all_volumes(drv);
-        {
-            typedef LONG (NTAPI *PFN_NtShutdownSystem)(ULONG Action);
-            HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
-            PFN_NtShutdownSystem fn = ntdll ? (PFN_NtShutdownSystem)GetProcAddress(ntdll, "NtShutdownSystem") : NULL;
-            if (fn) {
-                LONG st = fn(1 /* ShutdownReboot */);
-                wprintf(L"pswsvc: NtShutdownSystem(Reboot) -> 0x%08lX\n", (unsigned long)st);
-                if (st == 0) return 0;
-            }
-            BOOL ok = InitiateSystemShutdownExW(NULL, NULL, 0, TRUE, TRUE, 0);
-            if (!ok) ok = ExitWindowsEx(EWX_REBOOT | EWX_FORCE | EWX_FORCEIFHUNG, 0);
-            Sleep(2000);
-            if (fn) fn(1 /* ShutdownReboot */);
-            return ok ? 0 : 1;
-        }
+        Sleep(2000);
+        if (fn) fn(1 /* ShutdownReboot */);
+        return ok ? 0 : 1;
     }
     if (argc == 3 && !_wcsicmp(argv[1], L"usbwatch")) {   /* v1.12 */
         wchar_t *e = NULL; long n = wcstol(argv[2], &e, 10);

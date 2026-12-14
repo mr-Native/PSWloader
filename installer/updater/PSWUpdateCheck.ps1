@@ -262,13 +262,16 @@ function Compare-PswVersion([string]$A, [string]$B) {   # -1 / 0 / 1, $null when
         $x = if ($i -lt $p[0][0].Count) { $p[0][0][$i] } else { 0 }; $y = if ($i -lt $p[1][0].Count) { $p[1][0][$i] } else { 0 }
         if ($x -ne $y) { return [Math]::Sign($x - $y) } }
     if ($p[0][1] -eq $p[1][1]) { return 0 }
+    if ($A -eq 'v1.4-PRE1' -and $B -match '^v1\.4-PRE1-rev\d+$') { return 1 }
+    if ($B -eq 'v1.4-PRE1' -and $A -match '^v1\.4-PRE1-rev\d+$') { return -1 }
     if (-not $p[0][1]) { return 1 }; if (-not $p[1][1]) { return -1 }
+    # rev1: natural pre-release ordering (beta-r10 > beta-r9, beta-rev2 > beta-rev1)
     $ma = [regex]::Matches($p[0][1], '\d+|\D+'); $mb = [regex]::Matches($p[1][1], '\d+|\D+')
     for ($i = 0; $i -lt [Math]::Max($ma.Count, $mb.Count); $i++) {
       if ($i -ge $ma.Count) { return -1 }; if ($i -ge $mb.Count) { return 1 }
       $ta = $ma[$i].Value; $tb = $mb[$i].Value
       if ($ta -match '^\d+$' -and $tb -match '^\d+$') { $na = [int64]$ta; $nb = [int64]$tb; if ($na -ne $nb) { return [Math]::Sign($na - $nb) } }
-      elseif ($ta -ne $tb) { return [Math]::Sign([string]::CompareOrdinal($ta, $tb)) }
+      elseif ($ta -ne $tb) { return [Math]::Sign([string]::Compare($ta, $tb, [StringComparison]::OrdinalIgnoreCase)) }
     }
     return 0
 }

@@ -25,6 +25,7 @@ Our own code is PolyForm Noncommercial 1.0.0 (see [LICENSE](LICENSE)) unless a f
 - **PS5 Linux loader** (ps5-linux-loader, GPL-3.0). Its source is not in this repo; `pswloader/` holds our patch against it (see above), and you fetch the upstream source at the pinned commit to rebuild the payload. The released `pswloader.elf` is a build of upstream plus that patch.
 - **The jailbreak.** Not included and not linked.
 - **GPU microcode** (`cyan_skillfish2_*.bin`). Comes from `linux-firmware` under its own license. Not in this repo; the installer payload ships it with `licenses/LICENSE.amdgpu`.
+- **MediaTek Bluetooth firmware** (`BT_RAM_CODE_MT7961_*_hdr.bin`, `BT_RAM_CODE_MT7925_1_1_hdr.bin` in `drivers/ps5btx/`). Comes from `linux-firmware` under `LICENCE.mediatek`.
 - **Windows 11**. You need your own ISO and license. No Microsoft files are in this repo.
 - **WDK and Windows SDK** from Microsoft's NuGet packages, for building the drivers.
 - **amdgpu-wddm** upstream sources and its tester release 0.7.216.109-tester.37. The installer ships its user-mode drivers (Mesa/RADV, DXVK, vkd3d-proton, dxil-spirv, LLVM parts) unchanged; their licenses are in `gpu/licenses/`.

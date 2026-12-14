@@ -66,6 +66,13 @@ while ($true) {
             '-ThermalLog', $WatchLog, '-IdleExitSeconds', '15'
         )
         if (-not [Ps5GuardJob]::Assign($Job, $child.Handle)) { Write-SupervisorRow 'job_assign_failed' 1 "pid $($child.Id)" }
+        try {
+            [System.GC]::Collect()
+            if (-not ('PswSupTrim.Native' -as [type])) {
+                Add-Type -Namespace PswSupTrim -Name Native -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool SetProcessWorkingSetSize(System.IntPtr h, System.IntPtr min, System.IntPtr max);'
+            }
+            [void][PswSupTrim.Native]::SetProcessWorkingSetSize([System.Diagnostics.Process]::GetCurrentProcess().Handle, [IntPtr](-1), [IntPtr](-1))
+        } catch { }
         $child.WaitForExit()
         Write-SupervisorRow 'guard_cycle_exit' ([int]$child.ExitCode) "restarting watcher (limit $limit)"
     } catch {

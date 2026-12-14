@@ -1,5 +1,5 @@
 <#
-PSWWatch.ps1 v1.6 (v1.6: persistent HDMI audio self-healing - restarts HDAUDIO codec once per boot if HDMI endpoint is missing after a GPU restart/update; v1.5: Idle process priority so background checks never preempt foreground games; PCI Enum scan runs only on boot or while ps5nvmsi is still a SCSIAdapter class filter; ps5pwr -Hotplug runs in-process without spawning a nested powershell.exe; v1.4: copy of the display state - ps5pwr hotplug log ring and the GPU driver's display trail - per start in ...\watch\display, the last 10 starts kept; v1.3: USB disks run BOT - UASPStor loads pswbot.sys; v1.2: ps5nvmsi off the SCSIAdapter class filters; v1.1: boot guard against INACCESSIBLE_BOOT_DEVICE, see below) - background log for sporadic problems. Runs as SYSTEM from the task "PSWloader Watch"
+PSWWatch.ps1 v1.7.2 (v1.7.2: rate-limited recurring HDMI audio self-healing (once per 3 min) when HDMI endpoint drops after lock/resume (#114); v1.7.1: ignore benign Winload 3077 against MS Endpoint Security Policy {60fd87f8} when the driver is Running, and guard against CustomKernelSignerLockedEnabled!=1 under Secure Boot; v1.7: a PS5 driver that Code Integrity refuses is never forced back into the boot chain (#113); v1.6: persistent HDMI audio self-healing; v1.5: Idle process priority so background checks never preempt foreground games; PCI Enum scan runs only on boot or while ps5nvmsi is still a SCSIAdapter class filter; ps5pwr -Hotplug runs in-process without spawning a nested powershell.exe; v1.4: copy of the display state - ps5pwr hotplug log ring and the GPU driver's display trail - per start in ...\watch\display, the last 10 starts kept; v1.3: USB disks run BOT - UASPStor loads pswbot.sys; v1.2: ps5nvmsi off the SCSIAdapter class filters; v1.1: boot guard against INACCESSIBLE_BOOT_DEVICE, see below) - background log for sporadic problems. Runs as SYSTEM from the task "PSWloader Watch"
 (at startup and every 10 minutes) and appends to C:\PSWloader\logs\watch\watch.log:
   - every new warning, error and critical event of the System and Application logs (minus known noise),
     plus boot, shutdown and restart events (who asked for a restart, unexpected shutdowns, bug checks)
@@ -51,9 +51,42 @@ try {
   #     so it boots once the disk sits in the internal slot); only complete instance keys (with Service) are touched, never created
   #  4. ps5m2flt stays the first upper filter of the disk class (nested GPT of the internal M.2)
   $cs = 'HKLM:\SYSTEM\CurrentControlSet'
+  # v1.7 (#113): a PS5 driver that Code Integrity refuses (event 3077/3033, e.g. after a Windows update brings a new driver policy)
+  # is left out of steps 1, 3 and 4 - a refused boot-start disk filter turns into INACCESSIBLE_BOOT_DEVICE (0x7B) at every start.
+  # Counted only when the newest refusal (last 14 days) is newer than the driver file, so an updated driver is guarded again.
+  # All PS5 drivers carry the same signer: one refused (often a demand-start one like ps5cmos, as a disabled filter never loads and
+  # never logs) means the boot filters would be refused too, so any refusal keeps ps5nvmsi/ps5m2flt out.
+  # v1.7.1 (#113): only treat Code Integrity events as real refusals when the driver is NOT running (Winload logs benign
+  # event 3077 against {60fd87f8-4593-44a0-91b0-2e0da022f248} on healthy 26H2 CKS systems followed by 3084 Exemption=1).
+  # Also keep boot filters out if Secure Boot is ON while CustomKernelSignerLockedEnabled != 1.
+  $ciBlocked = @{}
+  $drvRunning = @{}
+  try {
+    Get-CimInstance Win32_SystemDriver -Filter "Name LIKE 'ps5%' OR Name='bc250kmd'" -ErrorAction SilentlyContinue |
+      ForEach-Object { $drvRunning[$_.Name.ToLower()] = ($_.State -eq 'Running') }
+  } catch { }
+  $sbOnW = $false; try { $sbOnW = [bool](Confirm-SecureBootUEFI -ErrorAction Stop) } catch {
+    try { $sbOnW = ((Get-ItemProperty "$cs\Control\SecureBoot\State" -Name UEFISecureBootEnabled -ErrorAction Stop).UEFISecureBootEnabled -eq 1) } catch { }
+  }
+  $cksLockW = (Get-ItemProperty "$cs\Control\CI\Protected" -Name CustomKernelSignerLockedEnabled -ErrorAction SilentlyContinue).CustomKernelSignerLockedEnabled
+  try {
+    Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; Id = 3077, 3033; StartTime = (Get-Date).AddDays(-14) } -ErrorAction Stop |
+      ForEach-Object {
+        if ($_.Message -match '(?i)\\drivers\\(ps5[a-z0-9]+)\.sys') {
+          $n = $Matches[1].ToLower(); $f = Get-Item "$env:SystemRoot\System32\drivers\$n.sys" -ErrorAction SilentlyContinue
+          if ($_.Id -eq 3077 -and $_.Message -match '60fd87f8-4593-44a0-91b0-2e0da022f248' -and $drvRunning[$n]) { return }
+          if ($drvRunning[$n]) { return }
+          if ((-not $f -or $_.TimeCreated -gt $f.LastWriteTime) -and (-not $ciBlocked.ContainsKey($n) -or $ciBlocked[$n] -lt $_.TimeCreated)) { $ciBlocked[$n] = $_.TimeCreated }
+        }
+      }
+  } catch { }
+  if ($sbOnW -and $cksLockW -ne 1 -and (-not $drvRunning['ps5nvmsi'] -or -not $drvRunning['ps5m2flt'])) {
+    $ciBlocked['cks_lock'] = Get-Date
+  }
+  $ciRefused = $ciBlocked.Count -gt 0
   foreach ($svc in 'stornvme', 'ps5nvmsi', 'ps5m2flt', 'disk', 'partmgr', 'volmgr', 'pci', 'USBXHCI', 'UCX01000', 'usbhub3', 'USBSTOR', 'UASPStor') {
     $k = "$cs\Services\$svc"
-    if (-not (Test-Path $k)) { continue }
+    if (-not (Test-Path $k) -or ($ciRefused -and $svc -like 'ps5*')) { continue }
     if (Test-Path "$k\StartOverride") { Remove-Item "$k\StartOverride" -Recurse -Force; W "$(T (Get-Date)) boot guard: removed StartOverride of $svc" }
     $sv = (Get-ItemProperty $k -Name Start -ErrorAction SilentlyContinue).Start
     if ($null -ne $sv -and $sv -ne 0) { Set-ItemProperty $k -Name Start -Value 0 -Type DWord; W "$(T (Get-Date)) boot guard: $svc Start $sv -> 0" }
@@ -96,7 +129,7 @@ try {
         $ip = Get-ItemProperty $inst.PSPath -ErrorAction SilentlyContinue
         if (-not $ip.Service -or ((@($ip.CompatibleIDs) + @($ip.HardwareID)) -join ' ') -notmatch '(?i)CC_010802') { continue }
         $nvmeN++
-        if (@($ip.LowerFilters) -notcontains 'ps5nvmsi') {   # v1.2: put in front, never drop another filter of the instance
+        if (@($ip.LowerFilters) -notcontains 'ps5nvmsi' -and -not $ciRefused) {   # v1.2: put in front, never drop another filter of the instance
           Set-ItemProperty $inst.PSPath -Name LowerFilters -Value ([string[]](@('ps5nvmsi') + @($ip.LowerFilters | Where-Object { $_ }))) -Type MultiString
           W "$(T (Get-Date)) boot guard: ps5nvmsi lower filter on $($inst.PSChildName)" }
         $mk = "$($inst.PSPath)\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties"
@@ -115,7 +148,7 @@ try {
       }
     }
   }
-  if (Test-Path "$cs\Services\ps5m2flt") {
+  if ((Test-Path "$cs\Services\ps5m2flt") -and -not $ciRefused) {
     $dc = "$cs\Control\Class\{4d36e967-e325-11ce-bfc1-08002be10318}"
     $uf = @((Get-ItemProperty $dc -Name UpperFilters -ErrorAction SilentlyContinue).UpperFilters | Where-Object { $_ })
     if ($uf.Count -eq 0 -or $uf[0] -ine 'ps5m2flt') {
@@ -130,6 +163,10 @@ try {
     W "==== $(T $now) start: Windows booted $bootKey, build $($os.BuildNumber), PSWloader $ver"
     if ($st) { W "     previous session: booted $($st.boot), last seen running $($st.seen)" }
     else { W '     first run of PSWWatch on this installation' }
+    foreach ($n in $ciBlocked.Keys) {
+      if ($n -eq 'cks_lock') { W "     Secure Boot ON with CustomKernelSignerLockedEnabled=$cksLockW - the boot guard leaves ps5nvmsi/ps5m2flt out of the boot chain" }
+      else { W "     code integrity refused $n.sys (newest $(T $ciBlocked[$n])) - the boot guard leaves ps5nvmsi/ps5m2flt out of the boot chain" }
+    }
     $devs = @()   # list every device problem again after a start
 
     # firmware logs of this start (EFI system partition), kept before the next start overwrites them
@@ -221,11 +258,14 @@ try {
   Set-Content -Path $df -Value $snap -Encoding UTF8
   Get-ChildItem $dd -Filter 'display-*.txt' | Sort-Object Name -Descending | Select-Object -Skip 10 | Remove-Item -Force
 
-  # v1.6 (PSWloader v1.3.2): persistent HDMI audio self-healing. After a GPU driver restart/update or hotplug,
-  # HDAUDIO\FUNC_01&VEN_1002&DEV_AA01 can stay OK while its HDMI AudioEndpoint disappears. If the codec is OK,
-  # Audiosrv is running, KMD did not refuse dpaudio, and no HDMI AudioEndpoint is OK, restart the codec once per boot.
-  $hdmiHealed = if ($st -and -not $newBoot -and $st.hdmiHealed) { [bool]$st.hdmiHealed } else { $false }
-  if (-not $hdmiHealed) {
+  # v1.6 / v1.7.2 (PSWloader v1.3.4): persistent HDMI audio self-healing (once per 3 minutes). After lock/resume or
+  # a GPU driver restart/update, HDAUDIO\FUNC_01&VEN_1002&DEV_AA01 can stay OK while its HDMI AudioEndpoint disappears.
+  # If the codec is OK, Audiosrv is running, KMD did not refuse dpaudio, and no HDMI AudioEndpoint is OK, restart the codec
+  # with a bounded 15 s timeout (rate-limited via hdmiHealedAt so transient lock/resume audio loss recovers automatically).
+  $hdmiHealedAt = if ($st -and -not $newBoot -and $st.hdmiHealedAt) { [string]$st.hdmiHealedAt } else { '' }
+  $hdmiCanHeal = $true
+  if ($hdmiHealedAt) { try { if (((Get-Date) - [datetime]$hdmiHealedAt).TotalMinutes -lt 3) { $hdmiCanHeal = $false } } catch { } }
+  if ($hdmiCanHeal) {
     try {
       $hcod = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'HDAUDIO\FUNC_01&VEN_1002&DEV_AA01*' -and $_.Status -eq 'OK' }) | Select-Object -First 1
       $hepOk = @(Get-PnpDevice -Class AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -match 'HDMI|High Definition Audio' -and $_.Status -eq 'OK' }).Count -gt 0
@@ -237,9 +277,10 @@ try {
         if ($gloga -match 'dpaudio: start refused:') { $dpRefused = $true }
       } catch { }
       if ($hcod -and $asrvOk -and -not $dpRefused -and -not $hepOk) {
-        & pnputil.exe /restart-device "$($hcod.InstanceId)" 2>&1 | Out-Null
-        $hdmiHealed = $true
-        W "$(T $now) AUDIO hdmi self-heal: no active HDMI AudioEndpoint -> restarted $($hcod.InstanceId) (exit $LASTEXITCODE)"
+        $hp = Start-Process -FilePath 'pnputil.exe' -ArgumentList @('/restart-device', "`"$($hcod.InstanceId)`"") -WindowStyle Hidden -PassThru -ErrorAction Stop
+        if ($hp.WaitForExit(15000)) { $hrc = $hp.ExitCode } else { try { $hp.Kill() } catch { }; $hrc = -1 }
+        $hdmiHealedAt = (Get-Date).ToString('o')
+        W "$(T $now) AUDIO hdmi self-heal: no active HDMI AudioEndpoint -> restarted $($hcod.InstanceId) (exit $hrc)"
       }
     } catch { }
   }
@@ -422,7 +463,7 @@ namespace PswMftReg {
     }
   } catch { }
 
-  $o = [ordered]@{ boot = $bootKey; seen = (T $now); rec = $rec; devs = $cur; fwlogs = $fwlogs; hdmiHealed = $hdmiHealed; btHealedAt = $btHealedAt }
+  $o = [ordered]@{ boot = $bootKey; seen = (T $now); rec = $rec; devs = $cur; fwlogs = $fwlogs; hdmiHealedAt = $hdmiHealedAt; btHealedAt = $btHealedAt }
   $tmp = "$StateFile.tmp"
   $o | ConvertTo-Json -Depth 4 | Set-Content -Path $tmp -Encoding UTF8
   Move-Item $tmp $StateFile -Force

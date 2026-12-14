@@ -130,9 +130,14 @@ STATIC VOID Ps5DiagDisplay(struct ps5_diag_report *R,PS5_HDMI_VIDEO_PROTOCOL *Vi
   if(!Rd){PS5_DIAG_SUB("display: clk 0x6C9F4 dispclk counter");Rd=Ps5DiagReg(0x6C9F4,&Disp);}
   if(!Rd){PS5_DIAG_SUB("display: clk 0x6C9F8 dppclk counter");Rd=Ps5DiagReg(0x6C9F8,&Dpp);}
   if(!Rd){
-    UINT32 T1=ps5_diag_dentist_khz(Dentist&0x7F),T2=ps5_diag_dentist_khz((Dentist>>24)&0x7F);
-    Ps5DiagSetF(R,PS5_DIAG_DISPCLK,ps5_diag_eval_clock(Disp*100,T1),"%u.%u MHz (target %u.%u)",Disp/10,Disp%10,T1/1000,T1%1000/100);
-    Ps5DiagSetF(R,PS5_DIAG_DPPCLK,ps5_diag_eval_clock(Dpp*100,T2),"%u.%u MHz (target %u.%u)",Dpp/10,Dpp%10,T2/1000,T2%1000/100);
+    if(Disp==0 && Dpp==0 && Dentist!=0){
+      Ps5DiagSetF(R,PS5_DIAG_DISPCLK,PS5_DIAG_SKIP,"clock counter gated (0.0 MHz, DENTIST %08x)",Dentist);
+      Ps5DiagSetF(R,PS5_DIAG_DPPCLK,PS5_DIAG_SKIP,"clock counter gated (0.0 MHz, DENTIST %08x)",Dentist);
+    } else {
+      UINT32 T1=ps5_diag_dentist_khz(Dentist&0x7F),T2=ps5_diag_dentist_khz((Dentist>>24)&0x7F);
+      Ps5DiagSetF(R,PS5_DIAG_DISPCLK,ps5_diag_eval_clock(Disp*100,T1),"%u.%u MHz (target %u.%u)",Disp/10,Disp%10,T1/1000,T1%1000/100);
+      Ps5DiagSetF(R,PS5_DIAG_DPPCLK,ps5_diag_eval_clock(Dpp*100,T2),"%u.%u MHz (target %u.%u)",Dpp/10,Dpp%10,T2/1000,T2%1000/100);
+    }
   } else {ps5_diag_set(R,PS5_DIAG_DISPCLK,PS5_DIAG_SKIP,"display core not reachable");ps5_diag_set(R,PS5_DIAG_DPPCLK,PS5_DIAG_SKIP,"display core not reachable");}
 }
 STATIC VOID Ps5DiagMemory(struct ps5_diag_report *R) {
@@ -223,7 +228,7 @@ STATIC VOID Ps5DiagRunEx(struct ps5_diag_report *R,BOOLEAN Once,PS5_DIAG_STEP St
   Ps5DiagMemory(R);
   if(Step)Step(5|0x80000000u,7,"memory");
   if(Step)Step(6,7,"storage");
-  Ps5DiagStorage(R,mPs5ConfigEsp);
+  Ps5DiagStorage(R,mPs5ConfigEsp?mPs5ConfigEsp:mPs5BootSelected);
   if(Step)Step(6|0x80000000u,7,"storage");
   if(Step)Step(7,7,"input");
   Ps5DiagInput(R);

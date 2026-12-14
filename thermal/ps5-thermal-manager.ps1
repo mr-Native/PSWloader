@@ -151,8 +151,8 @@
 #     guard >= max(TargetC+4, CpuHighC). Original boost/CPU restored in finally.
 #   v1.2: start <= 2000 MHz like PS5 Linux, CPU back to 100 % in finally, one fan attempt per round instead of a blocking
 #     retry loop.
-# Heat management for PS5 native Windows. Runs as SYSTEM via scheduled task at LOGON (+120 s), never at boot:
-# an early ICC/SMU request while the system disk is still settling is avoided on purpose.
+# Heat management for PS5 native Windows. Runs as SYSTEM via scheduled task at STARTUP (+5 s) and LOGON:
+# waits briefly for ps5pwr thermal readiness (and PS5 Pro Viola firmware) before touching GPU clocks.
 #  1. fan: sets the MainSoC fan target (default 60 C) through ps5pwr and verifies the readback; again every 10 min
 #  2. GPU: with ps5pwr v1.7 (-GfxClk) an integral controller like PS5 Linux gpufreq.c: every poll the clock limit
 #     moves by GainMhzPerC per degree off TargetC, clamped to MinMhz..MaxMhz; a request is sent only when it moves
@@ -170,7 +170,7 @@ param([int]$FanTargetC = 60, [int]$TargetC = 83, [int]$MinMhz = 1000, [int]$MaxM
       [ValidateSet('', 'efficiency', 'standard', 'oc')][string]$SetPreset = '', [string[]]$SetSetting = @(), [double]$TempDeadbandC = 1.0)
 $ErrorActionPreference = 'Stop'
 try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = [System.Diagnostics.ProcessPriorityClass]::BelowNormal } catch { }
-foreach ($cand in @($Driver, 'C:\BC250\drivers\ps5pwr\v1.9\ps5pwr.ps1', 'C:\BC250\drivers\ps5pwr\v1.8.2\ps5pwr.ps1', 'C:\BC250\drivers\ps5pwr\v1.7\ps5pwr.ps1', 'C:\BC250\drivers\ps5pwr\v1.6\ps5pwr.ps1')) { if (Test-Path $cand) { $Driver = $cand; break } }
+foreach ($cand in @($Driver, 'C:\ProgramData\PSWloader\tools\ps5pwr\ps5pwr.ps1', 'C:\BC250\drivers\ps5pwr\v1.9\ps5pwr.ps1', 'C:\BC250\drivers\ps5pwr\v1.8.2\ps5pwr.ps1', 'C:\BC250\drivers\ps5pwr\v1.7\ps5pwr.ps1', 'C:\BC250\drivers\ps5pwr\v1.6\ps5pwr.ps1')) { if (Test-Path $cand) { $Driver = $cand; break } }
 # v1.3.8: capability of the LOADED ps5pwr: SHA256 of the image named in the service ImagePath, and the file must not be
 # newer than the last boot (swap scripts stage the new image in place; it only loads at the next boot).
 $Ps5PwrKnown = @{ 'D7107A772CE9A0D69D675F687CCC128329AFB045A36D36FC5592476DE6B24017' = [version]'1.8.2'
@@ -244,9 +244,9 @@ $BoostPresets = if ($DriverHasBapm -and -not $NoBapm -and -not $NoBoostWindow) {
 $isPs5Pro = $false; try { $isPs5Pro = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.PNPDeviceID -match 'DEV_13D[AC]' }).Count -gt 0 } catch { }
 $stockGpuMax = if ($isPs5Pro) { 2350 } else { 2230 }
 $PresetTable = @{
-  efficiency = @{ BridgeCpuMhz = 2400; MaxMhz = 1600;         TargetC = 80; FanTargetC = 74; CpuMaxPercent = 80;  CpuBoost = 0; CpuHighC = 82; CpuLowC = 77; GuardC = 88; IdleMhz = 500; WinMode = 'off'; BapmPct = 100 }   # v1.11.0: reduced clocks, quietest   # v1.6: quiet, moderate
-  standard   = @{ BridgeCpuMhz = 3500; MaxMhz = $stockGpuMax; TargetC = 83; FanTargetC = 70; CpuMaxPercent = 100; CpuBoost = 2; CpuHighC = 85; CpuLowC = 80; GuardC = 90; IdleMhz = 1000; WinMode = 'cpu'; BapmPct = 100 }   # v1.6: 'Default' = GameOS GPU clock (2230 Fat/Slim, 2350 Pro)
-  oc         = @{ BridgeCpuMhz = 3500; MaxMhz = $stockGpuMax; TargetC = 91; FanTargetC = 66; CpuMaxPercent = 100; CpuBoost = 2; CpuHighC = 92; CpuLowC = 86; GuardC = 95
+  efficiency = @{ BridgeCpuMhz = 2400; MaxMhz = 1600;         TargetC = 80; FanTargetC = 80; CpuMaxPercent = 80;  CpuBoost = 0; CpuHighC = 82; CpuLowC = 77; GuardC = 88; IdleMhz = 500; WinMode = 'off'; BapmPct = 100 }   # v1.11.0: reduced clocks, quietest   # v1.6: quiet, moderate
+  standard   = @{ BridgeCpuMhz = 3500; MaxMhz = $stockGpuMax; TargetC = 83; FanTargetC = 80; CpuMaxPercent = 100; CpuBoost = 4; CpuHighC = 85; CpuLowC = 80; GuardC = 90; IdleMhz = 1000; WinMode = 'cpu'; BapmPct = 100 }   # v1.6: 'Default' = GameOS GPU clock (2230 Fat/Slim, 2350 Pro)
+  oc         = @{ BridgeCpuMhz = 3500; MaxMhz = $stockGpuMax; TargetC = 91; FanTargetC = 80; CpuMaxPercent = 100; CpuBoost = 4; CpuHighC = 92; CpuLowC = 86; GuardC = 95
                   OcFmaxMhz = 0; IdleMhz = 1000; WinMode = 'always'; BapmPct = $(if ($isPs5Pro) { 100 } else { 85 }) }   # v1.13.2: headroom for 40-CU sustained load without premature throttling
 }
 function Get-Crc32([byte[]]$Bytes, [int]$Count) {   # CRC-32 IEEE 802.3 (zlib / gBS->CalculateCrc32)
@@ -257,8 +257,8 @@ function Get-Crc32([byte[]]$Bytes, [int]$Count) {   # CRC-32 IEEE 802.3 (zlib / 
   return [uint32]($crc -bxor [uint32]::MaxValue)
 }
 function ConvertFrom-Ps5Settings([byte[]]$b) {   # mirrors ps5_settings_parse(): $null unless the crc32 line matches
-  $r = [ordered]@{ preset = 'standard'; lang = 'en'; fastboot = '0'; bootorder = 'internal'; pstates = ''; refresh = 'native'; diag = ''; vram = ''; extra = @() }   # v1.10.0: pstates '' = absent (firmware default, 1 since v1.3)
-  $known = 'preset', 'lang', 'fastboot', 'bootorder', 'pstates', 'refresh', 'diag', 'vram'
+  $r = [ordered]@{ preset = 'standard'; lang = 'en'; fastboot = '0'; bootorder = 'internal'; pstates = ''; refresh = 'native'; diag = ''; vram = ''; fantarget = ''; fanmin = ''; extra = @() }   # v1.10.0: pstates '' = absent (firmware default, 1 since v1.3)
+  $known = 'preset', 'lang', 'fastboot', 'bootorder', 'pstates', 'refresh', 'diag', 'vram', 'fantarget', 'fanmin'
   $i = 0; $n = $b.Length
   while ($i -lt $n) {
     $start = $i; while ($i -lt $n -and $b[$i] -ne 10) { $i++ }; $end = $i; if ($i -lt $n) { $i++ }
@@ -274,7 +274,9 @@ function ConvertFrom-Ps5Settings([byte[]]$b) {   # mirrors ps5_settings_parse():
     elseif ($k -ceq 'pstates' -and $v -cin '0', '1') { $r.pstates = $v }
     elseif ($k -ceq 'refresh' -and $v -cin 'native', 'max') { $r.refresh = $v }
     elseif ($k -ceq 'diag' -and $v -cin 'once', 'off', 'full') { $r.diag = $v }
-    elseif ($k -ceq 'vram' -and $v -match '^\d{1,5}$' -and ([int]$v -eq 0 -or ([int]$v -ge 1024 -and [int]$v -le 8192 -and ([int]$v % 512) -eq 0))) { $r.vram = $v }
+    elseif ($k -ceq 'vram' -and $v -match '^\d{1,5}$' -and ([int]$v -eq 0 -or ([int]$v -ge 1024 -and [int]$v -le 8192 -and ([int]$v % 512) -eq 0))) { $r.vram = if ([int]$v -eq 0) { '' } else { $v } }
+    elseif ($k -ceq 'fantarget' -and $v -match '^\d{1,2}$' -and ([int]$v -eq 0 -or ([int]$v -ge 50 -and [int]$v -le 85))) { $r.fantarget = if ([int]$v -eq 0) { '' } else { $v } }
+    elseif ($k -ceq 'fanmin' -and $v -match '^\d{1,2}$' -and ([int]$v -eq 0 -or ([int]$v -ge 10 -and [int]$v -le 60))) { $r.fanmin = if ([int]$v -eq 0) { '' } else { $v } }
     elseif ($k -cnotin $known) { $r.extra += $line }   # unknown key: kept verbatim
   }
   return $null
@@ -285,6 +287,8 @@ function ConvertTo-Ps5Settings($s) {   # mirrors ps5_settings_format(): CRLF, up
   if ($s.refresh -eq 'max') { $t += "refresh=max`r`n" }   # v1.2: only when max
   if ($s.diag -cin 'once', 'off', 'full') { $t += "diag=$($s.diag)`r`n" }   # v1.3: only when set
   if ($s.vram -match '^\d{4}$' -and [int]$s.vram -ge 1024 -and [int]$s.vram -le 8192 -and ([int]$s.vram % 512) -eq 0) { $t += "vram=$($s.vram)`r`n" }   # v1.11: only when set
+  if ($s.fantarget -match '^\d{2}$' -and [int]$s.fantarget -ge 50 -and [int]$s.fantarget -le 85) { $t += "fantarget=$($s.fantarget)`r`n" }
+  if ($s.fanmin -match '^\d{2}$' -and [int]$s.fanmin -ge 10 -and [int]$s.fanmin -le 60) { $t += "fanmin=$($s.fanmin)`r`n" }
   foreach ($x in @($s.extra)) { if ($x) { $t += "$x`r`n" } }   # v1.6.9: unknown keys passed through
   $b = [Text.Encoding]::ASCII.GetBytes($t)
   return [Text.Encoding]::ASCII.GetBytes($t + ('crc32={0:X8}' -f (Get-Crc32 $b $b.Length)) + "`r`n")
@@ -305,22 +309,27 @@ function Read-PresetFile {   # r5.7 order: PS5UEFI.CFG > .NEW > .BAK (crc checke
     if ($t -match 'preset=(efficiency|standard|oc|power)\b') { return @($Matches[1].ToLower(), "PS5POWER.CFG (legacy) $root") } }
   return $null
 }
-$Ps5SettingValues = [ordered]@{ preset = @('efficiency', 'standard', 'oc'); lang = @('en', 'de'); fastboot = @('0', '1'); bootorder = @('internal', 'usb'); pstates = @('0', '1'); refresh = @('native', 'max'); diag = @('off', 'once', 'full'); vram = @('0','1024','1536','2048','2560','3072','3584','4096','4608','5120','5632','6144','6656','7168','7680','8192') }
+$Ps5SettingValues = [ordered]@{ preset = @('efficiency', 'standard', 'oc'); lang = @('en', 'de'); fastboot = @('0', '1'); bootorder = @('internal', 'usb'); pstates = @('0', '1'); refresh = @('native', 'max'); diag = @('off', 'once', 'full'); vram = @('0','1024','1536','2048','2560','3072','3584','4096','4608','5120','5632','6144','6656','7168','7680','8192'); fantarget = (@('0') + @(50..85 | ForEach-Object { [string]$_ })); fanmin = (@('0') + @(10..60 | ForEach-Object { [string]$_ })) }
 function Write-Ps5Settings([hashtable]$Changes) {   # same sequence as the firmware (Ps5BootWindows.c r5.7)
-  foreach ($k in $Changes.Keys) { if (-not $Ps5SettingValues.Contains($k) -or $Ps5SettingValues[$k] -cnotcontains $Changes[$k]) {
-      throw "invalid setting $k=$($Changes[$k]) - allowed: $(($Ps5SettingValues.Keys | ForEach-Object { "$_=" + ($Ps5SettingValues[$_] -join '|') }) -join ', ')" } }
+  $norm = @{}
+  foreach ($k in $Changes.Keys) {
+    if (-not $Ps5SettingValues.Contains($k) -or $Ps5SettingValues[$k] -cnotcontains $Changes[$k]) {
+      throw "invalid setting $k=$($Changes[$k]) - allowed: $(($Ps5SettingValues.Keys | ForEach-Object { "$_=" + ($Ps5SettingValues[$_] -join '|') }) -join ', ')"
+    }
+    $norm[$k] = if ($k -cin 'vram', 'fantarget', 'fanmin' -and $Changes[$k] -ceq '0') { '' } else { $Changes[$k] }
+  }
   $roots = @(Get-EspRoots -BootDiskOnly); if ($roots.Count -ne 1) { throw "expected exactly one ESP on the boot disk, found $($roots.Count)" }
   $r = $roots[0]; $cur = $null
   foreach ($f in 'PS5UEFI.CFG', 'PS5UEFI.NEW', 'PS5UEFI.BAK') { try { $cur = ConvertFrom-Ps5Settings ([IO.File]::ReadAllBytes("$r\$f")) } catch { }; if ($cur) { break } }
-  if (-not $cur) { $cur = [ordered]@{ preset = 'standard'; lang = 'en'; fastboot = '0'; bootorder = 'internal'; pstates = ''; refresh = 'native'; diag = ''; vram = ''; extra = @() } }
-  $diff = @($Changes.Keys | Where-Object { $cur[$_] -cne $Changes[$_] })
+  if (-not $cur) { $cur = [ordered]@{ preset = 'standard'; lang = 'en'; fastboot = '0'; bootorder = 'internal'; pstates = ''; refresh = 'native'; diag = ''; vram = ''; fantarget = ''; fanmin = ''; extra = @() } }
+  $diff = @($norm.Keys | Where-Object { $cur[$_] -cne $norm[$_] })
   if (-not $diff.Count -and ([IO.File]::Exists("$r\PS5UEFI.CFG"))) { return "unchanged ($(($Changes.Keys | ForEach-Object { "$_=$($Changes[$_])" }) -join ' '))" }
-  foreach ($k in $Changes.Keys) { $cur[$k] = $Changes[$k] }
+  foreach ($k in $norm.Keys) { $cur[$k] = $norm[$k] }
   $bytes = ConvertTo-Ps5Settings $cur
   if ([IO.File]::Exists("$r\PS5UEFI.NEW")) { [IO.File]::Delete("$r\PS5UEFI.NEW") }
   $fs = [IO.File]::Open("$r\PS5UEFI.NEW", 'CreateNew', 'Write'); $fs.Write($bytes, 0, $bytes.Length); $fs.Flush($true); $fs.Close()
   $back = ConvertFrom-Ps5Settings ([IO.File]::ReadAllBytes("$r\PS5UEFI.NEW"))
-  if (-not $back -or @($Changes.Keys | Where-Object { $back[$_] -cne $Changes[$_] }).Count) { throw 'read back of PS5UEFI.NEW failed - CFG left untouched' }
+  if (-not $back -or @($norm.Keys | Where-Object { $back[$_] -cne $norm[$_] }).Count) { throw 'read back of PS5UEFI.NEW failed - CFG left untouched' }
   if ([IO.File]::Exists("$r\PS5UEFI.BAK")) { [IO.File]::Delete("$r\PS5UEFI.BAK") }
   if ([IO.File]::Exists("$r\PS5UEFI.CFG")) { [IO.File]::Move("$r\PS5UEFI.CFG", "$r\PS5UEFI.BAK") }
   [IO.File]::Move("$r\PS5UEFI.NEW", "$r\PS5UEFI.CFG")
@@ -362,10 +371,10 @@ function Set-FanPresetReg([string]$p) {   # v1.8.3 / ps5pwr v1.20.0: seed ps5pwr
     $k = 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters'
     if ((Test-Path $k) -and ($null -eq (Get-ItemProperty -Path $k -Name 'FanPreset' -EA SilentlyContinue).FanPreset)) {
       New-ItemProperty -Path $k -Name 'FanPreset' -PropertyType DWord -Value $n -Force -EA SilentlyContinue | Out-Null
-    } elseif ((Test-Path $k) -and $null -eq (Get-ItemProperty -Path $k -Name 'FanQuietV13' -EA SilentlyContinue).FanQuietV13) {
-      # v1.11.0: once per installation move a Balanced (1) or Performance (2) fan curve to silent; Custom (3) stays
+    } elseif (Test-Path $k) {
+      # #94 / v1.36.11: normalize legacy presets (1/2) to 0 (Default); keep Custom (3) intact
       $cur = [int](Get-ItemProperty -Path $k -Name 'FanPreset' -EA SilentlyContinue).FanPreset
-      if ($cur -in 1, 2) { Set-ItemProperty -Path $k -Name 'FanPreset' -Value 0 -Type DWord -EA SilentlyContinue }
+      if ($cur -ne 3 -and $cur -ne 0) { Set-ItemProperty -Path $k -Name 'FanPreset' -Value 0 -Type DWord -EA SilentlyContinue }
       New-ItemProperty -Path $k -Name 'FanQuietV13' -PropertyType DWord -Value 1 -Force -EA SilentlyContinue | Out-Null
     }
   } catch { }
@@ -505,6 +514,30 @@ function Request-Gpu([int]$mhz) {
   try { $r = & $Driver -SetGfxClk $mhz | ConvertFrom-Json; return $r }
   catch { W ([ordered]@{ event = 'gpu_error'; mhz = $mhz; error = $_.Exception.Message }); return $null }
 }
+# Wait briefly at early boot until ps5pwr reports valid thermal data (and PS5 Pro Viola firmware is settled, if Pro)
+$readyDeadline = (Get-Date).AddSeconds(15)
+while ((Get-Date) -lt $readyDeadline) {
+  $thReady = $false
+  try {
+    $thq = & $Driver -Thermal | ConvertFrom-Json
+    if ($thq -and $null -ne $thq.celsius -and [double]$thq.celsius -gt 0 -and [double]$thq.celsius -lt 120) { $thReady = $true }
+  } catch { }
+  if ($thReady) { break }
+  Start-Sleep -Milliseconds 500
+}
+if ($isPs5Pro) {
+  $violaDeadline = (Get-Date).AddSeconds(10)
+  while ((Get-Date) -lt $violaDeadline) {
+    $vOk = $false
+    try {
+      $vp = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters' -Name 'ViolaFirmware' -ErrorAction SilentlyContinue
+      if ($vp -and [int]$vp.ViolaFirmware -eq 1) { $vOk = $true }
+    } catch { }
+    if ($vOk) { break }
+    Start-Sleep -Milliseconds 500
+  }
+}
+
 $gpu = $false; $gpuSet = 0; $limit = [double]$MaxMhz
 try { $q = & $Driver -GfxClk | ConvertFrom-Json; if ($q.status -eq 0) { $gpu = $true; $gpuSet = [int]$q.mhz } } catch { }
 if ($gpu -and $gpuSet -gt 0) { $limit = [double][Math]::Min($gpuSet, $MaxMhz) }
@@ -523,14 +556,16 @@ if ($DriverHasBridge) {   # v1.12.0: the driver owns the window; the plan's mini
   Set-BridgeReg 'BridgeCpuMaxMhz' $BridgeCpuMhz; Set-BridgeReg 'BridgeGpuMaxMhz' $MaxMhz; Set-BridgeReg 'BridgeGpuMinMhz' 500; Set-BridgeReg 'CpuBridgePause' 0
 }
 if ($CpuBoost -ge 0) {
-  $eppVal = if ($Preset -eq 'efficiency') { 70 } else { 33 }
-  $incVal = if ($Preset -eq 'efficiency') { 50 } else { 30 }
+  $eppVal = if ($Preset -eq 'efficiency') { 70 } else { 50 }
+  $incVal = if ($Preset -eq 'efficiency') { 65 } else { 55 }
   foreach ($ac in '/setacvalueindex', '/setdcvalueindex') {
     powercfg $ac scheme_current sub_processor PERFBOOSTMODE $CpuBoost | Out-Null
     powercfg $ac scheme_current sub_processor CPMINCORES 10 | Out-Null
     powercfg $ac scheme_current sub_processor 36687f9e-e3a5-4dbf-b1dc-15eb381c6863 $eppVal | Out-Null
     powercfg $ac scheme_current sub_processor 06cadf0e-64ed-448a-8927-ce7bf90eb35d $incVal | Out-Null
     powercfg $ac scheme_current sub_processor 4009efa7-e72d-4cba-9edf-91084ea8cbc3 2 | Out-Null
+    powercfg $ac scheme_current sub_processor 12a0ab44-fe28-4fa9-b3bd-4b64f44960a6 25 | Out-Null
+    powercfg $ac scheme_current sub_processor d8edeb9b-95cf-4f95-a73c-b061973693c8 1 | Out-Null
   }
   powercfg /setactive scheme_current | Out-Null }
 try { Set-Content -LiteralPath $GuardFile -Value $GuardC -Encoding ascii } catch { }
@@ -775,19 +810,6 @@ while ($true) {
         if (-not $gpuIdle -and $gpuQuiet -ge 25) {
           $gpuIdle = $true
           W ([ordered]@{ event = 'gpu_dpm'; state = 'idle'; gfx_busy_permille = $bp; to = $IdleMhz })
-          # v1.14.4: reclaim bloated background working sets right after a game/benchmark exits to idle (foreground-safe)
-          try {
-            $trimMap = @{ TextInputHost = 30MB; explorer = 90MB; SearchHost = 40MB; StartMenuExperienceHost = 30MB; ShellHost = 30MB; ShellExperienceHost = 30MB; msedgewebview2 = 30MB; steamwebhelper = 80MB; WmiPrvSE = 35MB; powershell = 40MB; RuntimeBroker = 25MB; sihost = 25MB }
-            if (-not ('PswTmIdleTrim.Native' -as [type])) {
-              Add-Type -Namespace PswTmIdleTrim -Name Native -MemberDefinition '[DllImport("kernel32.dll")] public static extern System.IntPtr OpenProcess(uint a, bool i, int pid); [DllImport("kernel32.dll")] public static extern bool SetProcessWorkingSetSize(System.IntPtr h, System.IntPtr min, System.IntPtr max); [DllImport("kernel32.dll")] public static extern bool CloseHandle(System.IntPtr h); [DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr hWnd, out uint pid);'
-            }
-            [uint32]$fgP = 0; $fgH = [PswTmIdleTrim.Native]::GetForegroundWindow()
-            if ($fgH -ne [IntPtr]::Zero) { [void][PswTmIdleTrim.Native]::GetWindowThreadProcessId($fgH, [ref]$fgP) }
-            Get-Process -ErrorAction SilentlyContinue | Where-Object { $trimMap.ContainsKey($_.ProcessName) -and $_.WorkingSet64 -gt $trimMap[$_.ProcessName] -and ($fgP -eq 0 -or $_.Id -ne $fgP) } | ForEach-Object {
-              $h0 = [PswTmIdleTrim.Native]::OpenProcess(0x0500, $false, $_.Id)
-              if ($h0 -ne [IntPtr]::Zero) { [void][PswTmIdleTrim.Native]::SetProcessWorkingSetSize($h0, [IntPtr](-1), [IntPtr](-1)); [void][PswTmIdleTrim.Native]::CloseHandle($h0) }
-            }
-          } catch { }
         }
       }
       else { $gpuQuiet = 0 }
@@ -813,40 +835,50 @@ while ($true) {
         }
       }
     }
-    if ($DriverHasBridge) {   # v1.15.1 (r10): NEVER hard-cap CPU to 800-1000 MHz / PROCTHROTTLEMAX 40% in Performance/Standard
-      # mode — single-threaded games (e.g. Roblox at ~6-10% total CPU on 16 threads) and YouTube video playback (<5% GPU)
-      # got trapped at 1000 MHz with PERFBOOSTMODE=0 (200 -> 50-60 FPS drop & sluggish video). Native Zen 2 P-states
-      # (PROCTHROTTLEMIN=5%, PROCTHROTTLEMAX=100%) already downclock idle cores in microseconds with zero wakeup lag.
+    if ($DriverHasBridge) {   # v1.14.5 (#105): debounce idle-cap wake so our own powercfg.exe spawns never cause a 25s/5s WM_POWERBROADCAST oscillation storm
       $effCpuMax = if ($modeCap -gt 0) { [Math]::Min($BridgeCpuMhz, $modeCap) } else { $BridgeCpuMhz }
-      if ($Preset -ne 'efficiency') {
-        $script:cpuIdleTicks = 0
+      $idleCpuCeil = if ($Preset -eq 'efficiency') { 800 } else { 1000 }
+      $capAge = if ($script:cpuIdleCapAt) { ((Get-Date) - $script:cpuIdleCapAt).TotalSeconds } else { 999 }
+      $gpuWake = ($script:vrActive -or $bp -ge 55)
+      if ($Preset -ne 'efficiency') {   # rev1: Performance never idle-caps the CPU (Roblox ~6-10 % CPU / YouTube stayed at 1000 MHz + boost off); lift a leftover cap once
+        $script:cpuIdleTicks = 0; $script:cpuWakeTicks = 0
         if ($script:cpuIdleCapped) {
           Set-BridgeReg 'BridgeCpuMaxMhz' $effCpuMax
           if ($CpuBoost -ge 0) {
             powercfg /setacvalueindex scheme_current sub_processor PERFBOOSTMODE $CpuBoost | Out-Null
             powercfg /setdcvalueindex scheme_current sub_processor PERFBOOSTMODE $CpuBoost | Out-Null
           }
-          $script:cpuIdleCapped = $false; $script:cpuWakeTicks = 0; Update-CpuMax
+          $script:cpuIdleCapped = $false; Update-CpuMax
           W ([ordered]@{ event = 'cpu_idle_wake'; reason = 'preset_perf'; bridge_cpu_max_mhz = $effCpuMax })
         }
-      } else {
-        $idleCpuCeil = 1800
-        $gpuWake = ($script:vrActive -or $bp -ge 30)
-        if ($gpuWake -or $cpuPct -ge 6) {
-          $script:cpuIdleTicks = 0
-          if ($script:cpuIdleCapped) {
+      } elseif ($gpuWake -or ($cpuPct -ge 12 -and (-not $script:cpuIdleCapped -or $capAge -ge 10))) {
+        $script:cpuIdleTicks = 0
+        if ($script:cpuIdleCapped) {
+          $script:cpuWakeTicks = [int]$script:cpuWakeTicks + 1
+          if ($gpuWake -or $cpuPct -ge 25 -or $script:cpuWakeTicks -ge 2) {
             Set-BridgeReg 'BridgeCpuMaxMhz' $effCpuMax
-            $script:cpuIdleCapped = $false; $script:cpuWakeTicks = 0
+            if ($CpuBoost -ge 0) {
+              powercfg /setacvalueindex scheme_current sub_processor PERFBOOSTMODE $CpuBoost | Out-Null
+              powercfg /setdcvalueindex scheme_current sub_processor PERFBOOSTMODE $CpuBoost | Out-Null
+            }
+            $script:cpuIdleCapped = $false; $script:cpuWakeTicks = 0; Update-CpuMax
             W ([ordered]@{ event = 'cpu_idle_wake'; bridge_cpu_max_mhz = $effCpuMax; cpu_pct = [Math]::Round($cpuPct, 1); gfx_busy_permille = $bp })
           }
-        } elseif ($bp -lt 20 -and $cpuPct -ge 0 -and $cpuPct -lt 4) {
-          $script:cpuIdleTicks = [int]$script:cpuIdleTicks + 1
-          if (-not $script:cpuIdleCapped -and $script:cpuIdleTicks -ge 15 -and $effCpuMax -gt $idleCpuCeil) {
-            Set-BridgeReg 'BridgeCpuMaxMhz' $idleCpuCeil
-            $script:cpuIdleCapped = $true; $script:cpuIdleCapAt = Get-Date
-            W ([ordered]@{ event = 'cpu_idle_cap'; bridge_cpu_max_mhz = $idleCpuCeil; cpu_pct = [Math]::Round($cpuPct, 1); gfx_busy_permille = $bp })
-          }
         }
+      } elseif ($bp -lt 45 -and $cpuPct -ge 0 -and $cpuPct -lt 8) {
+        $script:cpuWakeTicks = 0
+        $script:cpuIdleTicks = [int]$script:cpuIdleTicks + 1
+        if (-not $script:cpuIdleCapped -and $script:cpuIdleTicks -ge 12 -and $effCpuMax -gt $idleCpuCeil) {
+          Set-BridgeReg 'BridgeCpuMaxMhz' $idleCpuCeil
+          powercfg /setacvalueindex scheme_current sub_processor PERFBOOSTMODE 0 | Out-Null
+          powercfg /setdcvalueindex scheme_current sub_processor PERFBOOSTMODE 0 | Out-Null
+          $idlePct = [Math]::Min($script:UserCpuMax, 40)
+          Set-CpuMax $idlePct; $script:PlanWritten = $idlePct; Save-PlanState
+          $script:cpuIdleCapped = $true; $script:cpuIdleCapAt = Get-Date; $script:cpuWakeTicks = 0
+          W ([ordered]@{ event = 'cpu_idle_cap'; bridge_cpu_max_mhz = $idleCpuCeil; plan_max_pct = $idlePct; cpu_pct = [Math]::Round($cpuPct, 1); gfx_busy_permille = $bp })
+        }
+      } else {
+        $script:cpuWakeTicks = 0
       }
     }
     if ($DriverHasBridge -and $WinMode -ne 'off') {   # v1.14.0: instant GPU bridge pause (>=75% busy, or >=55% during active PCVR for 90/120 Hz VSync frame pacing) with 45s transition hold
@@ -858,9 +890,8 @@ while ($true) {
       elseif ($brPaused -and (($pureCpuLoad -and $brLow -ge 2) -or ($brLow -ge 22 -and $brElapsed -ge 45))) { Set-BridgeReg 'CpuBridgePause' 0; $brPaused = $false; $brLast = Get-Date; W ([ordered]@{ event = 'bridge_resume'; reason = $(if ($pureCpuLoad) { 'cpu_load' } else { 'gpu_idle' }); gfx_busy_permille = $bp; cpu_pct = [Math]::Round($cpuPct, 1); tctl_c = $t }) }
     }
   }
-  # v1.15.0 (r10): PSWloader Memory Guard — keeps idle RAM stably at 2.0-2.5 GB with zero creep over hours
-  # and shrinks idle Windows background processes immediately when a game starts, without ever touching the
-  # foreground window or any game/VR/Steam/Discord/OBS/browser process.
+  # v1.17.0: PswMemGuard — keeps idle RAM <= 1.5 GB and frees maximum RAM/Shared-VRAM on game launch & during gaming
+  # without ever killing shell apps or calling MemoryEmptyWorkingSets while a game/VR/CPU load is active.
   if (-not ('PswMemGuard.Native' -as [type])) {
     try {
       Add-Type -Language CSharp -TypeDefinition @'
@@ -868,25 +899,36 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+
 namespace PswMemGuard {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+  public struct MEMSTATUSEX {
+    public uint dwLength;
+    public uint dwMemoryLoad;
+    public ulong ullTotalPhys;
+    public ulong ullAvailPhys;
+    public ulong ullTotalPageFile;
+    public ulong ullAvailPageFile;
+    public ulong ullTotalVirtual;
+    public ulong ullAvailVirtual;
+    public ulong ullAvailExtendedVirtual;
+  }
+  [StructLayout(LayoutKind.Sequential, Pack = 1)]
+  struct TP { public int Count; public long Luid; public int Attr; }
+
   public static class Native {
-    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
-    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GlobalMemoryStatusEx(ref MEMSTATUSEX s);
+    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
     [DllImport("kernel32.dll")] static extern bool SetProcessWorkingSetSizeEx(IntPtr h, IntPtr min, IntPtr max, uint flags);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
     [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("ntdll.dll")] static extern int NtSetSystemInformation(int infoClass, ref int info, int length);
-    [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetSystemFileCacheSize(IntPtr min, IntPtr max, uint flags);
     [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr p, uint a, out IntPtr t);
     [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool LookupPrivilegeValue(string s, string n, out long luid);
     [DllImport("advapi32.dll", SetLastError = true)] static extern bool AdjustTokenPrivileges(IntPtr t, bool dis, ref TP tp, int len, IntPtr prev, IntPtr ret);
-    [StructLayout(LayoutKind.Sequential, Pack = 1)] struct TP { public int Count; public long Luid; public int Attr; }
-    [StructLayout(LayoutKind.Sequential)] struct MEMORYSTATUSEX {
-      public uint dwLength; public uint dwMemoryLoad;
-      public ulong ullTotalPhys, ullAvailPhys, ullTotalPageFile, ullAvailPageFile, ullTotalVirtual, ullAvailVirtual, ullAvailExtendedVirtual;
-    }
-    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX s);
+
     static bool s_privInit = false;
     static readonly HashSet<string> SafeBg = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
       "svchost","explorer","SearchHost","StartMenuExperienceHost","TextInputHost","RuntimeBroker","WmiPrvSE",
@@ -894,8 +936,12 @@ namespace PswMemGuard {
       "CrossDeviceResume","SecurityHealthSystray","OneDrive","ShellExperienceHost","ShellHost","Widgets","WidgetService",
       "ApplicationFrameHost","UserOOBEBroker","backgroundTaskHost","PhoneExperienceHost","TiWorker",
       "TrustedInstaller","CompatTelRunner","MoUsoCoreWorker","SearchIndexer","SearchProtocolHost","SearchFilterHost",
-      "mscorsvw","ngen","ngentask","SecurityHealthService","MpDefenderCoreService","NisSrv","smartscreen","sppsvc"
+      "mscorsvw","ngen","ngentask","smartscreen","sppsvc",
+      "spoolsv","WmiApSrv","dasHost","AggregatorHost","steamwebhelper","EpicWebHelper","Discord",
+      "fontdrvhost","WUDFHost","SecurityHealthService","DefenderSessionHelper","DefenderAiPlatformHost","NisSrv",
+      "cmd","PSWEdition","ps5-powerbutton","winrshost","SearchApp","LockApp"
     };
+
     static void EnsurePriv() {
       if (s_privInit) return; s_privInit = true;
       IntPtr tok;
@@ -910,28 +956,40 @@ namespace PswMemGuard {
         CloseHandle(tok);
       }
     }
-    public static double GetUsedPhysMB() {
-      MEMORYSTATUSEX ms = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX)) };
-      return GlobalMemoryStatusEx(ref ms) ? (double)(ms.ullTotalPhys - ms.ullAvailPhys) / (1024.0 * 1024.0) : 0.0;
+
+    public static long GetUsedPhysMB() {
+      MEMSTATUSEX m = new MEMSTATUSEX { dwLength = (uint)Marshal.SizeOf(typeof(MEMSTATUSEX)) };
+      return GlobalMemoryStatusEx(ref m) ? (long)((m.ullTotalPhys - m.ullAvailPhys) / 1048576UL) : 0L;
     }
-    public static double GetAvailPhysMB() {
-      MEMORYSTATUSEX ms = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX)) };
-      return GlobalMemoryStatusEx(ref ms) ? (double)ms.ullAvailPhys / (1024.0 * 1024.0) : 0.0;
+
+    public static long GetAvailPhysMB() {
+      MEMSTATUSEX m = new MEMSTATUSEX { dwLength = (uint)Marshal.SizeOf(typeof(MEMSTATUSEX)) };
+      return GlobalMemoryStatusEx(ref m) ? (long)(m.ullAvailPhys / 1048576UL) : 0L;
     }
+
+    public static void TrimSelfWsOnly() {
+      SetProcessWorkingSetSizeEx(GetCurrentProcess(), (IntPtr)(-1), (IntPtr)(-1), 0u);
+    }
+
     public static void TrimSelf() {
       GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
       SetProcessWorkingSetSizeEx(GetCurrentProcess(), (IntPtr)(-1), (IntPtr)(-1), 0u);
     }
-    public static int TrimIdleBackground(bool gameMode, bool purgeLowStandby) {
+
+    public static int TrimIdleBackground(bool gameMode, bool purgeStandby, bool purgeFullIdleStandby) {
       uint fgPid = 0;
       IntPtr fg = GetForegroundWindow();
       if (fg != IntPtr.Zero) GetWindowThreadProcessId(fg, out fgPid);
-      long minBytes = gameMode ? (4L * 1024 * 1024) : (6L * 1024 * 1024);
+      int selfPid = Process.GetCurrentProcess().Id;
+      long minBytes = gameMode ? (2L * 1024 * 1024) : (3L * 1024 * 1024);
       int trimmed = 0;
+      bool allowDwm = (!gameMode && purgeFullIdleStandby);
       foreach (Process p in Process.GetProcesses()) {
         try {
-          if ((uint)p.Id == fgPid || p.Id <= 4) continue;
-          if (!SafeBg.Contains(p.ProcessName)) continue;
+          if (p.Id <= 4 || p.Id == selfPid) continue;
+          if (fgPid != 0 && (uint)p.Id == fgPid && (gameMode || !string.Equals(p.ProcessName, "explorer", StringComparison.OrdinalIgnoreCase))) continue;
+          bool inSet = SafeBg.Contains(p.ProcessName) || (allowDwm && string.Equals(p.ProcessName, "dwm", StringComparison.OrdinalIgnoreCase));
+          if (!inSet) continue;
           if (p.WorkingSet64 < minBytes) continue;
           IntPtr h = OpenProcess(0x0500u, false, p.Id); // PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION
           if (h != IntPtr.Zero) {
@@ -941,13 +999,17 @@ namespace PswMemGuard {
         } catch { }
         finally { try { p.Dispose(); } catch { } }
       }
-      if (purgeLowStandby) {
-        EnsurePriv();
-        int flushMod = 3; // MemoryFlushModifiedList: flush trimmed idle dirty pages out of "In Use" RAM
-        int purgeLow = 5; // MemoryPurgeLowPriorityStandbyList: never evicts hot active/game pages
+      EnsurePriv();
+      int flushMod = 3; // MemoryFlushModifiedList
+      if (purgeStandby || purgeFullIdleStandby) {
         try { NtSetSystemInformation(80, ref flushMod, 4); } catch { }
+      }
+      if (purgeFullIdleStandby && !gameMode) {
+        int purgeSb = 4; // MemoryPurgeStandbyList (idle only; never touches working sets)
+        try { NtSetSystemInformation(80, ref purgeSb, 4); } catch { }
+      } else if (purgeStandby) {
+        int purgeLow = 5; // MemoryPurgeLowPriorityStandbyList (never evicts hot active/game pages)
         try { NtSetSystemInformation(80, ref purgeLow, 4); } catch { }
-        try { SetSystemFileCacheSize((IntPtr)(-1), (IntPtr)(-1), 0u); } catch { }
       }
       TrimSelf();
       return trimmed;
@@ -961,24 +1023,42 @@ namespace PswMemGuard {
   if ('PswMemGuard.Native' -as [type]) {
     try {
       $mgNow = Get-Date
+      if (-not $script:mgStartAt) { $script:mgStartAt = $mgNow; $script:mgBootTrimDone = $false }
       if (-not $script:mgLastTrim) { $script:mgLastTrim = $mgNow.AddMinutes(-10) }
-      $mgGameNow = ($bp -ge 250)
+      $mgGameNow = ($bp -ge 250) -or [bool]$script:vrActive
+      $mgTrueIdle = (-not $mgGameNow) -and ($bp -lt 40) -and ($cpuPct -ge 0 -and $cpuPct -lt 15)
       $mgJustStartedGame = ($mgGameNow -and -not $script:mgWasGame)
+      $mgJustExitedGame  = (-not $mgGameNow -and $script:mgWasGame)
       $script:mgWasGame = $mgGameNow
       $mgElapsed = ($mgNow - $script:mgLastTrim).TotalSeconds
-      $mgUsedMB = [PswMemGuard.Native]::GetUsedPhysMB()
+      $mgUsedMB  = [PswMemGuard.Native]::GetUsedPhysMB()
       $mgAvailMB = [PswMemGuard.Native]::GetAvailPhysMB()
       if ($mgJustStartedGame) {
-        [void][PswMemGuard.Native]::TrimIdleBackground($true, $true)
+        $nTr = [PswMemGuard.Native]::TrimIdleBackground($true, $true, $false)
         $script:mgLastTrim = $mgNow
-      } elseif (-not $mgGameNow -and (($mgUsedMB -gt 2200 -and $mgElapsed -ge 45) -or $mgElapsed -ge 150)) {
-        [void][PswMemGuard.Native]::TrimIdleBackground($false, ($mgUsedMB -gt 2300))
+        W ([ordered]@{ event = 'memguard_game_start'; trimmed = $nTr; used_before_mb = $mgUsedMB; used_after_mb = [PswMemGuard.Native]::GetUsedPhysMB(); avail_after_mb = [PswMemGuard.Native]::GetAvailPhysMB() })
+      } elseif ($mgJustExitedGame) {
+        $nTr = [PswMemGuard.Native]::TrimIdleBackground($false, $true, ($mgTrueIdle -and $mgUsedMB -gt 1400))
         $script:mgLastTrim = $mgNow
-      } elseif ($mgGameNow -and $mgAvailMB -lt 2048 -and $mgElapsed -ge 120) {
-        [void][PswMemGuard.Native]::TrimIdleBackground($true, $true)
+        W ([ordered]@{ event = 'memguard_game_exit'; trimmed = $nTr; used_after_mb = [PswMemGuard.Native]::GetUsedPhysMB() })
+      } elseif (-not $script:mgBootTrimDone -and $mgTrueIdle -and ($mgNow - $script:mgStartAt).TotalSeconds -ge 20) {
+        $script:mgBootTrimDone = $true
+        $nTr = [PswMemGuard.Native]::TrimIdleBackground($false, $true, ($mgUsedMB -gt 1400))
         $script:mgLastTrim = $mgNow
-      } elseif (($script:trimTick % 60) -eq 1) {
+        W ([ordered]@{ event = 'memguard_idle'; reason = 'boot'; trimmed = $nTr; used_before_mb = $mgUsedMB; used_after_mb = [PswMemGuard.Native]::GetUsedPhysMB() })
+      } elseif ($mgTrueIdle -and (($mgUsedMB -gt 1450 -and $mgElapsed -ge 45) -or $mgElapsed -ge 150)) {
+        $nTr = [PswMemGuard.Native]::TrimIdleBackground($false, $true, ($mgUsedMB -gt 1450))
+        $script:mgLastTrim = $mgNow
+        if ($mgUsedMB -gt 1450 -or $nTr -gt 0) {
+          W ([ordered]@{ event = 'memguard_idle'; reason = 'periodic'; trimmed = $nTr; used_before_mb = $mgUsedMB; used_after_mb = [PswMemGuard.Native]::GetUsedPhysMB() })
+        }
+      } elseif ($mgGameNow -and (($mgAvailMB -lt 3072 -and $mgElapsed -ge 60) -or $mgElapsed -ge 120)) {
+        [void][PswMemGuard.Native]::TrimIdleBackground($true, $true, $false)
+        $script:mgLastTrim = $mgNow
+      } elseif (-not $mgGameNow -and ($script:trimTick % 15) -eq 1) {
         [PswMemGuard.Native]::TrimSelf()
+      } elseif (-not $mgGameNow -and ($script:trimTick % 5) -eq 1) {
+        [PswMemGuard.Native]::TrimSelfWsOnly()
       }
     } catch { }
   }

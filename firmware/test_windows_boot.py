@@ -30,8 +30,12 @@ EFI_GUID gEfiEventExitBootServicesGuid={3},gEfiGlobalVariableGuid={9};
 EFI_GUID gEfiSimpleFileSystemProtocolGuid={1},gEfiPartitionInfoProtocolGuid={2};
 EFI_GUID gEfiDevicePathProtocolGuid={4},gEfiMpServiceProtocolGuid={5},gEfiBlockIoProtocolGuid={6},gEfiBlockIo2ProtocolGuid={7},gEfiSmbiosProtocolGuid={8};
 static EFI_PARTITION_INFO_PROTOCOL Partition;
-static EFI_SIMPLE_FILE_SYSTEM_PROTOCOL Fs;
-static EFI_FILE_PROTOCOL Root,File;
+static EFI_SIMPLE_FILE_SYSTEM_PROTOCOL Fs,Fs2;
+static EFI_FILE_PROTOCOL Root,Root2,File;
+static EFI_BLOCK_IO_MEDIA UsbBioMedia={0,TRUE,TRUE,FALSE,FALSE,FALSE,512,0,0,0};
+static EFI_BLOCK_IO_PROTOCOL UsbBio={EFI_BLOCK_IO_PROTOCOL_REVISION,&UsbBioMedia};
+static EFI_HANDLE LastBootDev;
+static CHAR16 LastBootPath[64];
 static unsigned Mode,Waits,Boots,Opens,Closed,Freed,TimeCalls,HighStalls,TscCalls;
 static EFI_TPL CurrentTpl;
 VOID EFIAPI FreePool(VOID *p){free(p);}
@@ -54,19 +58,39 @@ EFI_STATUS EFIAPI EfiBootManagerFreeLoadOptions(EFI_BOOT_MANAGER_LOAD_OPTION *O,
 UINT64 EFIAPI MultU64x32(UINT64 a,UINT32 b){return a*b;}
 static EFI_STATUS EFIAPI Locate(EFI_LOCATE_SEARCH_TYPE t,EFI_GUID *g,VOID *k,UINTN *n,EFI_HANDLE **h){
  if(Mode==1 || (Mode==2 && Waits<3))return EFI_NOT_FOUND;
- *n=Mode==3?2:1;*h=malloc(*n*sizeof(EFI_HANDLE));for(unsigned i=0;i<*n;i++)(*h)[i]=(VOID*)(UINTN)(i+1);return EFI_SUCCESS;
+ *n=(Mode==3 || Mode==17 || Mode==18)?2:1;*h=malloc(*n*sizeof(EFI_HANDLE));for(unsigned i=0;i<*n;i++)(*h)[i]=(VOID*)(UINTN)(i+1);return EFI_SUCCESS;
 }
 static EFI_STATUS EFIAPI Handle(EFI_HANDLE h,EFI_GUID *g,VOID **p){
- *p=g==&gEfiPartitionInfoProtocolGuid?(VOID*)&Partition:(VOID*)&Fs;return EFI_SUCCESS;
+ if(g==&gEfiBlockIoProtocolGuid){
+  if(Mode==18 && h==(VOID*)(UINTN)2){*p=(VOID*)&UsbBio;return EFI_SUCCESS;}
+  return EFI_UNSUPPORTED;
+ }
+ if(g==&gEfiPartitionInfoProtocolGuid){*p=(VOID*)&Partition;return EFI_SUCCESS;}
+ if(g==&gEfiSimpleFileSystemProtocolGuid){*p=(h==(VOID*)(UINTN)2)?(VOID*)&Fs2:(VOID*)&Fs;return EFI_SUCCESS;}
+ return EFI_UNSUPPORTED;
 }
-static EFI_STATUS EFIAPI Volume(EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *s,EFI_FILE_PROTOCOL **r){*r=&Root;return EFI_SUCCESS;}
+static EFI_STATUS EFIAPI Volume(EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *s,EFI_FILE_PROTOCOL **r){*r=(s==&Fs2)?&Root2:&Root;return EFI_SUCCESS;}
 static EFI_STATUS EFIAPI Open(EFI_FILE_PROTOCOL *r,EFI_FILE_PROTOCOL **f,CHAR16 *n,UINT64 mode,UINT64 attr){
  Opens++;if(mode!=EFI_FILE_MODE_READ || attr!=0)abort();
  if(n[1]=='P') { if(Mode==7)return EFI_NOT_FOUND; }
- else if(memcmp(n,mWindowsPath,sizeof(mWindowsPath))) {   /* r5.15: an unpinned ESP is classified by these two probes */
-  static CONST CHAR16 Bcd[]=L"\\EFI\\Microsoft\\Boot\\BCD",Wim[]=L"\\sources\\boot.wim",Ms[]=L"\\EFI\\Microsoft\\Boot\\bootmgfw.efi";   /* r5.25.4: + bootmgfw.efi probe */
-  if(memcmp(n,Bcd,sizeof(Bcd)) && memcmp(n,Wim,sizeof(Wim)) && memcmp(n,Ms,sizeof(Ms)))abort();
-  return EFI_NOT_FOUND;
+ else {
+  static CONST CHAR16 Bcd[]=L"\\EFI\\Microsoft\\Boot\\BCD",Wim[]=L"\\sources\\boot.wim",Ms[]=L"\\EFI\\Microsoft\\Boot\\bootmgfw.efi";
+  BOOLEAN isBootx=(memcmp(n,mWindowsPath,sizeof(mWindowsPath))==0);
+  BOOLEAN isMs=(memcmp(n,Ms,sizeof(Ms))==0);
+  BOOLEAN isBcd=(memcmp(n,Bcd,sizeof(Bcd))==0);
+  BOOLEAN isWim=(memcmp(n,Wim,sizeof(Wim))==0);
+  if(!isBootx && !isMs && !isBcd && !isWim)abort();
+  if(Mode==16) {
+   if(isWim)return EFI_NOT_FOUND;
+  } else if(Mode==17) {
+   if(r==&Root && !isBootx)return EFI_NOT_FOUND;
+   if(r==&Root2 && isWim)return EFI_NOT_FOUND;
+  } else if(Mode==18) {
+   if(r==&Root && !isBootx)return EFI_NOT_FOUND;
+   if(r==&Root2 && !(isBootx || isWim))return EFI_NOT_FOUND;
+  } else if(!isBootx) {
+   return EFI_NOT_FOUND;
+  }
  }
  if(Mode==4)return EFI_NOT_FOUND;*f=&File;return EFI_SUCCESS;
 }
@@ -177,7 +201,11 @@ UINT8 EFIAPI DevicePathType(CONST VOID *Node){(void)Node; return 0;}
 UINT8 EFIAPI DevicePathSubType(CONST VOID *Node){(void)Node; return 0;}
 UINTN EFIAPI Print(CONST CHAR16 *Format, ...){(void)Format; return 0;}
 UINTN EFIAPI UnicodeSPrint(CHAR16 *B, UINTN N, CONST CHAR16 *F, ...){(void)F; if(N>=2)B[0]=0; return 0;}  /* PSWloader quiet screen */
-EFI_DEVICE_PATH_PROTOCOL *EFIAPI FileDevicePath(EFI_HANDLE d,CONST CHAR16 *n){return calloc(1,4);}
+EFI_DEVICE_PATH_PROTOCOL *EFIAPI FileDevicePath(EFI_HANDLE d,CONST CHAR16 *n){
+ LastBootDev=d;memset(LastBootPath,0,sizeof(LastBootPath));
+ if(n){UINTN i=0;while(n[i]&&i<63){LastBootPath[i]=n[i];i++;}}
+ return calloc(1,4);
+}
 EFI_DEVICE_PATH_PROTOCOL *EFIAPI DevicePathFromHandle(EFI_HANDLE h){(void)h; return calloc(1,4);}
 EFI_DEVICE_PATH_PROTOCOL *EFIAPI DuplicateDevicePath(CONST EFI_DEVICE_PATH_PROTOCOL *D){(void)D;return NULL;}   /* r5.21: disk ids not needed here */
 UINTN EFIAPI GetDevicePathSize(CONST EFI_DEVICE_PATH_PROTOCOL *D){(void)D;return 4;}   /* r5.27.4 whole-disk BootNext: not reached (no BootNext here) */
@@ -196,12 +224,15 @@ VOID EFIAPI EfiBootManagerConnectAll(VOID){Connects++;}   /* r5.15: reconnect be
 EFI_STATUS EFIAPI EfiBootManagerRegisterBootDescriptionHandler(EFI_BOOT_MANAGER_BOOT_DESCRIPTION_HANDLER H){(VOID)H;return EFI_SUCCESS;}   /* r5.21 */
 EFI_STATUS EFIAPI EfiBootManagerFreeLoadOption(EFI_BOOT_MANAGER_LOAD_OPTION *o){Freed++;return EFI_SUCCESS;}
 int Run(unsigned mode){
- Mode=mode;CurrentTpl=TPL_APPLICATION;TimeCalls=HighStalls=TscCalls=0;Waits=Boots=Opens=Closed=Freed=0;memset(&Bs,0,sizeof(Bs));
+ Mode=mode;CurrentTpl=TPL_APPLICATION;TimeCalls=HighStalls=TscCalls=0;Waits=Boots=Opens=Closed=Freed=0;LastBootDev=NULL;memset(LastBootPath,0,sizeof(LastBootPath));memset(&Bs,0,sizeof(Bs));
  Partition.Type=PARTITION_TYPE_GPT;Partition.System=1;Partition.Info.Gpt.UniquePartitionGUID=mWindowsEsp;
- if(mode==5)Partition.Info.Gpt.UniquePartitionGUID.Data1=0;
+ if(mode==5 || mode>=16)Partition.Info.Gpt.UniquePartitionGUID.Data1=0;
  Bs.LocateHandleBuffer=Locate;Bs.HandleProtocol=Handle;Bs.Stall=Stall;Bs.CalculateCrc32=Crc;Rt.SetTime=SetTime;Rt.GetTime=GetTime;Bs.RaiseTPL=Raise;Bs.RestoreTPL=Restore;
- Fs.OpenVolume=Volume;Root.Open=Open;Root.Close=Close;File.Close=Close;File.Read=Read;
+ Fs.OpenVolume=Volume;Fs2.OpenVolume=Volume;Root.Open=Open;Root.Close=Close;Root2.Open=Open;Root2.Close=Close;File.Close=Close;File.Read=Read;
  EFI_STATUS status=Ps5BootPinnedWindows();
+ if(mode==16)return status==EFI_LOAD_ERROR && Boots==1 && LastBootDev==(VOID*)(UINTN)1 && memcmp(LastBootPath,mWindowsPathMs,sizeof(mWindowsPathMs))==0;
+ if(mode==17)return status==EFI_LOAD_ERROR && Boots==1 && LastBootDev==(VOID*)(UINTN)2 && memcmp(LastBootPath,mWindowsPathMs,sizeof(mWindowsPathMs))==0;
+ if(mode==18)return status==EFI_LOAD_ERROR && Boots==1 && LastBootDev==(VOID*)(UINTN)2 && memcmp(LastBootPath,mWindowsPath,sizeof(mWindowsPath))==0;
  if(mode==12 || mode==13 || mode==14 || mode==15)return status==EFI_DEVICE_ERROR && Boots==0 && CurrentTpl==TPL_APPLICATION;
  if(mode==0 || mode==2)return TimeCalls==2 && HighStalls==3 && CurrentTpl==TPL_APPLICATION && status==EFI_LOAD_ERROR && Boots==1 && Freed==1 && Closed==6 && Waits==(mode==2?3:0);
  /* no medium, two ESPs with the fixed Windows GUID (ambiguous) or no bootx64.efi on it: no boot after the quiet wait */
@@ -241,3 +272,12 @@ int Run(unsigned mode){
 
     def test_repeated_actual_microsoft_bar_cells_leave_error_budget_available(self):
         self.assertEqual(self.lib.TapBars(),1)
+
+    def test_shared_linux_windows_esp_prefers_bootmgfw_over_bootx64(self):
+        self.assertEqual(self.lib.Run(16),1)
+
+    def test_dual_esp_internal_ssd_prefers_windows_esp_over_linux_esp(self):
+        self.assertEqual(self.lib.Run(17),1)
+
+    def test_linux_only_internal_ssd_yields_to_windows_usb_installer(self):
+        self.assertEqual(self.lib.Run(18),1)

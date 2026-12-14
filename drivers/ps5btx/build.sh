@@ -33,6 +33,7 @@ KEY=${SIGN_KEY:-}
 cp "$DIR/ps5btx.inf" "$OUT/ps5btx.inf"
 cp "$DIR/BT_RAM_CODE_MT7961_1_2_hdr.bin" "$OUT/BT_RAM_CODE_MT7961_1_2_hdr.bin"
 cp "$DIR/BT_RAM_CODE_MT7961_1a_2_hdr.bin" "$OUT/BT_RAM_CODE_MT7961_1a_2_hdr.bin"
+cp "$DIR/BT_RAM_CODE_MT7925_1_1_hdr.bin" "$OUT/BT_RAM_CODE_MT7925_1_1_hdr.bin"
 rm -f "$OUT/ps5btx.signed.sys" "$OUT/ps5btx.cat" "$OUT/ps5btx.unsigned.cat"
 if [ -n "$CERT" ] && [ -n "$KEY" ]; then
   osslsigncode sign -certs "$CERT" -key "$KEY" -h sha256 -n "PS5 Bluetooth (ps5btx)" \
@@ -42,6 +43,7 @@ if [ -n "$CERT" ] && [ -n "$KEY" ]; then
     --flat "$OUT/ps5btx.inf" \
     --flat "$OUT/BT_RAM_CODE_MT7961_1_2_hdr.bin" \
     --flat "$OUT/BT_RAM_CODE_MT7961_1a_2_hdr.bin" \
+    --flat "$OUT/BT_RAM_CODE_MT7925_1_1_hdr.bin" \
     --out "$OUT/ps5btx.unsigned.cat"
   osslsigncode sign -certs "$CERT" -key "$KEY" -h sha256 -n "ps5btx" \
     -in "$OUT/ps5btx.unsigned.cat" -out "$OUT/ps5btx.cat" >/dev/null

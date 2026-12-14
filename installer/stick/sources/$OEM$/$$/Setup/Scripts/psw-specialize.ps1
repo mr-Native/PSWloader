@@ -1,4 +1,4 @@
-# psw-specialize.ps1 v1.7 (PSWloader v1.2; v1.7: privacy pages of Setup skipped, every choice "No"; v1.6: SCSIAdapter class filter off on a USB Windows; v1.5: NVMe protection for every NVMe in the M.2 slot) - called by psw-specialize.cmd in the specialize pass of Windows Setup, before
+# psw-specialize.ps1 v1.8 (PSWloader v1.2; v1.8: USB 3 host controllers with several MSI messages -> one message on CPU 0; v1.7: privacy pages of Setup skipped, every choice "No"; v1.6: SCSIAdapter class filter off on a USB Windows; v1.5: NVMe protection for every NVMe in the M.2 slot) - called by psw-specialize.cmd in the specialize pass of Windows Setup, before
 # the Windows setup screens. Every step logs to %WINDIR%\Setup\Scripts\psw-specialize.log and nothing may wait for input:
 #   1. Boot files on the Windows disk itself + BCD testsigning. Windows Setup can put boot files on the EFI partition of
 #      ANOTHER disk and create none on the target. Only run bcdboot if the Windows disk has no BCD pointing at this Windows
@@ -200,6 +200,36 @@ foreach ($s in '48e6b7a6-50f5-4782-a5d4-53bb8f07e226', 'd4e98f31-5ffe-4ce1-be31-
 & powercfg /setactive SCHEME_CURRENT 2>&1 | Out-Null
 L "usb power saving off: exit $LASTEXITCODE"
 
+# 4b. (v1.8) USB 3 host controllers (class 0C/03/30, service USBXHCI) with more than one MSI message: ONE message on
+#     CPU 0, like PS5 Linux (interrupter 0 only) - on the PS5 Pro (13DD/13DE, 9 messages) USB disks on a controller
+#     can stall ~20 s. Active from the next start (OOBE); PSWSetup component UsbMsi keeps it (Updater too).
+try {
+  $nx = 0
+  foreach ($d in @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'PCI\*' -and @($_.CompatibleID) -contains 'PCI\CC_0C0330' })) {
+    $ek = "HKLM:\SYSTEM\CurrentControlSet\Enum\$($d.InstanceId)"
+    if ((Get-ItemProperty -LiteralPath $ek -Name Service -ErrorAction SilentlyContinue).Service -ne 'USBXHCI') { continue }
+    $max = 0; try { $max = [int](Get-PnpDeviceProperty -InstanceId $d.InstanceId -KeyName 'DEVPKEY_PciDevice_InterruptMessageMaximum' -ErrorAction Stop).Data } catch { }
+    if ($max -le 1) { L "usb msi: $($d.InstanceId) has $max MSI message(s) - left as it is"; continue }
+    $mk = "$ek\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties"
+    $ap = "$ek\Device Parameters\Interrupt Management\Affinity Policy"
+    foreach ($k in $mk, $ap) { if (-not (Test-Path -LiteralPath $k)) { New-Item -Path $k -Force | Out-Null } }
+    New-ItemProperty -LiteralPath $mk -Name 'MessageNumberLimit' -Value 1 -PropertyType DWord -Force | Out-Null
+    New-ItemProperty -LiteralPath $ap -Name 'DevicePolicy' -Value 4 -PropertyType DWord -Force | Out-Null
+    New-ItemProperty -LiteralPath $ap -Name 'AssignmentSetOverride' -Value ([byte[]](1, 0, 0, 0, 0, 0, 0, 0)) -PropertyType Binary -Force | Out-Null
+    L "usb msi: $($d.InstanceId) ($max MSI messages) -> one message on CPU 0"; $nx++
+  }
+  L "usb msi: $nx USB 3 host controller(s) set"
+  $usbClass = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{36fc9e60-c465-11cf-8056-444553540000}'
+  $ulf = @((Get-ItemProperty -Path $usbClass -Name 'LowerFilters' -ErrorAction SilentlyContinue).LowerFilters | ForEach-Object { $_ } | Where-Object { $_ -and $_.Trim() -ine 'ps5nvmsi' })
+  if ($ulf.Count -gt 0) {
+    New-ItemProperty -Path $usbClass -Name 'LowerFilters' -Value ([string[]]$ulf) -PropertyType MultiString -Force | Out-Null
+    L "usb msi: removed temporary ps5nvmsi from USB class LowerFilters (now permanent in Enum\PCI)"
+  } elseif ($null -ne (Get-ItemProperty -Path $usbClass -Name 'LowerFilters' -ErrorAction SilentlyContinue).LowerFilters) {
+    Remove-ItemProperty -Path $usbClass -Name 'LowerFilters' -ErrorAction SilentlyContinue
+    L "usb msi: removed temporary ps5nvmsi from USB class LowerFilters (now permanent in Enum\PCI)"
+  }
+} catch { L ("usb msi error: " + $_.Exception.Message) }
+
 # 5. protect PS5 boot storage filters before OOBE Windows Updates
 try {
   $wuPol = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate'
@@ -252,6 +282,39 @@ try {
   L "boot storage filter protection done"
 } catch { L ("storage protection error: " + $_.Exception.Message) }
 
+# 5b. v1.4-beta-r6: mark Stage 2 complete on ESP so OOBE & Desktop boot with all 16 CPUs (1022:13DE/13DD now pinned to 1 MSI / CPU 0)
+try {
+  $mountedS = $false
+  $espRoot = $null
+  if (-not (Test-Path -LiteralPath 'S:\EFI')) {
+    & mountvol.exe S: /S 2>&1 | Out-Null
+    if (Test-Path -LiteralPath 'S:\EFI') { $mountedS = $true; $espRoot = 'S:\' }
+  } else {
+    $espRoot = 'S:\'
+  }
+  if (-not $espRoot) {
+    $sysVol = Get-Partition -DriveLetter $env:SystemDrive[0] -ErrorAction SilentlyContinue
+    if ($sysVol) {
+      $ownEsp = Get-Partition -DiskNumber $sysVol.DiskNumber -ErrorAction SilentlyContinue | Where-Object { $_.GptType -eq '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' } | Select-Object -First 1
+      if ($ownEsp) {
+        $vp = ($ownEsp.AccessPaths | Where-Object { $_ -like '\\?\Volume*' } | Select-Object -First 1)
+        if ($vp) { $espRoot = $vp }
+      }
+    }
+  }
+  if ($espRoot) {
+    $pswEsp = Join-Path $espRoot 'PSWloader'
+    New-Item -ItemType Directory -Force -Path $pswEsp | Out-Null
+    Set-Content -LiteralPath (Join-Path $pswEsp 'stage2-done.flag') -Value '1' -Encoding ASCII -NoNewline
+    $tryFlg = Join-Path $pswEsp 'stage2-cks-try.flag'
+    if (Test-Path -LiteralPath $tryFlg) { Remove-Item -LiteralPath $tryFlg -Force -ErrorAction SilentlyContinue }
+    L "stage2-done.flag written on ESP ($espRoot) -> next boot (OOBE/Desktop) runs with all CPUs"
+  } else {
+    L "stage2-done.flag skipped: booted ESP path not found"
+  }
+  if ($mountedS) { & mountvol.exe S: /D 2>&1 | Out-Null }
+} catch { L ("stage2-done.flag error: " + $_.Exception.Message) }
+
 # 6. network drivers (Ethernet + Wi-Fi 6), never waiting for input
 if (-not $trusted) { L "network drivers skipped: certificate not trusted (it would ask for confirmation)" }
 else {
@@ -297,4 +360,17 @@ try {
   New-ItemProperty -Path $loc -Name 'Value' -Value 'Deny' -PropertyType String -Force | Out-Null
   L "privacy: location Deny"
 } catch { L ("privacy error location: " + $_.Exception.Message) }
+# 9. mirror target specialize logs into centralized PSWLOGS\target-specialize on attached installer stick
+try {
+  $stk = Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue | Where-Object { Test-Path (Join-Path $_.Root 'PSW\psw-drivers.cmd') } | Select-Object -First 1
+  if ($stk) {
+    $out = Join-Path $stk.Root 'PSWLOGS\target-specialize'
+    New-Item -ItemType Directory -Force -Path $out | Out-Null
+    foreach ($lf in @("$env:SystemRoot\Setup\Scripts\psw-specialize.log", "$env:SystemRoot\Panther\setupact.log", "$env:SystemRoot\Panther\setuperr.log", "$env:SystemRoot\INF\setupapi.dev.log")) {
+      if (Test-Path -LiteralPath $lf) { Copy-Item -LiteralPath $lf -Destination $out -Force -ErrorAction SilentlyContinue }
+    }
+    if (Test-Path "$env:SystemRoot\Panther\UnattendGC\setupact.log") { Copy-Item -LiteralPath "$env:SystemRoot\Panther\UnattendGC\setupact.log" -Destination (Join-Path $out 'unattendgc-setupact.log') -Force -ErrorAction SilentlyContinue }
+    & bcdedit.exe /enum all > (Join-Path $out 'bcd.txt') 2>$null
+  }
+} catch { }
 L "done"

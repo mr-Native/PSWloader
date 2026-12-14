@@ -14,7 +14,7 @@
 #define PS5_FC_SERVICE      0x0a        /* ICC fan service */
 #define PS5_FC_TEMP_SERVICE 0x0b        /* ICC temperature service */
 enum { PS5_FC_MODE_AUTO = 1, PS5_FC_MODE_MAXIMUM = 2, PS5_FC_MODE_MINIMUM = 3, PS5_FC_MODE_MANUAL = 4 };
-enum { PS5_FC_PRESET_EFFICIENCY = 0, PS5_FC_PRESET_STANDARD = 1, PS5_FC_PRESET_OC = 2, PS5_FC_PRESET_CUSTOM = 3 };
+enum { PS5_FC_PRESET_DEFAULT = 0, PS5_FC_PRESET_EFFICIENCY = 0, PS5_FC_PRESET_STANDARD = 1, PS5_FC_PRESET_OC = 2, PS5_FC_PRESET_CUSTOM = 3 };
 #define PS5_FC_CUSTOM_BYTES 16          /* 8x temp_C (uint8) + 8x duty_pct (uint8) */
 
 struct ps5_fc_curve { int temp[PS5_FC_POINTS]; unsigned pwm[PS5_FC_POINTS]; int stop_temp; };
@@ -32,6 +32,7 @@ unsigned ps5_fc_slew(unsigned wanted, unsigned previous);
 unsigned ps5_fc_pwm_to_duty(unsigned pwm);
 unsigned ps5_fc_duty_to_pwm(unsigned duty);
 void ps5_fc_prepare_backup(uint8_t backup[PS5_FC_SERVO_SIZE], const uint8_t original[PS5_FC_SERVO_SIZE]);
+void ps5_fc_prepare_backup_ex(uint8_t backup[PS5_FC_SERVO_SIZE], const uint8_t original[PS5_FC_SERVO_SIZE], unsigned target_c, unsigned min_pct);
 int ps5_fc_quiet_left(const uint8_t table[PS5_FC_SERVO_SIZE]);
 /* ICC temperature reply (+2 s16 / 256 C) -> milli-C; -1 when out of 0..125 C (PS5 Linux -ENODATA). */
 int ps5_fc_decode_temp(const uint8_t reply[4], int *milli);

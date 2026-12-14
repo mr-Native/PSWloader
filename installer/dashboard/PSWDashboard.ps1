@@ -1,4 +1,4 @@
-# PSWDashboard.ps1 v1.9.6 (PSWloader v1.3.2: pause 1 s live graph/PerformanceCounter polling and 5 s WMI background polling while hidden in the tray or minimized, running only a 5 min background health check at BelowNormal priority so gameplay never stutters; v1.9.3 (PSWloader v1.3.2 r4): the 40-unit switch reads the GPU driver's settings store (StateV2) instead of Parameters; v1.9.2 (PSWloader v1.3.2): one "Start update" button (the card after the download only informs); "What's new" is a page of the Dashboard (Tools and the update result open it; a release opens it after its update, a pre-release has none); Power & Fan - with all 40 GPU units on, Efficiency (36 units) asks for a restart, the switch only works in Performance; v1.9 (PSWloader v1.3.2): updates in the window - "Check for updates", "Download update" with the download progress, "Start the update now?", the full-screen update screen and the result after the restart, no administrator prompt (SYSTEM task "PSWloader Update"); the update check and PSWUpdater.exe open this page; system events through a C# bridge (they crashed the Dashboard at random), tray errors logged; v1.8.8: Power & Fan - compact switch "All 40 GPU units" (experimental) in the Performance preset, off by default, base PS5 only; it opens a confirmation page in the window (risks, restart needed: Restart now or Close) (GPU driver 0.7.216.1236 CuMode 40, applied at the next start, the driver turns it off by itself after a start that did not finish); v1.7: Troubleshoot finds the cause, repairs, verifies and shows a report (no longer experimental); "Support project" in the sidebar opens the Support page (Buy Me a Coffee button, QR code); the status square and the heart pulse gently; profile texts name the real CPU/GPU limits; loading screen with real progress; v1.8.7: Health shows the PS5 Pro GPU check; v1.8.6: the GPU driver switches to a display connected after the start by itself, the restart offer only when that has not happened after 60 s; v1.8.5: a display connected after the start (resolution set at boot) - the Dashboard offers a restart for its native resolution; v1.8.4: Mix is the sphere as an icon, apart from the presets; v1.8.3: preset Purple (a fixed mix), tidier two-row console light tile; v1.8.2: the sphere is a colour wheel and shows what the LED really mixes (blue + orange = purple/pink); v1.8.1: the sphere really mixes (shares were cut to 0 or 100 %); v1.8: console light "Mix" - a colour sphere mixes blue, white and amber freely (kept like the other colours, also by the firmware), default ice blue 50 %; v1.7.3: console light colour + brightness on Power & Fan; v1.7.2: Power & Fan crash fixed (dash pattern of the live crosshair: [DoubleCollection]@(...) is an invalid cast in PowerShell), errors in handlers are logged instead of ending the Dashboard, no redraw while it is dragged; data is read at once (the window hidden at sign-in stayed black and at "Reading ..."); Overview "Graphics card" with the clock and the video memory in use incl. shared; v1.6: runs on in the notification area when closed (one instance, Exit in the tray menu), live health checks every 30 s merged with the periodic check, Windows notifications for new problems/notes, tidier Health page, English number formats; v1.5: Network shows Wi-Fi/Ethernet by medium (not the localized adapter name), Storage shows the read/write speed of the last drive check; v1.4: dynamic live refresh for Display/Monitor/Resolution, Network Wi-Fi/Ethernet, Memory, Storage/USB drives and Health via DisplaySettingsChanged + NetworkChange events + 5 s background poll; v1.3: starts at every sign-in (-Autostart from PSWSetup's Run entry; switch "Start with Windows" under Tools, per user); software rendering (psw-ui v1.1); v1.2: the window appears first, the data is read in the background) - PSWloader Dashboard: one window for everything PSWloader puts on a PC.
+﻿# PSWDashboard.ps1 v1.9.6 (PSWloader v1.3.2: pause 1 s live graph/PerformanceCounter polling and 5 s WMI background polling while hidden in the tray or minimized, running only a 5 min background health check at BelowNormal priority so gameplay never stutters; v1.9.3 (PSWloader v1.3.2 r4): the 40-unit switch reads the GPU driver's settings store (StateV2) instead of Parameters; v1.9.2 (PSWloader v1.3.2): one "Start update" button (the card after the download only informs); "What's new" is a page of the Dashboard (Tools and the update result open it; a release opens it after its update, a pre-release has none); Power & Fan - with all 40 GPU units on, Efficiency (36 units) asks for a restart, the switch only works in Performance; v1.9 (PSWloader v1.3.2): updates in the window - "Check for updates", "Download update" with the download progress, "Start the update now?", the full-screen update screen and the result after the restart, no administrator prompt (SYSTEM task "PSWloader Update"); the update check and PSWUpdater.exe open this page; system events through a C# bridge (they crashed the Dashboard at random), tray errors logged; v1.8.8: Power & Fan - compact switch "All 40 GPU units" (experimental) in the Performance preset, off by default, base PS5 only; it opens a confirmation page in the window (risks, restart needed: Restart now or Close) (GPU driver 0.7.216.1236 CuMode 40, applied at the next start, the driver turns it off by itself after a start that did not finish); v1.7: Troubleshoot finds the cause, repairs, verifies and shows a report (no longer experimental); "Support project" in the sidebar opens the Support page (Buy Me a Coffee button, QR code); the status square and the heart pulse gently; profile texts name the real CPU/GPU limits; loading screen with real progress; v1.8.7: Health shows the PS5 Pro GPU check; v1.8.6: the GPU driver switches to a display connected after the start by itself, the restart offer only when that has not happened after 60 s; v1.8.5: a display connected after the start (resolution set at boot) - the Dashboard offers a restart for its native resolution; v1.8.4: Mix is the sphere as an icon, apart from the presets; v1.8.3: preset Purple (a fixed mix), tidier two-row console light tile; v1.8.2: the sphere is a colour wheel and shows what the LED really mixes (blue + orange = purple/pink); v1.8.1: the sphere really mixes (shares were cut to 0 or 100 %); v1.8: console light "Mix" - a colour sphere mixes blue, white and amber freely (kept like the other colours, also by the firmware), default ice blue 50 %; v1.7.3: console light colour + brightness on Power & Fan; v1.7.2: Power & Fan crash fixed (dash pattern of the live crosshair: [DoubleCollection]@(...) is an invalid cast in PowerShell), errors in handlers are logged instead of ending the Dashboard, no redraw while it is dragged; data is read at once (the window hidden at sign-in stayed black and at "Reading ..."); Overview "Graphics card" with the clock and the video memory in use incl. shared; v1.6: runs on in the notification area when closed (one instance, Exit in the tray menu), live health checks every 30 s merged with the periodic check, Windows notifications for new problems/notes, tidier Health page, English number formats; v1.5: Network shows Wi-Fi/Ethernet by medium (not the localized adapter name), Storage shows the read/write speed of the last drive check; v1.4: dynamic live refresh for Display/Monitor/Resolution, Network Wi-Fi/Ethernet, Memory, Storage/USB drives and Health via DisplaySettingsChanged + NetworkChange events + 5 s background poll; v1.3: starts at every sign-in (-Autostart from PSWSetup's Run entry; switch "Start with Windows" under Tools, per user); software rendering (psw-ui v1.1); v1.2: the window appears first, the data is read in the background) - PSWloader Dashboard: one window for everything PSWloader puts on a PC.
 #   Overview  console, PSWloader/firmware/Windows, live graphs (processor, graphics, memory, temperature + fan), hardware,
 #             storage - everything read on the PC (performance counters, CIM, PS5 thermal log, the last check)
 #   Health    the PSWloader check (PSWSelfCheck -ChecksOnly): problems and notes; checked at every start and every 6 hours,
@@ -10,8 +10,9 @@
 # ("PSWloader Check", "PSWloader Support Zip", "PSWloader Boot Manager", "PSWloader Fix", set up by PSWSetup component Dashboard).
 # Open source, part of PSWloader (https://github.com/mr-Native/PSWloader). -Preview <png> [-Page ...] renders a page with sample
 # graphs; -SelfTest <png> opens the real window, lets it read live values for 8 s, saves a picture of it and closes (test).
-param([string]$Preview = '', [ValidateSet('Overview', 'Power', 'Health', 'Tools', 'Updates', 'Support', 'WhatsNew')][string]$Page = 'Overview', [string]$SelfTest = '', [switch]$Autostart, [string]$ReportJson = '', [string]$Lang = '')   # -Preview <png> -ReportJson <fix-result.json>: the troubleshooting report
+param([string]$Preview = '', [ValidateSet('Overview', 'Power', 'Graphics', 'Health', 'Tools', 'Updates', 'Support', 'WhatsNew', 'Vram')][string]$Page = 'Overview', [string]$SelfTest = '', [switch]$Autostart, [string]$ReportJson = '', [string]$Lang = '', [int]$PreviewSpanSec = 0, [int]$PreviewSamples = 60, [switch]$PreviewScan, [switch]$PreviewTweaksOpen)   # -Preview <png> -ReportJson <fix-result.json>: the troubleshooting report
 $ErrorActionPreference = 'SilentlyContinue'
+$script:SelfPath = if ($PSCommandPath) { $PSCommandPath } else { "$env:ProgramFiles\PSWloader\PSWDashboard.ps1" }
 [Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::GetCultureInfo('en-GB')   # v1.6: 1.2 Gbps and 56.9 degrees - not a localized decimal comma
 if ($Autostart) {   # v1.3: at sign-in, unless it is turned off under Tools for this account; never on top of the welcome window
   $hk = Get-ItemProperty -Path 'HKCU:\Software\PSWloader' -ErrorAction SilentlyContinue
@@ -20,7 +21,7 @@ if ($Autostart) {   # v1.3: at sign-in, unless it is turned off under Tools for 
   $pend = ($updRes -and $updRes -ne [string]$hk.UpdResultShown) -or [string]$hk.OpenPage
   if ($hk.DashboardAutostart -eq 0 -and -not $pend) { exit 0 }
   if ($pend) { $Page = 'Updates' }
-  Start-Sleep -Seconds 20
+  Start-Sleep -Seconds 5
   $until = (Get-Date).AddMinutes(15)
   while ((Get-Date) -lt $until -and @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match 'psw-welcome\.ps1' }).Count) { Start-Sleep -Seconds 5 }
 }
@@ -307,6 +308,39 @@ $xaml = @"
           <Track.IncreaseRepeatButton><RepeatButton Command="Slider.IncreaseLarge" Style="{StaticResource PswSliderRest}"/></Track.IncreaseRepeatButton>
           <Track.Thumb><Thumb Width="16" Height="16"><Thumb.Template><ControlTemplate TargetType="Thumb"><Ellipse Fill="#F2F2F0" Stroke="$Blue" StrokeThickness="2"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb></Track></Grid>
     </ControlTemplate></Setter.Value></Setter></Style>
+    <Style x:Key="PswComboItem" TargetType="ComboBoxItem">
+      <Setter Property="Background" Value="#242424"/><Setter Property="Foreground" Value="#F2F2F0"/><Setter Property="Padding" Value="10,6"/><Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBoxItem">
+        <Border x:Name="Bd" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}"><ContentPresenter VerticalAlignment="Center"/></Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#2E2E2E"/></Trigger>
+          <Trigger Property="IsSelected" Value="True"><Setter TargetName="Bd" Property="Background" Value="$Blue"/><Setter Property="Foreground" Value="#FFFFFF"/></Trigger>
+        </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="PswCombo" TargetType="ComboBox">
+      <Setter Property="FontFamily" Value="Segoe UI, Microsoft YaHei UI"/><Setter Property="FontSize" Value="13"/>
+      <Setter Property="Foreground" Value="#F2F2F0"/><Setter Property="Background" Value="#262626"/><Setter Property="BorderBrush" Value="#3E3E3E"/>
+      <Setter Property="BorderThickness" Value="1"/><Setter Property="Height" Value="32"/><Setter Property="MinWidth" Value="210"/><Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="ItemContainerStyle" Value="{StaticResource PswComboItem}"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBox">
+        <Grid>
+          <ToggleButton Name="ToggleButton" Focusable="False" ClickMode="Press" IsChecked="{Binding Path=IsDropDownOpen,Mode=TwoWay,RelativeSource={RelativeSource TemplatedParent}}">
+            <ToggleButton.Template><ControlTemplate TargetType="ToggleButton">
+              <Border x:Name="Bd" Background="#262626" BorderBrush="#3E3E3E" BorderThickness="1" CornerRadius="5" Padding="10,0,28,0">
+                <Path HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,1,-18,0" Data="M0,0 L4,4 L8,0" Stroke="#B4B4AE" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+              </Border>
+              <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#555555"/></Trigger></ControlTemplate.Triggers>
+            </ControlTemplate></ToggleButton.Template>
+          </ToggleButton>
+          <ContentPresenter Name="ContentSite" IsHitTestVisible="False" Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}" Margin="10,0,28,0" VerticalAlignment="Center" HorizontalAlignment="Left"/>
+          <Popup Name="Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True" Focusable="False" PopupAnimation="Slide">
+            <Border Margin="0,2,0,0" MinWidth="{TemplateBinding ActualWidth}" MaxHeight="260" Background="#242424" BorderBrush="#3E3E3E" BorderThickness="1" CornerRadius="5">
+              <ScrollViewer SnapsToDevicePixels="True"><StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Contained"/></ScrollViewer>
+            </Border>
+          </Popup>
+        </Grid>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
     <Style x:Key="Cap" TargetType="TextBlock"><Setter Property="FontFamily" Value="Segoe UI Semibold, Microsoft YaHei UI"/><Setter Property="FontSize" Value="11.5"/><Setter Property="Foreground" Value="#8A8A85"/></Style>
     <Style x:Key="Head" TargetType="TextBlock"><Setter Property="FontFamily" Value="Segoe UI Semibold, Microsoft YaHei UI"/><Setter Property="FontSize" Value="24"/><Setter Property="Foreground" Value="#F2F2F0"/></Style>
   </Grid.Resources>
@@ -319,13 +353,19 @@ $xaml = @"
         <TextBlock Margin="10,0,0,0" VerticalAlignment="Center" FontFamily="Segoe UI, Microsoft YaHei UI" FontWeight="Bold" FontSize="20"><Run Text="PSW" Foreground="#F2F2F0"/><Run Text="loader" Foreground="$Blue"/></TextBlock>
       </StackPanel>
       <StackPanel DockPanel.Dock="Bottom" Margin="18,0,12,0">
-        <Button x:Name="SideSupport" Style="{StaticResource Btn}" Height="32" Padding="12,0" Margin="0,0,6,16" HorizontalAlignment="Stretch" ToolTip="Opens the PSWloader page on Buy Me a Coffee">
+        <Button x:Name="SideSupport" Style="{StaticResource Btn}" Height="32" Padding="12,0" Margin="0,0,6,6" HorizontalAlignment="Stretch" ToolTip="Opens the PSWloader page on Buy Me a Coffee">
           <StackPanel Orientation="Horizontal"><TextBlock Text="&#x2665;" Foreground="#E5534B" FontSize="14" VerticalAlignment="Center" Margin="0,0,8,0" RenderTransformOrigin="0.5,0.55"><TextBlock.RenderTransform><ScaleTransform/></TextBlock.RenderTransform><TextBlock.Effect><DropShadowEffect Color="#E5534B" BlurRadius="10" ShadowDepth="0" Opacity="0"/></TextBlock.Effect><TextBlock.Triggers><EventTrigger RoutedEvent="FrameworkElement.Loaded"><BeginStoryboard><Storyboard Timeline.DesiredFrameRate="40" RepeatBehavior="Forever">
             <!-- heartbeat: two beats, then a pause -->
             <DoubleAnimationUsingKeyFrames Storyboard.TargetProperty="RenderTransform.ScaleX"><EasingDoubleKeyFrame KeyTime="0:0:0" Value="1"><EasingDoubleKeyFrame.EasingFunction><SineEase EasingMode="EaseInOut"/></EasingDoubleKeyFrame.EasingFunction></EasingDoubleKeyFrame><EasingDoubleKeyFrame KeyTime="0:0:0.14" Value="1.24"><EasingDoubleKeyFrame.EasingFunction><SineEase EasingMode="EaseInOut"/></EasingDoubleKeyFrame.EasingFunction></EasingDoubleKeyFrame><EasingDoubleKeyFrame KeyTime="0:0:0.28" Value="1"><EasingDoubleKeyFrame.EasingFunction><SineEase EasingMode="EaseInOut"/></EasingDoubleKeyFrame.EasingFunction></EasingDoubleKeyFrame><EasingDoubleKeyFrame KeyTime="0:0:0.42" Value="1.14"><EasingDoubleKeyFrame.EasingFunction><SineEase EasingMode="EaseInOut"/></EasingDoubleKeyFrame.EasingFunction></EasingDoubleKeyFrame><EasingDoubleKeyFrame KeyTime="0:0:0.64" Value="1"><EasingDoubleKeyFrame.EasingFunction><SineEase EasingMode="EaseInOut"/></EasingDoubleKeyFrame.EasingFunction></EasingDoubleKeyFrame><EasingDoubleKeyFrame KeyTime="0:0:1.6" Value="1"><EasingDoubleKeyFrame.EasingFunction><SineEase EasingMode="EaseInOut"/></EasingDoubleKeyFrame.EasingFunction></EasingDoubleKeyFrame></DoubleAnimationUsingKeyFrames>
             <DoubleAnimationUsingKeyFrames Storyboard.TargetProperty="RenderTransform.ScaleY"><EasingDoubleKeyFrame KeyTime="0:0:0" Value="1"><EasingDoubleKeyFrame.EasingFunction><SineEase EasingMode="EaseInOut"/></EasingDoubleKeyFrame.EasingFunction></EasingDoubleKeyFrame><EasingDoubleKeyFrame KeyTime="0:0:0.14" Value="1.24"><EasingDoubleKeyFrame.EasingFunction><SineEase EasingMode="EaseInOut"/></EasingDoubleKeyFrame.EasingFunction></EasingDoubleKeyFrame><EasingDoubleKeyFrame KeyTime="0:0:0.28" Value="1"><EasingDoubleKeyFrame.EasingFunction><SineEase EasingMode="EaseInOut"/></EasingDoubleKeyFrame.EasingFunction></EasingDoubleKeyFrame><EasingDoubleKeyFrame KeyTime="0:0:0.42" Value="1.14"><EasingDoubleKeyFrame.EasingFunction><SineEase EasingMode="EaseInOut"/></EasingDoubleKeyFrame.EasingFunction></EasingDoubleKeyFrame><EasingDoubleKeyFrame KeyTime="0:0:0.64" Value="1"><EasingDoubleKeyFrame.EasingFunction><SineEase EasingMode="EaseInOut"/></EasingDoubleKeyFrame.EasingFunction></EasingDoubleKeyFrame><EasingDoubleKeyFrame KeyTime="0:0:1.6" Value="1"><EasingDoubleKeyFrame.EasingFunction><SineEase EasingMode="EaseInOut"/></EasingDoubleKeyFrame.EasingFunction></EasingDoubleKeyFrame></DoubleAnimationUsingKeyFrames>
             <DoubleAnimationUsingKeyFrames Storyboard.TargetProperty="Effect.Opacity"><EasingDoubleKeyFrame KeyTime="0:0:0" Value="0"/><EasingDoubleKeyFrame KeyTime="0:0:0.14" Value="0.9"/><EasingDoubleKeyFrame KeyTime="0:0:0.64" Value="0.5"/><EasingDoubleKeyFrame KeyTime="0:0:1.3" Value="0"/><EasingDoubleKeyFrame KeyTime="0:0:1.6" Value="0"/></DoubleAnimationUsingKeyFrames>
           </Storyboard></BeginStoryboard></EventTrigger></TextBlock.Triggers></TextBlock><TextBlock Text="Support project" VerticalAlignment="Center"/></StackPanel></Button>
+        <Button x:Name="SideDiscord" Style="{StaticResource Btn}" Height="28" FontSize="12" Padding="10,0" Margin="0,0,6,14" HorizontalAlignment="Stretch" Background="#20222B" BorderBrush="#33374D" Foreground="#D6D7E0" ToolTip="Join the PSWloader Discord community">
+          <StackPanel Orientation="Horizontal">
+            <Viewbox Width="14" Height="11" Margin="0,0,7,0" VerticalAlignment="Center"><Canvas Width="24" Height="24"><Path Fill="#7280F8" Data="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"/></Canvas></Viewbox>
+            <TextBlock Text="Discord" VerticalAlignment="Center"/>
+          </StackPanel>
+        </Button>
         <StackPanel Orientation="Horizontal"><Rectangle x:Name="SideDot" Width="8" Height="8" Fill="#7A7A75" VerticalAlignment="Center" Margin="0,2,0,0"><Rectangle.Triggers><EventTrigger RoutedEvent="FrameworkElement.Loaded"><BeginStoryboard><Storyboard Timeline.DesiredFrameRate="20"><DoubleAnimation Storyboard.TargetProperty="Opacity" From="1" To="0.35" Duration="0:0:1.2" AutoReverse="True" RepeatBehavior="Forever"><DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut"/></DoubleAnimation.EasingFunction></DoubleAnimation></Storyboard></BeginStoryboard></EventTrigger></Rectangle.Triggers></Rectangle>
           <TextBlock x:Name="SideState" Margin="8,0,0,0" FontSize="12.5" Foreground="#C9C9C4"/></StackPanel>
         <TextBlock x:Name="SideVersion" FontSize="12" Foreground="#7A7A75" Margin="0,6,0,0" TextWrapping="Wrap"/>
@@ -333,6 +373,7 @@ $xaml = @"
       <StackPanel>
         <RadioButton x:Name="NavOverview" Style="{StaticResource Nav}" GroupName="N" Content="Overview" IsChecked="True"/>
         <RadioButton x:Name="NavPower" Style="{StaticResource Nav}" GroupName="N" Content="Power &amp; Fan"/>
+        <RadioButton x:Name="NavGraphics" Style="{StaticResource Nav}" GroupName="N" Content="Graphics"/>
         <RadioButton x:Name="NavHealth" Style="{StaticResource Nav}" GroupName="N" Content="Health"/>
         <RadioButton x:Name="NavTools" Style="{StaticResource Nav}" GroupName="N" Content="Tools"/>
         <RadioButton x:Name="NavUpdates" Style="{StaticResource Nav}" GroupName="N" Content="Updates"/>
@@ -343,18 +384,30 @@ $xaml = @"
   <Grid Grid.Column="1" Margin="28,36,28,20">
     <!-- overview -->
     <Grid x:Name="PageOverview">
-      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
       <DockPanel>
-        <StackPanel x:Name="StatusBanner" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Cursor="Hand" Background="Transparent">
-          <Rectangle x:Name="StatusDot" Width="9" Height="9" Fill="#7A7A75" VerticalAlignment="Center" Margin="0,2,0,0"><Rectangle.Triggers><EventTrigger RoutedEvent="FrameworkElement.Loaded"><BeginStoryboard><Storyboard Timeline.DesiredFrameRate="20"><DoubleAnimation Storyboard.TargetProperty="Opacity" From="1" To="0.35" Duration="0:0:1.2" AutoReverse="True" RepeatBehavior="Forever"><DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut"/></DoubleAnimation.EasingFunction></DoubleAnimation></Storyboard></BeginStoryboard></EventTrigger></Rectangle.Triggers></Rectangle>
-          <TextBlock x:Name="StatusHead" Margin="8,0,0,0" FontSize="13.5" Foreground="#F2F2F0" VerticalAlignment="Center"/>
-          <TextBlock x:Name="StatusText" Margin="8,0,0,0" FontSize="13.5" Foreground="#9A9A95" VerticalAlignment="Center"/>
-          <TextBlock Margin="12,0,0,0" FontSize="13.5" Foreground="$Blue" VerticalAlignment="Center" Text="Health"/>
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+          <StackPanel x:Name="StatusBanner" Orientation="Horizontal" VerticalAlignment="Center" Cursor="Hand" Background="Transparent" ToolTip="Health">
+            <Rectangle x:Name="StatusDot" Width="9" Height="9" Fill="#7A7A75" VerticalAlignment="Center" Margin="0,2,0,0"><Rectangle.Triggers><EventTrigger RoutedEvent="FrameworkElement.Loaded"><BeginStoryboard><Storyboard Timeline.DesiredFrameRate="20"><DoubleAnimation Storyboard.TargetProperty="Opacity" From="1" To="0.35" Duration="0:0:1.2" AutoReverse="True" RepeatBehavior="Forever"><DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut"/></DoubleAnimation.EasingFunction></DoubleAnimation></Storyboard></BeginStoryboard></EventTrigger></Rectangle.Triggers></Rectangle>
+            <TextBlock x:Name="StatusHead" Margin="8,0,0,0" FontSize="13.5" Foreground="#F2F2F0" VerticalAlignment="Center"/>
+            <TextBlock x:Name="StatusText" Margin="8,0,0,0" FontSize="13.5" Foreground="#9A9A95" VerticalAlignment="Center"/>
+          </StackPanel>
+          <Border Width="1" Height="14" Background="#343434" Margin="11,0" VerticalAlignment="Center"/>
+          <Button x:Name="OverviewScanBtn" Content="Scan now" Style="{StaticResource Btn}" Height="24" Padding="10,0" FontSize="11.5" Background="#20252E" BorderBrush="#354252" Foreground="#66B0FF" VerticalAlignment="Center" Cursor="Hand"/>
+          <Border x:Name="OverviewScanProg" Visibility="Collapsed" Background="#1D2430" BorderBrush="#32465E" BorderThickness="1" CornerRadius="6" Padding="9,3" Cursor="Hand" VerticalAlignment="Center">
+            <StackPanel Orientation="Horizontal">
+              <StackPanel x:Name="OverviewScanDots" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,7,0"/>
+              <TextBlock x:Name="OverviewScanCount" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="11.5" Foreground="#B8D4F5" VerticalAlignment="Center"/>
+            </StackPanel>
+          </Border>
         </StackPanel>
         <TextBlock Text="Overview" Style="{StaticResource Head}"/></DockPanel>
-      <Border Grid.Row="1" Style="{StaticResource Card}" Margin="0,14,0,12"><UniformGrid x:Name="Facts" Rows="1"/></Border>
-      <UniformGrid x:Name="Tiles" Grid.Row="2" Columns="2" Margin="0,0,-12,0"/>
-      <Grid Grid.Row="3"><Grid.ColumnDefinitions><ColumnDefinition Width="1.25*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+      <Border Grid.Row="1" Style="{StaticResource Card}" Margin="0,12,0,8"><UniformGrid x:Name="Facts" Rows="1"/></Border>
+      <Border x:Name="GlobalSpanBar" Grid.Row="2" HorizontalAlignment="Left" Background="#1E1E1E" BorderBrush="#2E2E2E" BorderThickness="1" CornerRadius="7" Padding="2" Margin="0,0,0,8">
+        <StackPanel x:Name="GlobalSpanStack" Orientation="Horizontal"/>
+      </Border>
+      <UniformGrid x:Name="Tiles" Grid.Row="3" Columns="2" Margin="0,0,-12,0"/>
+      <Grid Grid.Row="4"><Grid.ColumnDefinitions><ColumnDefinition Width="1.25*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
         <Border Style="{StaticResource Card}" Padding="16,10,16,6"><DockPanel><TextBlock DockPanel.Dock="Top" Style="{StaticResource Cap}" Text="HARDWARE" Margin="0,0,0,4"/><StackPanel x:Name="Specs"/></DockPanel></Border>
         <Border Grid.Column="2" Style="{StaticResource Card}" Padding="16,10,16,6"><DockPanel>
           <DockPanel DockPanel.Dock="Top" Margin="0,0,0,4"><TextBlock x:Name="DiskLive" DockPanel.Dock="Right" FontSize="12" Foreground="#8A8A85"/><TextBlock Style="{StaticResource Cap}" Text="STORAGE"/></DockPanel>
@@ -385,13 +438,13 @@ $xaml = @"
             <Border x:Name="PwrEff" Background="#242424" BorderBrush="#343434" BorderThickness="1" CornerRadius="6" Padding="14,10" Margin="0,0,10,0" Cursor="Hand">
               <StackPanel>
                 <TextBlock Text="Efficiency" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="14" Foreground="#F2F2F0"/>
-                <TextBlock Text="CPU up to 2.4 GHz, GPU up to 1.6 GHz, clocks down when idle &#x00B7; Quietest, saves power" FontSize="12" Foreground="#9A9A95" Margin="0,3,0,0" TextWrapping="Wrap"/>
+                <TextBlock x:Name="PwrEffDesc" Text="CPU up to 2.4 GHz, GPU up to 1.6 GHz, clocks down when idle &#x00B7; Quietest, saves power" FontSize="12" Foreground="#9A9A95" Margin="0,3,0,0" TextWrapping="Wrap"/>
               </StackPanel>
             </Border>
             <Border x:Name="PwrOc" Background="#1D2B3D" BorderBrush="#3A86E0" BorderThickness="1.5" CornerRadius="6" Padding="14,10" Margin="0,0,10,0" Cursor="Hand">
               <StackPanel>
                 <TextBlock Text="Performance" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="14" Foreground="#FFFFFF"/>
-                <TextBlock Text="Maximum CPU and GPU clocks under load, clocks down when idle, quiet fan &#x00B7; Default" FontSize="12" Foreground="#C8DCF5" Margin="0,3,0,0" TextWrapping="Wrap"/>
+                <TextBlock x:Name="PwrOcDesc" Text="CPU up to 3.5 GHz, GPU up to 2.23 GHz, clocks down when idle &#x00B7; Default" FontSize="12" Foreground="#C8DCF5" Margin="0,3,0,0" TextWrapping="Wrap"/>
                 <!-- v1.8.8: all 40 compute units of the base PS5 (GPU driver CuMode 40), off by default -->
                 <Border x:Name="CuLine" Height="1" Background="#26FFFFFF" Margin="0,9,0,7"/>
                 <DockPanel x:Name="CuRow">
@@ -402,6 +455,12 @@ $xaml = @"
                     <Border Background="#333A86E0" CornerRadius="3" Padding="5,1" Margin="8,0,0,0" VerticalAlignment="Center"><TextBlock Text="EXPERIMENTAL" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="9.5" Foreground="#8FB8EA"/></Border>
                   </StackPanel>
                 </DockPanel>
+                <!-- PS5 Pro (Viola): dedicated 60-CU / firmware status bar instead of base-PS5 CuUnlock -->
+                <Border x:Name="ProGpuLine" Height="1" Background="#26FFFFFF" Margin="0,9,0,7" Visibility="Collapsed"/>
+                <StackPanel x:Name="ProGpuRow" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed">
+                  <Ellipse x:Name="ProGpuDot" Width="7" Height="7" Fill="#3EC96A" VerticalAlignment="Center" Margin="0,1,8,0"/>
+                  <TextBlock x:Name="ProGpuText" Text="" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="12" Foreground="#D8E8FA" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                </StackPanel>
               </StackPanel>
             </Border>
           </UniformGrid>
@@ -460,30 +519,42 @@ $xaml = @"
           </Popup>
         </StackPanel>
       </Border>
-      <Border Grid.Row="3" Style="{StaticResource Card}" Padding="16,12">
+      <Border Grid.Row="3" Style="{StaticResource Card}" Padding="16,10">
         <Grid>
-          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-          <DockPanel Margin="0,0,0,10">
-            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-              <Button x:Name="FanSilent" Style="{StaticResource Btn}" Content="Silent" Height="28" Padding="12,0" FontSize="12" Margin="0,0,6,0"/>
-              <Button x:Name="FanBalanced" Style="{StaticResource Primary}" Content="Balanced" Height="28" Padding="12,0" FontSize="12" Margin="0,0,6,0"/>
-              <Button x:Name="FanPerf" Style="{StaticResource Btn}" Content="Performance" Height="28" Padding="12,0" FontSize="12" Margin="0,0,6,0"/>
-              <Button x:Name="FanCustom" Style="{StaticResource Btn}" Content="Custom" Height="28" Padding="12,0" FontSize="12"/>
-            </StackPanel>
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+          <DockPanel Margin="0,0,0,8">
+            <Border DockPanel.Dock="Right" Background="#181818" BorderBrush="#2E2E2E" BorderThickness="1" CornerRadius="6" Padding="3" VerticalAlignment="Center">
+              <StackPanel Orientation="Horizontal">
+                <Button x:Name="FanDefault" Style="{StaticResource Primary}" Content="Default" Height="26" Padding="12,0" FontSize="12" Margin="0,0,3,0"/>
+                <Button x:Name="FanCustom" Style="{StaticResource Btn}" Content="Custom" Height="26" Padding="12,0" FontSize="12"/>
+              </StackPanel>
+            </Border>
             <StackPanel VerticalAlignment="Center">
-              <TextBlock Style="{StaticResource Cap}" Text="FAN CURVE"/>
-              <TextBlock x:Name="FanHint" FontSize="12" Foreground="#8A8A85" Margin="0,2,0,0" Text="Drag points to adjust &#x00B7; Click graph to add (max 8) &#x00B7; Right-click point to remove"/>
+              <TextBlock Style="{StaticResource Cap}" Text="FAN CURVE" VerticalAlignment="Center"/>
+              <TextBlock x:Name="FanHint" FontSize="12" Foreground="#8A8A85" Margin="0,3,0,0" Visibility="Hidden" Text="Leftclick: Add Point (max. 8), Rightclick: Remove Point"/>
             </StackPanel>
           </DockPanel>
-          <Border Grid.Row="1" Background="#161616" BorderBrush="#2C2C2C" BorderThickness="1" CornerRadius="6" Padding="4" Margin="0,0,0,12">
-            <Canvas x:Name="FanCanvas" Background="Transparent" ClipToBounds="True" Cursor="Cross"/>
+          <Border x:Name="FanProfileBar" Grid.Row="1" MinHeight="36" Background="#181818" BorderBrush="#2C2C2C" BorderThickness="1" CornerRadius="6" Padding="8,5" Margin="0,0,0,8" Visibility="Hidden">
+            <DockPanel>
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                <Button x:Name="FanProfRename" Style="{StaticResource Btn}" Content="Rename" Height="24" Padding="10,0" FontSize="11.5" Visibility="Collapsed"/>
+                <Button x:Name="FanProfDelete" Style="{StaticResource Btn}" Content="Delete" Height="24" Padding="10,0" FontSize="11.5" Margin="6,0,0,0" Visibility="Collapsed"/>
+              </StackPanel>
+              <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <WrapPanel x:Name="FanProfList" Orientation="Horizontal" VerticalAlignment="Center"/>
+                <Button x:Name="FanProfAdd" Style="{StaticResource Btn}" Content="+ New profile" Height="24" Padding="10,0" FontSize="11.5" Foreground="#BBD6F7" Background="#1D2B3D" BorderBrush="#345075"/>
+              </WrapPanel>
+            </DockPanel>
           </Border>
-          <DockPanel Grid.Row="2">
-            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-              <Button x:Name="FanReset" Style="{StaticResource Btn}" Content="Reset" Margin="0,0,8,0"/>
-              <Button x:Name="FanApply" Style="{StaticResource Primary}" Content="Apply" MinWidth="92"/>
+          <Border Grid.Row="2" Background="#161616" BorderBrush="#2C2C2C" BorderThickness="1" CornerRadius="6" Padding="4" Margin="0,0,0,6">
+            <Canvas x:Name="FanCanvas" Background="Transparent" ClipToBounds="True" Cursor="Arrow"/>
+          </Border>
+          <DockPanel x:Name="FanFooter" Grid.Row="3" MinHeight="34" Margin="0,4,0,0" Visibility="Hidden">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+              <Button x:Name="FanApply" Style="{StaticResource Primary}" Content="Apply" Margin="0,0,8,0" Visibility="Hidden"/>
+              <Button x:Name="FanReset" Style="{StaticResource Btn}" Content="Reset" Visibility="Hidden"/>
             </StackPanel>
-            <TextBlock x:Name="PwrStatus" FontSize="12.5" Foreground="#9A9A95" VerticalAlignment="Center" Text="Changes apply live within 1 second &#x00B7; Emergency 100 % at 90 &#x00B0;C."/>
+            <TextBlock x:Name="PwrStatus" FontSize="12.5" Foreground="#9A9A95" VerticalAlignment="Center" Text=""/>
           </DockPanel>
         </Grid>
       </Border>
@@ -507,17 +578,45 @@ $xaml = @"
           <StackPanel x:Name="HealthList" Margin="0,0,12,0"/></ScrollViewer></Border>
     </Grid>
     <!-- tools -->
-    <StackPanel x:Name="PageTools" Visibility="Collapsed">
+    <Grid x:Name="PageTools" Visibility="Collapsed">
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
       <TextBlock Text="Tools" Style="{StaticResource Head}" Margin="0,0,0,14"/>
-      <Border Style="{StaticResource Card}"><StackPanel x:Name="ToolsHelp"/></Border>
-      <Border Style="{StaticResource Card}" Padding="22,14" Margin="0,12,0,0">
-        <DockPanel>
-          <CheckBox x:Name="ToolAutostart" DockPanel.Dock="Right" Style="{StaticResource Switch}" VerticalAlignment="Center" Margin="16,0,0,0"/>
-          <StackPanel><TextBlock Text="Start with Windows" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="14" Foreground="#F2F2F0"/>
-            <TextBlock FontSize="12.5" Foreground="#9A9A95" TextWrapping="Wrap" Text="Open the PSWloader Dashboard in front when you sign in. Closing it keeps it running in the notification area, where it keeps checking PSWloader and notifies you of problems."/></StackPanel>
-        </DockPanel>
-      </Border>
-    </StackPanel>
+      <ScrollViewer Grid.Row="1" x:Name="ToolsScroll" VerticalScrollBarVisibility="Auto">
+        <ScrollViewer.Resources><Style TargetType="ScrollBar"><Setter Property="Width" Value="8"/><Setter Property="MinWidth" Value="8"/><Setter Property="Template"><Setter.Value>
+          <ControlTemplate TargetType="ScrollBar"><Track x:Name="PART_Track" IsDirectionReversed="True"><Track.Thumb><Thumb><Thumb.Template>
+            <ControlTemplate TargetType="Thumb"><Border Background="#3C3C3C" CornerRadius="4" Margin="0,4"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb></Track></ControlTemplate>
+        </Setter.Value></Setter></Style></ScrollViewer.Resources>
+        <StackPanel Margin="0,0,10,0">
+          <Border Style="{StaticResource Card}"><StackPanel x:Name="ToolsHelp"/></Border>
+          <Border Style="{StaticResource Card}" Padding="22,14" Margin="0,12,0,0">
+            <DockPanel>
+              <CheckBox x:Name="ToolAutostart" DockPanel.Dock="Right" Style="{StaticResource Switch}" VerticalAlignment="Center" Margin="16,0,0,0"/>
+              <StackPanel><TextBlock Text="Start with Windows" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="14" Foreground="#F2F2F0"/>
+                <TextBlock FontSize="12.5" Foreground="#9A9A95" TextWrapping="Wrap" Text="Open the PSWloader Dashboard in front when you sign in. Closing it keeps it running in the notification area, where it keeps checking PSWloader and notifies you of problems."/></StackPanel>
+            </DockPanel>
+          </Border>
+          <Border Style="{StaticResource Card}" Padding="20,14" Margin="0,12,0,4">
+            <StackPanel>
+              <Button x:Name="ToolsTweaksToggle" Cursor="Hand" Focusable="False" Background="Transparent" BorderThickness="0" Padding="0" HorizontalContentAlignment="Stretch">
+                <Button.Template><ControlTemplate TargetType="Button"><Border Background="Transparent"><ContentPresenter/></Border></ControlTemplate></Button.Template>
+                <DockPanel>
+                  <TextBlock x:Name="ToolsTweaksArrow" DockPanel.Dock="Right" Text="&#x25B8;" FontSize="15" Foreground="#9A9A95" VerticalAlignment="Center"/>
+                  <TextBlock x:Name="ToolsTweaksStatus" DockPanel.Dock="Right" FontSize="12" Foreground="#8FB8EC" VerticalAlignment="Center" Margin="0,0,12,0" Visibility="Collapsed"/>
+                  <StackPanel>
+                    <TextBlock Text="Windows tweaks" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="13.5" Foreground="#F2F2F0"/>
+                    <TextBlock Text="Explorer, context menu, taskbar and appearance options" FontSize="12" Foreground="#8A8A85" Margin="0,2,0,0"/>
+                  </StackPanel>
+                </DockPanel>
+              </Button>
+              <StackPanel x:Name="ToolsTweaksBody" Visibility="Collapsed" Margin="0,12,0,0">
+                <Border Height="1" Background="#2E2E2E" Margin="0,0,0,2"/>
+                <StackPanel x:Name="ToolsTweaks"/>
+              </StackPanel>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </ScrollViewer>
+    </Grid>
     <!-- updates -->
     <StackPanel x:Name="PageUpdates" Visibility="Collapsed">
       <TextBlock Text="Updates" Style="{StaticResource Head}" Margin="0,0,0,14"/>
@@ -539,6 +638,13 @@ $xaml = @"
             <StackPanel>
               <TextBlock x:Name="UpdAskHead" Text="The update is downloaded" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="15.5" Foreground="#FFFFFF"/>
               <TextBlock x:Name="UpdAskText" FontSize="12.5" Foreground="#C9D6E6" Margin="0,6,0,0" TextWrapping="Wrap" Text="Start update: the screen switches to the update view, keyboard and mouse pause, and the console restarts by itself when the update is installed. Save your work first."/>
+            </StackPanel>
+          </Border>
+          <Border x:Name="UpdElfWarn" Visibility="Collapsed" Background="#332614" BorderBrush="#E5A038" BorderThickness="1.5" CornerRadius="10" Padding="18,14" Margin="0,0,0,16">
+            <StackPanel>
+              <TextBlock x:Name="UpdElfWarnHead" Text="PSWloader.elf update required" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="15.5" Foreground="#FFD166"/>
+              <TextBlock x:Name="UpdElfWarnText" FontSize="12.5" Foreground="#F5E6C8" Margin="0,6,0,0" TextWrapping="Wrap"/>
+              <Button x:Name="UpdElfOpen" Style="{StaticResource Btn}" HorizontalAlignment="Left" Content="Open releases" Margin="0,12,0,0"/>
             </StackPanel>
           </Border>
           <Border x:Name="UpdResult" Visibility="Collapsed" Background="#1E2A20" BorderBrush="#4E9A58" BorderThickness="1" CornerRadius="10" Padding="18,14" Margin="0,0,0,16">
@@ -571,36 +677,59 @@ $xaml = @"
       </Border>
     </StackPanel>
     <!-- support (v1.7): a page of the Dashboard, opened by "Support project" in the sidebar -->
-    <StackPanel x:Name="PageSupport" Visibility="Collapsed">
+    <Grid x:Name="PageSupport" Visibility="Collapsed">
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
       <TextBlock Text="Support PSWloader" Style="{StaticResource Head}" Margin="0,0,0,14"/>
-      <Border Style="{StaticResource Card}" Padding="26,24">
-        <Grid>
-          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-          <StackPanel Margin="0,0,32,0">
-            <TextBlock FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="18" Foreground="#F2F2F0" TextWrapping="Wrap" Text="Thank you for wanting to support PSWloader!"/>
-            <TextBlock FontSize="13.5" LineHeight="21" Foreground="#DADAD5" TextWrapping="Wrap" Margin="0,10,0,0"
-                       Text="PSWloader is a personal project without commercial purpose, built in my free time. If you enjoy using it, a contribution on Buy Me a Coffee is a great way to say thanks and helps the project keep going."/>
-            <Border Background="#1B2636" BorderBrush="#2A4466" BorderThickness="1" CornerRadius="10" Padding="16,12" Margin="0,18,0,0">
-              <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                <TextBlock Text="&#x2665;" Foreground="#E5534B" FontSize="16" Margin="0,0,12,0" VerticalAlignment="Top"/>
-                <TextBlock Grid.Column="1" FontSize="13.5" LineHeight="21" Foreground="#DADAD5" TextWrapping="Wrap"
-                           Text="Every supporter will be listed in the Dashboard and in the update notes of future releases - with the name you use on Buy Me a Coffee."/></Grid>
-            </Border>
-            <TextBlock FontSize="13.5" Foreground="#9A9A95" TextWrapping="Wrap" Margin="0,18,0,14" Text="Open the page with the button, or scan the code with your phone."/>
-            <Button x:Name="SupportOpen" Style="{StaticResource Btn}" HorizontalAlignment="Left" Background="#FFDD00" BorderBrush="#FFDD00" Foreground="#1B1B1B" Content="Open Buy Me a Coffee"/>
-          </StackPanel>
-          <Border Grid.Column="1" VerticalAlignment="Top" Background="#242424" BorderBrush="#333333" BorderThickness="1" CornerRadius="12" Padding="14,14,14,8">
-            <StackPanel>
-              <Border Background="White" CornerRadius="6" Padding="12"><Image x:Name="SupportQr" Width="150" Height="150" RenderOptions.BitmapScalingMode="NearestNeighbor"/></Border>
-              <TextBlock Text="Scan with Phone" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="13" Foreground="#B4B4AE" HorizontalAlignment="Center" Margin="0,8,0,0"/>
-            </StackPanel>
+      <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <ScrollViewer.Resources><Style TargetType="ScrollBar"><Setter Property="Width" Value="8"/><Setter Property="MinWidth" Value="8"/><Setter Property="Template"><Setter.Value>
+          <ControlTemplate TargetType="ScrollBar"><Track x:Name="PART_Track" IsDirectionReversed="True"><Track.Thumb><Thumb><Thumb.Template>
+            <ControlTemplate TargetType="Thumb"><Border Background="#3C3C3C" CornerRadius="4" Margin="0,4"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb></Track></ControlTemplate>
+        </Setter.Value></Setter></Style></ScrollViewer.Resources>
+        <StackPanel Margin="0,0,10,0">
+          <Border Style="{StaticResource Card}" Padding="22,20">
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <StackPanel Margin="0,0,28,0">
+                <TextBlock FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="18" Foreground="#F2F2F0" TextWrapping="Wrap" Text="Thank you for wanting to support PSWloader!"/>
+                <TextBlock FontSize="13.5" LineHeight="21" Foreground="#DADAD5" TextWrapping="Wrap" Margin="0,10,0,0"
+                           Text="PSWloader is a personal project without commercial purpose, built in my free time. If you enjoy using it, a contribution on Buy Me a Coffee is a great way to say thanks and helps the project keep going."/>
+                <Border Background="#1B2636" BorderBrush="#2A4466" BorderThickness="1" CornerRadius="10" Padding="16,12" Margin="0,16,0,0">
+                  <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="&#x2665;" Foreground="#E5534B" FontSize="16" Margin="0,0,12,0" VerticalAlignment="Top"/>
+                    <TextBlock Grid.Column="1" FontSize="13.5" LineHeight="21" Foreground="#DADAD5" TextWrapping="Wrap"
+                               Text="Every supporter will be listed in the Dashboard and in the update notes of future releases - with the name you use on Buy Me a Coffee."/></Grid>
+                </Border>
+                <TextBlock FontSize="13.5" Foreground="#9A9A95" TextWrapping="Wrap" Margin="0,16,0,12" Text="Open the page with the button, or scan the code with your phone."/>
+                <Button x:Name="SupportOpen" Style="{StaticResource Btn}" HorizontalAlignment="Left" Background="#FFDD00" BorderBrush="#FFDD00" Foreground="#1B1B1B" Content="Open Buy Me a Coffee"/>
+              </StackPanel>
+              <Border Grid.Column="1" VerticalAlignment="Top" Background="#242424" BorderBrush="#333333" BorderThickness="1" CornerRadius="12" Padding="12,12,12,8">
+                <StackPanel>
+                  <Border Background="White" CornerRadius="6" Padding="10"><Image x:Name="SupportQr" Width="138" Height="138" RenderOptions.BitmapScalingMode="NearestNeighbor"/></Border>
+                  <TextBlock Text="Scan with Phone" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="13" Foreground="#B4B4AE" HorizontalAlignment="Center" Margin="0,8,0,0"/>
+                </StackPanel>
+              </Border>
+            </Grid>
           </Border>
-        </Grid>
-      </Border>
-      <TextBlock FontSize="12" Foreground="#8C8C87" TextWrapping="Wrap" Margin="4,12,4,0">
-        <Run Text="Thanks to our Supporters!: " Foreground="#B4B4AE" FontWeight="SemiBold"/><Run Text="melongasoil, nolla58, OMEGA-ALMIGHTY, blackie chan, Raiyan Hussain"/><Run Text=" &amp; all other supporters"/>
-      </TextBlock>
-    </StackPanel>
+          <Border Style="{StaticResource Card}" Padding="20,14" Margin="0,12,0,0">
+            <DockPanel>
+              <Button x:Name="SupportDiscord" DockPanel.Dock="Right" Style="{StaticResource Btn}" Height="30" FontSize="12.5" Padding="14,0" VerticalAlignment="Center" Margin="16,0,0,0" Background="#232534" BorderBrush="#3C426B" Foreground="#E4E6F2" ToolTip="Join the PSWloader Discord community">
+                <StackPanel Orientation="Horizontal">
+                  <Viewbox Width="15" Height="12" Margin="0,0,7,0" VerticalAlignment="Center"><Canvas Width="24" Height="24"><Path Fill="#7986FA" Data="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"/></Canvas></Viewbox>
+                  <TextBlock Text="Discord" VerticalAlignment="Center"/>
+                </StackPanel>
+              </Button>
+              <StackPanel VerticalAlignment="Center">
+                <TextBlock Text="Community" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="14" Foreground="#F2F2F0"/>
+                <TextBlock Text="Join the PSWloader Discord for help, testing, and updates." FontSize="12.5" Foreground="#9A9A95" Margin="0,2,0,0" TextWrapping="Wrap"/>
+              </StackPanel>
+            </DockPanel>
+          </Border>
+          <TextBlock FontSize="12" Foreground="#8C8C87" TextWrapping="Wrap" Margin="4,12,4,4">
+            <Run Text="Thanks to our Supporters!: " Foreground="#B4B4AE" FontWeight="SemiBold"/><Run Text="melongasoil, nolla58, blackie chan, Raiyan Hussain, the_mentoe, W"/><Run Text=" &amp; all other supporters"/>
+          </TextBlock>
+        </StackPanel>
+      </ScrollViewer>
+    </Grid>
     <!-- v1.9.2: "What's new" - a page of the Dashboard (no window); the cards come from psw-welcome.ps1 -NewsJson -->
     <StackPanel x:Name="PageWhatsNew" Visibility="Collapsed">
       <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
@@ -636,41 +765,6 @@ $xaml = @"
       </Border>
     </StackPanel>
     <!-- v1.3.4-r7: Dedicated GPU memory (VRAM) page inside the Dashboard window (native PageCu style, no popup; 1.0..8.0 GB in 0.5 GB steps) -->
-    <StackPanel x:Name="PageVram" Visibility="Collapsed">
-      <TextBlock Text="Dedicated GPU memory (VRAM)" Style="{StaticResource Head}" Margin="0,0,0,14"/>
-      <Border Style="{StaticResource Card}" Padding="26,24">
-        <StackPanel>
-          <TextBlock Text="Choose how much memory is reserved for the graphics card. The rest stays available to Windows as system memory." FontSize="13.5" LineHeight="21" Foreground="#DADAD5" TextWrapping="Wrap"/>
-          <DockPanel Margin="0,20,0,10">
-            <TextBlock x:Name="VramActive" DockPanel.Dock="Right" Text="" FontSize="12.5" Foreground="#8A8A85" VerticalAlignment="Center"/>
-            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-              <TextBlock x:Name="VramVal" Text="6.0 GB" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="20" Foreground="#3EC96A" VerticalAlignment="Center"/>
-              <TextBlock x:Name="VramSplit" Text="" FontSize="12.5" Foreground="#8A8A85" Margin="12,2,0,0" VerticalAlignment="Center"/>
-            </StackPanel>
-          </DockPanel>
-          <Grid Margin="0,2,0,0">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <Button x:Name="VramMinus" Content="-" Style="{StaticResource Btn}" Width="34" Height="30" Padding="0" FontSize="15"/>
-            <Slider x:Name="VramSlider" Grid.Column="1" Style="{StaticResource PswSlider}" Minimum="1.0" Maximum="8.0" Value="6.0" TickFrequency="0.5" IsSnapToTickEnabled="True" SmallChange="0.5" LargeChange="1.0" VerticalAlignment="Center" Margin="12,0"/>
-            <Button x:Name="VramPlus" Grid.Column="2" Content="+" Style="{StaticResource Btn}" Width="34" Height="30" Padding="0" FontSize="15"/>
-          </Grid>
-          <DockPanel Margin="46,4,46,0">
-            <TextBlock DockPanel.Dock="Right" Text="8.0 GB" FontSize="11.5" Foreground="#7A7A75"/>
-            <TextBlock Text="1.0 GB" FontSize="11.5" Foreground="#7A7A75"/>
-          </DockPanel>
-          <StackPanel Orientation="Horizontal" Margin="0,14,0,0" VerticalAlignment="Center">
-            <Ellipse x:Name="VramDot" Width="8" Height="8" Fill="#3EC96A" Margin="0,1,8,0" VerticalAlignment="Center"/>
-            <TextBlock x:Name="VramZoneText" Text="Recommended for gaming" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="13" Foreground="#3EC96A" VerticalAlignment="Center"/>
-          </StackPanel>
-          <TextBlock x:Name="VramFoot" Text="Takes effect after a restart." FontSize="13" LineHeight="20" Foreground="#9A9A95" TextWrapping="Wrap" Margin="0,18,0,18"/>
-          <StackPanel Orientation="Horizontal">
-            <Button x:Name="VramApply" Style="{StaticResource Primary}" Content="Apply"/>
-            <Button x:Name="VramRestart" Style="{StaticResource Btn}" Margin="10,0,0,0" Content="Restart now" Visibility="Collapsed"/>
-            <Button x:Name="VramBack" Style="{StaticResource Btn}" Margin="10,0,0,0" Content="Close"/>
-          </StackPanel>
-        </StackPanel>
-      </Border>
-    </StackPanel>
     <!-- v1.9.11: troubleshooting report integrated directly as a Dashboard page (no floating popup, full width, no clipped text) -->
     <Grid x:Name="PageFixReport" Visibility="Collapsed">
       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -686,6 +780,214 @@ $xaml = @"
         <Button x:Name="FixRepOpen" Style="{StaticResource Btn}" Content="Open report" Margin="0,0,12,0"/>
         <Button x:Name="FixRepClose" Style="{StaticResource Btn}" Content="Close"/>
       </StackPanel>
+    </Grid>
+    <!-- graphics (v1.4-beta-r1: single-location VRAM allocation, clean game settings, shader caches & collapsible advanced driver options) -->
+    <Grid x:Name="PageGraphics" Visibility="Collapsed">
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+      <TextBlock Text="Graphics" Style="{StaticResource Head}" Margin="0,0,0,14"/>
+      <ScrollViewer x:Name="GfxScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto">
+        <ScrollViewer.Resources><Style TargetType="ScrollBar"><Setter Property="Width" Value="8"/><Setter Property="MinWidth" Value="8"/><Setter Property="Template"><Setter.Value>
+          <ControlTemplate TargetType="ScrollBar"><Track x:Name="PART_Track" IsDirectionReversed="True"><Track.Thumb><Thumb><Thumb.Template>
+            <ControlTemplate TargetType="Thumb"><Border Background="#3C3C3C" CornerRadius="4" Margin="0,4"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb></Track></ControlTemplate>
+        </Setter.Value></Setter></Style></ScrollViewer.Resources>
+        <StackPanel Margin="0,0,10,0">
+          <!-- Card 1: Console GPU & Driver overview (adapts cleanly for Non-Pro Oberon vs PS5 Pro Viola) -->
+          <Border Style="{StaticResource Card}" Padding="20,16" Margin="0,0,0,12">
+            <StackPanel>
+              <DockPanel>
+                <Border x:Name="GfxProBadge" DockPanel.Dock="Right" Background="#1F2E24" BorderBrush="#2D5A3C" BorderThickness="1" CornerRadius="12" Padding="10,3" VerticalAlignment="Center" Visibility="Collapsed">
+                  <StackPanel Orientation="Horizontal">
+                    <Ellipse x:Name="GfxProDot" Width="7" Height="7" Fill="#3EC96A" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                    <TextBlock x:Name="GfxProBadgeText" Text="PS5 Pro Viola" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="11.5" Foreground="#3EC96A" VerticalAlignment="Center"/>
+                  </StackPanel>
+                </Border>
+                <StackPanel>
+                  <TextBlock Style="{StaticResource Cap}" Text="GRAPHICS"/>
+                  <TextBlock x:Name="GfxGpuTitle" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="15.5" Foreground="#F2F2F0" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                </StackPanel>
+              </DockPanel>
+              <TextBlock x:Name="GfxSumLine" FontSize="12.5" Foreground="#9A9A95" Margin="0,6,0,0" TextWrapping="Wrap"/>
+              <TextBlock x:Name="GfxProSub" FontSize="12.5" Foreground="#9A9A95" Margin="0,4,0,0" TextWrapping="Wrap" Visibility="Collapsed"/>
+            </StackPanel>
+          </Border>
+          <!-- Card 2: Dedicated GPU Memory (VRAM) - single unified place -->
+          <Border Style="{StaticResource Card}" Padding="20,16" Margin="0,0,0,12">
+            <StackPanel>
+              <TextBlock Style="{StaticResource Cap}" Text="VIDEO MEMORY (VRAM)"/>
+              <TextBlock Text="Choose how much memory is reserved for the graphics card. The rest stays available to Windows as system memory." FontSize="12.5" Foreground="#9A9A95" TextWrapping="Wrap" Margin="0,4,0,12"/>
+              <DockPanel Margin="0,0,0,8">
+                <TextBlock x:Name="VramActive" DockPanel.Dock="Right" Text="" FontSize="12.5" Foreground="#8A8A85" VerticalAlignment="Center"/>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                  <TextBlock x:Name="VramVal" Text="6.0 GB" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="19" Foreground="#3EC96A" VerticalAlignment="Center"/>
+                  <TextBlock x:Name="VramSplit" Text="" FontSize="12.5" Foreground="#8A8A85" Margin="10,2,0,0" VerticalAlignment="Center"/>
+                </StackPanel>
+              </DockPanel>
+              <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <Button x:Name="VramMinus" Content="-" Style="{StaticResource Btn}" Width="34" Height="30" Padding="0" FontSize="15"/>
+                <Slider x:Name="VramSlider" Grid.Column="1" Style="{StaticResource PswSlider}" Minimum="1.0" Maximum="8.0" Value="6.0" TickFrequency="0.5" IsSnapToTickEnabled="True" SmallChange="0.5" LargeChange="1.0" VerticalAlignment="Center" Margin="12,0"/>
+                <Button x:Name="VramPlus" Grid.Column="2" Content="+" Style="{StaticResource Btn}" Width="34" Height="30" Padding="0" FontSize="15"/>
+              </Grid>
+              <DockPanel Margin="46,4,46,0">
+                <TextBlock DockPanel.Dock="Right" Text="8.0 GB" FontSize="11.5" Foreground="#7A7A75"/>
+                <TextBlock Text="1.0 GB" FontSize="11.5" Foreground="#7A7A75"/>
+              </DockPanel>
+              <DockPanel Margin="0,12,0,0">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                  <Button x:Name="VramApply" Style="{StaticResource Primary}" Content="Apply" Height="30" Padding="14,0"/>
+                  <Button x:Name="VramRestart" Style="{StaticResource Btn}" Margin="8,0,0,0" Content="Restart now" Height="30" Padding="14,0" Visibility="Collapsed"/>
+                </StackPanel>
+                <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                  <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Ellipse x:Name="VramDot" Width="8" Height="8" Fill="#3EC96A" Margin="0,1,7,0" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="VramZoneText" Text="Recommended for gaming" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="12.5" Foreground="#3EC96A" VerticalAlignment="Center"/>
+                  </StackPanel>
+                  <TextBlock x:Name="VramFoot" Text="Takes effect after a restart." FontSize="12" Foreground="#9A9A95" Margin="0,3,0,0" TextWrapping="Wrap"/>
+                </StackPanel>
+              </DockPanel>
+            </StackPanel>
+          </Border>
+          <!-- Card 3: Game Settings (approachable everyday options) -->
+          <Border Style="{StaticResource Card}" Padding="20,16" Margin="0,0,0,12">
+            <StackPanel>
+              <TextBlock Style="{StaticResource Cap}" Text="GAME SETTINGS"/>
+              <TextBlock Text="Applies when launching new DirectX 11/12, Vulkan, and OpenGL games." FontSize="12.5" Foreground="#9A9A95" Margin="0,3,0,10"/>
+              <Grid Margin="0,4,0,4"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <StackPanel VerticalAlignment="Center" Margin="0,0,14,0"><TextBlock Text="Frame rate limit" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="13.5" Foreground="#F2F2F0"/><TextBlock Text="Caps rendered FPS across games." FontSize="12" Foreground="#8A8A85"/></StackPanel>
+                <ComboBox x:Name="GfxFps" Grid.Column="1" Style="{StaticResource PswCombo}" VerticalAlignment="Center">
+                  <ComboBoxItem Content="App decides" Tag=""/><ComboBoxItem Content="30 FPS" Tag="30"/><ComboBoxItem Content="40 FPS" Tag="40"/><ComboBoxItem Content="60 FPS" Tag="60"/><ComboBoxItem Content="90 FPS" Tag="90"/><ComboBoxItem Content="120 FPS" Tag="120"/><ComboBoxItem Content="144 FPS" Tag="144"/><ComboBoxItem Content="165 FPS" Tag="165"/><ComboBoxItem Content="240 FPS" Tag="240"/>
+                </ComboBox>
+              </Grid>
+              <Border Height="1" Background="#2A2A2A" Margin="0,8"/>
+              <Grid Margin="0,4,0,4"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <StackPanel VerticalAlignment="Center" Margin="0,0,14,0"><TextBlock Text="Vertical sync (VSync)" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="13.5" Foreground="#F2F2F0"/><TextBlock Text="Synchronize frames to display refresh." FontSize="12" Foreground="#8A8A85"/></StackPanel>
+                <ComboBox x:Name="GfxVsync" Grid.Column="1" Style="{StaticResource PswCombo}" VerticalAlignment="Center">
+                  <ComboBoxItem Content="App decides" Tag=""/><ComboBoxItem Content="Always off" Tag="0"/><ComboBoxItem Content="Always on" Tag="1"/>
+                </ComboBox>
+              </Grid>
+              <Border Height="1" Background="#2A2A2A" Margin="0,8"/>
+              <Grid Margin="0,4,0,4"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <StackPanel VerticalAlignment="Center" Margin="0,0,14,0"><TextBlock Text="Texture filtering (AF)" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="13.5" Foreground="#F2F2F0"/><TextBlock Text="Improves angled texture sharpness." FontSize="12" Foreground="#8A8A85"/></StackPanel>
+                <ComboBox x:Name="GfxAf" Grid.Column="1" Style="{StaticResource PswCombo}" VerticalAlignment="Center">
+                  <ComboBoxItem Content="App decides" Tag=""/><ComboBoxItem Content="1x" Tag="1"/><ComboBoxItem Content="2x" Tag="2"/><ComboBoxItem Content="4x" Tag="4"/><ComboBoxItem Content="8x" Tag="8"/><ComboBoxItem Content="16x" Tag="16"/>
+                </ComboBox>
+              </Grid>
+              <Border Height="1" Background="#2A2A2A" Margin="0,8"/>
+              <Grid Margin="0,4,0,4"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <StackPanel VerticalAlignment="Center" Margin="0,0,14,0"><TextBlock Text="Low-latency mode" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="13.5" Foreground="#F2F2F0"/><TextBlock Text="Limits queued frames for lower input lag." FontSize="12" Foreground="#8A8A85"/></StackPanel>
+                <ComboBox x:Name="GfxLatency" Grid.Column="1" Style="{StaticResource PswCombo}" VerticalAlignment="Center">
+                  <ComboBoxItem Content="App decides" Tag=""/><ComboBoxItem Content="1 frame (Lowest lag)" Tag="1"/><ComboBoxItem Content="2 frames" Tag="2"/><ComboBoxItem Content="3 frames" Tag="3"/>
+                </ComboBox>
+              </Grid>
+              <Border Height="1" Background="#2A2A2A" Margin="0,8"/>
+              <DockPanel Margin="0,4,0,4">
+                <CheckBox x:Name="GfxOverlay" DockPanel.Dock="Right" Style="{StaticResource Switch}" VerticalAlignment="Center"/>
+                <StackPanel Margin="0,0,14,0"><TextBlock Text="Performance overlay (FPS)" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="13.5" Foreground="#F2F2F0"/><TextBlock Text="Shows live FPS and frame time in DirectX 11 games." FontSize="12" Foreground="#8A8A85"/></StackPanel>
+              </DockPanel>
+              <Border Height="1" Background="#2A2A2A" Margin="0,8"/>
+              <DockPanel Margin="0,4,0,4">
+                <CheckBox x:Name="GfxFsr4" DockPanel.Dock="Right" Style="{StaticResource Switch}" VerticalAlignment="Center"/>
+                <StackPanel Margin="0,0,14,0"><TextBlock Text="FSR 4 upscaling" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="13.5" Foreground="#F2F2F0"/><TextBlock x:Name="GfxFsrDesc" Text="Uses RDNA 2 driver path in FSR 4 games (except anti-cheat titles)." FontSize="12" Foreground="#8A8A85"/></StackPanel>
+              </DockPanel>
+              <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
+                <Button x:Name="GfxApply" Style="{StaticResource Primary}" Content="Apply"/>
+                <Button x:Name="GfxReset" Style="{StaticResource Btn}" Margin="10,0,0,0" Content="Reset to defaults"/>
+                <TextBlock x:Name="GfxGameStatus" FontSize="12.5" Foreground="#9A9A95" Margin="14,0,0,0" VerticalAlignment="Center"/>
+              </StackPanel>
+            </StackPanel>
+          </Border>
+          <!-- Card 4: Shader Caches -->
+          <Border Style="{StaticResource Card}" Padding="20,16" Margin="0,0,0,12">
+            <StackPanel>
+              <TextBlock Style="{StaticResource Cap}" Text="SHADER CACHES"/>
+              <TextBlock Text="Per-user compiled shader caches. Clearing forces shaders to recompile on next launch." FontSize="12.5" Foreground="#9A9A95" Margin="0,3,0,10"/>
+              <DockPanel Margin="0,4">
+                <Button x:Name="GfxCacheD3d12Clear" DockPanel.Dock="Right" Style="{StaticResource Btn}" Height="30" Padding="12,0" Content="Clear" VerticalAlignment="Center"/>
+                <StackPanel Margin="0,0,14,0"><TextBlock Text="DirectX 12 (vkd3d-proton)" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="13.5" Foreground="#F2F2F0"/><TextBlock x:Name="GfxCacheD3d12Text" FontSize="12" Foreground="#8A8A85"/></StackPanel>
+              </DockPanel>
+              <Border Height="1" Background="#2A2A2A" Margin="0,8"/>
+              <DockPanel Margin="0,4">
+                <Button x:Name="GfxCacheD3d11Clear" DockPanel.Dock="Right" Style="{StaticResource Btn}" Height="30" Padding="12,0" Content="Clear" VerticalAlignment="Center"/>
+                <StackPanel Margin="0,0,14,0"><TextBlock Text="DirectX 11 (DXVK)" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="13.5" Foreground="#F2F2F0"/><TextBlock x:Name="GfxCacheD3d11Text" FontSize="12" Foreground="#8A8A85"/></StackPanel>
+              </DockPanel>
+              <Border Height="1" Background="#2A2A2A" Margin="0,8"/>
+              <DockPanel Margin="0,4">
+                <Button x:Name="GfxCacheMesaClear" DockPanel.Dock="Right" Style="{StaticResource Btn}" Height="30" Padding="12,0" Content="Clear" VerticalAlignment="Center"/>
+                <StackPanel Margin="0,0,14,0"><TextBlock Text="Vulkan &amp; OpenGL (Mesa)" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="13.5" Foreground="#F2F2F0"/><TextBlock x:Name="GfxCacheMesaText" FontSize="12" Foreground="#8A8A85"/></StackPanel>
+              </DockPanel>
+              <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                <Button x:Name="GfxCacheRefresh" Style="{StaticResource Btn}" Content="Refresh"/>
+                <Button x:Name="GfxCacheClearAll" Style="{StaticResource Btn}" Margin="10,0,0,0" Content="Clear all"/>
+                <TextBlock x:Name="GfxCacheStatus" FontSize="12.5" Foreground="#9A9A95" Margin="14,0,0,0" VerticalAlignment="Center"/>
+              </StackPanel>
+            </StackPanel>
+          </Border>
+          <!-- Card 5: Advanced driver & stability settings (collapsed by default) -->
+          <Border Style="{StaticResource Card}" Padding="20,14" Margin="0,0,0,4">
+            <StackPanel>
+              <Button x:Name="GfxAdvToggle" Cursor="Hand" Focusable="False" Background="Transparent" BorderThickness="0" Padding="0" HorizontalContentAlignment="Stretch">
+                <Button.Template><ControlTemplate TargetType="Button"><Border Background="Transparent"><ContentPresenter/></Border></ControlTemplate></Button.Template>
+                <DockPanel>
+                  <TextBlock x:Name="GfxAdvArrow" DockPanel.Dock="Right" Text="&#x25B8;" FontSize="15" Foreground="#9A9A95" VerticalAlignment="Center"/>
+                  <StackPanel>
+                    <TextBlock Text="Advanced driver settings" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="13.5" Foreground="#F2F2F0"/>
+                    <TextBlock Text="Troubleshooting and low-level driver options" FontSize="12" Foreground="#8A8A85" Margin="0,2,0,0"/>
+                  </StackPanel>
+                </DockPanel>
+              </Button>
+              <StackPanel x:Name="GfxAdvBody" Visibility="Collapsed" Margin="0,12,0,0">
+                <Border Height="1" Background="#2A2A2A" Margin="0,0,0,10"/>
+                <TextBlock x:Name="GfxHangLine" FontSize="12" Foreground="#9A9A95" TextWrapping="Wrap"/>
+                <TextBlock x:Name="GfxFeatLine" FontSize="12" Foreground="#8A8A85" Margin="0,3,0,0" TextWrapping="Wrap"/>
+                <TextBlock x:Name="GfxViolaDiag" FontSize="12" Foreground="#8A8A85" Margin="0,3,0,0" TextWrapping="Wrap" Visibility="Collapsed"/>
+                <TextBlock Text="Changes below take effect after restarting Windows." FontSize="12" Foreground="#9A9A95" Margin="0,8,0,10"/>
+                <Grid Margin="0,4,0,4"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <StackPanel VerticalAlignment="Center" Margin="0,0,14,0"><TextBlock Text="Vulkan presentation" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="13.5" Foreground="#F2F2F0"/><TextBlock Text="DXGI Flip is fastest; GDI is a compatibility fallback." FontSize="12" Foreground="#8A8A85"/></StackPanel>
+                  <ComboBox x:Name="GfxVkRoute" Grid.Column="1" Style="{StaticResource PswCombo}" VerticalAlignment="Center">
+                    <ComboBoxItem Content="DXGI Flip (Recommended)" Tag="dxgi"/><ComboBoxItem Content="GDI Compatible" Tag="gdi"/>
+                  </ComboBox>
+                </Grid>
+                <Border Height="1" Background="#2A2A2A" Margin="0,8"/>
+                <Grid Margin="0,4,0,4"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <StackPanel VerticalAlignment="Center" Margin="0,0,14,0"><TextBlock Text="GPU hang timeout (TDR delay)" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="13.5" Foreground="#F2F2F0"/><TextBlock Text="Seconds Windows waits for heavy frames before triggering GPU recovery." FontSize="12" Foreground="#8A8A85"/></StackPanel>
+                  <ComboBox x:Name="GfxTdr" Grid.Column="1" Style="{StaticResource PswCombo}" VerticalAlignment="Center">
+                    <ComboBoxItem Content="2 s (Windows default)" Tag="2"/><ComboBoxItem Content="5 s" Tag="5"/><ComboBoxItem Content="10 s (Recommended)" Tag="10"/><ComboBoxItem Content="20 s" Tag="20"/><ComboBoxItem Content="30 s" Tag="30"/><ComboBoxItem Content="60 s" Tag="60"/>
+                  </ComboBox>
+                </Grid>
+                <Border Height="1" Background="#2A2A2A" Margin="0,8"/>
+                <DockPanel Margin="0,4,0,4">
+                  <CheckBox x:Name="GfxHwPtr" DockPanel.Dock="Right" Style="{StaticResource Switch}" VerticalAlignment="Center"/>
+                  <StackPanel Margin="0,0,14,0"><TextBlock Text="Hardware mouse pointer" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="13.5" Foreground="#F2F2F0"/><TextBlock Text="Display engine renders the cursor directly instead of software compositing." FontSize="12" Foreground="#8A8A85"/></StackPanel>
+                </DockPanel>
+                <Border Height="1" Background="#2A2A2A" Margin="0,8"/>
+                <DockPanel Margin="0,4,0,4">
+                  <CheckBox x:Name="GfxDwmDxvk" DockPanel.Dock="Right" Style="{StaticResource Switch}" VerticalAlignment="Center"/>
+                  <StackPanel Margin="0,0,14,0"><TextBlock Text="Desktop compositor (DXVK + MPO3)" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="13.5" Foreground="#F2F2F0"/><TextBlock Text="Recommended desktop composition route. Turn off to fall back to Zink." FontSize="12" Foreground="#8A8A85"/></StackPanel>
+                </DockPanel>
+                <StackPanel x:Name="GfxComputeRow">
+                  <Border Height="1" Background="#2A2A2A" Margin="0,8"/>
+                  <DockPanel Margin="0,4,0,4">
+                    <CheckBox x:Name="GfxCompute" DockPanel.Dock="Right" Style="{StaticResource Switch}" VerticalAlignment="Center"/>
+                    <StackPanel Margin="0,0,14,0"><TextBlock Text="Hardware compute queue" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="13.5" Foreground="#F2F2F0"/><TextBlock Text="Enables the dedicated WDDM compute ring for async Vulkan compute." FontSize="12" Foreground="#8A8A85"/></StackPanel>
+                  </DockPanel>
+                </StackPanel>
+                <StackPanel x:Name="GfxGdiRow">
+                  <Border Height="1" Background="#2A2A2A" Margin="0,8"/>
+                  <DockPanel Margin="0,4,0,4">
+                    <CheckBox x:Name="GfxGdi" DockPanel.Dock="Right" Style="{StaticResource Switch}" VerticalAlignment="Center"/>
+                    <StackPanel Margin="0,0,14,0"><TextBlock Text="GDI hardware acceleration" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="13.5" Foreground="#F2F2F0"/><TextBlock Text="GPU-accelerated classic Windows 2D drawing." FontSize="12" Foreground="#8A8A85"/></StackPanel>
+                  </DockPanel>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
+                  <Button x:Name="GfxDrvApply" Style="{StaticResource Primary}" Content="Apply"/>
+                  <Button x:Name="GfxDrvRestart" Style="{StaticResource Btn}" Margin="10,0,0,0" Content="Restart now" Visibility="Collapsed"/>
+                  <TextBlock x:Name="GfxDrvStatus" FontSize="12.5" Foreground="#9A9A95" Margin="14,0,0,0" VerticalAlignment="Center"/>
+                </StackPanel>
+              </StackPanel>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </ScrollViewer>
     </Grid>
   </Grid>
   <!-- loading screen (v1.7): over the whole window until the data is there; the bar follows the real steps -->
@@ -713,12 +1015,13 @@ $xaml = @"
 </Grid>
 "@
 $root = [Windows.Markup.XamlReader]::Parse($xaml)
-$u = @{}; foreach ($n in 'ModalOverlay','ModalHost','LedMixIcon','LedMixRing','LedPurple','LedName','LedMix','LedMixPop','LedSphere','LedKnob','LedMixB','LedMixW','LedMixA','LedIce','LedPct','LedSlider','LedBlue','LedWhite','LedAmber','LoadOverlay','LoadBar','LoadPct','LoadStep','SideSupport','PageSupport','SupportQr','SupportOpen','SideDot','SideState','SideVersion','NavOverview','NavPower','NavHealth','NavTools','NavUpdates','PageOverview','PagePower','PageHealth','PageTools','PageUpdates',
-                      'Facts','StatusBanner','StatusDot','StatusHead','StatusText','Tiles','Specs','Disks','DiskScroll','DiskLive',
-                      'FanLiveReadout','FanHint','PwrEff','PwrOc','CuLine','CuRow','CuUnlock','CuNote','PageCu','CuHead','CuIntro','CuRisk','CuFoot','CuRestart','CuCancel','PageVram','VramActive','VramVal','VramSplit','VramMinus','VramPlus','VramSlider','VramDot','VramZoneText','VramFoot','VramApply','VramRestart','VramBack','FanSilent','FanBalanced','FanPerf','FanCustom','FanCanvas','FanReset','FanApply','PwrStatus',
-                      'FixNow','CheckNow','HealthSub','HealthList','ToolsHelp',
+$u = @{}; foreach ($n in 'ModalOverlay','ModalHost','LedMixIcon','LedMixRing','LedPurple','LedName','LedMix','LedMixPop','LedSphere','LedKnob','LedMixB','LedMixW','LedMixA','LedIce','LedPct','LedSlider','LedBlue','LedWhite','LedAmber','LoadOverlay','LoadBar','LoadPct','LoadStep','SideSupport','SideDiscord','PageSupport','SupportQr','SupportOpen','SupportDiscord','SideDot','SideState','SideVersion','NavOverview','NavPower','NavGraphics','NavHealth','NavTools','NavUpdates','PageOverview','PagePower','PageGraphics','PageHealth','PageTools','PageUpdates',
+                      'GfxScroll','GfxGpuTitle','GfxProBadge','GfxProDot','GfxProBadgeText','GfxProSub','GfxSumLine','GfxFsrDesc','GfxAdvToggle','GfxAdvArrow','GfxAdvBody','GfxViolaDiag','GfxHangLine','GfxFeatLine','GfxFps','GfxVsync','GfxAf','GfxLatency','GfxVkRoute','GfxOverlay','GfxFsr4','GfxApply','GfxReset','GfxGameStatus','GfxTdr','GfxHwPtr','GfxDwmDxvk','GfxComputeRow','GfxCompute','GfxGdiRow','GfxGdi','GfxDrvApply','GfxDrvRestart','GfxDrvStatus','GfxCacheD3d12Text','GfxCacheD3d12Clear','GfxCacheD3d11Text','GfxCacheD3d11Clear','GfxCacheMesaText','GfxCacheMesaClear','GfxCacheRefresh','GfxCacheClearAll','GfxCacheStatus',
+                      'Facts','StatusBanner','StatusDot','StatusHead','StatusText','OverviewScanBtn','OverviewScanProg','OverviewScanDots','OverviewScanCount','GlobalSpanBar','GlobalSpanStack','Tiles','Specs','Disks','DiskScroll','DiskLive',
+                      'FanLiveReadout','FanHint','FanProfileBar','FanProfList','FanProfAdd','FanProfRename','FanProfDelete','FanFooter','PwrEff','PwrEffDesc','PwrOc','PwrOcDesc','CuLine','CuRow','CuUnlock','CuNote','ProGpuLine','ProGpuRow','ProGpuDot','ProGpuText','PageCu','CuHead','CuIntro','CuRisk','CuFoot','CuRestart','CuCancel','VramActive','VramVal','VramSplit','VramMinus','VramPlus','VramSlider','VramDot','VramZoneText','VramFoot','VramApply','VramRestart','FanDefault','FanCustom','FanCanvas','FanApply','FanReset','PwrStatus',
+                      'FixNow','CheckNow','HealthSub','HealthList','ToolsScroll','ToolsHelp','ToolsTweaksToggle','ToolsTweaksArrow','ToolsTweaksBody','ToolsTweaks','ToolsTweaksStatus',
                       'UpdInstalled','UpdFirmware','UpdLatest','UpdLatestDate','UpdLatestCap','UpdState','UpdCheck','UpdInstall','UpdBeta','UpdAuto','ToolAutostart',
-                      'UpdProg','UpdTrack','UpdBar','UpdPct','UpdProgText','UpdAsk','UpdAskHead','UpdAskText','UpdResult','UpdResultHead','UpdResultText','UpdNews','PageWhatsNew','NewsVer','NewsCards',
+                      'UpdProg','UpdTrack','UpdBar','UpdPct','UpdProgText','UpdAsk','UpdAskHead','UpdAskText','UpdElfWarn','UpdElfWarnHead','UpdElfWarnText','UpdElfOpen','UpdResult','UpdResultHead','UpdResultText','UpdNews','PageWhatsNew','NewsVer','NewsCards',
                       'PageFixReport','FixRepHead','FixRepSub','FixRepCards','FixRepRestart','FixRepOpen','FixRepClose') { $u[$n] = $root.FindName($n) }
 $bc = New-Object System.Windows.Media.BrushConverter
 function Br([string]$c) { $bc.ConvertFromString($c) }
@@ -736,7 +1039,7 @@ if ($script:LangMap.Count) { Translate-PswTree $root }
 function T([string]$Text, [double]$Size = 13, [string]$Color = '#B4B4AE', [string]$Font = 'Segoe UI, Microsoft YaHei UI') {
   $t = New-Object System.Windows.Controls.TextBlock; $t.Text = (L $Text); $t.FontSize = $Size; $t.Foreground = (Br $Color); $t.FontFamily = $Font; $t.TextWrapping = 'Wrap'; $t }
 function Size([double]$Bytes) { if ($Bytes -ge 1TB) { '{0:0.0} TB' -f ($Bytes / 1TB) } elseif ($Bytes -ge 1GB) { '{0:0} GB' -f ($Bytes / 1GB) } else { '{0:0} MB' -f ($Bytes / 1MB) } }
-function Rate([double]$B) { if ($B -ge 1MB) { '{0:0.0} MB/s' -f ($B / 1MB) } elseif ($B -ge 1KB) { '{0:0} KB/s' -f ($B / 1KB) } else { '{0:0} B/s' -f $B } }
+function Rate([double]$B) { if ($B -ge 1MB) { '{0:0.1} MB/s' -f ($B / 1MB) } elseif ($B -ge 1KB) { '{0:0} KB/s' -f ($B / 1KB) } else { '0 KB/s' } }
 
 # ---------------------------------------------------------------- data (everything read on this PC - nothing fixed in the script)
 # v1.2 (the window took 5-10 s to appear): the data is read by script text that runs in a background
@@ -750,6 +1053,7 @@ Step 1 'Reading the PSWloader version'
 [Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::GetCultureInfo('en-GB')
 $i = @{}
 $vj = $null; try { $vj = Get-Content "$Data\version.json" -Raw | ConvertFrom-Json } catch { }
+$i.VersionJson = $vj
 $i.Version = if ($vj -and $vj.version) { $vj.version } else { 'unknown' }
 $i.Firmware = [string](Get-ItemProperty 'HKLM:\HARDWARE\DESCRIPTION\System\BIOS' -ErrorAction SilentlyContinue).BIOSVersion
 if ($i.Firmware -notmatch 'r\d+\.\d+') { $i.Firmware = [string](Get-CimInstance Win32_BIOS -ErrorAction SilentlyContinue).SMBIOSBIOSVersion }   # v1.3: the registry value can be empty
@@ -766,7 +1070,43 @@ $i.Threads = [Environment]::ProcessorCount; $i.Cores = 0
 Step 4 'Reading the graphics card'
 $vc = Get-CimInstance Win32_VideoController | Where-Object { $_.PNPDeviceID -match 'VEN_1002' } | Select-Object -First 1
 if (-not $vc) { $vc = Get-CimInstance Win32_VideoController | Select-Object -First 1 }
-$i.Gpu = $vc.Name; $i.GpuDriver = $vc.DriverVersion; $i.Vram = $null
+$i.Gpu = $vc.Name; $i.GpuPnpId = [string]$vc.PNPDeviceID; $i.GpuDriver = $vc.DriverVersion; $i.UmdVersion = ''; $i.Vram = $null
+$i.IsPro = ($i.GpuPnpId -match 'DEV_13D[AC]') -or ($i.Console -and $i.Console.gpu -in @('13DA','13DC'))
+$i.Viola = $null
+if ($i.IsPro) {
+  try {
+    $vp = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters' -ErrorAction SilentlyContinue
+    if ($vp) {
+      $i.Viola = [pscustomobject]@{
+        State    = $(if ($null -ne $vp.ViolaState) { [int]$vp.ViolaState } else { -1 })
+        WgpBef   = $(if ($null -ne $vp.ViolaWgpBefore) { [int]$vp.ViolaWgpBefore } else { -1 })
+        WgpAfter = $(if ($null -ne $vp.ViolaWgpAfter) { [int]$vp.ViolaWgpAfter } else { -1 })
+        Result   = $(if ($null -ne $vp.ViolaWgpResult) { $v64 = [int64]$vp.ViolaWgpResult; if ($v64 -gt 2147483647) { [int]($v64 - 4294967296) } else { [int]$v64 } } else { -1 })
+        Fw       = $(if ($null -ne $vp.ViolaFirmware) { [int]$vp.ViolaFirmware } else { -1 })
+      }
+    }
+  } catch { }
+}
+$i.CuModeApplied = $null
+try {
+  $sv2 = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2'
+  $act = [string](Get-ItemProperty -Path $sv2 -Name Active -ErrorAction SilentlyContinue).Active
+  $ck = if ($act -and (Test-Path "$sv2\Generations\$act\Data")) { "$sv2\Generations\$act\Data" } else { 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters' }
+  $cma = (Get-ItemProperty -Path $ck -Name CuModeLastApplied -ErrorAction SilentlyContinue).CuModeLastApplied
+  if ($null -ne $cma) { $i.CuModeApplied = [int]$cma }
+} catch { }
+try {
+  $uDir = Get-ChildItem "$env:SystemRoot\System32\DriverStore\FileRepository" -Directory -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -like 'ps5gpu.inf_*' -or $_.Name -like 'bc250kmd.inf_*' } |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+  if ($uDir) {
+    $d11 = Join-Path $uDir.FullName 'd3d11\amdgpu_wddm_d3d11.dll'
+    if (Test-Path -LiteralPath $d11) {
+      $vi = [Diagnostics.FileVersionInfo]::GetVersionInfo($d11)
+      if ($vi.FileVersion) { $i.UmdVersion = ($vi.FileVersion -replace '\s.*$', '').Trim() }
+    }
+  }
+} catch { }
 try {
   if ('PswDxgi' -as [type]) { $dv = [PswDxgi]::GetDedicatedVram(); if ($dv -gt 0) { $i.Vram = [uint64]$dv } }
 } catch { }
@@ -787,7 +1127,9 @@ Step 5 'Reading the display'
 $i.Display = if ($vc.CurrentHorizontalResolution) { "$($vc.CurrentHorizontalResolution) x $($vc.CurrentVerticalResolution), $($vc.CurrentRefreshRate) Hz" } else { 'no display' }
 $mon = Get-CimInstance -Namespace root\wmi WmiMonitorID -ErrorAction SilentlyContinue | Select-Object -First 1
 $i.Monitor = if ($mon -and $mon.UserFriendlyName) { -join ($mon.UserFriendlyName | Where-Object { $_ } | ForEach-Object { [char]$_ }) } else { '' }
-$i.RamTotal = [double](Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory
+$csInfo = Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue
+$i.RamTotal = [double]$csInfo.TotalPhysicalMemory
+$i.OemStrings = @($csInfo.OEMStringArray)
 Step 6 'Reading the drives'
 # storage: only drives with a medium (empty card-reader slots report no size)
 $ns = 'root/Microsoft/Windows/Storage'
@@ -801,6 +1143,9 @@ Step 7 'Reading the network'
 $na = @(Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.MediaConnectState -eq 1 -and -not $_.Virtual })
 $i.Net = if ($na.Count) { ($na | ForEach-Object { $sp = [double]$_.Speed; "$(switch ([int]$_.NdisPhysicalMedium) { 9 { 'Wi-Fi' } 14 { 'Ethernet' } 10 { 'Bluetooth' } default { $_.Name } }) $(if ($sp -ge 1e9) { '{0:0.#} Gbps' -f ($sp / 1e9) } else { '{0:0} Mbps' -f ($sp / 1e6) })" }) -join ', ' } else { 'not connected' }
 Step 8 'Done'
+$i.InstallTelemetry = $null
+$itFile = "$Data\install\winpe-telemetry.json"
+if (Test-Path -LiteralPath $itFile) { try { $i.InstallTelemetry = Get-Content -LiteralPath $itFile -Raw -Encoding UTF8 | ConvertFrom-Json } catch { } }
 $i
 '@
 function Get-Info { & ([scriptblock]::Create($InfoScript)) $Data $ChecksFile }
@@ -857,9 +1202,10 @@ $d
 '@
 
 # live values: Windows performance counters + the PS5 thermal log (C:\ps5-work\thermal-manager.jsonl, written by the
-# ThermalManager every few seconds: SoC temperature, fan duty, GPU clock and load). History: 60 samples, one per second.
-$script:Hist = @{ cpu = New-Object System.Collections.Generic.List[double]; gpu = New-Object System.Collections.Generic.List[double]
-                  ram = New-Object System.Collections.Generic.List[double]; temp = New-Object System.Collections.Generic.List[double] }
+# ThermalManager every few seconds: SoC temperature, fan duty, GPU clock and load). Timestamped history supports 60s..All time.
+$script:HistT0 = Get-Date
+function New-HistSeries { @{ V = (New-Object System.Collections.Generic.List[double]); T = (New-Object System.Collections.Generic.List[double]) } }
+$script:Hist = @{ cpu = (New-HistSeries); gpu = (New-HistSeries); ram = (New-HistSeries); temp = (New-HistSeries) }
 $script:Pc = $null
 $CounterScript = @'
   $c = @{}
@@ -891,52 +1237,290 @@ function Read-Thermal {
   foreach ($k in @($r.Keys)) { try { if (((Get-Date) - [datetime]$r[$k].at).TotalSeconds -gt 90) { $r.Remove($k) } } catch { } }   # stale = not live
   $r
 }
-function Push($List, [double]$V) { $List.Add($V); while ($List.Count -gt 60) { $List.RemoveAt(0) } }
+function Push($Series, [double]$V, [double]$AtSec = -1) {
+  $ts = if ($AtSec -ge 0) { $AtSec } else { ((Get-Date) - $script:HistT0).TotalSeconds }
+  $Series.V.Add($V); $Series.T.Add($ts)
+  # Compact oldest half pairwise once > 43200 samples (~12h @ 1Hz) so "All time" stays bounded in memory
+  if ($Series.V.Count -gt 43200) {
+    $keepHalf = 14400
+    for ($i = 0; $i -lt $keepHalf; $i += 2) {
+      $idx = [int]($i / 2)
+      $Series.V[$idx] = ($Series.V[$i] + $Series.V[$i + 1]) / 2.0
+      $Series.T[$idx] = ($Series.T[$i] + $Series.T[$i + 1]) / 2.0
+    }
+    $Series.V.RemoveRange([int]($keepHalf / 2), [int]($keepHalf / 2))
+    $Series.T.RemoveRange([int]($keepHalf / 2), [int]($keepHalf / 2))
+  }
+}
+
+$script:SmoothState = @{}
+function Smooth-Metric([string]$Key, [double]$Raw, [double]$ASlow = 0.30, [double]$AFast = 0.60, [double]$Jump = 10.0, [double]$Dead = 0.6) {
+  $st = $script:SmoothState[$Key]
+  if (-not $st) {
+    $st = @{ W = (New-Object 'double[]' 3); N = 0; Ema = $Raw; Shown = $Raw }
+    $st.W[0] = $Raw; $st.N = 1; $script:SmoothState[$Key] = $st
+    return @{ Val = $Raw; Shown = $Raw }
+  }
+  $w = $st.W
+  if ($st.N -eq 1) { $w[1] = $Raw; $st.N = 2; $med = ($w[0] + $Raw) / 2.0 }
+  else {
+    if ($st.N -eq 2) { $w[2] = $Raw; $st.N = 3 }
+    else { $w[0] = $w[1]; $w[1] = $w[2]; $w[2] = $Raw }
+    $a = $w[0]; $b = $w[1]; $c = $w[2]
+    if ($a -gt $b) { $sw = $a; $a = $b; $b = $sw }
+    if ($b -gt $c) { $b = $c; if ($a -gt $b) { $b = $a } }
+    $med = $b
+  }
+  $alpha = if ([Math]::Abs($med - $st.Ema) -ge $Jump) { $AFast } else { $ASlow }
+  $st.Ema = $st.Ema + $alpha * ($med - $st.Ema)
+  if ([Math]::Abs($st.Ema - $st.Shown) -ge $Dead) { $st.Shown = $st.Ema }
+  @{ Val = $st.Ema; Shown = $st.Shown }
+}
+
+$script:SpanMenuStyle = [Windows.Markup.XamlReader]::Parse(@'
+<Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="ContextMenu">
+  <Setter Property="Background" Value="#1E1E1E"/>
+  <Setter Property="BorderBrush" Value="#3E3E3E"/>
+  <Setter Property="BorderThickness" Value="1"/>
+  <Setter Property="HasDropShadow" Value="True"/>
+  <Setter Property="Template">
+    <Setter.Value>
+      <ControlTemplate TargetType="ContextMenu">
+        <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6" Padding="3">
+          <StackPanel IsItemsHost="True"/>
+        </Border>
+      </ControlTemplate>
+    </Setter.Value>
+  </Setter>
+</Style>
+'@)
+$script:SpanItemStyle = [Windows.Markup.XamlReader]::Parse(@'
+<Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="MenuItem">
+  <Setter Property="Foreground" Value="#E6E6E2"/>
+  <Setter Property="FontFamily" Value="Segoe UI, Microsoft YaHei UI"/>
+  <Setter Property="FontSize" Value="12"/>
+  <Setter Property="Padding" Value="10,5"/>
+  <Setter Property="Cursor" Value="Hand"/>
+  <Setter Property="Template">
+    <Setter.Value>
+      <ControlTemplate TargetType="MenuItem">
+        <Border x:Name="Bd" Background="Transparent" CornerRadius="4" Padding="{TemplateBinding Padding}">
+          <ContentPresenter ContentSource="Header" VerticalAlignment="Center"/>
+        </Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Bd" Property="Background" Value="#2A3442"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate>
+    </Setter.Value>
+  </Setter>
+</Style>
+'@)
 
 # ---------------------------------------------------------------- overview widgets
-# graph panel as in the Windows Task Manager: name and current value, plot with a grid over the last 60 seconds, one colour
+# graph panel as in the Windows Task Manager: name, smooth spline plot, bottom-left time-range selector & live subline
+$script:SpanOpts = @(@{ sec = 60; lbl = '60s' }, @{ sec = 300; lbl = '5 min' }, @{ sec = 900; lbl = '15 min' }, @{ sec = 3600; lbl = '60 min' }, @{ sec = 0; lbl = 'All time' })
+$script:GlobalSpanBtns = @{}
+function Update-GlobalSpanHighlight {
+  $sel = $null
+  if ($script:T -and $script:T.Count -eq 4) {
+    $s0 = [int]$script:T.cpu.Tag.SpanSec
+    $same = $true
+    foreach ($tk in 'gpu','ram','temp') { if ([int]$script:T[$tk].Tag.SpanSec -ne $s0) { $same = $false; break } }
+    if ($same) { $sel = $s0 }
+  } else { $sel = 60 }
+  foreach ($secKey in @($script:GlobalSpanBtns.Keys)) {
+    $btn = $script:GlobalSpanBtns[$secKey]
+    $act = ($null -ne $sel -and [int]$secKey -eq $sel)
+    $btn.Background = (Br $(if ($act) { '#24364B' } else { 'Transparent' }))
+    $btn.BorderBrush = (Br $(if ($act) { '#3A86E0' } else { 'Transparent' }))
+    $btn.Foreground = (Br $(if ($act) { '#FFFFFF' } else { '#9E9E98' }))
+    $btn.FontWeight = if ($act) { 'SemiBold' } else { 'Normal' }
+  }
+}
+function Set-AllTileSpan([int]$Sec) {
+  $lbl = '60s'
+  foreach ($o in $script:SpanOpts) { if ([int]$o.sec -eq $Sec) { $lbl = (L $o.lbl); break } }
+  foreach ($tk in 'cpu','gpu','ram','temp') {
+    $tile = $script:T[$tk]
+    if ($tile) { $tile.Tag.SpanSec = $Sec; $tile.Tag.SpanBtn.Content = "$lbl $([char]0x25BE)"; Redraw-Tile $tk }
+  }
+  Update-GlobalSpanHighlight
+}
+if ($u.GlobalSpanStack) {
+  $u.GlobalSpanStack.Children.Clear()
+  foreach ($opt in $script:SpanOpts) {
+    $gb = New-Object System.Windows.Controls.Button; $gb.Style = $root.Resources['Btn']
+    $gb.Content = (L $opt.lbl); $gb.Height = 22; $gb.Padding = '9,0'; $gb.FontSize = 11.5; $gb.Margin = '1,0'
+    $gb.BorderThickness = 1; $gb.Cursor = [System.Windows.Input.Cursors]::Hand
+    $gb.Tag = [int]$opt.sec
+    $gb.Add_Click({ param($s, $e) Set-AllTileSpan ([int]$s.Tag) })
+    [void]$u.GlobalSpanStack.Children.Add($gb)
+    $script:GlobalSpanBtns[[string]$opt.sec] = $gb
+  }
+}
 function New-Tile([string]$Key, [string]$Caption) {
-  $b = New-Object System.Windows.Controls.Border; $b.Style = $root.Resources['Card']; $b.Padding = '14,10,14,8'; $b.Margin = '0,0,12,12'
+  $b = New-Object System.Windows.Controls.Border; $b.Style = $root.Resources['Card']; $b.Padding = '14,10,14,8'; $b.Margin = '0,0,12,10'
   $sp = New-Object System.Windows.Controls.StackPanel
   $h = New-Object System.Windows.Controls.DockPanel
   $val = T '-' 17 '#F2F2F0' 'Segoe UI Semibold'; [System.Windows.Controls.DockPanel]::SetDock($val, 'Right'); [void]$h.Children.Add($val)
+  $capRow = New-Object System.Windows.Controls.StackPanel; $capRow.Orientation = 'Horizontal'; $capRow.VerticalAlignment = 'Bottom'
+  $cap = T $Caption 13.5 '#DADAD5' 'Segoe UI Semibold'; $cap.VerticalAlignment = 'Center'; [void]$capRow.Children.Add($cap)
   if ($Key -eq 'gpu') {
-    $capRow = New-Object System.Windows.Controls.StackPanel; $capRow.Orientation = 'Horizontal'; $capRow.VerticalAlignment = 'Bottom'
-    $cap = T $Caption 13.5 '#DADAD5' 'Segoe UI Semibold'; $cap.VerticalAlignment = 'Center'; [void]$capRow.Children.Add($cap)
     $vb = New-Object System.Windows.Controls.Button; $vb.Content = 'VRAM'; $vb.Style = $root.Resources['Btn']
     $vb.Height = 20; $vb.Padding = '7,0'; $vb.Margin = '8,0,0,0'; $vb.FontSize = 10.5; $vb.VerticalAlignment = 'Center'
     $vb.Background = Br '#2A2A2A'; $vb.BorderBrush = Br '#3E3E3E'; $vb.Foreground = Br '#DADAD5'
     $vb.ToolTip = (L 'Dedicated GPU memory (VRAM)')
     $vb.Add_Click({ Open-VramPage })
     $script:GpuVramBtn = $vb
-    [void]$capRow.Children.Add($vb); [void]$h.Children.Add($capRow)
-  } else {
-    $cap = T $Caption 13.5 '#DADAD5' 'Segoe UI Semibold'; $cap.VerticalAlignment = 'Bottom'; [void]$h.Children.Add($cap)
+    [void]$capRow.Children.Add($vb)
   }
+  [void]$h.Children.Add($capRow)
   [void]$sp.Children.Add($h)
-  $pb = New-Object System.Windows.Controls.Border; $pb.BorderBrush = (Br '#3A3A3A'); $pb.BorderThickness = 1; $pb.Background = (Br '#181818'); $pb.Margin = '0,6,0,4'
-  $cv = New-Object System.Windows.Controls.Canvas; $cv.Height = 62; $cv.ClipToBounds = $true; $pb.Child = $cv; [void]$sp.Children.Add($pb)
+  $pb = New-Object System.Windows.Controls.Border; $pb.BorderBrush = (Br '#3A3A3A'); $pb.BorderThickness = 1; $pb.Background = (Br '#181818'); $pb.Margin = '0,6,0,5'
+  $cv = New-Object System.Windows.Controls.Canvas; $cv.Height = 56; $cv.ClipToBounds = $true; $pb.Child = $cv; [void]$sp.Children.Add($pb)
   $f = New-Object System.Windows.Controls.DockPanel
-  $rng = T '' 11 '#7A7A75'; [System.Windows.Controls.DockPanel]::SetDock($rng, 'Right'); [void]$f.Children.Add($rng)
-  $sub = T '' 11.5 '#9A9A95'; $sub.TextWrapping = 'NoWrap'; $sub.TextTrimming = 'CharacterEllipsis'; [void]$f.Children.Add($sub); [void]$sp.Children.Add($f)
-  $b.Child = $sp; $b.Tag = @{ Key = $Key; Value = $val; Sub = $sub; Range = $rng; Canvas = $cv }; $b
+  $spanBtn = New-Object System.Windows.Controls.Button; $spanBtn.Content = "60s $([char]0x25BE)"; $spanBtn.Style = $root.Resources['Btn']
+  $spanBtn.Height = 19; $spanBtn.Padding = '6,0'; $spanBtn.Margin = '0,0,8,0'; $spanBtn.FontSize = 10.5; $spanBtn.VerticalAlignment = 'Center'
+  $spanBtn.Background = Br '#222222'; $spanBtn.BorderBrush = Br '#363636'; $spanBtn.Foreground = Br '#A8B4C4'
+  $spanBtn.ToolTip = (L 'Graph time range')
+  [System.Windows.Controls.DockPanel]::SetDock($spanBtn, 'Left')
+  $cm = New-Object System.Windows.Controls.ContextMenu; $cm.Style = $script:SpanMenuStyle
+  foreach ($opt in $script:SpanOpts) {
+    $mi = New-Object System.Windows.Controls.MenuItem; $mi.Header = (L $opt.lbl); $mi.Style = $script:SpanItemStyle
+    $mi.Tag = @{ Tile = $b; Key = $Key; Sec = [int]$opt.sec; Lbl = (L $opt.lbl); Btn = $spanBtn }
+    $mi.Add_Click({ param($s, $e)
+      $d = $s.Tag; $d.Tile.Tag.SpanSec = $d.Sec; $d.Btn.Content = "$($d.Lbl) $([char]0x25BE)"
+      Update-GlobalSpanHighlight; Redraw-Tile $d.Key
+    })
+    [void]$cm.Items.Add($mi)
+  }
+  $cm.Tag = $b
+  $cm.Add_Opened({ param($s, $e)
+    $curSec = [int]$s.Tag.Tag.SpanSec
+    foreach ($it in $s.Items) {
+      if ($it.Tag.Sec -eq $curSec) { $it.Foreground = (Br '#66B0FF'); $it.FontWeight = 'SemiBold' }
+      else { $it.Foreground = (Br '#E6E6E2'); $it.FontWeight = 'Normal' }
+    }
+  })
+  $spanBtn.Tag = $cm
+  $spanBtn.Add_Click({ param($s, $e)
+    $m = $s.Tag; $m.PlacementTarget = $s; $m.Placement = 'Top'; $m.IsOpen = $true
+  })
+  [void]$f.Children.Add($spanBtn)
+  $sub = T '' 11.5 '#9A9A95'; $sub.TextWrapping = 'NoWrap'; $sub.TextTrimming = 'CharacterEllipsis'; $sub.VerticalAlignment = 'Center'; $sub.HorizontalAlignment = 'Right'
+  [void]$f.Children.Add($sub); [void]$sp.Children.Add($f)
+  $fp = New-Object System.Windows.Shapes.Path; $fp.Fill = (Br '#263A86E0'); $fp.IsHitTestVisible = $false
+  $lp = New-Object System.Windows.Shapes.Path; $lp.Stroke = (Br $Blue); $lp.StrokeThickness = 1.6; $lp.StrokeLineJoin = 'Round'; $lp.StrokeStartLineCap = 'Round'; $lp.StrokeEndLineCap = 'Round'; $lp.IsHitTestVisible = $false
+  $b.Child = $sp; $b.Tag = @{ Key = $Key; Value = $val; Sub = $sub; Canvas = $cv; SpanSec = 60; SpanBtn = $spanBtn; LastArgs = $null; GridW = -1.0; FillPath = $fp; LinePath = $lp }; $b
 }
-function Draw-Spark($Tile, $Values, [double]$Min, [double]$Max, [string]$Unit = '%') {
-  $t = $Tile.Tag; $cv = $t.Canvas; $cv.Children.Clear()
+function Ensure-SparkCanvas($Tile) {
+  $tag = $Tile.Tag; $cv = $tag.Canvas
   $w = $cv.ActualWidth; if ($w -le 0) { $w = 380 }; $h = $cv.Height
-  $t.Range.Text = "60 s  |  $([int]$Min) - $([int]$Max) $Unit"
-  foreach ($k in 1..3) { $ln = New-Object System.Windows.Shapes.Line; $ln.X1 = 0; $ln.X2 = $w; $ln.Y1 = [Math]::Round($h * $k / 4); $ln.Y2 = $ln.Y1; $ln.Stroke = (Br '#262626'); $ln.StrokeThickness = 1; [void]$cv.Children.Add($ln) }
-  foreach ($k in 1..5) { $ln = New-Object System.Windows.Shapes.Line; $ln.Y1 = 0; $ln.Y2 = $h; $ln.X1 = [Math]::Round($w * $k / 6); $ln.X2 = $ln.X1; $ln.Stroke = (Br '#262626'); $ln.StrokeThickness = 1; [void]$cv.Children.Add($ln) }
-  $n = $Values.Count; if ($n -lt 2) { return }
-  $pts = New-Object System.Windows.Media.PointCollection; $area = New-Object System.Windows.Media.PointCollection
-  $step = $w / 59; $x0 = $w - ($n - 1) * $step
-  [void]$area.Add([System.Windows.Point]::new($x0, $h))
-  for ($k = 0; $k -lt $n; $k++) {
-    $v = [Math]::Max($Min, [Math]::Min($Max, $Values[$k])); $y = $h - 1 - ($h - 2) * ($v - $Min) / [Math]::Max(0.001, $Max - $Min)
-    $p = [System.Windows.Point]::new($x0 + $k * $step, $y); [void]$pts.Add($p); [void]$area.Add($p) }
-  [void]$area.Add([System.Windows.Point]::new($w, $h))
-  $pg = New-Object System.Windows.Shapes.Polygon; $pg.Points = $area; $pg.Fill = (Br '#263A86E0'); [void]$cv.Children.Add($pg)
-  $pl = New-Object System.Windows.Shapes.Polyline; $pl.Points = $pts; $pl.Stroke = (Br $Blue); $pl.StrokeThickness = 1.5; $pl.StrokeLineJoin = 'Round'; [void]$cv.Children.Add($pl)
+  if ([Math]::Abs($tag.GridW - $w) -gt 0.5) {
+    $cv.Children.Clear()
+    foreach ($k in 1..3) { $ln = New-Object System.Windows.Shapes.Line; $ln.X1 = 0; $ln.X2 = $w; $ln.Y1 = [Math]::Round($h * $k / 4); $ln.Y2 = $ln.Y1; $ln.Stroke = (Br '#262626'); $ln.StrokeThickness = 1; [void]$cv.Children.Add($ln) }
+    foreach ($k in 1..5) { $ln = New-Object System.Windows.Shapes.Line; $ln.Y1 = 0; $ln.Y2 = $h; $ln.X1 = [Math]::Round($w * $k / 6); $ln.X2 = $ln.X1; $ln.Stroke = (Br '#262626'); $ln.StrokeThickness = 1; [void]$cv.Children.Add($ln) }
+    [void]$cv.Children.Add($tag.FillPath)
+    [void]$cv.Children.Add($tag.LinePath)
+    $tag.GridW = $w
+  }
+  $w
+}
+function Clear-Spark($Tile) {
+  if (-not $Tile) { return }
+  [void](Ensure-SparkCanvas $Tile)
+  $Tile.Tag.FillPath.Data = $null
+  $Tile.Tag.LinePath.Data = $null
+  $Tile.Tag.Canvas.ToolTip = $null
+}
+function Draw-Spark($Tile, $Series, [double]$Min, [double]$Max, [string]$Unit = '%', [double]$TipVal = [double]::NaN, [double]$TipSec = -1.0) {
+  $tag = $Tile.Tag; $cv = $tag.Canvas
+  $tag.LastArgs = @{ Min = $Min; Max = $Max; Unit = $Unit }
+  $w = Ensure-SparkCanvas $Tile; $h = $cv.Height
+  $vals = $Series.V; $times = $Series.T; $cnt = $vals.Count
+  if ($cnt -lt 2) { Clear-Spark $Tile; return }
+  $useTip = (-not [double]::IsNaN($TipVal)) -and ($TipSec -ge $times[$cnt - 1])
+  $tEnd = if ($useTip) { $TipSec } else { $times[$cnt - 1] }
+  $span = [double]$tag.SpanSec
+  $tCut = if ($span -gt 0) { $tEnd - $span } else { $times[0] }
+  $lo = 0; $hi = $cnt - 1
+  while ($lo -lt $hi) {
+    $mid = [int][Math]::Floor(($lo + $hi) / 2)
+    if ($times[$mid] -lt $tCut) { $lo = $mid + 1 } else { $hi = $mid }
+  }
+  $i0 = if ($lo -gt 0 -and $times[$lo] -gt $tCut) { $lo - 1 } else { $lo }
+  $vis = $cnt - $i0; if ($vis -lt 2) { Clear-Spark $Tile; return }
+  # Stretch-to-fill: when available history is shorter than the selected span (e.g. 7 min in 15 min view), scale across full width
+  $avail = $tEnd - $times[$i0]
+  if ($span -gt 0 -and $avail -ge $span) {
+    $tStart = $tEnd - $span; $win = $span
+  } else {
+    $tStart = $times[$i0]; $win = [Math]::Max(1.0, $avail)
+  }
+  $den = [Math]::Max(0.001, $Max - $Min)
+  $pts = New-Object 'System.Collections.Generic.List[System.Windows.Point]'
+  $vmin = [double]::PositiveInfinity; $vmax = [double]::NegativeInfinity; $vsum = 0.0; $vcnt = 0
+  if ($vis -le 220) {
+    for ($k = $i0; $k -lt $cnt; $k++) {
+      $val = if ($useTip -and $k -eq ($cnt - 1)) { $TipVal } else { $vals[$k] }
+      $tk = if ($useTip -and $k -eq ($cnt - 1)) { $TipSec } else { $times[$k] }
+      if ($val -lt $vmin) { $vmin = $val }; if ($val -gt $vmax) { $vmax = $val }; $vsum += $val; $vcnt++
+      $cvVal = [Math]::Max($Min, [Math]::Min($Max, $val))
+      $x = [Math]::Max(0.0, [Math]::Min($w, $w * ($tk - $tStart) / $win))
+      $y = [Math]::Max(1.0, [Math]::Min($h - 1.0, $h - 1.5 - ($h - 3.0) * ($cvVal - $Min) / $den))
+      [void]$pts.Add([System.Windows.Point]::new($x, $y))
+    }
+  } else {
+    $nb = 160; $bw = $win / $nb; $sums = New-Object 'double[]' $nb; $cnts = New-Object 'int[]' $nb
+    for ($k = $i0; $k -lt $cnt; $k++) {
+      $val = if ($useTip -and $k -eq ($cnt - 1)) { $TipVal } else { $vals[$k] }
+      $tk = if ($useTip -and $k -eq ($cnt - 1)) { $TipSec } else { $times[$k] }
+      if ($val -lt $vmin) { $vmin = $val }; if ($val -gt $vmax) { $vmax = $val }; $vsum += $val; $vcnt++
+      $b = [int][Math]::Floor(($tk - $tStart) / $bw)
+      if ($b -lt 0) { $b = 0 } elseif ($b -ge $nb) { $b = $nb - 1 }
+      $sums[$b] += $val; $cnts[$b]++
+    }
+    for ($b = 0; $b -lt $nb; $b++) {
+      if ($cnts[$b] -eq 0) { continue }
+      $avgB = [Math]::Max($Min, [Math]::Min($Max, ($sums[$b] / $cnts[$b])))
+      $x = [Math]::Max(0.0, [Math]::Min($w, $w * (($b + 0.5) * $bw) / $win))
+      $y = [Math]::Max(1.0, [Math]::Min($h - 1.0, $h - 1.5 - ($h - 3.0) * ($avgB - $Min) / $den))
+      [void]$pts.Add([System.Windows.Point]::new($x, $y))
+    }
+  }
+  $np = $pts.Count
+  if ($np -lt 2) { Clear-Spark $Tile; return }
+  if ($vcnt -gt 0) { $cv.ToolTip = ("Min {0:0.#} $([char]0xB7) Avg {1:0.#} $([char]0xB7) Max {2:0.#} {3}" -f $vmin, ($vsum / $vcnt), $vmax, $Unit) }
+  $lineFig = New-Object System.Windows.Media.PathFigure; $lineFig.StartPoint = $pts[0]; $lineFig.IsClosed = $false
+  $areaFig = New-Object System.Windows.Media.PathFigure; $areaFig.StartPoint = [System.Windows.Point]::new($pts[0].X, $h); $areaFig.IsClosed = $true
+  [void]$areaFig.Segments.Add([System.Windows.Media.LineSegment]::new($pts[0], $false))
+  if ($np -eq 2) {
+    [void]$lineFig.Segments.Add([System.Windows.Media.LineSegment]::new($pts[1], $true))
+    [void]$areaFig.Segments.Add([System.Windows.Media.LineSegment]::new($pts[1], $false))
+  } else {
+    $tau = 0.20; $yLo = 1.0; $yHi = $h - 1.0
+    for ($i = 0; $i -lt ($np - 1); $i++) {
+      $p0 = $pts[[Math]::Max(0, $i - 1)]; $p1 = $pts[$i]; $p2 = $pts[$i + 1]; $p3 = $pts[[Math]::Min($np - 1, $i + 2)]
+      $c1x = [Math]::Max($p1.X, [Math]::Min($p2.X, $p1.X + ($p2.X - $p0.X) * $tau))
+      $c1y = [Math]::Max($yLo, [Math]::Min($yHi, $p1.Y + ($p2.Y - $p0.Y) * $tau))
+      $c2x = [Math]::Max($p1.X, [Math]::Min($p2.X, $p2.X - ($p3.X - $p1.X) * $tau))
+      $c2y = [Math]::Max($yLo, [Math]::Min($yHi, $p2.Y - ($p3.Y - $p1.Y) * $tau))
+      $c1 = [System.Windows.Point]::new($c1x, $c1y); $c2 = [System.Windows.Point]::new($c2x, $c2y)
+      [void]$lineFig.Segments.Add([System.Windows.Media.BezierSegment]::new($c1, $c2, $p2, $true))
+      [void]$areaFig.Segments.Add([System.Windows.Media.BezierSegment]::new($c1, $c2, $p2, $false))
+    }
+  }
+  [void]$areaFig.Segments.Add([System.Windows.Media.LineSegment]::new([System.Windows.Point]::new($pts[$np - 1].X, $h), $false))
+  $lg = New-Object System.Windows.Media.PathGeometry; [void]$lg.Figures.Add($lineFig); $lg.Freeze()
+  $fg = New-Object System.Windows.Media.PathGeometry; [void]$fg.Figures.Add($areaFig); $fg.Freeze()
+  $tag.FillPath.Data = $fg
+  $tag.LinePath.Data = $lg
+}
+function Redraw-Tile([string]$Key, [double]$TipVal = [double]::NaN, [double]$TipSec = -1.0) {
+  $tile = $script:T[$Key]; $ser = $script:Hist[$Key]
+  if (-not $tile -or -not $ser -or -not $tile.Tag.LastArgs) { return }
+  $la = $tile.Tag.LastArgs
+  Draw-Spark $tile $ser $la.Min $la.Max $la.Unit $TipVal $TipSec
 }
 function Fact([string]$Label, [string]$Value, [string]$Sub, [bool]$First = $false) {
   $b = New-Object System.Windows.Controls.Border; $b.Padding = '16,10'; if (-not $First) { $b.BorderBrush = (Br '#303030'); $b.BorderThickness = '1,0,0,0' }
@@ -964,13 +1548,18 @@ function Bar([double]$Frac, [string]$Color) {   # used part as a star column - n
 
 $script:T = @{ cpu = (New-Tile 'cpu' 'Processor'); gpu = (New-Tile 'gpu' 'Graphics card'); ram = (New-Tile 'ram' 'Memory'); temp = (New-Tile 'temp' 'Temperature') }
 foreach ($k in 'cpu', 'gpu', 'ram', 'temp') { [void]$u.Tiles.Children.Add($script:T[$k]) }
+Update-GlobalSpanHighlight
 
 function Show-Page([string]$Name) {
-  foreach ($p in 'Overview', 'Power', 'Health', 'Tools', 'Updates', 'Support', 'WhatsNew', 'FixReport', 'Vram') { $u["Page$p"].Visibility = if ($p -eq $Name) { 'Visible' } else { 'Collapsed' } }
+  if ($Name -eq 'Vram') { $Name = 'Graphics' }
+  foreach ($p in 'Overview', 'Power', 'Graphics', 'Health', 'Tools', 'Updates', 'Support', 'WhatsNew', 'FixReport') { $u["Page$p"].Visibility = if ($p -eq $Name) { 'Visible' } else { 'Collapsed' } }
   if ($u.PageCu -and $u.PageCu.Visibility -eq 'Visible') { $u.PageCu.Visibility = 'Collapsed'; Update-CuUi }   # v1.8.8: leaving the confirmation = Cancel
   if ($u["Nav$Name"]) { $u["Nav$Name"].IsChecked = $true }
-  else { foreach ($p in 'Overview', 'Power', 'Health', 'Tools', 'Updates') { $u["Nav$p"].IsChecked = $false } }   # Support has no nav entry
+  else { foreach ($p in 'Overview', 'Power', 'Graphics', 'Health', 'Tools', 'Updates') { $u["Nav$p"].IsChecked = $false } }   # Support has no nav entry
+  if ($Name -eq 'Overview') { foreach ($tk in 'cpu','gpu','ram','temp') { Redraw-Tile $tk } }
   if ($Name -eq 'Power') { Draw-FanCurve }
+  if ($Name -eq 'Graphics') { Load-GraphicsUi; if ($u.GfxScroll) { $u.GfxScroll.ScrollToTop() } }
+  if ($Name -eq 'Tools') { Fill-WindowsTweaks }
   if ($Name -eq 'WhatsNew') { Fill-News }
 }
 function Get-Uptime($Boot) { $up = (Get-Date) - $Boot; if ($up.TotalDays -ge 1) { '{0} d {1} h' -f [int][Math]::Floor($up.TotalDays), $up.Hours } else { '{0} h {1} min' -f [int][Math]::Floor($up.TotalHours), $up.Minutes } }
@@ -1012,6 +1601,10 @@ function Fill-Disks($DiskList) {
       }
       if ($tiles.Children.Count) { [System.Windows.Controls.DockPanel]::SetDock($tiles, 'Right'); [void]$ln.Children.Add($tiles) }
       $fr = T ((@($bus) + @($v | ForEach-Object { "$($_.DriveLetter): $(Size $_.SizeRemaining) $(L 'free')" }) | Where-Object { $_ }) -join ', ') 11.5 '#8A8A85'; $fr.TextWrapping = 'NoWrap'; $fr.TextTrimming = 'CharacterEllipsis'; $fr.VerticalAlignment = 'Center'
+      $it = $script:Info.InstallTelemetry
+      if ($it -and @($v | Where-Object { "$($_.DriveLetter):" -eq $env:SystemDrive }).Count -and $it.targetPortLabel) {
+        $fr.ToolTip = [string]::Format($inv, (L 'Installed via {0} (WinPE read {1} MB/s, install avg {2} MB/s).'), [string]$it.targetPortLabel, [int]$it.targetReadMBs, [math]::Round([double]$it.avgMBs))
+      }
       [void]$ln.Children.Add($fr); [void]$sp.Children.Add($ln)
     } else { [void]$sp.Children.Add((T ((@($bus, (L 'no drive letter')) | Where-Object { $_ }) -join ', ') 11.5 '#8A8A85')) }
     $row.Child = $sp; [void]$u.Disks.Children.Add($row)
@@ -1022,45 +1615,98 @@ function Fill-Disks($DiskList) {
   $u.Disks.Margin = $(if ($shown.Count -gt 3) { '0,0,10,0' } else { '0' })
 }
 function Fill-Overview($i) {
+  $script:IsPro = [bool]$i.IsPro
   $con = $i.Console
-  $model = if ($con -and $con.model) { $con.model } else { 'PlayStation 5' }
-  $board = if ($con -and $con.board -and $con.board -notmatch 'unknown') { "board $($con.board)" } elseif ($con -and $con.boardId -and -not $con.chassis) { "board id $($con.boardId)" } else { '' }   # v1.6: the long board id only when nothing else names the console
-  $board = ((@($(if ($con -and $con.systemSoftware) { "System software $($con.systemSoftware)" }), $(if ($con -and $con.chassis) { "Chassis $($con.chassis)" }), $board) | Where-Object { $_ }) -join ', ')
+  $model = if ($con -and $con.model) { $con.model } elseif ($script:IsPro) { 'PlayStation 5 (Pro)' } else { 'PlayStation 5' }
+  if ($script:IsPro -and $model -eq 'PlayStation 5') { $model = 'PlayStation 5 (Pro)' }
+  $board = if ($con -and $con.board -and $con.board -notmatch 'unknown') { LF 'Board {0}' @($con.board) } elseif ($con -and $con.boardId -and -not $con.chassis) { LF 'Board id {0}' @($con.boardId) } else { '' }   # v1.6: the long board id only when nothing else names the console
+  $board = ((@($(if ($con -and $con.systemSoftware) { LF 'System software {0}' @($con.systemSoftware) }), $(if ($con -and $con.chassis) { LF 'Chassis {0}' @($con.chassis) }), $board) | Where-Object { $_ }) -join ', ')
   if ($board) { $board = $board.Substring(0, 1).ToUpper() + $board.Substring(1) }
   $fwRel = if ($i.Firmware -match '(r\d+(\.\d+)+)') { $Matches[1] } else { $i.Firmware }
   $u.Facts.Children.Clear()
   [void]$u.Facts.Children.Add((Fact 'Console' $model $board $true))
-  [void]$u.Facts.Children.Add((Fact 'PSWloader' $i.Version "Firmware $fwRel"))
+  [void]$u.Facts.Children.Add((Fact 'PSWloader' $i.Version (LF 'Firmware {0}' @($fwRel))))
   [void]$u.Facts.Children.Add((Fact 'Windows' "$($i.Windows -replace '^Windows ', '') $($i.WinVer)" "Build $($i.WinBuild)"))
-  $script:UpFact = Fact 'Running for' (Get-Uptime $i.Boot) ("since " + $i.Boot.ToString('dd.MM. HH:mm')); [void]$u.Facts.Children.Add($script:UpFact)
+  $script:UpFact = Fact 'Running for' (Get-Uptime $i.Boot) (LF 'since {0}' @($i.Boot.ToString('dd.MM. HH:mm'))); [void]$u.Facts.Children.Add($script:UpFact)
   $u.Specs.Children.Clear()
   $script:CpuSpec = Spec 'Processor' "$($i.Cpu), $(if ($i.Cores) { "$($i.Cores) $(L 'cores'), " })$($i.Threads) $(L 'threads')"; [void]$u.Specs.Children.Add($script:CpuSpec)
-  $script:GpuSpec = Spec 'Graphics card' $i.Gpu; [void]$u.Specs.Children.Add($script:GpuSpec)
-  $script:GpuDrvSpec = Spec 'GPU driver' ((@("$($i.GpuDriver)", $(if ($i.Vram) { LF '{0} video memory' @((Size $i.Vram)) })) | Where-Object { $_ }) -join ', '); [void]$u.Specs.Children.Add($script:GpuDrvSpec)
+  $cuTag = if ($script:IsPro) {
+    if ($i.Viola -and $i.Viola.State -eq 1 -and $i.Viola.WgpAfter -ge 30) { L '60 CU · Viola' }
+    elseif ($i.Viola -and $i.Viola.State -eq 1 -and $i.Viola.WgpAfter -gt 0) { "$($i.Viola.WgpAfter * 2) CU" }
+    elseif ($i.Viola -and $i.Viola.State -eq 2) { L 'Base FW fallback' }
+    else { '' }
+  } elseif ($i.CuModeApplied -eq 40) { L '40 CU' } else { L '36 CU' }
+  $script:GpuSpec = Spec 'Graphics card' ((@($i.Gpu, $cuTag) | Where-Object { $_ }) -join " $([char]0xB7) "); [void]$u.Specs.Children.Add($script:GpuSpec)
+  $gpuVerTxt = if ($i.UmdVersion) { "$($i.GpuDriver) (UMD $($i.UmdVersion))" } else { "$($i.GpuDriver)" }
+  $script:GpuDrvSpec = Spec 'GPU driver' ((@($gpuVerTxt, $(if ($i.Vram) { LF '{0} video memory' @((Size $i.Vram)) })) | Where-Object { $_ }) -join ', '); [void]$u.Specs.Children.Add($script:GpuDrvSpec)
   $script:MemSpec = Spec 'Memory' (L "$(Size $i.RamTotal) usable by Windows"); [void]$u.Specs.Children.Add($script:MemSpec)
   $script:DispSpec = Spec 'Display' ((@($i.Display, $i.Monitor) | Where-Object { $_ }) -join ', '); [void]$u.Specs.Children.Add($script:DispSpec)
   $script:NetSpec = Spec 'Network' $i.Net $true; [void]$u.Specs.Children.Add($script:NetSpec)
   Fill-Disks $i.Disks
-  $u.SideVersion.Text = "PSWloader $($i.Version)`nFirmware $fwRel"
+  $u.SideVersion.Text = "PSWloader $($i.Version)`n$(LF 'Firmware {0}' @($fwRel))"
 }
+$script:TipAnim = @{}
 function Update-Live([switch]$Sample) {
   $th = Read-Thermal
   if (-not $Sample) { if (-not $script:Pc) { $script:Pc = New-Counters }
     $p = $script:Pc
-    $cpu = if ($p.cpu) { [Math]::Min(100, $p.cpu.NextValue()) } else { 0 }
-    $avail = if ($p.mem) { $p.mem.NextValue() } else { 0 }
-    $ram = if ($script:Info.RamTotal -gt 0 -and $avail -gt 0) { 100 * (1 - $avail / $script:Info.RamTotal) } else { 0 }
-    $dsk = if ($p.disk) { 100 - [Math]::Min(100, $p.disk.NextValue()) } else { $null }
-    $rx = 0; foreach ($c in $p.rx) { try { $rx += $c.NextValue() } catch { } }; $tx = 0; foreach ($c in $p.tx) { try { $tx += $c.NextValue() } catch { } }
-    $vd = $null; $vs = 0   # the adapter with the most dedicated memory in use (the Basic Render Driver has none)
-    for ($k = 0; $k -lt $p.vd.Count; $k++) { try { $d = [double]$p.vd[$k].NextValue(); if ($null -eq $vd -or $d -gt $vd) { $vd = $d; $vs = [double]$p.vs[$k].NextValue() } } catch { } }
-    Push $script:Hist.cpu $cpu; Push $script:Hist.ram $ram
-    if ($th.gfx) { Push $script:Hist.gpu ([double]$th.gfx.gfx_busy_permille / 10) }
-    $temp = if ($th.fan) { $(if ($th.fan.zone0_mainsoc) { [double]$th.fan.zone0_mainsoc } else { [double]$th.fan.tctl_c }) } else { $null }
-    if ($null -ne $temp) { Push $script:Hist.temp $temp }
-  } else { $avail = $script:Info.RamTotal * (1 - $script:Hist.ram[$script:Hist.ram.Count - 1] / 100); $dsk = 2; $rx = 14336; $tx = 3072; $vd = 791MB; $vs = 272MB }
-  # one number like the other tiles: dedicated + shared in use; the split is in the tooltip
-  $vram = if ($null -ne $vd) { (L '{0:0.0} GB VRAM in use') -f (($vd + $vs) / 1GB) } else { '' }
+    $cpuRaw = if ($p.cpu) { [Math]::Min(100, $p.cpu.NextValue()) } else { 0 }
+    $availRaw = if ($p.mem) { $p.mem.NextValue() } else { 0 }
+    $ramRaw = if ($script:Info.RamTotal -gt 0 -and $availRaw -gt 0) { 100 * (1 - $availRaw / $script:Info.RamTotal) } else { 0 }
+    $dskRaw = if ($p.disk) { [Math]::Max(0, 100 - [Math]::Min(100, $p.disk.NextValue())) } else { $null }
+    $rxRaw = 0.0; foreach ($c in $p.rx) { try { $rxRaw += $c.NextValue() } catch { } }
+    $txRaw = 0.0; foreach ($c in $p.tx) { try { $txRaw += $c.NextValue() } catch { } }
+    $vdRaw = $null; $vs = 0   # the adapter with the most dedicated memory in use (the Basic Render Driver has none)
+    for ($k = 0; $k -lt $p.vd.Count; $k++) { try { $d = [double]$p.vd[$k].NextValue(); if ($null -eq $vdRaw -or $d -gt $vdRaw) { $vdRaw = $d; $vs = [double]$p.vs[$k].NextValue() } } catch { } }
+    $nowSec = ((Get-Date) - $script:HistT0).TotalSeconds
+    $cpuSm = Smooth-Metric 'cpu' $cpuRaw 0.18 0.45 15.0 1.5
+    $ramSm = Smooth-Metric 'ram' $ramRaw 0.20 0.50 5.0 0.8
+    $avSm = if ($availRaw -gt 0) { Smooth-Metric 'avail' $availRaw 0.20 0.50 256MB 24MB } else { @{ Val = 0; Shown = 0 } }
+    $avail = $avSm.Shown
+    $dsk = if ($null -ne $dskRaw) { [int][Math]::Round((Smooth-Metric 'disk' $dskRaw 0.16 0.45 25.0 2.0).Shown) } else { $null }
+    $rx = (Smooth-Metric 'netRx' $rxRaw 0.18 0.50 262144.0 4096.0).Shown
+    $tx = (Smooth-Metric 'netTx' $txRaw 0.18 0.50 262144.0 4096.0).Shown
+    $vd = if ($null -ne $vdRaw) { (Smooth-Metric 'vd' $vdRaw 0.20 0.50 128MB 12MB).Shown } else { $null }
+    $prevCpu = if ($script:Hist.cpu.V.Count) { $script:Hist.cpu.V[$script:Hist.cpu.V.Count - 1] } else { $cpuSm.Val }
+    $prevRam = if ($script:Hist.ram.V.Count) { $script:Hist.ram.V[$script:Hist.ram.V.Count - 1] } else { $ramSm.Val }
+    Push $script:Hist.cpu $cpuSm.Val $nowSec; Push $script:Hist.ram $ramSm.Val $nowSec
+    $nowDt = Get-Date
+    $script:TipAnim['cpu'] = @{ Prev = $prevCpu; Target = $cpuSm.Val; TargetSec = $nowSec; At = $nowDt }
+    $script:TipAnim['ram'] = @{ Prev = $prevRam; Target = $ramSm.Val; TargetSec = $nowSec; At = $nowDt }
+    $cpuDispVal = $cpuSm.Shown; $ramDispVal = $ramSm.Shown
+    if ($th.gfx) {
+      $gpuSm = Smooth-Metric 'gpu' ([double]$th.gfx.gfx_busy_permille / 10) 0.18 0.45 15.0 1.5
+      $prevGpu = if ($script:Hist.gpu.V.Count) { $script:Hist.gpu.V[$script:Hist.gpu.V.Count - 1] } else { $gpuSm.Val }
+      Push $script:Hist.gpu $gpuSm.Val $nowSec
+      $script:TipAnim['gpu'] = @{ Prev = $prevGpu; Target = $gpuSm.Val; TargetSec = $nowSec; At = $nowDt }
+      $gpuDispVal = $gpuSm.Shown
+      $rawGpuMhz = (Smooth-Metric 'gpuMhz' ([double]$th.gfx.gfx_measured_mhz) 0.18 0.45 200.0 30.0).Shown
+      $gpuMhzVal = [int]([Math]::Round($rawGpuMhz / 10.0) * 10)
+    }
+    $tempRaw = if ($th.fan) { $(if ($th.fan.zone0_mainsoc) { [double]$th.fan.zone0_mainsoc } else { [double]$th.fan.tctl_c }) } else { $null }
+    if ($null -ne $tempRaw) {
+      $tempSm = Smooth-Metric 'temp' $tempRaw 0.18 0.45 5.0 0.7
+      $prevTemp = if ($script:Hist.temp.V.Count) { $script:Hist.temp.V[$script:Hist.temp.V.Count - 1] } else { $tempSm.Val }
+      Push $script:Hist.temp $tempSm.Val $nowSec
+      $script:TipAnim['temp'] = @{ Prev = $prevTemp; Target = $tempSm.Val; TargetSec = $nowSec; At = $nowDt }
+      $tempDispVal = $tempSm.Shown
+      $dutyDispVal = [int][Math]::Round((Smooth-Metric 'fan' ([double]$th.fan.duty_percent) 0.18 0.45 8.0 1.5).Shown)
+    }
+  } else {
+    $avail = $script:Info.RamTotal * (1 - $script:Hist.ram.V[$script:Hist.ram.V.Count - 1] / 100); $dsk = 2; $rx = 14336; $tx = 3072
+    if (-not $script:Info.Vram -or [double]$script:Info.Vram -le 0) { $script:Info.Vram = 5120MB }
+    $vd = 328MB; $vs = 272MB
+    $cpuDispVal = $script:Hist.cpu.V[$script:Hist.cpu.V.Count - 1]
+    $ramDispVal = $script:Hist.ram.V[$script:Hist.ram.V.Count - 1]
+    $gpuDispVal = $script:Hist.gpu.V[$script:Hist.gpu.V.Count - 1]; $gpuMhzVal = 2219
+    $tempDispVal = $script:Hist.temp.V[$script:Hist.temp.V.Count - 1]; $dutyDispVal = 32
+  }
+  $vramMbShow = if ($null -ne $vd) { if ($Sample) { [int][Math]::Round($vd / 1MB) } else { [int]([Math]::Round(($vd / 1MB) / 4.0) * 4) } } else { 0 }
+  $vram = if ($null -ne $vd -and $script:Info.Vram -gt 0) {
+    (L '{0} MB / {1} MB in use') -f $vramMbShow, ([int][Math]::Round([double]$script:Info.Vram / 1MB))
+  } elseif ($null -ne $vd) {
+    (L '{0:0.0} GB VRAM in use') -f (($vd + $vs) / 1GB)
+  } else { '' }
   $vtip = if ($null -ne $vd) { (L 'Video memory in use: {0:0.0} GB dedicated + {1:0.0} GB shared (system memory)') -f ($vd / 1GB), ($vs / 1GB) } else { $null }
   if ($null -ne $dsk) { $u.DiskLive.Text = (L 'activity {0} %') -f [int]$dsk }
   if ($script:MemSpec -and $script:Info.RamTotal -gt 0 -and $avail -gt 0) {
@@ -1069,23 +1715,23 @@ function Update-Live([switch]$Sample) {
   if ($script:NetSpec) { $script:NetSpec.Tag.Text = "$($script:Info.Net)  $([char]0x2193) $(Rate $rx)  $([char]0x2191) $(Rate $tx)"; $script:NetSpec.Tag.ToolTip = $script:NetSpec.Tag.Text }
   if ($script:UpFact) { $script:UpFact.Tag.Text = Get-Uptime $script:Info.Boot }
   $t = $script:T
-  $t.cpu.Tag.Value.Text = '{0:0} %' -f $script:Hist.cpu[$script:Hist.cpu.Count - 1]; $t.cpu.Tag.Sub.Text = "$(if ($script:Info.Cores) { "$($script:Info.Cores) cores, " })$($script:Info.Threads) threads"
-  Draw-Spark $t.cpu $script:Hist.cpu 0 100
-  $t.ram.Tag.Value.Text = '{0:0} %' -f $script:Hist.ram[$script:Hist.ram.Count - 1]; $t.ram.Tag.Sub.Text = "$(Size ($script:Info.RamTotal - $avail)) of $(Size $script:Info.RamTotal) in use"
-  Draw-Spark $t.ram $script:Hist.ram 0 100
+  $t.cpu.Tag.Value.Text = '{0:0} %' -f $cpuDispVal; $t.cpu.Tag.Sub.Text = "$(if ($script:Info.Cores) { "$($script:Info.Cores) $(L 'cores'), " })$($script:Info.Threads) $(L 'threads')"
+  if ($Sample) { Draw-Spark $t.cpu $script:Hist.cpu 0 100 } else { Draw-Spark $t.cpu $script:Hist.cpu 0 100 '%' $prevCpu $nowSec }
+  $t.ram.Tag.Value.Text = '{0:0} %' -f $ramDispVal; $t.ram.Tag.Sub.Text = (L '{0} of {1} in use') -f (Size ($script:Info.RamTotal - $avail)), (Size $script:Info.RamTotal)
+  if ($Sample) { Draw-Spark $t.ram $script:Hist.ram 0 100 } else { Draw-Spark $t.ram $script:Hist.ram 0 100 '%' $prevRam $nowSec }
   if ($th.gfx -or $Sample) {
-    $mhz = if ($th.gfx) { $th.gfx.gfx_measured_mhz } else { 2219 }   # always the measured clock (real values only)
-    $t.gpu.Tag.Value.Text = '{0:0} %' -f $script:Hist.gpu[$script:Hist.gpu.Count - 1]; $t.gpu.Tag.Sub.Text = (@("$mhz MHz", $vram) | Where-Object { $_ }) -join " $([char]0xB7) "; $t.gpu.Tag.Sub.ToolTip = $vtip; Draw-Spark $t.gpu $script:Hist.gpu 0 100
-  } else { $t.gpu.Tag.Value.Text = '-'; $t.gpu.Tag.Sub.Text = $(if ($vram) { $vram } else { 'no values from the console yet' }); $t.gpu.Tag.Canvas.Children.Clear() }
+    $mhz = $gpuMhzVal
+    $t.gpu.Tag.Value.Text = '{0:0} %' -f $gpuDispVal; $t.gpu.Tag.Sub.Text = (@("$mhz MHz", $vram) | Where-Object { $_ }) -join " $([char]0xB7) "; $t.gpu.Tag.Sub.ToolTip = $vtip
+    if ($Sample) { Draw-Spark $t.gpu $script:Hist.gpu 0 100 } else { Draw-Spark $t.gpu $script:Hist.gpu 0 100 '%' $prevGpu $nowSec }
+  } else { $t.gpu.Tag.Value.Text = '-'; $t.gpu.Tag.Sub.Text = $(if ($vram) { $vram } else { L 'no values from the console yet' }); Clear-Spark $t.gpu }
   if ($th.fan -or $Sample) {
-    $duty = if ($th.fan) { [int]$th.fan.duty_percent } else { 32 }
-    $soc = $script:Hist.temp[$script:Hist.temp.Count - 1]
+    $duty = $dutyDispVal; $soc = $tempDispVal
     $t.temp.Tag.Value.Text = "{0:0} $([char]0xB0)C" -f $soc; $t.temp.Tag.Sub.Text = (L 'SoC, fan at {0} %') -f $duty
-    Draw-Spark $t.temp $script:Hist.temp 30 100 "$([char]0xB0)C"
+    if ($Sample) { Draw-Spark $t.temp $script:Hist.temp 30 100 "$([char]0xB0)C" } else { Draw-Spark $t.temp $script:Hist.temp 30 100 "$([char]0xB0)C" $prevTemp $nowSec }
     $script:LiveSoC = $soc; $script:LiveFan = $duty
     $u.FanLiveReadout.Text = (L "SoC {0:0.0} $([char]0xB0)C  $([char]0xB7)  Fan {1} %") -f $soc, $duty
     if ($u.PagePower.Visibility -eq 'Visible') { Draw-FanCurve }
-  } else { $t.temp.Tag.Value.Text = '-'; $t.temp.Tag.Sub.Text = (L 'no values from the console yet'); $t.temp.Tag.Canvas.Children.Clear() }
+  } else { $t.temp.Tag.Value.Text = '-'; $t.temp.Tag.Sub.Text = (L 'no values from the console yet'); Clear-Spark $t.temp }
 }
 
 # ---------------------------------------------------------------- health
@@ -1179,18 +1825,25 @@ function Fill-Health($i) {
     $u.HealthSub.Text = (L 'Last check: -'); $u.FixNow.IsEnabled = $false; return }
   $np = @($list | Where-Object { $_.state -eq 2 }).Count; $nn = @($list | Where-Object { $_.state -eq 1 }).Count
   $when = if ($ch) { try { ([datetime]$ch.time).ToString('dd.MM.yyyy HH:mm') } catch { $ch.time } } else { 'not yet' }
-  if ($np) { $col = '#E5534B'; $u.StatusHead.Text = (L "$np problem$(if ($np -gt 1) { 's' })") }
-  elseif ($nn) { $col = '#E8A33D'; $u.StatusHead.Text = (L "$nn note$(if ($nn -gt 1) { 's' })") }
-  else { $col = '#7BC67E'; $u.StatusHead.Text = (L 'No problems') }
-  if ($updPend) { $col = '#E8A33D'; $u.StatusHead.Text = (L 'Restart pending') }
-  $u.StatusDot.Fill = (Br $col); $u.SideDot.Fill = (Br $col); $u.SideState.Text = $u.StatusHead.Text
-  $u.StatusText.Text = if ($updPend -eq 'repair') { L 'A repair is done - restart Windows to finish it.' } elseif ($updPend) { L 'An update is installed - the restart finishes it.' } else { L "checked $when" }
+  if ($pend) {
+    $u.StatusDot.Fill = (Br '#7A7A75'); $u.StatusHead.Text = (L 'Checking ...'); $u.StatusText.Text = ''; $u.StatusText.Visibility = 'Collapsed'
+    $u.SideDot.Fill = (Br '#7A7A75'); $u.SideState.Text = (L 'Checking ...')
+  } else {
+    if ($np) { $col = '#E5534B'; $u.StatusHead.Text = (L "$np problem$(if ($np -gt 1) { 's' })") }
+    elseif ($nn) { $col = '#E8A33D'; $u.StatusHead.Text = (L "$nn note$(if ($nn -gt 1) { 's' })") }
+    else { $col = '#7BC67E'; $u.StatusHead.Text = (L 'No problems') }
+    if ($updPend) { $col = '#E8A33D'; $u.StatusHead.Text = (L 'Restart pending') }
+    $u.StatusDot.Fill = (Br $col); $u.SideDot.Fill = (Br $col); $u.SideState.Text = $u.StatusHead.Text
+    $u.StatusText.Text = if ($updPend -eq 'repair') { L 'A repair is done - restart Windows to finish it.' } elseif ($updPend) { L 'An update is installed - the restart finishes it.' } else { L "checked $when" }
+    $u.StatusText.Visibility = 'Visible'
+  }
+  Update-OverviewScanUI
   $lt = if ($script:LiveTime) { $script:LiveTime.ToString('HH:mm:ss') } else { '-' }
   $u.HealthSub.Text = (L "Last check: $(if ($script:LiveTime) { $script:LiveTime.ToString('dd.MM.yyyy HH:mm:ss') } else { $when })")   # only this line
   # v1.6.2: during "Check now" every dot of the full check turns grey and gets its colour back as soon as that
   # check is done (check-progress.txt); live checks keep theirs
   $dotState = { param($c) if ($pend -and $periodic.ContainsKey([string]$c.name)) { if ($script:ProgressDone.ContainsKey([string]$c.name)) { [int]$script:ProgressDone[[string]$c.name] } else { -1 } } else { [int]$c.state } }
-  if ($pend) { $u.HealthSub.Text = (LF 'Checking ... {0} of {1} done' @($script:ProgressDone.Count, @($periodic.Keys).Count)) }
+  if ($pend) { $u.HealthSub.Text = (LF 'Checking ... {0} of {1} done' @($script:ProgressDone.Count, $(if (@($periodic.Keys).Count -gt 0) { @($periodic.Keys).Count } else { 29 }))) }
   $fx = @(Get-Troubleshootable $ch); $u.FixNow.IsEnabled = ($fx.Count -gt 0)
   $bad = @($list | Where-Object { $_.state -ge 1 } | Sort-Object { - $_.state }, { $script:HealthCats.IndexOf((Get-HealthView $_)[0]) }); 
   if ($pend) { $bad = @() }   # the attention list comes back with the new results
@@ -1244,7 +1897,7 @@ function Fill-Health($i) {
 # v1.9.10: live temperature thresholds aligned with PS5 APU TjMax (105 C), Performance TargetC (91 C) and GuardC (95 C)
 # so normal 80-92 C 3D gaming never triggers false overheat warnings
 function Get-LiveTempCheck {
-  $soc = if ($script:Hist -and $script:Hist.temp.Count) { [double]$script:Hist.temp[$script:Hist.temp.Count - 1] } else { 0 }
+  $soc = if ($script:Hist -and $script:Hist.temp.V.Count) { [double]$script:Hist.temp.V[$script:Hist.temp.V.Count - 1] } else { 0 }
   if ($soc -le 0) { return $null }
   if ($soc -ge 97) { [pscustomobject]@{ state = 2; name = 'Temperature'; detail = (('SoC at {0:0} ' + [char]0xB0 + 'C - the console is close to its limit. Check that the vents are free.') -f $soc) } }
   elseif ($soc -ge 93) { [pscustomobject]@{ state = 1; name = 'Temperature'; detail = (('SoC at {0:0} ' + [char]0xB0 + 'C - running hot.') -f $soc) } }
@@ -1354,16 +2007,166 @@ function Fill-Tools {
       Set-PswLangCode $chosen
       try { if ($script:Tray) { $script:Tray.Visible = $false; $script:Tray.Dispose() } } catch { }
       try { if ($script:Mutex) { $script:Mutex.ReleaseMutex(); $script:Mutex.Dispose(); $script:Mutex = $null } } catch { }
-      Start-Process -FilePath "$env:SystemRoot\System32\conhost.exe" -ArgumentList @('--headless', "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe", '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$PSCommandPath`"") -WindowStyle Hidden
-      try { $win.Close() } catch { }
+      Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$($script:SelfPath)`"", '-Page', 'Tools', '-Lang', $chosen) -WindowStyle Hidden
+      $script:ReallyExit = $true
+      try { if ($script:MainWin) { $script:MainWin.Close() } } catch { }
       [Environment]::Exit(0)
     })
     [void]$flags.Children.Add($fb)
   }
   [void]$lg.Children.Add($lsp); [void]$lg.Children.Add($flags); $langRow.Child = $lg
   [void]$u.ToolsHelp.Children.Add($langRow)
+  $instDir = "$Data\install"; $instTelFile = "$instDir\winpe-telemetry.json"
+  if (Test-Path -LiteralPath $instTelFile) {
+    $itDesc = L 'Hardware, port speed, and live copy telemetry saved from Windows PE Setup.'
+    try {
+      $itObj = Get-Content -LiteralPath $instTelFile -Raw -Encoding UTF8 | ConvertFrom-Json
+      if ($itObj -and $itObj.targetPortLabel) {
+        $itDesc = ("{0}  ·  {1} MB/s  ·  {2:0.0} GB @ {3:0} MB/s" -f [string]$itObj.targetPortLabel, [int]$itObj.targetReadMBs, ([double]$itObj.writtenMB / 1024.0), [double]$itObj.avgMBs)
+      }
+    } catch { }
+    [void]$u.ToolsHelp.Children.Add((Row 'Installation telemetry' $itDesc 'Open log' { Start-Process explorer.exe "`"$instDir`"" }))
+  }
   [void]$u.ToolsHelp.Children.Add((Row 'Report a problem' 'Open an issue on GitHub - attach the support zip.' 'Open GitHub' { Start-Process "https://github.com/$Repo/issues/new" }))
   [void]$u.ToolsHelp.Children.Add((Row 'Support the project' 'PSWloader is a personal project without commercial purpose. A coffee keeps it going.' 'Buy me a coffee' { Start-Process 'https://buymeacoffee.com/mrnative' } $true))
+  Fill-WindowsTweaks
+}
+
+function Get-HkcuDw([string]$Path, [string]$Name, [int]$Default) {
+  try { $v = (Get-ItemProperty -Path $Path -Name $Name -ErrorAction Stop).$Name; if ($null -ne $v) { [int]$v } else { $Default } } catch { $Default }
+}
+function Get-HkcuStr([string]$Path, [string]$Name, [string]$Default) {
+  try { $v = (Get-ItemProperty -Path $Path -Name $Name -ErrorAction Stop).$Name; if ($null -ne $v) { [string]$v } else { $Default } } catch { $Default }
+}
+function Invoke-ShellRefresh([bool]$RestartExplorer = $false, [bool]$ThemeBroadcast = $false, [bool]$RefreshExplorerWindows = $false) {
+  if ($Preview) { return }
+  try {
+    if (-not ('PswTweaksNative.Api' -as [type])) {
+      Add-Type -Namespace PswTweaksNative -Name Api -MemberDefinition @'
+[DllImport("shell32.dll")] public static extern void SHChangeNotify(int wEventId, uint uFlags, System.IntPtr dwItem1, System.IntPtr dwItem2);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern System.IntPtr SendMessageTimeoutW(System.IntPtr hWnd, uint Msg, System.IntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out System.IntPtr lpdwResult);
+[DllImport("user32.dll", SetLastError = true)] public static extern bool SystemParametersInfoW(uint uiAction, uint uiParam, System.IntPtr pvParam, uint fWinIni);
+'@ -ErrorAction Stop
+    }
+    [PswTweaksNative.Api]::SHChangeNotify(0x08000000, 0x0000, [IntPtr]::Zero, [IntPtr]::Zero)
+    $outR = [IntPtr]::Zero
+    foreach ($msgStr in $(if ($ThemeBroadcast) { @('ImmersiveColorSet', 'WindowsThemeElement') } else { @('ShellState', 'Policy') })) {
+      [void][PswTweaksNative.Api]::SendMessageTimeoutW([IntPtr](0xFFFF), 0x001A, [IntPtr]::Zero, $msgStr, 2, 400, [ref]$outR)
+    }
+  } catch { }
+  if ($RefreshExplorerWindows) {
+    try { (New-Object -ComObject Shell.Application).Windows() | ForEach-Object { try { $_.Refresh() } catch { } } } catch { }
+  }
+  if ($RestartExplorer) {
+    try {
+      Stop-Process -Name 'explorer' -Force -ErrorAction SilentlyContinue
+      Start-Sleep -Milliseconds 350
+      if (-not (Get-Process -Name 'explorer' -ErrorAction SilentlyContinue)) { Start-Process 'explorer.exe' }
+    } catch { }
+  }
+}
+
+$script:TweaksLoading = $false
+function Fill-WindowsTweaks {
+  if (-not $u.ToolsTweaks) { return }
+  $script:TweaksLoading = $true
+  $u.ToolsTweaks.Children.Clear()
+  if ($u.ToolsTweaksStatus) { $u.ToolsTweaksStatus.Visibility = 'Collapsed' }
+
+  $specs = @(
+    @{ Title = 'Show file extensions'; Desc = 'Always show file name extensions (.exe, .zip, .ini) in File Explorer.'
+       Get = { (Get-HkcuDw 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'HideFileExt' 1) -eq 0 }
+       Set = { param([bool]$on)
+         $k = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+         if (-not (Test-Path $k)) { New-Item $k -Force | Out-Null }
+         Set-ItemProperty $k 'HideFileExt' $(if ($on) { 0 } else { 1 }) -Type DWord -Force
+         Invoke-ShellRefresh -RefreshExplorerWindows:$true } },
+    @{ Title = 'Show hidden files'; Desc = 'Display hidden files and folders in File Explorer.'
+       Get = { (Get-HkcuDw 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'Hidden' 2) -eq 1 }
+       Set = { param([bool]$on)
+         $k = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+         if (-not (Test-Path $k)) { New-Item $k -Force | Out-Null }
+         Set-ItemProperty $k 'Hidden' $(if ($on) { 1 } else { 2 }) -Type DWord -Force
+         Invoke-ShellRefresh -RefreshExplorerWindows:$true } },
+    @{ Title = 'Open Explorer to This PC'; Desc = 'Start File Explorer directly on This PC (drives) instead of Home.'
+       Get = { (Get-HkcuDw 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'LaunchTo' 2) -eq 1 }
+       Set = { param([bool]$on)
+         $k = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+         if (-not (Test-Path $k)) { New-Item $k -Force | Out-Null }
+         Set-ItemProperty $k 'LaunchTo' $(if ($on) { 1 } else { 2 }) -Type DWord -Force
+         Invoke-ShellRefresh } },
+    @{ Title = 'Classic Windows 10 context menu'; Desc = 'Restore the full right-click menu immediately without "Show more options" (restarts Explorer).'
+       Get = { Test-Path -LiteralPath 'HKCU:\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32' }
+       Set = { param([bool]$on)
+         $k = 'HKCU:\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}'
+         if ($on) { [Microsoft.Win32.Registry]::SetValue('HKEY_CURRENT_USER\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32', '', '') }
+         else { Remove-Item -LiteralPath $k -Recurse -Force -ErrorAction SilentlyContinue }
+         Invoke-ShellRefresh -RestartExplorer:$true } },
+    @{ Title = 'Left-aligned taskbar'; Desc = 'Align the Start button and taskbar icons to the left instead of centered.'
+       Get = { (Get-HkcuDw 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'TaskbarAl' 1) -eq 0 }
+       Set = { param([bool]$on)
+         $k = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+         if (-not (Test-Path $k)) { New-Item $k -Force | Out-Null }
+         Set-ItemProperty $k 'TaskbarAl' $(if ($on) { 0 } else { 1 }) -Type DWord -Force
+         Invoke-ShellRefresh } },
+    @{ Title = 'Dark mode'; Desc = 'Use dark theme for Windows apps and system menus.'
+       Get = { (Get-HkcuDw 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' 'AppsUseLightTheme' 1) -eq 0 -and (Get-HkcuDw 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' 'SystemUsesLightTheme' 1) -eq 0 }
+       Set = { param([bool]$on)
+         $k = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+         if (-not (Test-Path $k)) { New-Item $k -Force | Out-Null }
+         $v = $(if ($on) { 0 } else { 1 })
+         Set-ItemProperty $k 'AppsUseLightTheme' $v -Type DWord -Force
+         Set-ItemProperty $k 'SystemUsesLightTheme' $v -Type DWord -Force
+         Invoke-ShellRefresh -ThemeBroadcast:$true } },
+    @{ Title = 'Transparency & window animations'; Desc = 'Enable acrylic transparency, taskbar animations, and window minimize/maximize animations.'
+       Get = { (Get-HkcuDw 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' 'EnableTransparency' 0) -eq 1 -or (Get-HkcuDw 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'TaskbarAnimations' 0) -eq 1 -or (Get-HkcuStr 'HKCU:\Control Panel\Desktop\WindowMetrics' 'MinAnimate' '0') -eq '1' }
+       Set = { param([bool]$on)
+         $pk0 = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+         $ak0 = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+         $mk0 = 'HKCU:\Control Panel\Desktop\WindowMetrics'
+         if (-not (Test-Path $pk0)) { New-Item $pk0 -Force | Out-Null }; Set-ItemProperty $pk0 'EnableTransparency' $(if ($on) { 1 } else { 0 }) -Type DWord -Force
+         if (-not (Test-Path $ak0)) { New-Item $ak0 -Force | Out-Null }; Set-ItemProperty $ak0 'TaskbarAnimations' $(if ($on) { 1 } else { 0 }) -Type DWord -Force
+         if (-not (Test-Path $mk0)) { New-Item $mk0 -Force | Out-Null }; Set-ItemProperty $mk0 'MinAnimate' $(if ($on) { '1' } else { '0' }) -Type String -Force
+         $pk = 'HKCU:\Software\PSWloader'; if (-not (Test-Path $pk)) { New-Item $pk -Force | Out-Null }; Set-ItemProperty $pk 'TweaksCustomized' 1 -Type DWord -Force
+         Invoke-ShellRefresh -ThemeBroadcast:$true
+         if (-not $Preview) { try { [void][PswTweaksNative.Api]::SystemParametersInfoW(0x1043, 0, $(if ($on) { [IntPtr]1 } else { [IntPtr]0 }), 3) } catch { } } } }
+  )
+
+  for ($idx = 0; $idx -lt $specs.Count; $idx++) {
+    $spItem = $specs[$idx]
+    $last = ($idx -eq ($specs.Count - 1))
+    $b = New-Object System.Windows.Controls.Border; $b.Padding = '18,12'; if (-not $last) { $b.BorderBrush = (Br '#2A2A2A'); $b.BorderThickness = '0,0,0,1' }
+    $dp = New-Object System.Windows.Controls.DockPanel
+    $cb = New-Object System.Windows.Controls.CheckBox; $cb.Style = $root.Resources['Switch']; $cb.VerticalAlignment = 'Center'; $cb.Margin = '16,0,0,0'
+    [System.Windows.Controls.DockPanel]::SetDock($cb, 'Right')
+    $cb.IsChecked = [bool](& $spItem.Get)
+    $cb.Tag = $spItem
+    $cb.Add_Click({ param($s, $e)
+      if ($script:TweaksLoading) { return }
+      $item = $s.Tag; $val = [bool]$s.IsChecked
+      try {
+        & $item.Set $val
+        if ($u.ToolsTweaksStatus) { $u.ToolsTweaksStatus.Foreground = (Br '#8FB8EC'); $u.ToolsTweaksStatus.Text = (L 'Saved'); $u.ToolsTweaksStatus.Visibility = 'Visible' }
+      } catch {
+        if ($u.ToolsTweaksStatus) { $u.ToolsTweaksStatus.Foreground = (Br '#E55353'); $u.ToolsTweaksStatus.Text = $_.Exception.Message; $u.ToolsTweaksStatus.Visibility = 'Visible' }
+      }
+    })
+    $txtPanel = New-Object System.Windows.Controls.StackPanel; $txtPanel.VerticalAlignment = 'Center'
+    [void]$txtPanel.Children.Add((T $spItem.Title 14 '#F2F2F0' 'Segoe UI Semibold'))
+    [void]$txtPanel.Children.Add((T $spItem.Desc 12.5 '#9A9A95'))
+    [void]$dp.Children.Add($cb); [void]$dp.Children.Add($txtPanel); $b.Child = $dp
+    [void]$u.ToolsTweaks.Children.Add($b)
+  }
+  $script:TweaksLoading = $false
+}
+if ($u.ToolsTweaksToggle) {
+  $u.ToolsTweaksToggle.Add_Click({
+    if ($u.ToolsTweaksBody.Visibility -eq 'Visible') {
+      $u.ToolsTweaksBody.Visibility = 'Collapsed'; $u.ToolsTweaksArrow.Text = [string][char]0x25B8
+    } else {
+      $u.ToolsTweaksBody.Visibility = 'Visible'; $u.ToolsTweaksArrow.Text = [string][char]0x25BE
+    }
+  })
 }
 
 # progress files are written by the SYSTEM tasks (users only read them): lines of an older run do not count
@@ -1380,7 +2183,7 @@ $script:SupportTimer.Add_Tick({
   if ($last.Count) { $p = $last[0] -split "`t", 2; $t.Status.Text = "$($p[0]) %  $($p[1])" }
   if ($z.Count) {
     $script:SupportTimer.Stop(); $script:zip = ($z[0] -split "`t", 2)[1]
-    $t.Status.Text = "Done: $($script:zip)"; $t.Button.IsEnabled = $true
+    $t.Status.Text = LF 'Done: {0}' @($script:zip); $t.Button.IsEnabled = $true
     # "Open folder" and "Open an issue" only open something - the window stays until Close
     [void](Show-PswDialog -Bar 'PSWloader Dashboard' -Head 'Support zip ready' -One 'Open folder' -Two 'Open an issue on GitHub' -Three 'Close' `
            -Text ((L 'Attach this file to an issue on GitHub:') + "`n$($script:zip)`n`n" + (L 'Personal details (user and computer names, Wi-Fi names, MAC addresses, serial numbers) were removed from the files.')) `
@@ -1391,18 +2194,59 @@ $script:SupportTimer.Add_Tick({
 
 # check: starts the SYSTEM task "PSWloader Check" and waits for a newer checks.json; $script:AfterCheck runs once it is there
 $script:AfterCheck = $null
-$script:HealthPending = $false; $script:ProgressDone = @{}
+$script:HealthPending = $false; $script:ProgressDone = @{}; $script:ProgressOrder = New-Object 'System.Collections.Generic.List[int]'
+$script:AutoCheckStarted = $false; $script:CheckHadFile = $false
+function Update-OverviewScanUI {
+  if (-not $u.OverviewScanBtn -or -not $u.OverviewScanProg) { return }
+  if (-not $script:HealthPending) {
+    $u.OverviewScanProg.Visibility = 'Collapsed'
+    $u.OverviewScanBtn.Visibility = 'Visible'
+    return
+  }
+  $u.OverviewScanBtn.Visibility = 'Collapsed'
+  $u.OverviewScanProg.Visibility = 'Visible'
+  $u.OverviewScanDots.Children.Clear()
+  $tot = if ($script:Info -and $script:Info.Checks -and @($script:Info.Checks.checks).Count -gt 0) { @($script:Info.Checks.checks).Count } else { 29 }
+  $done = $script:ProgressDone.Count
+  if ($done -gt $tot) { $tot = $done }
+  $maxDots = 29
+  $skip = [Math]::Max(0, $script:ProgressOrder.Count - $maxDots)
+  for ($idx = $skip; $idx -lt $script:ProgressOrder.Count; $idx++) {
+    $stVal = $script:ProgressOrder[$idx]
+    $d = New-Object System.Windows.Shapes.Ellipse; $d.Width = 5; $d.Height = 5; $d.Margin = '0,0,2,0'; $d.VerticalAlignment = 'Center'
+    $d.Fill = (Br @('#7BC67E', '#E8A33D', '#E5534B')[[Math]::Max(0, [Math]::Min(2, $stVal))])
+    [void]$u.OverviewScanDots.Children.Add($d)
+  }
+  if ($done -lt $tot) {
+    $cur = New-Object System.Windows.Shapes.Ellipse; $cur.Width = 5; $cur.Height = 5; $cur.Margin = '1,0,0,0'; $cur.VerticalAlignment = 'Center'
+    $cur.Fill = (Br '#3A86E0')
+    [void]$u.OverviewScanDots.Children.Add($cur)
+  }
+  $u.OverviewScanCount.Text = "$done/$tot"
+}
 $script:CheckTimer = New-Object System.Windows.Threading.DispatcherTimer; $script:CheckTimer.Interval = [TimeSpan]::FromMilliseconds(300)
 $script:CheckTimer.Add_Tick({
   $f = Get-Item -LiteralPath $ChecksFile -ErrorAction SilentlyContinue
-  $fresh = $f -and $f.LastWriteTime -gt $script:CheckStart; $secs = [int]((Get-Date) - $script:CheckStart).TotalSeconds
+  $fresh = [bool]($f -and ((-not $script:CheckHadFile) -or ($f.LastWriteTime -gt $script:CheckStart)))
+  $secs = [int]((Get-Date) - $script:CheckStart).TotalSeconds
   $n0 = $script:ProgressDone.Count
-  foreach ($l in @(Read-Progress $CheckProgress $script:CheckStart)) { if ($l -like "CHECK`t*") { $p = $l -split "`t", 4; if ($p.Count -ge 3) { $script:ProgressDone[$p[2]] = [int]$p[1] } } }
-  if ($script:ProgressDone.Count -ne $n0 -and -not $fresh -and $script:Info) { Fill-Health $script:Info }
+  foreach ($l in @(Read-Progress $CheckProgress $script:CheckStart)) {
+    if ($l -like "CHECK`t*") {
+      $p = $l -split "`t", 4
+      if ($p.Count -ge 3) {
+        if (-not $script:ProgressDone.ContainsKey($p[2])) { [void]$script:ProgressOrder.Add([int]$p[1]) }
+        $script:ProgressDone[$p[2]] = [int]$p[1]
+      }
+    }
+  }
+  if ($script:ProgressDone.Count -ne $n0 -and -not $fresh -and $script:Info) {
+    Update-OverviewScanUI
+    if ($u.PageHealth.Visibility -eq 'Visible') { Fill-Health $script:Info }
+  }
   if ($fresh -or $secs -gt 90) {
     $script:HealthPending = $false
     $script:CheckTimer.Stop(); $u.CheckNow.IsEnabled = $true; $u.CheckNow.Content = (L 'Check now')
-    $script:Info = Get-Info; $script:Info.Cores = $script:Cores; Fill-Health $script:Info; Fill-Overview $script:Info
+    $script:Info = Get-Info; $script:Info.Cores = $script:Cores; Fill-Health $script:Info; Fill-Overview $script:Info; Update-OverviewScanUI
     if (-not $fresh) { $u.HealthSub.Text = (L 'The check did not finish within 90 seconds - the results shown are from the last finished check. Create a support zip if this repeats.') }
     if ($script:AfterCheck) { $a = $script:AfterCheck; $script:AfterCheck = $null; & $a } }
   else { $u.CheckNow.Content = (LF 'Checking ... {0} s' @($secs)) }
@@ -1410,13 +2254,16 @@ $script:CheckTimer.Add_Tick({
 # v1.3 (after "Check now" the old results must not look current): while a check runs, every result of the last check is
 # marked pending and greyed out, and the status says the check is running; the new results replace them when it is done
 function Set-HealthPending {
-  $u.StatusDot.Fill = (Br '#7A7A75'); $u.StatusHead.Text = (L 'Checking ...'); $u.StatusText.Text = (L 'started ') + (Get-Date).ToString('HH:mm:ss')
+  $u.StatusDot.Fill = (Br '#7A7A75'); $u.StatusHead.Text = (L 'Checking ...'); $u.StatusText.Text = ''; $u.StatusText.Visibility = 'Collapsed'
   $u.SideDot.Fill = (Br '#7A7A75'); $u.SideState.Text = (L 'Checking ...')
-  $script:HealthPending = $true; $script:ProgressDone = @{}
+  $script:HealthPending = $true; $script:ProgressDone = @{}; $script:ProgressOrder.Clear()
+  Update-OverviewScanUI
   if ($script:Info) { Fill-Health $script:Info }
 }
 function Start-Check {
-  $script:CheckStart = Get-Date
+  if ($script:HealthPending) { return }
+  $script:CheckHadFile = (Test-Path -LiteralPath $ChecksFile)
+  $script:CheckStart = (Get-Date).AddSeconds(-2)
   if (-not (Start-UserTask 'PSWloader Check')) { $u.HealthSub.Text = (L 'The check task is missing - run the PSWloader updater once.'); $script:AfterCheck = $null; return }
   $u.CheckNow.IsEnabled = $false; $u.FixNow.IsEnabled = $false; $u.CheckNow.Content = (L 'Checking ...'); Set-HealthPending; $script:CheckTimer.Start()
 }
@@ -1518,6 +2365,79 @@ $qr.BeginInit(); $qr.StreamSource = New-Object IO.MemoryStream (, [Convert]::Fro
 $u.SupportQr.Source = $qr
 $u.SupportOpen.Add_Click({ Start-Process $SupportUrl })
 $u.SideSupport.Add_Click({ Show-Page 'Support' })
+$DiscordUrl = 'https://discord.gg/ZjMVUx9AzB'
+$discordQrPng = 'iVBORw0KGgoAAAANSUhEUgAAASIAAAEiAQMAAABncE31AAAABlBMVEUAAAD///+l2Z/dAAAAAnRSTlP//8i138cAAAAJcEhZcwAACxIAAAsSAdLdfvwAAAGYSURBVGiB7ZjLjcMwDEQJuACXpNZdkgsIwJX4lRc5epDL8GAk1pMvA3JIikQcKnKq2m+9zo+o3nk2hBSEGrriPjTOdD6udWmsdytIwaglxHozFfqIyTQpEbvp0pFCU62QvSP1G0q8MpFCU1mZwhC6KH2tX6RepCLi7PHIM1IYSvdIV1CrTB2kIFRmgnjraeXJMmY+sjwNUhDKvcDPzB80RoGwZTNoUhjKYnmB9gDgVB6QAlFRikyXNf2GTMFP6fyIFIDSavvdh0WqEUprcB1JvU5JLXy8PBlVKRLfIIWhIhPMjE2Q+iuPWYEUgKoeqLXSmoiDIwWhasuQNhCjQFPuyKRepx6d6Op8tAeAmAxIgSjfL/cYthnCfWSHRApC6XO9mUVJJLWy/CCFoFwNH7Sq9/ebFnadFITSivDm6kSHS7PNyKTepTJ631B7tjYJUhhqmDx3zrw1CuzeTApEbR1/9kVydmWyxCEFpi7PjtAlK5MIKTj1vyh5E5pbH1IIaqtMsjehvnvL7CAFoCJCl5zAUqGa00i9Tv0BJSl5kcUpUU4AAAAASUVORK5CYII='
+$discordQr = New-Object System.Windows.Media.Imaging.BitmapImage
+$discordQr.BeginInit(); $discordQr.StreamSource = New-Object IO.MemoryStream (, [Convert]::FromBase64String($discordQrPng)); $discordQr.CacheOption = 'OnLoad'; $discordQr.EndInit(); $discordQr.Freeze()
+function Show-DiscordDialog {
+  $e = { param($t) [Security.SecurityElement]::Escape($t) }
+  $discRoot = [Windows.Markup.XamlReader]::Parse(@"
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" MaxWidth="560" Background="#1B1B1B" TextOptions.TextFormattingMode="Display" UseLayoutRounding="True" SnapsToDevicePixels="True">
+  <Grid.Resources>
+    <Style x:Key="DBtn" TargetType="Button">
+      <Setter Property="FontFamily" Value="Segoe UI Semibold, Microsoft YaHei UI"/><Setter Property="FontSize" Value="13.5"/>
+      <Setter Property="Height" Value="36"/><Setter Property="Cursor" Value="Hand"/><Setter Property="Padding" Value="18,0"/>
+      <Setter Property="Foreground" Value="#F2F2F0"/><Setter Property="Background" Value="#262626"/><Setter Property="BorderBrush" Value="#454545"/><Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+        <Border x:Name="B" CornerRadius="6" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}">
+          <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Opacity" Value="0.88"/></Trigger>
+          <Trigger Property="IsPressed" Value="True"><Setter TargetName="B" Property="Opacity" Value="0.75"/></Trigger>
+        </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+    </Style>
+  </Grid.Resources>
+  <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+  <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+  <Grid Margin="30,24,30,22">
+    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+    <StackPanel Margin="0,0,24,0" VerticalAlignment="Center">
+      <Border Background="#5865F2" CornerRadius="5" Padding="10,4" HorizontalAlignment="Left" Margin="0,0,0,14">
+        <StackPanel Orientation="Horizontal">
+          <Viewbox Width="16" Height="13" Margin="0,0,7,0" VerticalAlignment="Center"><Canvas Width="24" Height="24"><Path Fill="#FFFFFF" Data="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"/></Canvas></Viewbox>
+          <TextBlock Text="Discord" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="12.5" Foreground="#FFFFFF" VerticalAlignment="Center"/>
+        </StackPanel>
+      </Border>
+      <TextBlock Text="$(& $e (L 'PSWloader Community'))" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="20" Foreground="#F2F2F0" TextWrapping="Wrap"/>
+      <TextBlock Text="$(& $e (L 'Open the invite link in your browser, or scan the QR code with your phone.'))" FontSize="13.5" LineHeight="20" Foreground="#B4B4AE" TextWrapping="Wrap" Margin="0,8,0,16"/>
+      <Border Background="#151515" BorderBrush="#303030" BorderThickness="1" CornerRadius="5" Padding="10,7" Margin="0,0,0,14">
+        <TextBlock Text="$DiscordUrl" FontFamily="Consolas, Segoe UI" FontSize="12.5" Foreground="#DADAD5"/>
+      </Border>
+      <StackPanel Orientation="Horizontal">
+        <Button x:Name="DiscOpen" Style="{StaticResource DBtn}" Background="#5865F2" BorderBrush="#5865F2" Foreground="#FFFFFF" Content="$(& $e (L 'Open Discord'))"/>
+        <Button x:Name="DiscCopy" Style="{StaticResource DBtn}" Margin="10,0,0,0" Content="$(& $e (L 'Copy link'))"/>
+      </StackPanel>
+    </StackPanel>
+    <Border Grid.Column="1" VerticalAlignment="Center" Background="#242424" BorderBrush="#333333" BorderThickness="1" CornerRadius="10" Padding="12,12,12,8">
+      <StackPanel>
+        <Border Background="White" CornerRadius="6" Padding="10"><Image x:Name="DiscQr" Width="136" Height="136" RenderOptions.BitmapScalingMode="NearestNeighbor"/></Border>
+        <TextBlock Text="$(& $e (L 'Scan with Phone'))" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="12.5" Foreground="#B4B4AE" HorizontalAlignment="Center" Margin="0,7,0,0"/>
+      </StackPanel>
+    </Border>
+  </Grid>
+  </ScrollViewer>
+  <Border Grid.Row="1" Background="#151515" BorderBrush="#2C2C2C" BorderThickness="0,1,0,0" Padding="30,14,30,16">
+    <Button x:Name="DiscClose" Style="{StaticResource DBtn}" MinWidth="100" HorizontalAlignment="Left" IsCancel="True" Content="$(& $e (L 'Close'))"/>
+  </Border>
+</Grid>
+"@)
+  $discRoot.FindName('DiscQr').Source = $discordQr
+  $discRoot.FindName('DiscOpen').Add_Click({ Start-Process $DiscordUrl })
+  $discRoot.FindName('DiscCopy').Add_Click({ try { [Windows.Clipboard]::SetText($DiscordUrl); $this.Content = (L 'Copied') } catch { } })
+  $frame = New-Object System.Windows.Threading.DispatcherFrame
+  $prevFrame = $script:ModalFrame
+  $prevChild = $u.ModalHost.Child
+  $script:ModalFrame = $frame
+  $discRoot.FindName('DiscClose').Add_Click({ if ($script:ModalFrame) { $script:ModalFrame.Continue = $false } })
+  $u.ModalHost.Child = $discRoot
+  $u.ModalOverlay.Visibility = 'Visible'
+  try { [System.Windows.Threading.Dispatcher]::PushFrame($frame) } finally {
+    $script:ModalFrame = $prevFrame
+    if ($prevChild) { $u.ModalHost.Child = $prevChild } else { $u.ModalHost.Child = $null; $u.ModalOverlay.Visibility = 'Collapsed' }
+  }
+}
+$u.SideDiscord.Add_Click({ Show-DiscordDialog })
+$u.SupportDiscord.Add_Click({ Show-DiscordDialog })
 $u.FixNow.Add_Click({
   $script:AfterCheck = {
     $fx = @(Get-Troubleshootable $script:Info.Checks)
@@ -1546,13 +2466,16 @@ function Compare-PswVersion([string]$A, [string]$B) {   # -1 / 0 / 1, $null when
         $x = if ($i -lt $p[0][0].Count) { $p[0][0][$i] } else { 0 }; $y = if ($i -lt $p[1][0].Count) { $p[1][0][$i] } else { 0 }
         if ($x -ne $y) { return [Math]::Sign($x - $y) } }
     if ($p[0][1] -eq $p[1][1]) { return 0 }
+    if ($A -eq 'v1.4-PRE1' -and $B -match '^v1\.4-PRE1-rev\d+$') { return 1 }
+    if ($B -eq 'v1.4-PRE1' -and $A -match '^v1\.4-PRE1-rev\d+$') { return -1 }
     if (-not $p[0][1]) { return 1 }; if (-not $p[1][1]) { return -1 }
+    # rev1: natural pre-release ordering (beta-r10 > beta-r9, beta-rev2 > beta-rev1)
     $ma = [regex]::Matches($p[0][1], '\d+|\D+'); $mb = [regex]::Matches($p[1][1], '\d+|\D+')
     for ($i = 0; $i -lt [Math]::Max($ma.Count, $mb.Count); $i++) {
       if ($i -ge $ma.Count) { return -1 }; if ($i -ge $mb.Count) { return 1 }
       $ta = $ma[$i].Value; $tb = $mb[$i].Value
       if ($ta -match '^\d+$' -and $tb -match '^\d+$') { $na = [int64]$ta; $nb = [int64]$tb; if ($na -ne $nb) { return [Math]::Sign($na - $nb) } }
-      elseif ($ta -ne $tb) { return [Math]::Sign([string]::CompareOrdinal($ta, $tb)) }
+      elseif ($ta -ne $tb) { return [Math]::Sign([string]::Compare($ta, $tb, [StringComparison]::OrdinalIgnoreCase)) }
     }
     return 0
 }
@@ -1588,26 +2511,26 @@ function Find-Update {
     if (-not $rel) { $u.UpdLatest.Text = '-'; $u.UpdLatestDate.Text = ''; $u.UpdState.Text = (L 'No release found.'); return }
     if ($script:UpdReady -and $script:UpdReadyTag -ne [string]$rel.tag_name) { $script:UpdReady = $false }   # another release than the prepared one
     $script:UpdRel = $rel
-    $u.UpdLatest.Text = "$($rel.tag_name)$(if ($rel.prerelease) { '  (pre-release)' })"; $u.UpdLatestDate.Text = try { 'published ' + ([datetime]$rel.published_at).ToString('dd.MM.yyyy') } catch { '' }
+    $u.UpdLatest.Text = "$($rel.tag_name)$(if ($rel.prerelease) { '  (' + (L 'pre-release') + ')' })"; $u.UpdLatestDate.Text = try { LF 'published {0}' @(([datetime]$rel.published_at).ToString('dd.MM.yyyy')) } catch { '' }
     $cmp = Compare-PswVersion ([string]$rel.tag_name) ([string]$script:Info.Version)
     if ($null -ne $cmp -and ($cmp -gt 0 -or ($loc -and $cmp -ge 0))) {   # v1.9.11: allow upgrade or manual local reinstall of same version (still blocks downgrades)
       $isReinstall = ($cmp -eq 0)
       if ($isReinstall -and $script:UpdLocalExe -and (Test-Path -LiteralPath $script:UpdLocalExe)) {
         $script:UpdLegacy = $true
-        $u.UpdState.Text = "PSWloader $($rel.tag_name) is already installed. Click to reinstall it via the Dashboard."
+        $u.UpdState.Text = LF 'PSWloader {0} is already installed. Click to reinstall it via the Dashboard.' @($rel.tag_name)
         $u.UpdInstall.Content = (L 'Reinstall update')
       } else {
-        $u.UpdState.Text = "PSWloader $($rel.tag_name) is available$(if ($rel.prerelease) { ' - a pre-release, experimental, at your own risk' })."
+        $u.UpdState.Text = if ($rel.prerelease) { LF 'PSWloader {0} is available - a pre-release, experimental, at your own risk.' @($rel.tag_name) } else { LF 'PSWloader {0} is available.' @($rel.tag_name) }
         $u.UpdInstall.Content = (L 'Download update')
       }
       $u.UpdInstall.IsEnabled = $true; $u.UpdInstall.Style = $root.Resources['Primary'] }
-    elseif ($null -eq $cmp) { $u.UpdState.Text = "The installed version ($($script:Info.Version)) could not be compared with $($rel.tag_name)." }
+    elseif ($null -eq $cmp) { $u.UpdState.Text = LF 'The installed version ({0}) could not be compared with {1}.' @($script:Info.Version, $rel.tag_name) }
     else { $u.UpdState.Text = (L 'PSWloader is up to date.') }
   } catch {
     $u.UpdState.Text = (L 'GitHub could not be reached - check the network connection.')
     if ($loc -and $script:UpdLocalExe -and (Test-Path -LiteralPath $script:UpdLocalExe)) {   # v1.9.7: unpublished/offline local updater -> stage into Dashboard native flow
       $script:UpdLegacy = $true; $u.UpdLatest.Text = $loc; $u.UpdInstall.Content = (L 'Prepare local update'); $u.UpdInstall.IsEnabled = $true; $u.UpdInstall.Style = $root.Resources['Primary']
-      $u.UpdState.Text = "PSWloader $loc is not published on GitHub yet. Click 'Prepare local update' to stage it into the Dashboard." }
+      $u.UpdState.Text = LF "PSWloader {0} is not published on GitHub yet. Click 'Prepare local update' to stage it into the Dashboard." @($loc) }
   }
 }
 $u.UpdCheck.Add_Click({ Find-Update })
@@ -1638,9 +2561,44 @@ function Update-CuUi {
   $p = Get-ItemProperty -Path (Get-CuKey) -ErrorAction SilentlyContinue
   $want = ($p -and $p.CuMode -eq 40); $last = $(if ($p) { $p.CuModeLastApplied } else { $null })
   $u.CuUnlock.IsChecked = $want
-  $u.CuUnlock.IsEnabled = $true   # v1.9.7 (r10): all 40 GPU units work in both Efficiency and Performance modes
-  $u.CuNote.Text = $(if ($want -and $last -ne 40) { 'after restart' } elseif (-not $want -and $last -eq 40) { 'off after restart' }
-    elseif (-not $want -and $p -and $null -ne $p.CuModeClosedReason) { 'turned off automatically' } else { '' })
+  $eff = $script:PwrPreset -eq 'efficiency'   # v1.9.2: Efficiency runs the 36 base units - the switch works in Performance only
+  $u.CuUnlock.IsEnabled = -not $eff
+  $u.CuNote.Text = $(if ($eff) { L 'Performance only' } elseif ($want -and $last -ne 40) { L 'after restart' } elseif (-not $want -and $last -eq 40) { L 'off after restart' }
+    elseif (-not $want -and $p -and $null -ne $p.CuModeClosedReason) { L 'turned off automatically' } else { '' })
+}
+function Update-ConsoleModeUi {
+  $isPro = [bool]$script:IsPro
+  if ($isPro) {
+    $u.CuRow.Visibility = 'Collapsed'; $u.CuLine.Visibility = 'Collapsed'
+    $u.ProGpuRow.Visibility = 'Visible'; $u.ProGpuLine.Visibility = 'Visible'
+    $u.PwrEffDesc.Text = L "CPU up to 2.4 GHz, GPU up to 1.8 GHz, clocks down when idle $([char]0xB7) Quietest, saves power"
+    $u.PwrOcDesc.Text  = L "CPU up to 3.5 GHz, GPU up to 2.35 GHz (60 CU), clocks down when idle $([char]0xB7) Default"
+    if ($u.GfxFsrDesc) { $u.GfxFsrDesc.Text = L 'Enables FSR 4 driver path in supported games (except anti-cheat titles).' }
+    $vi = if ($script:Info) { $script:Info.Viola } else { $null }
+    if ($vi -and $vi.State -eq 1 -and $vi.WgpAfter -ge 30) {
+      $u.ProGpuDot.Fill = Br '#3EC96A'
+      $u.ProGpuText.Text = L "PS5 Pro Viola $([char]0xB7) 60 GPU units active"
+      $u.ProGpuText.Foreground = Br '#D8F5E3'
+    } elseif ($vi -and $vi.State -eq 1 -and $vi.WgpAfter -gt 0) {
+      $u.ProGpuDot.Fill = Br '#E8A33D'
+      $u.ProGpuText.Text = (L 'PS5 Pro Viola · {0} of 60 units active') -f ($vi.WgpAfter * 2)
+      $u.ProGpuText.Foreground = Br '#F5DCA8'
+    } elseif ($vi -and $vi.State -eq 2) {
+      $u.ProGpuDot.Fill = Br '#E55353'
+      $u.ProGpuText.Text = L 'PS5 Pro fallback · Base firmware active'
+      $u.ProGpuText.Foreground = Br '#F5B8B8'
+    } else {
+      $u.ProGpuDot.Fill = Br '#3A86E0'
+      $u.ProGpuText.Text = L 'PS5 Pro Viola · 60 GPU units'
+      $u.ProGpuText.Foreground = Br '#D8E8FA'
+    }
+  } else {
+    $u.CuRow.Visibility = 'Visible'; $u.CuLine.Visibility = 'Visible'
+    $u.ProGpuRow.Visibility = 'Collapsed'; $u.ProGpuLine.Visibility = 'Collapsed'
+    $u.PwrEffDesc.Text = L "CPU up to 2.4 GHz, GPU up to 1.6 GHz, clocks down when idle $([char]0xB7) Quietest, saves power"
+    $u.PwrOcDesc.Text  = L "CPU up to 3.5 GHz, GPU up to 2.23 GHz, clocks down when idle $([char]0xB7) Default"
+    if ($u.GfxFsrDesc) { $u.GfxFsrDesc.Text = L 'Uses RDNA 2 driver path in FSR 4 games (except anti-cheat titles).' }
+  }
 }
 function Set-CuMode([bool]$On, $Extra = $null) {   # $true when the PSWloader Power task wrote it; $Extra: power/fan settings in the same request
   $reqDir = "$Data\power-req"; $reqFile = "$reqDir\request.json"
@@ -1653,12 +2611,14 @@ function Set-CuMode([bool]$On, $Extra = $null) {   # $true when the PSWloader Po
   do { Start-Sleep -Milliseconds 250; $cm = (Get-ItemProperty -Path (Get-CuKey) -Name CuMode -ErrorAction SilentlyContinue).CuMode } while (($cm -eq 40) -ne $On -and (Get-Date) -lt $deadline)
   ($cm -eq 40) -eq $On
 }
-try {   # the PS5 Pro (Viola) has another layout: no switch
+$script:IsPro = $false
+try {
   $gpuPnp = @(Get-CimInstance Win32_VideoController -ErrorAction Stop | ForEach-Object { [string]$_.PNPDeviceID }) -join ' '
-  if ($gpuPnp -match 'VEN_1002&DEV_13D[AC]') { $u.CuRow.Visibility = 'Collapsed'; $u.CuLine.Visibility = 'Collapsed' }
+  if ($gpuPnp -match 'VEN_1002&DEV_13D[AC]') { $script:IsPro = $true }
 } catch { }
 Update-CuUi
-# v1.3.4-r7: Dedicated GPU memory (VRAM) in-Dashboard page (native PageCu style, 1.0..8.0 GB in 0.5 GB steps, FAT32-free via \PS5UEFI.CFG + warm restart)
+Update-ConsoleModeUi
+# v1.3.4-pre1: Dedicated GPU memory (VRAM) unified inside Graphics tab (1.0..8.0 GB in 0.5 GB steps, FAT32-free via \PS5UEFI.CFG + warm restart)
 function Get-ActiveVramGb {
   try {
     $cls = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0000'
@@ -1680,7 +2640,8 @@ function Update-VramUi([double]$SelGb = -1) {
   $script:VramSelected = $SelGb
   $z = Get-VramZone $SelGb
   $curTxt = $cur.ToString('0.0', $script:VramInv); $selTxt = $SelGb.ToString('0.0', $script:VramInv)
-  $ramEst = [Math]::Max(1.0, [Math]::Round(14.7 - $SelGb, 1)).ToString('0.0', $script:VramInv)
+  $totalPool = if ($script:Info -and $script:Info.RamTotal -gt 0) { [Math]::Round(($script:Info.RamTotal / 1GB) + $cur, 1) } elseif ($script:IsPro) { 16.7 } else { 14.7 }
+  $ramEst = [Math]::Max(1.0, [Math]::Round($totalPool - $SelGb, 1)).ToString('0.0', $script:VramInv)
   $u.VramActive.Text = ((L 'Currently {0} GB') -f $curTxt)
   $u.VramVal.Text = "$selTxt GB"
   $u.VramVal.Foreground = Br $z.Color
@@ -1699,7 +2660,8 @@ function Open-VramPage {
   $u.VramFoot.Text = (L 'Takes effect after a restart.')
   $u.VramRestart.Visibility = 'Collapsed'
   Update-VramUi $sel
-  Show-Page 'Vram'
+  Show-Page 'Graphics'
+  if ($u.GfxScroll) { $u.GfxScroll.ScrollToTop() }
 }
 function Invoke-VramApply([bool]$RestartNow = $false) {
   $gb = [double]$script:VramSelected
@@ -1755,7 +2717,6 @@ $u.VramPlus.Add_Click({
 })
 $u.VramApply.Add_Click({ Invoke-VramApply $false })
 $u.VramRestart.Add_Click({ Invoke-VramApply $true })
-$u.VramBack.Add_Click({ Show-Page 'Overview' })
 Update-VramUi
 $u.CuUnlock.Add_Click({   # the switch only asks; the confirmation page decides
   $script:CuWant = [bool]$this.IsChecked; $script:CuToEff = $false
@@ -1790,7 +2751,7 @@ function Confirm-Cu {   # only together with the restart; Close leaves everythin
                          customTemps = @($script:FanTemps.ToArray()); customDuties = @($script:FanDuties.ToArray()) }
   }
   $t0 = (Get-Date).ToUniversalTime()
-  if (-not (Set-CuMode $on $extra)) { Close-CuPage; $u.PwrStatus.Text = (L 'The setting could not be saved - run the PSWloader updater once.'); return }
+  if (-not (Set-CuMode $on $extra)) { Close-CuPage; Set-PwrStatus (L 'The setting could not be saved - run the PSWloader updater once.'); return }
   if ($script:CuToEff) {
     # r4: Set-CuMode returns when CuMode is written (the first step of the request); the preset is saved after it (ThermalManager
     # -SetPreset -> PS5UEFI.CFG, then power-state.json). The restart came before that, so Windows started in Performance (36 units).
@@ -1800,10 +2761,10 @@ function Confirm-Cu {   # only together with the restart; Close leaves everythin
                $ok = [string]$ps.powerPreset -eq 'efficiency' -and ([datetime]$ps.appliedAt).ToUniversalTime() -gt $t0 } catch { } }
     while (-not $ok -and (Get-Date) -lt $deadline)
     $script:PwrPreset = 'efficiency'; $script:CuToEff = $false; Update-PowerFanButtons; Draw-FanCurve
-    if (-not $ok) { Close-CuPage; Update-CuUi; $u.PwrStatus.Text = (L 'Efficiency is still being saved - restart Windows in a minute to finish.'); return }
+    if (-not $ok) { Close-CuPage; Update-CuUi; Set-PwrStatus (L 'Efficiency is still being saved - restart Windows in a minute to finish.'); return }
   }
   Close-CuPage; Update-CuUi
-  $u.PwrStatus.Text = "Restarting - all 40 GPU units $(if ($on) { 'on' } else { 'off' }) ..."
+  Set-PwrStatus (L $(if ($on) { 'Restarting - all 40 GPU units on ...' } else { 'Restarting - all 40 GPU units off ...' }))
   Start-Process shutdown.exe -ArgumentList '/r /t 0' -WindowStyle Hidden
 }
 $u.CuRestart.Add_Click({ Confirm-Cu })
@@ -1836,7 +2797,80 @@ function Request-Update([hashtable]$Req) {
   $script:UpdReqAt = Get-Date
   Start-UserTask 'PSWloader Update'
 }
+$script:UpdElfUrl = ''
+$script:CachedOemStrings = $null
+function Parse-PswFwRev([string]$s) {
+  if ($s -match 'r(\d+)\.(\d+)\.(\d+)') { return ([int64]$Matches[1] * 1000000 + [int64]$Matches[2] * 1000 + [int64]$Matches[3]) }
+  return $null
+}
+function Get-PswBootInfo {
+  $oems = @()
+  if ($script:Info -and $script:Info.OemStrings) {
+    $oems = @($script:Info.OemStrings)
+  } else {
+    if ($null -eq $script:CachedOemStrings) {
+      try { $script:CachedOemStrings = @((Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).OEMStringArray) } catch { $script:CachedOemStrings = @() }
+    }
+    $oems = @($script:CachedOemStrings)
+  }
+  $bootMode = ''; $bootRev = ''
+  foreach ($o in $oems) { if ([string]$o -match '^PSW_BOOT=(elf|esp):(r\d+\.\d+\.\d+)$') { $bootMode = $Matches[1]; $bootRev = $Matches[2]; break } }
+  $bootVal = if ($bootRev) { Parse-PswFwRev $bootRev } else { $null }
+  return @{ mode = $bootMode; rev = $bootRev; val = $bootVal }
+}
+function Test-ElfUpdateNeeded([string]$NeedRev, [bool]$PayloadChanged) {
+  if (-not $PayloadChanged -and -not $NeedRev) { return $false }
+  $needVal = Parse-PswFwRev $NeedRev
+  $bi = Get-PswBootInfo
+  if ($bi.mode -eq 'elf' -and $null -ne $bi.val -and ($null -eq $needVal -or $bi.val -ge $needVal)) { return $false }
+  $confRev = [string](Get-ItemProperty 'HKLM:\SOFTWARE\PSWloader' -Name 'ConfirmedElfRev' -ErrorAction SilentlyContinue).ConfirmedElfRev
+  $confVal = if ($confRev) { Parse-PswFwRev $confRev } else { $null }
+  if ($null -ne $confVal -and ($null -eq $needVal -or $confVal -ge $needVal)) { return $false }
+  if ($bi.mode -eq 'esp' -and $null -ne $bi.val -and ($null -eq $needVal -or $bi.val -ge $needVal)) {
+    $isPro = if ($script:Info -and $null -ne $script:Info.IsPro) {
+      [bool]$script:Info.IsPro
+    } else {
+      [bool](@(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.PNPDeviceID -match 'DEV_13D[AC]' }).Count)
+    }
+    if (-not $isPro) { return $false }
+    $violaFw = if ($script:Info -and $script:Info.Viola) {
+      [int]$script:Info.Viola.Fw
+    } else {
+      $vf = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters' -Name 'ViolaFirmware' -ErrorAction SilentlyContinue).ViolaFirmware
+      if ($null -ne $vf) { [int]$vf } else { -1 }
+    }
+    if ($violaFw -eq 1) { return $false }
+  }
+  if (-not $bi.mode -and $script:Info -and $script:Info.Firmware) {
+    $fwVal = Parse-PswFwRev ([string]$script:Info.Firmware)
+    if ($null -ne $fwVal -and ($null -eq $needVal -or $fwVal -ge $needVal)) { return $false }
+  }
+  return $true
+}
+function Update-ElfWarn {
+  $vj = if ($script:Info -and $script:Info.VersionJson) { $script:Info.VersionJson } else { Read-JsonFile "$Data\version.json" }
+  $needRev = if ($vj -and $vj.elfRequiredRev) { [string]$vj.elfRequiredRev } elseif ($vj -and $vj.payloadChanged) { [string]$vj.minFirmware } else { '' }
+  if (-not $needRev) { $u.UpdElfWarn.Visibility = 'Collapsed'; return }
+  $bi = Get-PswBootInfo
+  if (-not (Test-ElfUpdateNeeded $needRev ([bool]($vj -and $vj.payloadChanged)))) {
+    $u.UpdElfWarn.Visibility = 'Collapsed'; return
+  }
+  $elfVer = if ($vj -and $vj.elfRequiredVersion) { [string]$vj.elfRequiredVersion } elseif ($vj -and $vj.version) { [string]$vj.version } else { 'latest' }
+  $script:UpdElfUrl = "https://github.com/$Repo/releases/tag/$elfVer"
+  $u.UpdElfWarnHead.Text = (L 'PSWloader.elf update required')
+  $u.UpdElfWarnText.Text = if ($bi.mode -eq 'esp') {
+    (L 'This console started the updated firmware from your Windows drive, so GameOS still uses an older PSWloader.elf. Replace PSWloader.elf in your PS5 Payload Manager with the one from PSWloader {0} and start Windows from GameOS once.') -f $elfVer
+  } else {
+    (L 'An updated PSWloader.elf from PSWloader {0} (firmware {1} or newer) is required. Replace PSWloader.elf in your PS5 Payload Manager and start Windows from GameOS.') -f $elfVer, $needRev
+  }
+  $u.UpdElfWarn.Visibility = 'Visible'
+}
+$u.UpdElfOpen.Add_Click({
+  $targetUrl = if ($script:UpdElfUrl) { $script:UpdElfUrl } else { "https://github.com/$Repo/releases" }
+  Start-Process $targetUrl
+})
 function Show-UpdResult {
+  Update-ElfWarn
   $r = Read-JsonFile $UpdResultFile; if (-not $r -or -not $r.at) { return $false }
   $k = 'HKCU:\Software\PSWloader'
   $seen = [string](Get-ItemProperty -Path $k -Name UpdResultShown -ErrorAction SilentlyContinue).UpdResultShown
@@ -1846,12 +2880,31 @@ function Show-UpdResult {
   $txt = if ($ok) { (L 'Updated from {0} to {1}.') -f $r.previous, $r.version } else { (L 'Nothing was restarted. The log is in C:\PSWSetup\Update.') }
   $u.UpdNews.Visibility = 'Collapsed'
   $w = @($r.warnings | Where-Object { $_ }); if ($w.Count) { $txt += "`n" + (L 'Notes') + ': ' + ($w -join '; ') }
-  if ($ok -and $r.payloadChanged) { $txt += "`n`n" + (L 'Important: This release also updates PSWloader.elf - please replace PSWloader.elf in your PS5 Payload Manager.') }
+  $resNeedRev = if ($r.elfRequiredRev) { [string]$r.elfRequiredRev } else { $vj0 = Read-JsonFile "$Data\version.json"; if ($vj0 -and $vj0.elfRequiredRev) { [string]$vj0.elfRequiredRev } elseif ($vj0 -and $vj0.minFirmware) { [string]$vj0.minFirmware } else { '' } }
+  if ($ok -and (Test-ElfUpdateNeeded $resNeedRev ([bool]$r.payloadChanged))) { $txt += "`n`n" + (L 'Important: This release also updates PSWloader.elf - please replace PSWloader.elf in your PS5 Payload Manager.') }
   $u.UpdResultText.Text = $txt
   $u.UpdResult.Background = (Br $(if ($ok) { '#1E2A20' } else { '#2E2020' })); $u.UpdResult.BorderBrush = (Br $(if ($ok) { '#4E9A58' } else { '#C0504D' }))
   Set-UpdView 'result'
   try { if (-not (Test-Path $k)) { New-Item -Path $k -Force | Out-Null }; Set-ItemProperty -Path $k -Name UpdResultShown -Value ([string]$r.at) -Type String } catch { }
   $true
+}
+function Apply-UpdStatus($st) {
+  if (-not $st) { return }
+  switch ([string]$st.phase) {
+    'downloading' { $script:UpdBusy = $true; Set-UpdView 'prog'; Set-UpdBar ([int]$st.percent) (L ([string]$st.text)); $u.UpdState.Text = (L "Downloading PSWloader $($st.version) ...") }
+    'verifying'   { $script:UpdBusy = $true; Set-UpdView 'prog'; Set-UpdBar 100 (L ([string]$st.text)); $u.UpdState.Text = (L 'Checking the package ...') }
+    'ready'       { $script:UpdBusy = $false; $script:UpdTimer.Stop(); $script:UpdLegacy = $false; Set-UpdView 'ask'
+                    $u.UpdLatest.Text = [string]$st.version
+                    $u.UpdAskHead.Text = if ([string]$st.source -eq 'local') { (L 'PSWloader {0} is ready to install.') -f $st.version } else { (L "PSWloader $($st.version) is downloaded") }
+                    $askMsg = L 'Start update: the screen switches to the update view, keyboard and mouse pause, and the console restarts by itself when the update is installed. Save your work first.'
+                    $stNeedRev = if ($st.elfRequiredRev) { [string]$st.elfRequiredRev } else { $pv0 = Read-JsonFile "$Data\update\pkg\payload\version.json"; if ($pv0 -and $pv0.elfRequiredRev) { [string]$pv0.elfRequiredRev } elseif ($pv0 -and $pv0.minFirmware) { [string]$pv0.minFirmware } else { '' } }
+                    if (Test-ElfUpdateNeeded $stNeedRev ([bool]$st.payloadChanged)) { $askMsg += "`n`n" + (L 'Important: This release also updates PSWloader.elf - please replace PSWloader.elf in your PS5 Payload Manager after the restart.') }
+                    $u.UpdAskText.Text = $askMsg
+                    $u.UpdState.Text = (L "PSWloader $($st.version) is ready to install."); $u.UpdInstall.Content = (L 'Start update'); $u.UpdInstall.IsEnabled = $true; $u.UpdInstall.Style = $root.Resources['Primary']; $script:UpdReady = $true; $script:UpdReadyTag = [string]$st.version }
+    'installing'  { $script:UpdBusy = $true; Set-UpdView 'prog'; Set-UpdBar ([int]$st.percent) (L ([string]$st.text)); $u.UpdState.Text = (L "Installing PSWloader $($st.version) ...") }
+    'restarting'  { $script:UpdBusy = $true; Set-UpdView 'prog'; Set-UpdBar 100 (L 'The console restarts now.'); $u.UpdState.Text = (L 'The update is installed - restarting ...') }
+    'failed'      { $script:UpdBusy = $false; $script:UpdTimer.Stop(); Set-UpdView ''; $u.UpdState.Text = (L ([string]$st.text)); $u.UpdInstall.Content = (L 'Try again'); $u.UpdInstall.IsEnabled = [bool]$script:UpdRel }
+  }
 }
 $script:UpdTimer = New-Object System.Windows.Threading.DispatcherTimer; $script:UpdTimer.Interval = [TimeSpan]::FromMilliseconds(400)
 $script:UpdTimer.Add_Tick({
@@ -1862,18 +2915,7 @@ $script:UpdTimer.Add_Tick({
     $st = Read-JsonFile $UpdStatusFile
     if (-not $st) { return }
     if ($script:UpdSince -and [datetime]$st.at -lt $script:UpdSince) { return }   # the status before our request
-    switch ([string]$st.phase) {
-      'downloading' { $script:UpdBusy = $true; Set-UpdView 'prog'; Set-UpdBar ([int]$st.percent) (L ([string]$st.text)); $u.UpdState.Text = (L "Downloading PSWloader $($st.version) ...") }
-      'verifying'   { $script:UpdBusy = $true; Set-UpdView 'prog'; Set-UpdBar 100 (L ([string]$st.text)); $u.UpdState.Text = (L 'Checking the package ...') }
-      'ready'       { $script:UpdBusy = $false; $script:UpdTimer.Stop(); Set-UpdView 'ask'; $u.UpdAskHead.Text = (L "PSWloader $($st.version) is downloaded")
-                      $askMsg = L 'Start update: the screen switches to the update view, keyboard and mouse pause, and the console restarts by itself when the update is installed. Save your work first.'
-                      if ($st.payloadChanged) { $askMsg += "`n`n" + (L 'Important: This release also updates PSWloader.elf - please replace PSWloader.elf in your PS5 Payload Manager after the restart.') }
-                      $u.UpdAskText.Text = $askMsg
-                      $u.UpdState.Text = (L "PSWloader $($st.version) is ready to install."); $u.UpdInstall.Content = (L 'Start update'); $u.UpdInstall.IsEnabled = $true; $u.UpdInstall.Style = $root.Resources['Primary']; $script:UpdReady = $true; $script:UpdReadyTag = [string]$st.version }
-      'installing'  { $script:UpdBusy = $true; Set-UpdView 'prog'; Set-UpdBar ([int]$st.percent) (L ([string]$st.text)); $u.UpdState.Text = (L "Installing PSWloader $($st.version) ...") }
-      'restarting'  { $script:UpdBusy = $true; Set-UpdView 'prog'; Set-UpdBar 100 (L 'The console restarts now.'); $u.UpdState.Text = (L 'The update is installed - restarting ...') }
-      'failed'      { $script:UpdBusy = $false; $script:UpdTimer.Stop(); Set-UpdView ''; $u.UpdState.Text = (L ([string]$st.text)); $u.UpdInstall.Content = (L 'Try again'); $u.UpdInstall.IsEnabled = [bool]$script:UpdRel }
-    }
+    Apply-UpdStatus $st
   } catch { }
 })
 function Start-UpdDownload {
@@ -1897,8 +2939,9 @@ function Start-UpdInstall {
   $script:UpdTimer.Start()
 }
 $u.UpdInstall.Add_Click({
+  if ($script:UpdReady) { $script:UpdLegacy = $false; Set-UpdView ''; Start-UpdInstall; return }   # v1.9.12: staged ready package always starts immediately
   if ($script:UpdLegacy -and $script:UpdLocalExe -and (Test-Path -LiteralPath $script:UpdLocalExe)) { Start-Process -FilePath $script:UpdLocalExe -ArgumentList '/stage-dashboard' -WorkingDirectory (Split-Path $script:UpdLocalExe); return }
-  if ($script:UpdReady) { Set-UpdView ''; Start-UpdInstall } else { Start-UpdDownload } })   # v1.9.2: one button - "Start update" starts it
+  Start-UpdDownload })
 function Take-OpenPage {   # v1.9: HKCU OpenPage = a page another program asked for (PSWUpdateCheck, PSWUpdater.exe)
   $k = 'HKCU:\Software\PSWloader'; $v = [string](Get-ItemProperty -Path $k -Name OpenPage -ErrorAction SilentlyContinue).OpenPage
   if ($v) { try { Remove-ItemProperty -Path $k -Name OpenPage -ErrorAction Stop } catch { } }
@@ -1907,8 +2950,8 @@ function Take-OpenPage {   # v1.9: HKCU OpenPage = a page another program asked 
 function Restore-UpdState {   # v1.9.11: check active/staged package BEFORE Show-UpdResult, and allow >= 0 (upgrade + same-version reinstall)
   $st = Read-JsonFile $UpdStatusFile
   $inst = [string](Read-JsonFile "$Data\version.json").version
-  if ($st -and $st.phase -eq 'ready' -and (Test-Path "$Data\update\pkg") -and (Compare-PswVersion ([string]$st.version) $inst) -ge 0) { $script:UpdSince = $null; $script:UpdTimer.Start(); return 'ready' }
-  if ($st -and @('downloading', 'verifying', 'installing') -contains [string]$st.phase -and ((Get-Date) - [datetime]$st.at).TotalMinutes -lt 10) { $script:UpdSince = $null; $script:UpdTimer.Start(); return 'busy' }
+  if ($st -and $st.phase -eq 'ready' -and (Test-Path "$Data\update\pkg") -and (Compare-PswVersion ([string]$st.version) $inst) -ge 0) { $script:UpdSince = $null; Apply-UpdStatus $st; return 'ready' }
+  if ($st -and @('downloading', 'verifying', 'installing') -contains [string]$st.phase -and ((Get-Date) - [datetime]$st.at).TotalMinutes -lt 10) { $script:UpdSince = $null; Apply-UpdStatus $st; $script:UpdTimer.Start(); return 'busy' }
   if (Show-UpdResult) { return 'result' }
   ''
 }
@@ -1941,25 +2984,248 @@ function Fill-News {
 }
 $u.UpdNews.Add_Click({ Show-Page 'WhatsNew' })
 
-# ---------------------------------------------------------------- power & fan (v1.6: interactive gaming curve editor + live apply)
+# ---------------------------------------------------------------- power & fan (v1.6: interactive gaming curve editor + named system-wide profiles + live apply)
 $script:PwrPreset = 'oc'   # v1.3: Performance is the default, Balanced/Standard removed
 $script:FanPreset = 0
+$script:MaxFanProfiles = 5
+$script:FanProfiles = New-Object 'System.Collections.Generic.List[hashtable]'
+$script:ActiveFanProfileId = 'default'
+$script:LastCustomProfileId = ''
 $script:LiveSoC = $null; $script:LiveFan = $null
 $script:FanCurvePresets = @{
-  0 = @{ t = @(55,70,76,81,85,89,92,95); d = @(10,10,16,24,34,46,64,100) }   # Silent (Efficiency) - v1.34.0 smooth
-  1 = @{ t = @(55,68,74,79,84,88,91,94); d = @(10,12,20,28,40,54,72,100) }   # Balanced (Standard) - v1.34.0 smooth
-  2 = @{ t = @(55,66,72,78,83,87,91,94); d = @(12,16,24,34,46,58,76,100) }   # Performance (OC) - v1.34.0 smooth
+  0 = @{ t = @(55,70,76,81,85,89,92,95); d = @(10,10,16,24,34,46,64,100) }   # Default (GameOS-like smooth curve)
 }
-$script:FanTemps  = [System.Collections.Generic.List[int]]::new([int[]]@(55,68,74,79,84,88,91,94))
-$script:FanDuties = [System.Collections.Generic.List[int]]::new([int[]]@(10,12,20,28,40,54,72,100))
+$script:FanTemps  = [System.Collections.Generic.List[int]]::new([int[]]@(55,70,76,81,85,89,92,95))
+$script:FanDuties = [System.Collections.Generic.List[int]]::new([int[]]@(10,10,16,24,34,46,64,100))
 $script:FanDragIdx = -1
 $script:FanHoverIdx = -1
 $script:FanDirty = $false
+$script:FanAppliedPreset = 0
+$script:FanAppliedProfileId = 'default'
+$script:FanAppliedTemps = @($script:FanCurvePresets[0].t)
+$script:FanAppliedDuties = @($script:FanCurvePresets[0].d)
 
+function Test-FanMatchesApplied {
+  if ($script:FanPreset -ne $script:FanAppliedPreset) { return $false }
+  if ($script:FanPreset -ne 3) { return $true }
+  if ([string]$script:ActiveFanProfileId -ne [string]$script:FanAppliedProfileId) { return $false }
+  if ($script:FanTemps.Count -ne @($script:FanAppliedTemps).Count -or $script:FanDuties.Count -ne @($script:FanAppliedDuties).Count) { return $false }
+  for ($i = 0; $i -lt $script:FanTemps.Count; $i++) {
+    if ([int]$script:FanTemps[$i] -ne [int]$script:FanAppliedTemps[$i] -or [int]$script:FanDuties[$i] -ne [int]$script:FanAppliedDuties[$i]) { return $false }
+  }
+  return $true
+}
+function Update-FanApplyButton {
+  if ($script:FanPreset -ne 3) {
+    $u.FanApply.Visibility = 'Hidden'
+    return
+  }
+  $u.FanApply.Visibility = 'Visible'
+  $need = [bool]($script:FanDirty -or -not (Test-FanMatchesApplied))
+  $u.FanApply.IsEnabled = $need
+  $u.FanApply.Style = $root.Resources[$(if ($need) { 'Primary' } else { 'Btn' })]
+}
+
+function Set-PwrStatus([string]$Text) {
+  $u.PwrStatus.Text = $Text
+  $u.FanFooter.Visibility = $(if ($script:FanPreset -eq 3 -or -not [string]::IsNullOrWhiteSpace($Text)) { 'Visible' } else { 'Hidden' })
+}
 function Set-FanPoints([int[]]$Temps, [int[]]$Duties) {
   $script:FanTemps.Clear(); $script:FanDuties.Clear()
   $n = [Math]::Min($Temps.Count, $Duties.Count)
   for ($i = 0; $i -lt $n; $i++) { [void]$script:FanTemps.Add([int]$Temps[$i]); [void]$script:FanDuties.Add([int]$Duties[$i]) }
+}
+function Get-ActiveFanProfile {
+  if ($script:FanPreset -ne 3 -or -not $script:ActiveFanProfileId -or $script:ActiveFanProfileId -eq 'default') { return $null }
+  foreach ($p in $script:FanProfiles) { if ($p.id -eq $script:ActiveFanProfileId) { return $p } }
+  $null
+}
+function Get-ActiveFanProfileName {
+  if ($script:FanPreset -ne 3) { return (L 'Default') }
+  $ap = Get-ActiveFanProfile
+  if ($ap) { return [string]$ap.name }
+  return (L 'Custom')
+}
+function Ensure-ActiveCustomProfile {
+  $ap = Get-ActiveFanProfile
+  if ($ap) { return $ap }
+  if ($script:LastCustomProfileId) {
+    foreach ($p in $script:FanProfiles) {
+      if ($p.id -eq $script:LastCustomProfileId) {
+        $script:ActiveFanProfileId = $p.id; return $p
+      }
+    }
+  }
+  if ($script:FanProfiles.Count -gt 0) {
+    $script:ActiveFanProfileId = $script:FanProfiles[0].id
+    $script:LastCustomProfileId = $script:ActiveFanProfileId
+    return $script:FanProfiles[0]
+  }
+  $np = @{ id = 'prof-' + ([guid]::NewGuid().ToString('N').Substring(0, 8)); name = (LF 'Custom {0}' @(1)); temps = @($script:FanCurvePresets[0].t); duties = @($script:FanCurvePresets[0].d) }
+  [void]$script:FanProfiles.Add($np)
+  $script:ActiveFanProfileId = $np.id
+  $script:LastCustomProfileId = $np.id
+  return $np
+}
+function Save-ActiveCustomPointsToProfile {
+  if ($script:FanPreset -ne 3) { return }
+  $ap = Ensure-ActiveCustomProfile
+  $ap.temps = @($script:FanTemps.ToArray())
+  $ap.duties = @($script:FanDuties.ToArray())
+}
+function Sort-FanProfiles {
+  $sorted = @($script:FanProfiles | Sort-Object { ([string]$_.name).ToLowerInvariant() })
+  $script:FanProfiles.Clear()
+  foreach ($s in $sorted) { [void]$script:FanProfiles.Add($s) }
+}
+function Select-FanProfile([string]$ProfileId, [bool]$ApplyNow = $false) {
+  Save-ActiveCustomPointsToProfile
+  $hit = $null
+  foreach ($p in $script:FanProfiles) { if ($p.id -eq $ProfileId) { $hit = $p; break } }
+  if (-not $hit) { return }
+  $script:FanPreset = 3
+  $script:ActiveFanProfileId = $hit.id
+  $script:LastCustomProfileId = $hit.id
+  Set-FanPoints $hit.temps $hit.duties
+  $script:FanHoverIdx = -1; $script:FanDragIdx = -1; $script:FanDirty = (-not $ApplyNow -and -not (Test-FanMatchesApplied))
+  Update-PowerFanButtons; Draw-FanCurve
+  if ($ApplyNow) { Apply-PowerFan }
+}
+function Remove-ActiveFanProfile {
+  $ap = Get-ActiveFanProfile; if (-not $ap) { return }
+  $idx = $script:FanProfiles.IndexOf($ap)
+  if ($idx -ge 0) { $script:FanProfiles.RemoveAt($idx) }
+  $fellBackToDefault = $false
+  if ($script:FanProfiles.Count -gt 0) {
+    $nxt = $script:FanProfiles[[Math]::Min($idx, $script:FanProfiles.Count - 1)]
+    $script:FanPreset = 3
+    $script:ActiveFanProfileId = $nxt.id
+    $script:LastCustomProfileId = $nxt.id
+    Set-FanPoints $nxt.temps $nxt.duties
+    $script:FanDirty = -not (Test-FanMatchesApplied)
+  } else {
+    $script:FanPreset = 0
+    $script:ActiveFanProfileId = 'default'
+    $script:LastCustomProfileId = ''
+    Set-FanPoints $script:FanCurvePresets[0].t $script:FanCurvePresets[0].d
+    $script:FanDirty = $false
+    $fellBackToDefault = $true
+  }
+  Update-PowerFanButtons; Draw-FanCurve
+  if ($fellBackToDefault) { Apply-PowerFan }
+}
+function Update-FanProfilesUi {
+  Sort-FanProfiles
+  $isCust = ($script:FanPreset -eq 3)
+  $u.FanProfileBar.Visibility = $(if ($isCust) { 'Visible' } else { 'Hidden' })
+  $u.FanHint.Visibility       = $(if ($isCust) { 'Visible' } else { 'Hidden' })
+  $u.FanReset.Visibility      = $(if ($isCust) { 'Visible' } else { 'Hidden' })
+  $u.FanFooter.Visibility     = $(if ($isCust -or -not [string]::IsNullOrWhiteSpace($u.PwrStatus.Text)) { 'Visible' } else { 'Hidden' })
+  Update-FanApplyButton
+  if (-not $isCust) {
+    $u.FanCanvas.Cursor = [System.Windows.Input.Cursors]::Arrow
+    return
+  }
+  $u.FanCanvas.Cursor = [System.Windows.Input.Cursors]::Cross
+  $u.FanProfList.Children.Clear()
+  foreach ($p in $script:FanProfiles) {
+    $isAct = ($p.id -eq $script:ActiveFanProfileId)
+    $chip = New-Object System.Windows.Controls.Button
+    $chip.Style = $root.Resources[$(if ($isAct) { 'Primary' } else { 'Btn' })]
+    $chip.Height = 24; $chip.Padding = '10,0'; $chip.FontSize = 11.5; $chip.Margin = '0,0,6,0'
+    $chip.Content = [string]$p.name
+    $chip.Tag = [string]$p.id
+    if (-not $isAct) {
+      $chip.Background = Br '#242424'; $chip.BorderBrush = Br '#3A3A3A'; $chip.Foreground = Br '#DADAD5'
+    }
+    $chip.Add_Click({ Select-FanProfile ([string]$this.Tag) $false })
+    [void]$u.FanProfList.Children.Add($chip)
+  }
+  $u.FanProfAdd.Visibility = $(if ($script:FanProfiles.Count -lt $script:MaxFanProfiles) { 'Visible' } else { 'Collapsed' })
+  $ap = Get-ActiveFanProfile
+  $actVis = $(if ($ap) { 'Visible' } else { 'Collapsed' })
+  $u.FanProfRename.Visibility = $actVis
+  $u.FanProfDelete.Visibility = $actVis
+}
+function Open-FanProfileModal([string]$Mode) {
+  if ($Mode -eq 'new' -and $script:FanProfiles.Count -ge $script:MaxFanProfiles) {
+    Set-PwrStatus (LF 'Maximum {0} custom fan profiles reached.' @($script:MaxFanProfiles)); return
+  }
+  $ap = if ($Mode -eq 'rename') { Get-ActiveFanProfile } else { $null }
+  if ($Mode -eq 'rename' -and -not $ap) { return }
+  $e = { param($t) [Security.SecurityElement]::Escape($t) -replace "`n", '&#x0a;' }
+  $titleTxt = if ($Mode -eq 'rename') { L 'Rename fan profile' } else { L 'New fan profile' }
+  $subTxt = if ($Mode -eq 'rename') { L 'Up to 20 characters.' } else { LF 'Create up to {0} custom profiles.' @($script:MaxFanProfiles) }
+  $defName = if ($Mode -eq 'rename') { [string]$ap.name } else { LF 'Profile {0}' @($script:FanProfiles.Count + 1) }
+  $okLbl = if ($Mode -eq 'rename') { L 'Save' } else { L 'Create' }
+  $dlg = [Windows.Markup.XamlReader]::Parse(@"
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Background="#1B1B1B" Width="460" TextOptions.TextFormattingMode="Display" UseLayoutRounding="True" SnapsToDevicePixels="True">
+  <Grid.Resources>
+    <Style x:Key="MBtn" TargetType="Button">
+      <Setter Property="FontFamily" Value="Segoe UI Semibold, Microsoft YaHei UI"/><Setter Property="FontSize" Value="13"/>
+      <Setter Property="Height" Value="36"/><Setter Property="Cursor" Value="Hand"/><Setter Property="Padding" Value="18,0"/>
+      <Setter Property="Foreground" Value="#F2F2F0"/><Setter Property="Background" Value="#2A2A2A"/><Setter Property="BorderBrush" Value="#3E3E3E"/><Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+        <Border x:Name="B" CornerRadius="6" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}">
+          <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+        <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Opacity" Value="0.88"/></Trigger></ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="MPrim" TargetType="Button" BasedOn="{StaticResource MBtn}"><Setter Property="Background" Value="$Blue"/><Setter Property="BorderBrush" Value="$Blue"/><Setter Property="Foreground" Value="#FFFFFF"/></Style>
+  </Grid.Resources>
+  <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+  <StackPanel Margin="26,22,26,20">
+    <TextBlock FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="19" Foreground="#F2F2F0" Text="$(& $e $titleTxt)"/>
+    <TextBlock FontSize="12.5" Foreground="#9A9A95" Margin="0,5,0,16" TextWrapping="Wrap" Text="$(& $e $subTxt)"/>
+    <TextBlock FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="11.5" Foreground="#8A8A85" Text="$(& $e (L 'Profile name'))" Margin="0,0,0,6"/>
+    <Border Background="#141414" BorderBrush="#3A3A3A" BorderThickness="1" CornerRadius="6" Padding="10,7">
+      <TextBox x:Name="ProfNameBox" MaxLength="20" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="14" Foreground="#F2F2F0" Background="Transparent" BorderThickness="0" CaretBrush="#F2F2F0" Text="$(& $e $defName)"/>
+    </Border>
+  </StackPanel>
+  <Border Grid.Row="1" Background="#151515" BorderBrush="#2C2C2C" BorderThickness="0,1,0,0" Padding="26,12,26,14">
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+      <Button x:Name="ProfCancel" Style="{StaticResource MBtn}" MinWidth="92" IsCancel="True" Content="$(& $e (L 'Cancel'))" Margin="0,0,8,0"/>
+      <Button x:Name="ProfOk" Style="{StaticResource MPrim}" MinWidth="96" IsDefault="True" Content="$(& $e $okLbl)"/>
+    </StackPanel>
+  </Border>
+</Grid>
+"@)
+  $script:ProfConfirmed = $false
+  $tb = $dlg.FindName('ProfNameBox')
+  $dlg.FindName('ProfOk').Add_Click({
+    $nm = $tb.Text.Trim()
+    if (-not $nm) { $tb.Focus(); return }
+    $script:ProfConfirmed = $true
+    $script:ProfChosenName = $nm
+    if ($script:ModalFrame) { $script:ModalFrame.Continue = $false }
+  })
+  $dlg.FindName('ProfCancel').Add_Click({ if ($script:ModalFrame) { $script:ModalFrame.Continue = $false } })
+  $frame = New-Object System.Windows.Threading.DispatcherFrame
+  $prevFrame = $script:ModalFrame; $prevChild = $u.ModalHost.Child; $script:ModalFrame = $frame
+  $u.ModalHost.Child = $dlg; $u.ModalOverlay.Visibility = 'Visible'
+  $dlg.Dispatcher.BeginInvoke([System.Windows.Threading.DispatcherPriority]::Input, [Action]{ $tb.Focus(); $tb.SelectAll() }) | Out-Null
+  try { [System.Windows.Threading.Dispatcher]::PushFrame($frame) } finally {
+    $script:ModalFrame = $prevFrame
+    if ($prevChild) { $u.ModalHost.Child = $prevChild } else { $u.ModalHost.Child = $null; $u.ModalOverlay.Visibility = 'Collapsed' }
+  }
+  if (-not $script:ProfConfirmed) { return }
+  $finalName = $script:ProfChosenName
+  if ($finalName.Length -gt 20) { $finalName = $finalName.Substring(0, 20).Trim() }
+  if ($Mode -eq 'rename') {
+    $ap.name = $finalName
+    $script:FanDirty = $true
+    Update-PowerFanButtons
+  } else {
+    Save-ActiveCustomPointsToProfile
+    $np = @{ id = 'prof-' + ([guid]::NewGuid().ToString('N').Substring(0, 8)); name = $finalName; temps = @($script:FanCurvePresets[0].t); duties = @($script:FanCurvePresets[0].d) }
+    [void]$script:FanProfiles.Add($np)
+    $script:FanPreset = 3
+    $script:ActiveFanProfileId = $np.id
+    $script:LastCustomProfileId = $np.id
+    Set-FanPoints $np.temps $np.duties
+    $script:FanDirty = $true
+    Update-PowerFanButtons; Draw-FanCurve
+  }
 }
 function Set-PowerCardStyle($Card, [bool]$Active) {
   $Card.Background = (Br $(if ($Active) { '#1D2B3D' } else { '#242424' }))
@@ -1975,10 +3241,9 @@ function Update-PowerFanButtons {
   Update-CuUi   # v1.9.2: the 40-unit switch follows the preset
   Set-PowerCardStyle $u.PwrEff ($script:PwrPreset -eq 'efficiency')
   Set-PowerCardStyle $u.PwrOc  ($script:PwrPreset -ne 'efficiency')   # a stored 'standard' counts as Performance
-  $u.FanSilent.Style   = $root.Resources[$(if ($script:FanPreset -eq 0) { 'Primary' } else { 'Btn' })]
-  $u.FanBalanced.Style = $root.Resources[$(if ($script:FanPreset -eq 1) { 'Primary' } else { 'Btn' })]
-  $u.FanPerf.Style     = $root.Resources[$(if ($script:FanPreset -eq 2) { 'Primary' } else { 'Btn' })]
-  $u.FanCustom.Style   = $root.Resources[$(if ($script:FanPreset -eq 3) { 'Primary' } else { 'Btn' })]
+  $u.FanDefault.Style = $root.Resources[$(if ($script:FanPreset -ne 3) { 'Primary' } else { 'Btn' })]
+  $u.FanCustom.Style  = $root.Resources[$(if ($script:FanPreset -eq 3) { 'Primary' } else { 'Btn' })]
+  Update-FanProfilesUi
 }
 function Get-FanPlotMetrics {
   $w = $u.FanCanvas.ActualWidth; $h = $u.FanCanvas.ActualHeight
@@ -2047,26 +3312,27 @@ function Draw-FanCurve {
     [System.Windows.Controls.Canvas]::SetLeft($dot, $lx - 5); [System.Windows.Controls.Canvas]::SetTop($dot, $ly - 5); [void]$c.Children.Add($dot)
   }
 
-  # Draggable control points (last point locked at 100% duty for thermal safety)
+  # Control points (Default is strictly read-only; Custom allows dragging/adding/removing)
   $last = $cnt - 1
+  $isCust = ($script:FanPreset -eq 3)
   for ($i = 0; $i -lt $cnt; $i++) {
     $px = & $xOf $script:FanTemps[$i]; $py = & $yOf $script:FanDuties[$i]
-    $active = ($i -eq $script:FanDragIdx -or $i -eq $script:FanHoverIdx)
+    $active = ($isCust -and ($i -eq $script:FanDragIdx -or $i -eq $script:FanHoverIdx))
     if ($active) {
       $halo = New-Object System.Windows.Shapes.Ellipse; $halo.Width = 22; $halo.Height = 22
       $halo.Fill = (Br $(if ($i -eq $last) { '#33E5534B' } else { '#383A86E0' }))
       [System.Windows.Controls.Canvas]::SetLeft($halo, $px - 11); [System.Windows.Controls.Canvas]::SetTop($halo, $py - 11); [void]$c.Children.Add($halo)
     }
-    $sz = if ($active) { 13.0 } else { 11.0 }
+    $sz = if (-not $isCust) { 7.0 } elseif ($active) { 13.0 } else { 11.0 }
     $el = New-Object System.Windows.Shapes.Ellipse; $el.Width = $sz; $el.Height = $sz
     $el.Fill = (Br $(if ($i -eq $last) { '#E5534B' } elseif ($active) { '#FFFFFF' } else { '#EAEAE5' }))
-    $el.Stroke = (Br $(if ($i -eq $last) { '#FF8A84' } else { $Blue })); $el.StrokeThickness = 2.2
+    $el.Stroke = (Br $(if ($i -eq $last) { '#FF8A84' } else { $Blue })); $el.StrokeThickness = $(if ($isCust) { 2.2 } else { 1.8 })
     [System.Windows.Controls.Canvas]::SetLeft($el, $px - $sz / 2); [System.Windows.Controls.Canvas]::SetTop($el, $py - $sz / 2)
     [void]$c.Children.Add($el)
   }
 
-  # Floating callout badge for active/hovered point
-  $ti = if ($script:FanDragIdx -ge 0) { $script:FanDragIdx } else { $script:FanHoverIdx }
+  # Floating callout badge for active/hovered point (Custom mode only)
+  $ti = if (-not $isCust) { -1 } elseif ($script:FanDragIdx -ge 0) { $script:FanDragIdx } else { $script:FanHoverIdx }
   if ($ti -ge 0 -and $ti -lt $cnt) {
     $px = & $xOf $script:FanTemps[$ti]; $py = & $yOf $script:FanDuties[$ti]
     $tipTxt = "P$($ti + 1)/$cnt : $($script:FanTemps[$ti]) $([char]0xB0)C  $([char]0xB7)  $($script:FanDuties[$ti]) %$(if ($ti -eq $last) { ' (max)' })"
@@ -2108,13 +3374,14 @@ function Move-FanPoint([int]$Idx, [double]$X, [double]$Y) {
     $script:FanDuties[$last] = 100
   }
   $script:FanPreset = 3; $script:FanDirty = $true
+  Save-ActiveCustomPointsToProfile
   Update-PowerFanButtons; Draw-FanCurve
-  $u.PwrStatus.Text = "Custom ($cnt pts) - P$($Idx + 1): $($script:FanTemps[$Idx]) $([char]0xB0)C -> $($script:FanDuties[$Idx]) % - click Apply to save."
+  Set-PwrStatus ''
 }
 function Add-FanPointAt([double]$X, [double]$Y) {
   if ([double]::IsNaN($X) -or [double]::IsNaN($Y) -or [double]::IsInfinity($X) -or [double]::IsInfinity($Y)) { return -1 }   # v1.7.2
   $cnt = $script:FanTemps.Count
-  if ($cnt -ge 8) { $u.PwrStatus.Text = (L 'Maximum 8 points reached - right-click any point to remove one first.'); return -1 }
+  if ($cnt -ge 8) { Set-PwrStatus (L 'Maximum 8 points reached - right-click any point to remove one first.'); return -1 }
   $m = Get-FanPlotMetrics
   if ($X -lt $m.ml -or $X -gt ($m.ml + $m.pw) -or $Y -lt $m.mt -or $Y -gt ($m.mt + $m.ph)) { return -1 }
   $tc = [int][Math]::Max(35, [Math]::Min(94, [Math]::Round($m.tMin + (($X - $m.ml) / $m.pw) * ($m.tMax - $m.tMin))))
@@ -2132,34 +3399,38 @@ function Add-FanPointAt([double]$X, [double]$Y) {
   for ($k = $ins - 1; $k -ge 0; $k--) { if ($script:FanDuties[$k] -gt $dp) { $script:FanDuties[$k] = $dp } }
   $script:FanDuties[$cnt - 1] = 100
   $script:FanPreset = 3; $script:FanDirty = $true
+  Save-ActiveCustomPointsToProfile
   Update-PowerFanButtons; Draw-FanCurve
-  $u.PwrStatus.Text = "Added point P$($ins + 1) ($tc $([char]0xB0)C -> $dp %) - click Apply to save."
+  Set-PwrStatus ''
   $ins
 }
 function Remove-FanPointAt([int]$Idx) {
   $cnt = $script:FanTemps.Count
-  if ($cnt -le 2) { $u.PwrStatus.Text = (L 'At least 2 points are required.'); return }
-  if ($Idx -lt 0 -or $Idx -ge ($cnt - 1)) { $u.PwrStatus.Text = (L 'The 100 % thermal safety point cannot be removed.'); return }
+  if ($cnt -le 2) { Set-PwrStatus (L 'At least 2 points are required.'); return }
+  if ($Idx -lt 0 -or $Idx -ge ($cnt - 1)) { Set-PwrStatus (L 'The 100 % thermal safety point cannot be removed.'); return }
   $script:FanTemps.RemoveAt($Idx); $script:FanDuties.RemoveAt($Idx)
-  $script:FanHoverIdx = -1; $script:FanPreset = 3; $script:FanDirty = $true
+  $script:FanHoverIdx = -1; $script:FanPreset = 3; $script:FanDirty = -not (Test-FanMatchesApplied)
+  Save-ActiveCustomPointsToProfile
   Update-PowerFanButtons; Draw-FanCurve
-  $u.PwrStatus.Text = "Removed point ($($script:FanTemps.Count) pts left) - click Apply to save."
+  Set-PwrStatus ''
 }
-function Export-FanCurve8 {
-  # Resample 2..8 user points cleanly to the 8 monotonic points ps5pwr.sys expects (40..89 C, 10..100%)
-  $cnt = $script:FanTemps.Count
+function Export-FanCurve8([int[]]$Temps = $null, [int[]]$Duties = $null) {
+  # Resample 2..8 user points cleanly to the 8 monotonic points ps5pwr.sys expects (40..95 C, 10..100%)
+  $tSrc = if ($Temps -and $Temps.Count -ge 2) { $Temps } else { @($script:FanTemps.ToArray()) }
+  $dSrc = if ($Duties -and $Duties.Count -ge 2) { $Duties } else { @($script:FanDuties.ToArray()) }
+  $cnt = [Math]::Min($tSrc.Count, $dSrc.Count)
   $tOut = New-Object int[] 8; $dOut = New-Object int[] 8
   if ($cnt -eq 8) {
-    for ($i = 0; $i -lt 8; $i++) { $tOut[$i] = [Math]::Max(40, [Math]::Min(95, $script:FanTemps[$i])); $dOut[$i] = $script:FanDuties[$i] }
+    for ($i = 0; $i -lt 8; $i++) { $tOut[$i] = [Math]::Max(40, [Math]::Min(95, $tSrc[$i])); $dOut[$i] = $dSrc[$i] }
   } else {
-    $t0 = [double]$script:FanTemps[0]; $tN = [double]$script:FanTemps[$cnt - 1]
+    $t0 = [double]$tSrc[0]; $tN = [double]$tSrc[$cnt - 1]
     for ($i = 0; $i -lt 8; $i++) {
       $tc = if ($i -eq 0) { $t0 } elseif ($i -eq 7) { $tN } else { $t0 + ($tN - $t0) * ($i / 7.0) }
-      $j = 0; while ($j -lt ($cnt - 2) -and $script:FanTemps[$j + 1] -lt $tc) { $j++ }
-      $xa = [double]$script:FanTemps[$j]; $xb = [double]$script:FanTemps[$j + 1]
-      $ya = [double]$script:FanDuties[$j]; $yb = [double]$script:FanDuties[$j + 1]
+      $j = 0; while ($j -lt ($cnt - 2) -and $tSrc[$j + 1] -lt $tc) { $j++ }
+      $xa = [double]$tSrc[$j]; $xb = [double]$tSrc[$j + 1]
+      $ya = [double]$dSrc[$j]; $yb = [double]$dSrc[$j + 1]
       $f = if ($xb -gt $xa) { [Math]::Max(0.0, [Math]::Min(1.0, ($tc - $xa) / ($xb - $xa))) } else { 0.0 }
-      $tOut[$i] = [int][Math]::Max(40, [Math]::Min(89, [Math]::Round($tc)))
+      $tOut[$i] = [int][Math]::Max(40, [Math]::Min(95, [Math]::Round($tc)))
       $dOut[$i] = [int][Math]::Max(10, [Math]::Min(100, [Math]::Round($ya + $f * ($yb - $ya))))
     }
   }
@@ -2168,23 +3439,44 @@ function Export-FanCurve8 {
 }
 function Load-PowerFanState {
   $pwrKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters'
+  $script:FanProfiles.Clear()
+  $script:ActiveFanProfileId = 'default'
+  $script:LastCustomProfileId = ''
+  $regCustomT = $null; $regCustomD = $null
   try {
     $fp = (Get-ItemProperty -Path $pwrKey -Name 'FanPreset' -EA SilentlyContinue).FanPreset
-    if ($null -ne $fp -and [int]$fp -ge 0 -and [int]$fp -le 3) { $script:FanPreset = [int]$fp }
+    $script:FanPreset = if ($null -ne $fp -and [int]$fp -eq 3) { 3 } else { 0 }
     $bin = (Get-ItemProperty -Path $pwrKey -Name 'FanCustomCurve' -EA SilentlyContinue).FanCustomCurve
-    if ($script:FanPreset -eq 3 -and $bin -and $bin.Length -eq 16) {
-      Set-FanPoints @(0..7 | ForEach-Object { [int]$bin[$_] }) @(8..15 | ForEach-Object { [int]$bin[$_] })
-    } elseif ($script:FanCurvePresets.ContainsKey($script:FanPreset)) {
-      Set-FanPoints $script:FanCurvePresets[$script:FanPreset].t $script:FanCurvePresets[$script:FanPreset].d
+    if ($bin -and $bin.Length -eq 16) {
+      $regCustomT = @(0..7 | ForEach-Object { [int]$bin[$_] })
+      $regCustomD = @(8..15 | ForEach-Object { [int]$bin[$_] })
     }
   } catch { }
+  $stCustomT = $null; $stCustomD = $null
   try {
     $stFile = "$DashData\power-state.json"
     if (Test-Path -LiteralPath $stFile) {
       $st = Get-Content -LiteralPath $stFile -Raw | ConvertFrom-Json
       if ($st.powerPreset -in 'efficiency','standard','oc') { $script:PwrPreset = $(if ([string]$st.powerPreset -eq 'efficiency') { 'efficiency' } else { 'oc' }) }
-      if ($script:FanPreset -eq 3 -and $st.customTemps -and $st.customDuties -and @($st.customTemps).Count -ge 2) {
-        Set-FanPoints @($st.customTemps | ForEach-Object { [int]$_ }) @($st.customDuties | ForEach-Object { [int]$_ })
+      if ($st.fanProfiles) {
+        foreach ($pr in @($st.fanProfiles)) {
+          if ($script:FanProfiles.Count -ge $script:MaxFanProfiles) { break }
+          if (-not $pr -or -not $pr.id -or -not $pr.temps -or -not $pr.duties) { continue }
+          $pid0 = ([string]$pr.id).Trim(); if (-not $pid0 -or $pid0 -eq 'default') { continue }
+          $pnm = ([string]$pr.name).Trim(); if (-not $pnm) { $pnm = LF 'Profile {0}' @($script:FanProfiles.Count + 1) }
+          if ($pnm.Length -gt 20) { $pnm = $pnm.Substring(0, 20).Trim() }
+          $pt = @($pr.temps | ForEach-Object { [int]$_ }); $pd = @($pr.duties | ForEach-Object { [int]$_ })
+          if ($pt.Count -ge 2 -and $pd.Count -ge 2) {
+            [void]$script:FanProfiles.Add(@{ id = $pid0; name = $pnm; temps = $pt; duties = $pd })
+          }
+        }
+      }
+      if ($st.activeFanProfileId -and [string]$st.activeFanProfileId -ne 'default') {
+        $script:LastCustomProfileId = [string]$st.activeFanProfileId
+      }
+      if ($st.customTemps -and $st.customDuties -and @($st.customTemps).Count -ge 2) {
+        $stCustomT = @($st.customTemps | ForEach-Object { [int]$_ })
+        $stCustomD = @($st.customDuties | ForEach-Object { [int]$_ })
       }
     } else {
       $tmLog = 'C:\ps5-work\thermal-manager.jsonl'
@@ -2194,6 +3486,36 @@ function Load-PowerFanState {
       }
     }
   } catch { }
+  if ($script:FanProfiles.Count -eq 0 -and ($script:FanPreset -eq 3 -or ($stCustomT -and $stCustomD) -or ($regCustomT -and $regCustomD))) {
+    $migT = if ($stCustomT) { $stCustomT } elseif ($regCustomT) { $regCustomT } else { $script:FanCurvePresets[0].t }
+    $migD = if ($stCustomD) { $stCustomD } elseif ($regCustomD) { $regCustomD } else { $script:FanCurvePresets[0].d }
+    $mp = @{ id = 'prof-1'; name = (LF 'Custom {0}' @(1)); temps = $migT; duties = $migD }
+    [void]$script:FanProfiles.Add($mp)
+    $script:LastCustomProfileId = $mp.id
+  }
+  if ($script:FanPreset -eq 3) {
+    $hit = $null
+    if ($script:LastCustomProfileId) { foreach ($p in $script:FanProfiles) { if ($p.id -eq $script:LastCustomProfileId) { $hit = $p; break } } }
+    if (-not $hit -and $script:FanProfiles.Count -gt 0) { $hit = $script:FanProfiles[0] }
+    if ($hit) {
+      $script:ActiveFanProfileId = $hit.id; $script:LastCustomProfileId = $hit.id
+      Set-FanPoints $hit.temps $hit.duties
+    } elseif ($stCustomT -and $stCustomD) {
+      Set-FanPoints $stCustomT $stCustomD
+    } elseif ($regCustomT -and $regCustomD) {
+      Set-FanPoints $regCustomT $regCustomD
+    } else {
+      Set-FanPoints $script:FanCurvePresets[0].t $script:FanCurvePresets[0].d
+    }
+  } else {
+    $script:ActiveFanProfileId = 'default'
+    Set-FanPoints $script:FanCurvePresets[0].t $script:FanCurvePresets[0].d
+  }
+  $script:FanAppliedPreset = $script:FanPreset
+  $script:FanAppliedProfileId = [string]$script:ActiveFanProfileId
+  $script:FanAppliedTemps = @($script:FanTemps.ToArray())
+  $script:FanAppliedDuties = @($script:FanDuties.ToArray())
+  $script:FanDirty = $false
   try {   # v1.7.3: console light as the driver keeps it (Led\Color / Brightness, v1.8: Mix), else the default ice blue 50 %
     $lc = (Get-ItemProperty -Path "$pwrKey\Led" -Name 'Color' -EA SilentlyContinue).Color; $lb = (Get-ItemProperty -Path "$pwrKey\Led" -Name 'Brightness' -EA SilentlyContinue).Brightness
     $lm = (Get-ItemProperty -Path "$pwrKey\Led" -Name 'Mix' -EA SilentlyContinue).Mix
@@ -2267,7 +3589,9 @@ function Write-Led {
     $script:LedRk.SetValue('Color', [int]$ci, [Microsoft.Win32.RegistryValueKind]::DWord)
     $script:LedRk.SetValue('Brightness', [int]$script:LedLevel, [Microsoft.Win32.RegistryValueKind]::DWord)
     $script:LedLastWrite = Get-Date
-    $u.PwrStatus.Text = "Console light: $(if ($script:LedColor -eq 'purple') { 'Purple' } elseif ($ci -eq 4) { 'Mix (blue {0} %, white {1} %, amber {2} %)' -f $script:LedMix[0], $script:LedMix[1], $script:LedMix[2] } else { @{ blue = 'Blue'; white = 'White'; amber = 'Amber'; ice = 'Ice blue' }[$script:LedColor] }), $(if ($script:LedLevel -le 0) { 'off' } else { "$([int]$script:LedLevel) %" }) - saved."
+    $cTxt = if ($script:LedColor -eq 'purple') { L 'Purple' } elseif ($ci -eq 4) { LF 'Mix (blue {0} %, white {1} %, amber {2} %)' @($script:LedMix[0], $script:LedMix[1], $script:LedMix[2]) } else { L (@{ blue = 'Blue'; white = 'White'; amber = 'Amber'; ice = 'Ice blue' }[$script:LedColor]) }
+    $lTxt = if ($script:LedLevel -le 0) { L 'off' } else { "$([int]$script:LedLevel) %" }
+    Set-PwrStatus (LF 'Console light: {0}, {1} - saved.' @($cTxt, $lTxt))
     return $true
   } catch { try { $script:LedRk.Close() } catch { }; $script:LedRk = $null; return $false }
 }
@@ -2279,7 +3603,10 @@ function Apply-Led {   # fallback: older ps5pwr without the user-writable key - 
   try { if (-not (Test-Path -LiteralPath $reqDir)) { New-Item -ItemType Directory -Force $reqDir | Out-Null }
         $lcN = if ($script:LedColor -eq 'purple') { 'mix' } else { $script:LedColor }; $lmN = if ($script:LedColor -eq 'purple') { $LedPurpleMix } else { $script:LedMix }   # v1.8.3
         Set-Content -LiteralPath $reqFile -Value (([ordered]@{ ledColor = $lcN; ledBrightness = [int]$script:LedLevel; ledMix = @($lmN); ledOnly = $true }) | ConvertTo-Json -Compress) -Encoding UTF8 } catch { return }
-  if (Start-UserTask 'PSWloader Power') { $u.PwrStatus.Text = "Console light: $((Get-Culture).TextInfo.ToTitleCase($script:LedColor)), $([int]$script:LedLevel) % - saved." }
+  if (Start-UserTask 'PSWloader Power') {
+    $cTxt = L ((Get-Culture).TextInfo.ToTitleCase($script:LedColor))
+    Set-PwrStatus (LF 'Console light: {0}, {1} - saved.' @($cTxt, "$([int]$script:LedLevel) %"))
+  }
 }
 function Request-Led {   # real time: write now unless the last write was under 40 ms ago - then the timer writes the last value
   if (((Get-Date) - $script:LedLastWrite).TotalMilliseconds -ge 40 -and (Write-Led)) { return }
@@ -2325,37 +3652,57 @@ $ledSphereImg = New-Object System.Windows.Media.Imaging.BitmapImage
 $ledSphereImg.BeginInit(); $ledSphereImg.StreamSource = New-Object IO.MemoryStream (, [Convert]::FromBase64String($LedSpherePng)); $ledSphereImg.CacheOption = 'OnLoad'; $ledSphereImg.EndInit(); $ledSphereImg.Freeze()
 $u.LedSphere.Fill = New-Object System.Windows.Media.ImageBrush $ledSphereImg
 $u.LedMixIcon.Fill = New-Object System.Windows.Media.ImageBrush $ledSphereImg   # v1.8.4: the Mix button is the sphere itself
-function Apply-PowerFan {
-  $u.PwrStatus.Text = (L 'Applying ...')
+function Apply-PowerFan([switch]$PowerOnly) {
+  if (-not $PowerOnly) { Save-ActiveCustomPointsToProfile }
   $reqDir = "$Data\power-req"; $reqFile = "$reqDir\request.json"
   try { if (-not (Test-Path -LiteralPath $reqDir)) { New-Item -ItemType Directory -Force $reqDir | Out-Null } } catch { }
+  $usePreset = if ($PowerOnly) { $script:FanAppliedPreset } else { $script:FanPreset }
+  $useActId = if ($usePreset -eq 3 -and $(if ($PowerOnly) { $script:FanAppliedProfileId } else { $script:ActiveFanProfileId })) {
+    [string]$(if ($PowerOnly) { $script:FanAppliedProfileId } else { $script:ActiveFanProfileId })
+  } else { 'default' }
+  $useT = if ($PowerOnly) { @($script:FanAppliedTemps) } else { @($script:FanTemps.ToArray()) }
+  $useD = if ($PowerOnly) { @($script:FanAppliedDuties) } else { @($script:FanDuties.ToArray()) }
+  $profsPayload = @($script:FanProfiles | ForEach-Object {
+    [ordered]@{ id = [string]$_.id; name = [string]$_.name; temps = @($_.temps); duties = @($_.duties) }
+  })
   $payload = [ordered]@{
-    powerPreset  = $script:PwrPreset
-    fanPreset    = $script:FanPreset
-    customCurve  = @(Export-FanCurve8)
-    customTemps  = @($script:FanTemps.ToArray())
-    customDuties = @($script:FanDuties.ToArray())
+    powerPreset        = $script:PwrPreset
+    fanPreset          = $usePreset
+    activeFanProfileId = $useActId
+    fanProfiles        = $profsPayload
+    customCurve        = @(Export-FanCurve8 $useT $useD)
+    customTemps        = $useT
+    customDuties       = $useD
   }
-  try { Set-Content -LiteralPath $reqFile -Value ($payload | ConvertTo-Json -Compress) -Encoding UTF8 }
-  catch { $u.PwrStatus.Text = "Could not write request: $($_.Exception.Message)"; return }
-  $pLabel = if ($script:PwrPreset -eq 'efficiency') { 'Efficiency' } else { 'Performance' }
-  $fLabel = @('Silent','Balanced','Performance','Custom')[$script:FanPreset]
+  try { Set-Content -LiteralPath $reqFile -Value ($payload | ConvertTo-Json -Depth 5 -Compress) -Encoding UTF8 }
+  catch { Set-PwrStatus (LF 'Could not write request: {0}' @($_.Exception.Message)); return }
+  $appliedOk = $false
   if (Start-UserTask 'PSWloader Power') {
-    $script:FanDirty = $false
-    $u.PwrStatus.Text = "Active: $pLabel  $([char]0xB7)  Fan: $fLabel (applied live)."
+    $appliedOk = $true
   } else {
     $helper = @("$PSScriptRoot\PSWPowerApply.ps1", "$env:ProgramFiles\PSWloader\PSWPowerApply.ps1") | Where-Object { Test-Path $_ } | Select-Object -First 1
     if ($helper) {
       try {
         Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$helper`" -RequestFile `"$reqFile`""
-        $script:FanDirty = $false
-        $u.PwrStatus.Text = "Active: $pLabel  $([char]0xB7)  Fan: $fLabel (applied live)."
-      } catch { $u.PwrStatus.Text = (L 'Cancelled or administrator rights required.') }
-    } else { $u.PwrStatus.Text = (L 'PSWloader Power task missing - run the PSWloader updater once.') }
+        $appliedOk = $true
+      } catch { Set-PwrStatus (L 'Cancelled or administrator rights required.') }
+    } else { Set-PwrStatus (L 'PSWloader Power task missing - run the PSWloader updater once.') }
+  }
+  if ($appliedOk -and -not $PowerOnly) {
+    $script:FanAppliedPreset = $script:FanPreset
+    $script:FanAppliedProfileId = [string]$script:ActiveFanProfileId
+    $script:FanAppliedTemps = @($script:FanTemps.ToArray())
+    $script:FanAppliedDuties = @($script:FanDuties.ToArray())
+    $script:FanDirty = $false
+    Update-FanApplyButton
+    Set-PwrStatus ''
+  } elseif ($appliedOk) {
+    Set-PwrStatus ''
   }
 }
 $u.FanCanvas.Add_SizeChanged({ if ($u.PagePower.Visibility -eq 'Visible') { Draw-FanCurve } })
 $u.FanCanvas.Add_MouseLeftButtonDown({
+  if ($script:FanPreset -ne 3) { $u.FanCanvas.Cursor = [System.Windows.Input.Cursors]::Arrow; return }
   $_.Handled = $true
   $pos = $_.GetPosition($u.FanCanvas)
   $idx = Find-NearestFanPoint $pos.X $pos.Y
@@ -2367,12 +3714,20 @@ $u.FanCanvas.Add_MouseLeftButtonDown({
   }
 })
 $u.FanCanvas.Add_MouseRightButtonDown({
+  if ($script:FanPreset -ne 3) { $u.FanCanvas.Cursor = [System.Windows.Input.Cursors]::Arrow; return }
   $_.Handled = $true
   $pos = $_.GetPosition($u.FanCanvas)
   $idx = Find-NearestFanPoint $pos.X $pos.Y
   if ($idx -ge 0) { Remove-FanPointAt $idx }
 })
 $u.FanCanvas.Add_MouseMove({
+  if ($script:FanPreset -ne 3) {
+    $u.FanCanvas.Cursor = [System.Windows.Input.Cursors]::Arrow
+    if ($script:FanHoverIdx -ge 0 -or $script:FanDragIdx -ge 0) {
+      $script:FanHoverIdx = -1; $script:FanDragIdx = -1; Draw-FanCurve
+    }
+    return
+  }
   $pos = $_.GetPosition($u.FanCanvas)
   if ($script:FanDragIdx -ge 0) {
     $_.Handled = $true
@@ -2391,6 +3746,8 @@ $u.FanCanvas.Add_MouseLeftButtonUp({
     $_.Handled = $true
     $script:FanDragIdx = -1
     $u.FanCanvas.ReleaseMouseCapture()
+    $script:FanDirty = ($script:FanPreset -eq 3 -and -not (Test-FanMatchesApplied))
+    Update-FanApplyButton
     Draw-FanCurve
   }
 })
@@ -2400,15 +3757,37 @@ $u.FanCanvas.Add_MouseLeave({
   }
 })
 $u.PwrEff.Add_MouseLeftButtonDown({ $_.Handled = $true
-  $script:PwrPreset = 'efficiency'; if ($script:FanPreset -ne 3) { $script:FanPreset = 0; Set-FanPoints $script:FanCurvePresets[0].t $script:FanCurvePresets[0].d }; Update-PowerFanButtons; Draw-FanCurve; Apply-PowerFan })
-$u.PwrOc.Add_MouseLeftButtonDown({ $_.Handled = $true; $script:PwrPreset = 'oc'; if ($script:FanPreset -ne 3) { $script:FanPreset = 0; Set-FanPoints $script:FanCurvePresets[0].t $script:FanCurvePresets[0].d }; Update-PowerFanButtons; Draw-FanCurve; Apply-PowerFan })
-$u.FanSilent.Add_Click({ $script:FanPreset = 0; Set-FanPoints $script:FanCurvePresets[0].t $script:FanCurvePresets[0].d; Update-PowerFanButtons; Draw-FanCurve; Apply-PowerFan })
-$u.FanBalanced.Add_Click({ $script:FanPreset = 1; Set-FanPoints $script:FanCurvePresets[1].t $script:FanCurvePresets[1].d; Update-PowerFanButtons; Draw-FanCurve; Apply-PowerFan })
-$u.FanPerf.Add_Click({ $script:FanPreset = 2; Set-FanPoints $script:FanCurvePresets[2].t $script:FanCurvePresets[2].d; Update-PowerFanButtons; Draw-FanCurve; Apply-PowerFan })
-$u.FanCustom.Add_Click({ $script:FanPreset = 3; Update-PowerFanButtons; Draw-FanCurve; $u.PwrStatus.Text = (L 'Drag points, click to add (max 8), right-click to remove, then Apply.') })
-$u.FanReset.Add_Click({ $p = 0;   # v1.3: both profiles default to the silent curve
-  $script:FanPreset = $p; Set-FanPoints $script:FanCurvePresets[$p].t $script:FanCurvePresets[$p].d; Update-PowerFanButtons; Draw-FanCurve; Apply-PowerFan })
-$u.FanApply.Add_Click({ Apply-PowerFan })
+  if ($script:PwrPreset -ne 'efficiency' -and $u.CuUnlock.IsChecked) { Open-CuEffPage; return }   # v1.9.2: 40 units on -> restart page
+  $script:PwrPreset = 'efficiency'; if ($script:FanPreset -ne 3) { $script:FanPreset = 0; Set-FanPoints $script:FanCurvePresets[0].t $script:FanCurvePresets[0].d }; Update-PowerFanButtons; Draw-FanCurve; Apply-PowerFan -PowerOnly })
+$u.PwrOc.Add_MouseLeftButtonDown({ $_.Handled = $true; $script:PwrPreset = 'oc'; if ($script:FanPreset -ne 3) { $script:FanPreset = 0; Set-FanPoints $script:FanCurvePresets[0].t $script:FanCurvePresets[0].d }; Update-PowerFanButtons; Draw-FanCurve; Apply-PowerFan -PowerOnly })
+$u.FanDefault.Add_Click({
+  Save-ActiveCustomPointsToProfile
+  $script:FanPreset = 0; $script:ActiveFanProfileId = 'default'
+  $script:FanHoverIdx = -1; $script:FanDragIdx = -1; $script:FanDirty = $false
+  Set-FanPoints $script:FanCurvePresets[0].t $script:FanCurvePresets[0].d
+  Update-PowerFanButtons; Draw-FanCurve; Apply-PowerFan
+})
+$u.FanCustom.Add_Click({
+  $script:FanPreset = 3
+  $ap = Ensure-ActiveCustomProfile
+  $script:FanHoverIdx = -1; $script:FanDragIdx = -1
+  Set-FanPoints $ap.temps $ap.duties
+  $script:FanDirty = -not (Test-FanMatchesApplied)
+  Update-PowerFanButtons; Draw-FanCurve; Set-PwrStatus ''
+})
+$u.FanProfAdd.Add_Click({ Open-FanProfileModal 'new' })
+$u.FanProfRename.Add_Click({ Open-FanProfileModal 'rename' })
+$u.FanProfDelete.Add_Click({ Remove-ActiveFanProfile })
+$u.FanApply.Add_Click({ if ($script:FanPreset -eq 3) { Apply-PowerFan } })
+$u.FanReset.Add_Click({
+  if ($script:FanPreset -ne 3) { return }
+  $ap = Ensure-ActiveCustomProfile
+  $script:FanHoverIdx = -1; $script:FanDragIdx = -1
+  Set-FanPoints $script:FanCurvePresets[0].t $script:FanCurvePresets[0].d
+  Save-ActiveCustomPointsToProfile
+  $script:FanDirty = -not (Test-FanMatchesApplied)
+  Update-PowerFanButtons; Draw-FanCurve; Set-PwrStatus ''
+})
 $u.LedBlue.Add_Click({ $script:LedColor = 'blue'; Update-LedUi; Request-Led })
 $u.LedWhite.Add_Click({ $script:LedColor = 'white'; Update-LedUi; Request-Led })
 $u.LedAmber.Add_Click({ $script:LedColor = 'amber'; Update-LedUi; Request-Led })
@@ -2420,14 +3799,280 @@ $u.LedSlider.Add_ValueChanged({ $script:LedLevel = [int][Math]::Round($u.LedSlid
 $u.LedSlider.Add_PreviewMouseLeftButtonDown({ $_.Handled = $true; Set-LedFromScreen; $script:LedDrag.Start() })   # no window drag, no thumb drag - the timer follows the mouse
 Load-PowerFanState
 
-$u.NavOverview.Add_Checked({ Show-Page 'Overview' }); $u.NavPower.Add_Checked({ Show-Page 'Power' }); $u.NavHealth.Add_Checked({ Show-Page 'Health' })
+$u.NavOverview.Add_Checked({ Show-Page 'Overview' }); $u.NavPower.Add_Checked({ Show-Page 'Power' }); $u.NavGraphics.Add_Checked({ Show-Page 'Graphics' }); $u.NavHealth.Add_Checked({ Show-Page 'Health' })
 $u.NavTools.Add_Checked({ Show-Page 'Tools' }); $u.NavUpdates.Add_Checked({ Show-Page 'Updates' })
+$u.StatusBanner.Add_PreviewMouseLeftButtonDown({ $_.Handled = $true })
 $u.StatusBanner.Add_MouseLeftButtonUp({ Show-Page 'Health' })
+if ($u.OverviewScanBtn) { $u.OverviewScanBtn.Add_Click({ Start-Check }) }
+if ($u.OverviewScanProg) {
+  $u.OverviewScanProg.Add_PreviewMouseLeftButtonDown({ $_.Handled = $true })
+  $u.OverviewScanProg.Add_MouseLeftButtonUp({ Show-Page 'Health' })
+}
+
+# ---------------------------------------------------------------- graphics page (v1.3.4: global game settings, driver & stability, shader caches)
+function Select-ComboTag($cb, [string]$tag) {
+  foreach ($it in $cb.Items) { if ([string]$it.Tag -eq $tag) { $cb.SelectedItem = $it; return } }
+  if ($tag) {
+    $ni = New-Object System.Windows.Controls.ComboBoxItem; $ni.Content = $tag; $ni.Tag = $tag
+    [void]$cb.Items.Add($ni); $cb.SelectedItem = $ni
+  } elseif ($cb.Items.Count -gt 0) { $cb.SelectedIndex = 0 }
+}
+function Get-ComboTag($cb) { if ($cb.SelectedItem) { [string]$cb.SelectedItem.Tag } else { '' } }
+
+function Get-ShaderCacheStats([string]$kind) {
+  $localApp = [Environment]::GetFolderPath('LocalApplicationData')
+  if (-not $localApp) { return @{ exists = $false; bytes = [int64]0; programs = 0; dir = '' } }
+  $dir = switch ($kind) {
+    'd3d12' { Join-Path $localApp 'amdgpu-wddm\vkd3d' }
+    'd3d11' { Join-Path $localApp 'amdgpu-wddm\dxvk' }
+    'mesa'  { Join-Path $localApp 'mesa_shader_cache' }
+    default { '' }
+  }
+  if (-not $dir -or -not (Test-Path -LiteralPath $dir)) { return @{ exists = $false; bytes = [int64]0; programs = 0; dir = $dir } }
+  $files = @(Get-ChildItem -LiteralPath $dir -Recurse -File -ErrorAction SilentlyContinue)
+  [int64]$bytes = 0; foreach ($f in $files) { $bytes += $f.Length }
+  $progs = 0
+  if ($kind -eq 'd3d12') {
+    $progs = @($files | Where-Object { $_.Name -like 'vkd3d-proton.*.cache' }).Count
+  } elseif ($kind -eq 'd3d11') {
+    $progs = @($files | Where-Object { $_.Name -match '^([0-9a-f]{16})-[0-9a-f]{16}\.dxvk\.(lut|bin)$' } | ForEach-Object { $Matches[1] } | Select-Object -Unique).Count
+  }
+  return @{ exists = $true; bytes = $bytes; programs = $progs; dir = $dir; count = $files.Count }
+}
+function Format-CacheRow([string]$kind) {
+  $st = Get-ShaderCacheStats $kind
+  if (-not $st.exists -or $st.count -eq 0) { return (L 'Empty (0 MB)') }
+  $sz = Size $st.bytes
+  if ($kind -eq 'mesa') { return $sz }
+  return [string]::Format((L '{0} ({1} programs)'), $sz, $st.programs)
+}
+function Update-ShaderCacheUi {
+  $u.GfxCacheD3d12Text.Text = Format-CacheRow 'd3d12'
+  $u.GfxCacheD3d11Text.Text = Format-CacheRow 'd3d11'
+  $u.GfxCacheMesaText.Text  = Format-CacheRow 'mesa'
+}
+function Clear-ShaderCache([string[]]$Kinds) {
+  [int64]$freed = 0; [int]$skipped = 0
+  foreach ($k in $Kinds) {
+    $st = Get-ShaderCacheStats $k
+    if (-not $st.dir -or -not (Test-Path -LiteralPath $st.dir)) { continue }
+    foreach ($f in @(Get-ChildItem -LiteralPath $st.dir -Recurse -File -ErrorAction SilentlyContinue)) {
+      $len = $f.Length
+      try { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction Stop; $freed += $len } catch { $skipped++ }
+    }
+    foreach ($d in @(Get-ChildItem -LiteralPath $st.dir -Recurse -Directory -ErrorAction SilentlyContinue | Sort-Object { $_.FullName.Length } -Descending)) {
+      try { if (-not @(Get-ChildItem -LiteralPath $d.FullName -ErrorAction SilentlyContinue).Count) { Remove-Item -LiteralPath $d.FullName -Force -ErrorAction SilentlyContinue } } catch { }
+    }
+  }
+  Update-ShaderCacheUi
+  $u.GfxCacheStatus.Foreground = if ($skipped -gt 0) { Br '#E8A33D' } else { Br '#3EC96A' }
+  $msg = [string]::Format((L 'Cleared {0}.'), (Size $freed))
+  if ($skipped -gt 0) { $msg += ' ' + [string]::Format((L '({0} file(s) in use skipped)'), $skipped) }
+  $u.GfxCacheStatus.Text = $msg
+}
+
+function Load-GraphicsUi {
+  try {
+    Update-ConsoleModeUi
+    $kVer = if ($script:Info -and $script:Info.GpuDriver) { $script:Info.GpuDriver } else { '-' }
+    $uVer = if ($script:Info -and $script:Info.UmdVersion) { $script:Info.UmdVersion } else { '-' }
+    $vr   = if ($script:Info -and $script:Info.Vram) { Size $script:Info.Vram } else { '-' }
+    $isPro = [bool]$script:IsPro
+    if ($isPro) {
+      $vi = if ($script:Info) { $script:Info.Viola } else { $null }
+      $cuCount = if ($vi -and $vi.State -eq 1 -and $vi.WgpAfter -gt 0) { [int]($vi.WgpAfter * 2) } elseif ($vi -and $vi.State -eq 2) { 36 } else { 60 }
+      $u.GfxGpuTitle.Text = [string]::Format((L 'AMD Viola (PS5 Pro) · {0} CU'), $cuCount)
+      $u.GfxProBadge.Visibility = 'Visible'
+      $u.GfxProSub.Visibility = 'Visible'
+      if ($vi -and $vi.State -eq 1 -and $vi.WgpAfter -ge 30) {
+        $u.GfxProBadge.Background = Br '#1F2E24'; $u.GfxProBadge.BorderBrush = Br '#2D5A3C'
+        $u.GfxProDot.Fill = Br '#3EC96A'; $u.GfxProBadgeText.Foreground = Br '#3EC96A'; $u.GfxProBadgeText.Text = L 'Viola native · 60 CU'
+        $u.GfxProSub.Text = L 'Native Viola firmware active (all 60 compute units)'
+      } elseif ($vi -and $vi.State -eq 1) {
+        $u.GfxProBadge.Background = Br '#2F271A'; $u.GfxProBadge.BorderBrush = Br '#6B5224'
+        $u.GfxProDot.Fill = Br '#E8A33D'; $u.GfxProBadgeText.Foreground = Br '#E8A33D'; $u.GfxProBadgeText.Text = [string]::Format((L 'Viola · {0} / 60 CU'), $cuCount)
+        $u.GfxProSub.Text = [string]::Format((L 'Native Viola firmware ({0} of 60 compute units active)'), $cuCount)
+      } elseif ($vi -and $vi.State -eq 2) {
+        $u.GfxProBadge.Background = Br '#331E1E'; $u.GfxProBadge.BorderBrush = Br '#6E2D2D'
+        $u.GfxProDot.Fill = Br '#E55353'; $u.GfxProBadgeText.Foreground = Br '#E55353'; $u.GfxProBadgeText.Text = L 'Base FW fallback'
+        $u.GfxProSub.Text = L 'Base PS5 fallback firmware active (Viola firmware missing on stick)'
+      } else {
+        $u.GfxProBadge.Background = Br '#1D2B3D'; $u.GfxProBadge.BorderBrush = Br '#3A86E0'
+        $u.GfxProDot.Fill = Br '#3A86E0'; $u.GfxProBadgeText.Foreground = Br '#8FB8EA'; $u.GfxProBadgeText.Text = L 'PS5 Pro Viola'
+        $u.GfxProSub.Text = L 'Native PS5 Pro GPU firmware status pending.'
+      }
+      if ($vi) {
+        $u.GfxViolaDiag.Visibility = 'Visible'
+        $u.GfxViolaDiag.Text = "Viola firmware=$($vi.Fw)  $([char]0xB7)  state=$($vi.State)  $([char]0xB7)  WGP=$($vi.WgpBef)->$($vi.WgpAfter) ($cuCount CU)  $([char]0xB7)  result=$($vi.Result)"
+      } else { $u.GfxViolaDiag.Visibility = 'Collapsed' }
+    } else {
+      $cuCount = if ($script:Info -and $script:Info.CuModeApplied -eq 40) { 40 } else { 36 }
+      $u.GfxGpuTitle.Text = [string]::Format((L 'AMD Oberon (PS5) · {0} CU'), $cuCount)
+      $u.GfxProBadge.Visibility = 'Collapsed'
+      $u.GfxProSub.Visibility = 'Collapsed'
+      $u.GfxViolaDiag.Visibility = 'Collapsed'
+    }
+    if ($uVer -and $uVer -ne '-') {
+      $u.GfxSumLine.Text = [string]::Format((L 'Driver {0} · UMD {1} · {2} VRAM'), $kVer, $uVer, $vr)
+    } else {
+      $u.GfxSumLine.Text = [string]::Format((L 'Driver {0} · {1} VRAM'), $kVer, $vr)
+    }
+
+    $kmdParam = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters'
+    $hr = Get-ItemProperty "$kmdParam\HangRecovery" -ErrorAction SilentlyContinue
+    if ($hr -and ($null -ne $hr.LastTime -or $null -ne $hr.LastVerdict -or $null -ne $hr.AdapterResets)) {
+      $tStr = ''
+      if ($null -ne $hr.LastTime -and [long]$hr.LastTime -gt 0) {
+        try { $tStr = ' ' + [DateTime]::FromFileTimeUtc([long]$hr.LastTime).ToString('yyyy-MM-dd HH:mm UTC', [Globalization.CultureInfo]::InvariantCulture) } catch { }
+      }
+      $vTxt = if ($null -ne $hr.LastVerdict) { (L 'Verdict {0}') -f $hr.LastVerdict } else { L 'recorded' }
+      $u.GfxHangLine.Text = (L 'Hang recovery:') + " $vTxt$tStr"
+    } else {
+      $u.GfxHangLine.Text = (L 'Hang recovery:') + ' ' + (L 'None recorded')
+    }
+
+    $sv2 = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2'
+    $act = [string](Get-ItemProperty $sv2 -Name Active -ErrorAction SilentlyContinue).Active
+    $svData = if ($act -and (Test-Path "$sv2\Generations\$act\Data")) { "$sv2\Generations\$act\Data" } else { $null }
+    $svFeat = if ($act -and (Test-Path "$sv2\Generations\$act\Volatile\Features")) { "$sv2\Generations\$act\Volatile\Features" } else { $null }
+    $cqRun = if ($svFeat) { (Get-ItemProperty $svFeat -Name ComputeQueue -ErrorAction SilentlyContinue).ComputeQueue } else { $null }
+    $gdRun = if ($svFeat) { (Get-ItemProperty $svFeat -Name GdiHwAccel -ErrorAction SilentlyContinue).GdiHwAccel } else { $null }
+    $featParts = @()
+    if ($null -ne $cqRun) { $featParts += ((L 'Compute queue') + ': ' + $(if ([int]$cqRun -eq 1) { L 'Active' } elseif ([int]$cqRun -eq 2) { L 'Off' } else { L 'Unavailable' })) }
+    if ($null -ne $gdRun) { $featParts += ((L 'GDI accel') + ': ' + $(if ([int]$gdRun -eq 1) { L 'Active' } elseif ([int]$gdRun -eq 2) { L 'Off' } else { L 'Unavailable' })) }
+    if ($featParts.Count) { $u.GfxFeatLine.Text = $featParts -join "  $([char]0xB7)  "; $u.GfxFeatLine.Visibility = 'Visible' }
+    else { $u.GfxFeatLine.Visibility = 'Collapsed' }
+
+    # Global game settings
+    $gp = Get-ItemProperty 'HKLM:\SOFTWARE\amdgpu-wddm\Graphics' -ErrorAction SilentlyContinue
+    $vp = Get-ItemProperty 'HKLM:\SOFTWARE\amdgpu-wddm\Vulkan' -ErrorAction SilentlyContinue
+    Select-ComboTag $u.GfxFps     $(if ($gp -and $null -ne $gp.FrameRateLimit -and [int]$gp.FrameRateLimit -ne 0) { [string]$gp.FrameRateLimit } else { '' })
+    Select-ComboTag $u.GfxVsync   $(if ($gp -and $null -ne $gp.VSync -and ([int]$gp.VSync -in 0, 1)) { [string]$gp.VSync } else { '' })
+    Select-ComboTag $u.GfxAf      $(if ($gp -and $null -ne $gp.Anisotropy -and ([int]$gp.Anisotropy -in 1, 2, 4, 8, 16)) { [string]$gp.Anisotropy } else { '' })
+    Select-ComboTag $u.GfxLatency $(if ($gp -and $null -ne $gp.MaxFrameLatency -and ([int]$gp.MaxFrameLatency -in 1, 2, 3)) { [string]$gp.MaxFrameLatency } else { '' })
+    $vkRoute = if ($vp -and $vp.WsiRoute) { ([string]$vp.WsiRoute).Trim().ToLowerInvariant() } else { 'dxgi' }
+    Select-ComboTag $u.GfxVkRoute $(if ($vkRoute -eq 'gdi') { 'gdi' } else { 'dxgi' })
+    $u.GfxOverlay.IsChecked = ($gp -and $null -ne $gp.PerformanceOverlay -and [int]$gp.PerformanceOverlay -eq 1)
+    $u.GfxFsr4.IsChecked    = (-not ($gp -and $null -ne $gp.FsrUpgrade -and [int]$gp.FsrUpgrade -eq 0))
+
+    # Driver & Stability
+    $gd = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' -ErrorAction SilentlyContinue
+    $tdr = if ($gd -and $null -ne $gd.TdrDelay) { [int]$gd.TdrDelay } else { 10 }
+    Select-ComboTag $u.GfxTdr ([string]$tdr)
+    $kp = Get-ItemProperty $kmdParam -ErrorAction SilentlyContinue
+    $u.GfxHwPtr.IsChecked = (-not ($kp -and $null -ne $kp.EnableHardwarePointer -and ([int]$kp.EnableHardwarePointer -band 1) -eq 0))
+    $dr = Get-ItemProperty 'HKLM:\SOFTWARE\amdgpu-wddm\DesktopRouter' -ErrorAction SilentlyContinue
+    $dwmOff = ($dr -and $null -ne $dr.DwmUseDxvk -and [int]$dr.DwmUseDxvk -eq 0) -or ($kp -and $null -ne $kp.DwmUseDxvk -and [int]$kp.DwmUseDxvk -eq 0)
+    $u.GfxDwmDxvk.IsChecked = (-not $dwmOff)
+
+    if ($null -ne $cqRun -and ([int]$cqRun -in 1, 2)) {
+      $u.GfxComputeRow.Visibility = 'Visible'
+      $cqVal = if ($svData) { (Get-ItemProperty $svData -Name EnableComputeQueue -ErrorAction SilentlyContinue).EnableComputeQueue } else { $null }
+      $u.GfxCompute.IsChecked = ($null -eq $cqVal -or [int]$cqVal -ne 0)
+    } else { $u.GfxComputeRow.Visibility = 'Collapsed' }
+
+    if ($null -ne $gdRun -and ([int]$gdRun -in 1, 2)) {
+      $u.GfxGdiRow.Visibility = 'Visible'
+      $gdVal = if ($svData) { (Get-ItemProperty $svData -Name EnableGdiHwAccel -ErrorAction SilentlyContinue).EnableGdiHwAccel } else { $null }
+      $u.GfxGdi.IsChecked = ($null -eq $gdVal -or [int]$gdVal -ne 0)
+    } else { $u.GfxGdiRow.Visibility = 'Collapsed' }
+
+    Update-ShaderCacheUi
+  } catch { }
+}
+
+function Send-GfxRequest([hashtable]$Payload, $StatusEl, $Btn1, $Btn2 = $null, [bool]$IsDriver = $false) {
+  $reqDir = "$Data\power-req"; $reqFile = "$reqDir\request.json"; $stFile = "$Data\dashboard\gfx-status.json"
+  Remove-Item -LiteralPath $stFile -Force -ErrorAction SilentlyContinue
+  $Btn1.IsEnabled = $false; if ($Btn2) { $Btn2.IsEnabled = $false }
+  $StatusEl.Foreground = Br '#9A9A95'; $StatusEl.Text = (L 'Applying ...')
+  try {
+    if (-not (Test-Path -LiteralPath $reqDir)) { New-Item -ItemType Directory -Force -Path $reqDir | Out-Null }
+    Set-Content -LiteralPath $reqFile -Value ($Payload | ConvertTo-Json -Depth 5 -Compress) -Encoding UTF8
+  } catch {
+    $StatusEl.Foreground = Br '#E55353'; $StatusEl.Text = LF 'Error: {0}' @($_.Exception.Message)
+    $Btn1.IsEnabled = $true; if ($Btn2) { $Btn2.IsEnabled = $true }; return
+  }
+  $okRun = Start-UserTask 'PSWloader Power'
+  if (-not $okRun) {
+    $helper = @("$PSScriptRoot\PSWPowerApply.ps1", "$env:ProgramFiles\PSWloader\PSWPowerApply.ps1") | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if ($helper) {
+      try { Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$helper`" -RequestFile `"$reqFile`"" } catch { }
+    }
+  }
+  $deadline = (Get-Date).AddSeconds(8)
+  while (-not (Test-Path -LiteralPath $stFile) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 150 }
+  $res = if (Test-Path -LiteralPath $stFile) { try { Get-Content -LiteralPath $stFile -Raw | ConvertFrom-Json } catch { $null } } else { $null }
+  $Btn1.IsEnabled = $true; if ($Btn2) { $Btn2.IsEnabled = $true }
+  if ($res -and $res.ok) {
+    $StatusEl.Foreground = Br '#3EC96A'
+    if ($IsDriver) {
+      $StatusEl.Text = (L 'Saved. Restart Windows to apply.')
+      $u.GfxDrvRestart.Visibility = 'Visible'
+    } else {
+      $StatusEl.Text = (L 'Saved for newly launched games.')
+    }
+    Load-GraphicsUi
+  } else {
+    $why = if ($res -and $res.reason) { [string]$res.reason } else { L 'helper task timeout' }
+    $StatusEl.Foreground = Br '#E55353'; $StatusEl.Text = LF 'Failed ({0})' @($why)
+  }
+}
+
+$u.GfxAdvToggle.Add_Click({
+  if ($u.GfxAdvBody.Visibility -eq 'Visible') {
+    $u.GfxAdvBody.Visibility = 'Collapsed'; $u.GfxAdvArrow.Text = [string][char]0x25B8
+  } else {
+    $u.GfxAdvBody.Visibility = 'Visible'; $u.GfxAdvArrow.Text = [string][char]0x25BE
+  }
+})
+$u.GfxApply.Add_Click({
+  $fps = Get-ComboTag $u.GfxFps; $vs = Get-ComboTag $u.GfxVsync; $af = Get-ComboTag $u.GfxAf; $lat = Get-ComboTag $u.GfxLatency
+  $g = @{
+    FrameRateLimit     = $(if ($fps) { [int]$fps } else { $null })
+    VSync              = $(if ($vs -ne '') { [int]$vs } else { $null })
+    Anisotropy         = $(if ($af) { [int]$af } else { $null })
+    MaxFrameLatency    = $(if ($lat) { [int]$lat } else { $null })
+    PerformanceOverlay = $(if ([bool]$u.GfxOverlay.IsChecked) { 1 } else { 0 })
+    FsrUpgrade         = $(if ([bool]$u.GfxFsr4.IsChecked) { 1 } else { 0 })
+  }
+  Send-GfxRequest @{ gfxOnly = $true; gfxSettings = $g } $u.GfxGameStatus $u.GfxApply $u.GfxReset $false
+})
+$u.GfxReset.Add_Click({
+  Send-GfxRequest @{ gfxOnly = $true; gfxSettings = @{ resetDefaults = $true } } $u.GfxGameStatus $u.GfxApply $u.GfxReset $false
+})
+$u.GfxDrvApply.Add_Click({
+  $tdrStr = Get-ComboTag $u.GfxTdr
+  $dt = @{
+    TdrDelay              = $(if ($tdrStr) { [int]$tdrStr } else { 10 })
+    EnableHardwarePointer = $(if ([bool]$u.GfxHwPtr.IsChecked) { 1 } else { 0 })
+    DwmUseDxvk            = $(if ([bool]$u.GfxDwmDxvk.IsChecked) { 1 } else { 0 })
+  }
+  if ($u.GfxComputeRow.Visibility -eq 'Visible') { $dt.EnableComputeQueue = $(if ([bool]$u.GfxCompute.IsChecked) { 1 } else { 0 }) }
+  if ($u.GfxGdiRow.Visibility -eq 'Visible') { $dt.EnableGdiHwAccel = $(if ([bool]$u.GfxGdi.IsChecked) { 1 } else { 0 }) }
+  $vkOpt = @{ WsiRoute = $(Get-ComboTag $u.GfxVkRoute) }
+  Send-GfxRequest @{ gfxOnly = $true; gfxSettings = $vkOpt; driverTuning = $dt } $u.GfxDrvStatus $u.GfxDrvApply $null $true
+})
+$u.GfxDrvRestart.Add_Click({ Start-Process shutdown.exe -ArgumentList '/r /t 0' -WindowStyle Hidden })
+$u.GfxCacheD3d12Clear.Add_Click({ Clear-ShaderCache @('d3d12') })
+$u.GfxCacheD3d11Clear.Add_Click({ Clear-ShaderCache @('d3d11') })
+$u.GfxCacheMesaClear.Add_Click({ Clear-ShaderCache @('mesa') })
+$u.GfxCacheRefresh.Add_Click({ Update-ShaderCacheUi; $u.GfxCacheStatus.Foreground = Br '#9A9A95'; $u.GfxCacheStatus.Text = (L 'Refreshed.') })
+$u.GfxCacheClearAll.Add_Click({ Clear-ShaderCache @('d3d12', 'd3d11', 'mesa') })
 
 function Show-Info {   # everything that depends on the data read from the PC
   if (-not $script:TData) { $script:TData = [int]((Get-Date) - $script:T0).TotalMilliseconds }
-  Fill-Overview $script:Info; Fill-Health $script:Info
+  $script:IsPro = [bool]$script:Info.IsPro
+  Fill-Overview $script:Info; Fill-Health $script:Info; Update-ConsoleModeUi; Update-VramUi; Load-GraphicsUi
   $u.UpdInstalled.Text = $script:Info.Version; $u.UpdFirmware.Text = $script:Info.Firmware
+  Update-ElfWarn
+  if (-not $Preview -and -not $SelfTest -and -not $script:HealthPending -and -not $script:AutoCheckStarted) {
+    $needFull = (-not $script:Info.Checks)
+    if (-not $needFull -and $script:Info.Checks.time) {
+      try { $needFull = ([datetime]$script:Info.Checks.time -lt $script:BootTime) } catch { $needFull = $true }
+    }
+    if ($needFull) { $script:AutoCheckStarted = $true; Start-Check }
+  }
   if ($script:UpdAutoFind) { $script:UpdAutoFind = $false; Find-Update }   # v1.9: opened on Updates (update check, PSWUpdater.exe)
 }
 $script:T0 = [Diagnostics.Process]::GetCurrentProcess().StartTime   # start times for -SelfTest
@@ -2439,10 +4084,24 @@ if ($Preview) {
   if ($ReportJson) { $script:FixPreview = $Preview; Show-FixReport (Get-Content -LiteralPath $ReportJson -Raw | ConvertFrom-Json); exit 0 }
   # preview picture only: a sample history so the graphs are visible (the real window reads live values)
   $rnd = New-Object Random 7
-  for ($k = 0; $k -lt 60; $k++) { Push $script:Hist.cpu (12 + 10 * [Math]::Sin($k / 6) + $rnd.Next(0, 9)); Push $script:Hist.gpu ([Math]::Max(0, 30 * [Math]::Sin($k / 9) + $rnd.Next(0, 12)))
-                                  Push $script:Hist.ram (41 + $rnd.Next(0, 3)); Push $script:Hist.temp (60 + 4 * [Math]::Sin($k / 12) + $rnd.NextDouble()) }
+  $nSamp = [Math]::Max(20, $PreviewSamples)
+  for ($k = 0; $k -lt $nSamp; $k++) {
+    Push $script:Hist.cpu (18 + 14 * [Math]::Sin($k / 8) + $rnd.Next(0, 8)) $k
+    Push $script:Hist.gpu ([Math]::Max(0, 32 + 22 * [Math]::Sin($k / 11) + $rnd.Next(0, 10))) $k
+    Push $script:Hist.ram (41 + 3 * [Math]::Sin($k / 20) + $rnd.Next(0, 2)) $k
+    Push $script:Hist.temp (62 + 4 * [Math]::Sin($k / 15) + $rnd.NextDouble()) $k
+  }
+  if ($PreviewSpanSec -gt 0) { Set-AllTileSpan $PreviewSpanSec }
+  if ($PreviewTweaksOpen -and $u.ToolsTweaksBody) { $u.ToolsTweaksBody.Visibility = 'Visible'; $u.ToolsTweaksArrow.Text = [string][char]0x25BE }
   $root.Measure([System.Windows.Size]::new([double]::PositiveInfinity, [double]::PositiveInfinity)); $root.Arrange([System.Windows.Rect]::new($root.DesiredSize)); $root.UpdateLayout()
-  Update-Live -Sample; $root.UpdateLayout()
+  Update-Live -Sample
+  if ($PreviewScan) {
+    $script:HealthPending = $true; $script:ProgressDone = @{}; $script:ProgressOrder.Clear()
+    for ($si = 0; $si -lt 12; $si++) { $st = $(if ($si -eq 5) { 1 } else { 0 }); $script:ProgressDone["chk$si"] = $st; [void]$script:ProgressOrder.Add($st) }
+    $u.StatusDot.Fill = (Br '#7A7A75'); $u.StatusHead.Text = (L 'Checking ...'); $u.StatusText.Text = ''; $u.StatusText.Visibility = 'Collapsed'
+    Update-OverviewScanUI
+  }
+  $root.UpdateLayout()
   $bmp = [System.Windows.Media.Imaging.RenderTargetBitmap]::new([int]($root.ActualWidth * 2), [int]($root.ActualHeight * 2), 192, 192, [System.Windows.Media.PixelFormats]::Pbgra32)
   $bmp.Render($root); $enc = New-Object System.Windows.Media.Imaging.PngBitmapEncoder; $enc.Frames.Add([System.Windows.Media.Imaging.BitmapFrame]::Create($bmp))
   $fs = [IO.File]::Create($Preview); $enc.Save($fs); $fs.Close(); exit 0
@@ -2467,7 +4126,7 @@ $w.Dispatcher.add_UnhandledException({ param($s, $e)
   try {
     $ex = $e.Exception; $er = $null; $x = $ex
     while ($x -and -not $er) { if ($x.PSObject.Properties['ErrorRecord'] -and $x.ErrorRecord) { $er = $x.ErrorRecord }; $x = $x.InnerException }
-    $txt = '{0:yyyy-MM-dd HH:mm:ss} page={1} {2}' -f (Get-Date), $(foreach ($pn in 'Overview', 'Power', 'Health', 'Tools', 'Updates', 'Support') { if ($u["Page$pn"].Visibility -eq 'Visible') { $pn } }), $ex.ToString()
+    $txt = '{0:yyyy-MM-dd HH:mm:ss} page={1} {2}' -f (Get-Date), $(foreach ($pn in 'Overview', 'Power', 'Graphics', 'Health', 'Tools', 'Updates', 'Support') { if ($u["Page$pn"].Visibility -eq 'Visible') { $pn } }), $ex.ToString()
     if ($er) { $txt += "`r`n  at: " + $er.ScriptStackTrace + "`r`n  " + ($er.InvocationInfo.PositionMessage -replace "`n", "`n  ") }
     New-Item -ItemType Directory -Force (Split-Path $script:ErrLog) | Out-Null
     if ((Test-Path $script:ErrLog) -and (Get-Item $script:ErrLog).Length -gt 1MB) { Remove-Item $script:ErrLog -Force }
@@ -2479,6 +4138,10 @@ $w.Title = 'PSWloader Dashboard'; $w.Content = $root; $w.SizeToContent = 'WidthA
 function Update-WindowScale {
   $wa = [System.Windows.SystemParameters]::WorkArea; $fit = [Math]::Min(1.0, [Math]::Min(($wa.Width - 16) / 1100, ($wa.Height - 16) / 720))
   $root.LayoutTransform = if ($fit -lt 1 -and $fit -gt 0.3) { New-Object System.Windows.Media.ScaleTransform($fit, $fit) } else { $null }
+  if ($u.ModalHost) {
+    $u.ModalHost.MaxHeight = [Math]::Min(680, [Math]::Max(360, $wa.Height - 40))
+    $u.ModalHost.MaxWidth  = [Math]::Min(660, [Math]::Max(360, $wa.Width - 40))
+  }
 }
 Update-WindowScale
 $ico = "$Data\icons\psw-dashboard.ico"; if (Test-Path $ico) { try { $w.Icon = [System.Windows.Media.Imaging.BitmapFrame]::Create([Uri]$ico) } catch { } }
@@ -2499,7 +4162,7 @@ function Get-DisplayHint {
     [pscustomobject]@{ Id = (($e[8..17] | ForEach-Object { $_.ToString('x2') }) -join ''); W = $wN; H = $hN; Name = $name
                        CurW = [int]$vc.CurrentHorizontalResolution; CurH = [int]$vc.CurrentVerticalResolution }
   } catch { $null } }
-$script:DispTimer = New-Object System.Windows.Threading.DispatcherTimer; $script:DispTimer.Interval = [TimeSpan]::FromSeconds(10)
+$script:DispTimer = New-Object System.Windows.Threading.DispatcherTimer; $script:DispTimer.Interval = [TimeSpan]::FromSeconds(30)
 $script:DispTimer.Add_Tick({
   if ($script:PswMoving) { return }
   $h = Get-DisplayHint
@@ -2536,6 +4199,24 @@ $script:LiveTimer.Add_Tick({
   if ($script:PswMoving -or -not (Test-DashActive)) { return }   # v1.9.6: zero perf-counter/DxgKrnl/WPF redraw overhead while hidden in tray or minimized
   Update-Live
 })   # v1.7.2: no redraw while dragging (it stuttered)
+# v1.4: lightweight visual tip glide (8 FPS, ONLY when Overview is active & visible) - zero extra PerfCounter/WMI cost
+$script:AnimTimer = New-Object System.Windows.Threading.DispatcherTimer([System.Windows.Threading.DispatcherPriority]::Background)
+$script:AnimTimer.Interval = [TimeSpan]::FromMilliseconds(125)
+$script:AnimTimer.Add_Tick({
+  if ($script:PswMoving -or -not (Test-DashActive) -or $u.PageOverview.Visibility -ne 'Visible' -or -not $script:Info) { return }
+  $now = Get-Date
+  foreach ($tk in 'cpu','ram','gpu','temp') {
+    $ta = $script:TipAnim[$tk]
+    if (-not $ta) { continue }
+    $el = ($now - $ta.At).TotalSeconds
+    if ($el -le 0.01 -or $el -gt 1.25) { continue }
+    $frac = [Math]::Min(1.0, $el)
+    $ease = 1.0 - (1.0 - $frac) * (1.0 - $frac)
+    $vTip = $ta.Prev + ($ta.Target - $ta.Prev) * $ease
+    $tTip = $ta.TargetSec + $frac * 0.9
+    Redraw-Tile $tk $vTip $tTip
+  }
+})
 # the window comes first; three background runspaces read the data (info, performance counters, number of cores) and a
 # timer puts each result on the pages when it is there
 $u.HealthSub.Text = (L 'Reading ...'); $u.StatusHead.Text = (L 'Reading ...'); $u.SideState.Text = (L 'Reading ...')
@@ -2574,6 +4255,7 @@ $script:BgTimer.Add_Tick({
       Show-Info
       # a fresh check in the background when the last one is older than an hour
       if (-not $cf0 -or $cf0.LastWriteTime -lt (Get-Date).AddHours(-1)) { Start-Check }
+      if (-not (Test-DashActive)) { Set-DashPriority $false }
     } elseif ($n -eq 'counters') { $script:Pc = if ($res) { $res } else { New-Counters } }
     elseif ($n -eq 'cores') { $script:Cores = [int]$res; if ($script:Info -and $script:Cores) { $script:Info.Cores = $script:Cores; if ($script:CpuSpec) { $script:CpuSpec.Tag.Text = "$($script:Info.Cpu), $($script:Cores) $(L 'cores'), $($script:Info.Threads) $(L 'threads')" } } }
     elseif ($n -eq 'dyn' -and $res -and $script:Info) {
@@ -2599,11 +4281,9 @@ $script:BgTimer.Add_Tick({
       if ($res.Checks -or $res.Live) { Fill-Health $script:Info }
     }
   }
-  if ($script:Info -and $script:Pc -and -not $script:LiveTimer.IsEnabled) { Update-Live; $script:LiveTimer.Start(); $script:DynTimer.Start() }
-  if (-not $script:Bg.Count) {
-    $script:BgTimer.Stop()
-    if (-not (Test-DashActive)) { Set-DashPriority $false }   # v1.9.9 (r10): immediately release bg runspace/WMI heap & WS when hidden in tray
-  }
+  if ($script:Info -and -not $script:DynTimer.IsEnabled) { $script:DynTimer.Start() }
+  if ($script:Info -and $script:Pc -and -not $script:LiveTimer.IsEnabled) { Update-Live; $script:LiveTimer.Start(); $script:AnimTimer.Start() }
+  if (-not $script:Bg.Count) { $script:BgTimer.Stop() }
 })
 # Instant OS notifications for display/resolution changes and network connect/disconnect/IP changes
 # v1.9 (random crashes): SystemEvents.DisplaySettingsChanged and NetworkChange fire on threads without a PowerShell runspace -
@@ -2646,13 +4326,14 @@ $script:LoadTimer.Add_Tick({
   if ($target -gt $script:LoadShown) {   # eases towards the real value by elapsed time (about 0.25 s), never ahead of it
     $script:LoadShown = [Math]::Min($target, $script:LoadShown + [Math]::Max(12 * $dt, ($target - $script:LoadShown) * [Math]::Min(1, $dt / 0.25))) }
   $u.LoadBar.Width = 420 * $script:LoadShown / 100; $u.LoadPct.Text = '{0:0} %' -f $script:LoadShown
-  $u.LoadStep.Text = if ($target -ge 100) { 'Ready' } elseif ([int]$script:LoadProg.Info -ge 8) { 'Reading live values' } else { [string]$script:LoadProg.Text }
+  $u.LoadStep.Text = if ($target -ge 100) { L 'Ready' } elseif ([int]$script:LoadProg.Info -ge 8) { L 'Reading live values' } else { L ([string]$script:LoadProg.Text) }
   if ($script:LoadShown -ge 99.5 -and -not $script:LoadDone) {
     $script:LoadDone = $true; $script:LoadTimer.Stop()
     $fade = New-Object System.Windows.Media.Animation.DoubleAnimation(1, 0, [TimeSpan]::FromMilliseconds(280))
     $fade.Add_Completed({ $u.LoadOverlay.Visibility = 'Collapsed' })
     $u.LoadOverlay.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $fade) } })
-Start-Bg 'info' $InfoScript @($Data, $ChecksFile, $script:LoadProg); Start-Bg 'counters' $CounterScript
+Start-Bg 'info' $InfoScript @($Data, $ChecksFile, $script:LoadProg)
+Start-Bg 'counters' $CounterScript
 Start-Bg 'cores' '(Get-CimInstance Win32_Processor | Measure-Object NumberOfCores -Sum).Sum'
 $script:BgTimer.Start(); $script:LoadTimer.Start()
 # v1.6: closing the window keeps the Dashboard running in the notification area (live checks and
@@ -2664,10 +4345,35 @@ try { [System.Windows.Forms.Application]::add_ThreadException({ param($s, $e)
   try { New-Item -ItemType Directory -Force (Split-Path $script:ErrLog) | Out-Null
         Add-Content -LiteralPath $script:ErrLog -Value ('{0:yyyy-MM-dd HH:mm:ss} tray {1}' -f (Get-Date), $e.Exception.ToString()) -Encoding UTF8 } catch { } }) } catch { }
 $script:ReallyExit = $false
+if (-not ('PswWin32' -as [type])) {
+  try {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class PswWin32 {
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
+}
+'@
+  } catch { }
+}
 function Show-Dash([string]$PageName = '') {
   Set-DashPriority $true
-  $w.Show(); if ($w.WindowState -eq 'Minimized') { $w.WindowState = 'Normal' }; [void]$w.Activate(); $w.Topmost = $true; $w.Topmost = $false
+  if (-not $script:Pc -and -not $script:Bg.ContainsKey('counters')) { Start-Bg 'counters' $CounterScript }
+  $w.Show()
+  $hwnd = [IntPtr]::Zero
+  try { $hwnd = (New-Object System.Windows.Interop.WindowInteropHelper($w)).Handle } catch { }
+  if ($w.WindowState -eq 'Minimized') {
+    $w.WindowState = 'Normal'
+    if ($hwnd -ne [IntPtr]::Zero) { try { [void][PswWin32]::ShowWindow($hwnd, 9) } catch { } }
+  }
   if ($PageName) { Show-Page $PageName }
+  if ($hwnd -ne [IntPtr]::Zero) {
+    try { [void][PswWin32]::BringWindowToTop($hwnd); [void][PswWin32]::SetForegroundWindow($hwnd) } catch { }
+  }
+  [void]$w.Activate(); $w.Topmost = $true
+  $w.Dispatcher.BeginInvoke([System.Windows.Threading.DispatcherPriority]::ApplicationIdle, [Action]{ $w.Topmost = $false }) | Out-Null
   if ($script:Info) { try { Update-Live } catch { }; $script:DynPending = $false; Start-DynRefresh -ForceLive } }
 $w.Add_StateChanged({
   $active = Test-DashActive
@@ -2697,7 +4403,10 @@ if (-not $SelfTest) {
 $script:ShowTimer = New-Object System.Windows.Threading.DispatcherTimer; $script:ShowTimer.Interval = [TimeSpan]::FromMilliseconds(500)
 $script:ShowTimer.Add_Tick({ if ($script:ShowEvt.WaitOne(0)) {
     $op = Take-OpenPage; Show-Dash $op   # v1.9: a second start or another program may name a page
-    if ($op -eq 'Updates' -and $script:Info -and -not (Restore-UpdState)) { Find-Update } } }); $script:ShowTimer.Start()
+    if ($op -eq 'Updates') {
+      $rs = Restore-UpdState
+      if (-not $rs) { if ($script:Info) { Find-Update } else { $script:UpdAutoFind = $true } }
+    } } }); $script:ShowTimer.Start()
 $w.Add_Closing({ param($s, $e)
   if (-not $script:ReallyExit -and -not $SelfTest) {
     $e.Cancel = $true; $w.Hide(); Set-DashPriority $false
@@ -2706,7 +4415,7 @@ $w.Add_Closing({ param($s, $e)
       $script:Tray.ShowBalloonTip(6000, (L 'PSWloader keeps running'), (L 'The Dashboard checks PSWloader in the background and tells you about problems. Open or exit it here.'), 'Info')
       try { if (-not (Test-Path $k)) { New-Item -Path $k -Force | Out-Null }; Set-ItemProperty -Path $k -Name DashboardTrayHint -Value 1 -Type DWord } catch { } } } })
 $w.Add_Closed({
-  $script:LiveTimer.Stop(); $script:DynTimer.Stop(); $script:BgTimer.Stop(); $script:ShowTimer.Stop()
+  $script:LiveTimer.Stop(); $script:AnimTimer.Stop(); $script:DynTimer.Stop(); $script:BgTimer.Stop(); $script:ShowTimer.Stop()
   if ($script:Tray) { $script:Tray.Visible = $false; $script:Tray.Dispose() }
   $w.Dispatcher.InvokeShutdown()
   try { $script:EvtTimer.Stop(); $script:UpdTimer.Stop() } catch { } })
@@ -2721,8 +4430,6 @@ if ($SelfTest) {
     $w.Close() })
   $script:TestTimer.Start()
 }
-# v1.6: own message loop instead of ShowDialog - the window can be hidden (tray) without ending the Dashboard
-if ($Autostart -and -not $SelfTest) {   # at sign-in: the window opens in front (Set-PswDarkTitle brings it to the foreground)
-  $w.Show()   # v1.7.3: at sign-in the Dashboard starts in front; closing keeps it in the tray
-} else { $w.Show() }
+# v1.6: own message loop instead of ShowDialog so closing can hide the window into the tray without ending the process
+$w.Show()
 [System.Windows.Threading.Dispatcher]::Run()

@@ -54,7 +54,19 @@ try {
   })
   $desk = @(Get-Process explorer -ErrorAction SilentlyContinue).Count -gt 0
   $old = (Get-ItemProperty $d -ErrorAction SilentlyContinue).UnconfirmedStarts
-  if ($gpu.Count -and $gpu[0].Status -eq 'OK') { New-ItemProperty $d -Name UnconfirmedStarts -PropertyType DWord -Value 0 -Force | Out-Null }
+  if ($gpu.Count -and $gpu[0].Status -eq 'OK') {
+    New-ItemProperty $d -Name UnconfirmedStarts -PropertyType DWord -Value 0 -Force | Out-Null
+    try {
+      $srRes = [string](Get-ItemProperty "$d\StartRecord" -Name Result -ErrorAction SilentlyContinue).Result
+      $cuP = Get-ItemProperty $d -ErrorAction SilentlyContinue
+      if ($srRes -notin 'failed', 'guard' -and $cuP -and $cuP.CuMode -eq 40 -and $cuP.CuModeLastApplied -eq 40 -and $null -ne $cuP.CuModePending -and [int]$cuP.CuModePending -gt 0) {
+        $pend = [int]$cuP.CuModePending
+        Remove-ItemProperty -Path $d -Name 'CuModePending' -ErrorAction SilentlyContinue
+        New-ItemProperty -Path $d -Name 'CuModeConfirmed' -PropertyType DWord -Value $pend -Force | Out-Null
+        L "cumode: confirmed pending 40 CU request ($pend) on healthy GPU"
+      }
+    } catch { }
+  }
   elseif ($desk -and -not $gpu.Count) { New-ItemProperty $d -Name UnconfirmedStarts -PropertyType DWord -Value 0 -Force | Out-Null }
   # v1.3.31 (GitHub #58): if bc250kmd was stopped by BootLoopGuard (Code 43 / CM_PROB_FAILED_POST_START after quick reboots
   # or driver updates before boot-confirm ran), clear UnconfirmedStarts=0 and restart the GPU ONCE per boot (even when desktop=True;
@@ -83,12 +95,6 @@ try {
       if ($cur -ne $kv[1]) { New-ItemProperty $d -Name $kv[0] -PropertyType DWord -Value $kv[1] -Force | Out-Null; $changed += "$($kv[0])=$($kv[1]) (was $cur)" }
     }
   } else { $changed += "A1 skipped: generations=$($gens.Count) active=$a" }
-  # v1.3.4-beta-r10: prevent Secure Desktop (Winlogon) SwitchDesktop freeze when Windows Security (Defender) elevates for exclusions
-  try {
-    $uacKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
-    $curSd = (Get-ItemProperty -Path $uacKey -Name 'PromptOnSecureDesktop' -ErrorAction SilentlyContinue).PromptOnSecureDesktop
-    if ($curSd -ne 0) { New-ItemProperty -Path $uacKey -Name 'PromptOnSecureDesktop' -PropertyType DWord -Value 0 -Force -ErrorAction SilentlyContinue | Out-Null; $changed += "PromptOnSecureDesktop=0 (was $curSd)" }
-  } catch { }
   L ('gen={0} unconfirmed {1}->{2} desktop={3} gpu={4} {5}' -f $a, $old, (Get-ItemProperty $d).UnconfirmedStarts, $desk, ($gpu | Select-Object -First 1).Status, ($changed -join '; '))
 
   # v1.2.2: HDMI audio phantom-endpoint recovery. After a GPU driver swap or warm restart + FLAVA3 replay,
@@ -105,11 +111,199 @@ try {
     }
   } catch { L "hdmi-audio check: $($_.Exception.Message)" }
 
+  # v1.3.4: Generic GPU hardware acceleration & High-Performance GPU preference for ALL installed browsers
+  try {
+    $wvArgs = [Environment]::GetEnvironmentVariable('WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS', 'Machine')
+    if ($wvArgs -and $wvArgs -match '--disable-gpu') {
+      [Environment]::SetEnvironmentVariable('WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS', $null, 'Machine')
+      L 'browser-gpu: cleared --disable-gpu WebView2 machine override'
+    }
+    foreach ($bp in @(
+      @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'HardwareAccelerationModeEnabled', 1),
+      @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'HardwareAccelerationModeEnabled', 1),
+      @('HKLM:\SOFTWARE\Policies\BraveSoftware\Brave', 'HardwareAccelerationModeEnabled', 1),
+      @('HKLM:\SOFTWARE\Policies\Chromium', 'HardwareAccelerationModeEnabled', 1),
+      @('HKLM:\SOFTWARE\Policies\Vivaldi', 'HardwareAccelerationModeEnabled', 1),
+      @('HKLM:\SOFTWARE\Policies\Opera Software', 'HardwareAccelerationModeEnabled', 1),
+      @('HKLM:\SOFTWARE\Policies\YandexBrowser', 'HardwareAccelerationModeEnabled', 1),
+      @('HKLM:\SOFTWARE\Policies\Mozilla\Firefox', 'HardwareAcceleration', 1)
+    )) {
+      if ((Get-ItemProperty -Path $bp[0] -Name $bp[1] -ErrorAction SilentlyContinue).($bp[1]) -ne $bp[2]) {
+        if (-not (Test-Path $bp[0])) { New-Item -Path $bp[0] -Force -ErrorAction SilentlyContinue | Out-Null }
+        Set-ItemProperty -Path $bp[0] -Name $bp[1] -Value $bp[2] -Type DWord -ErrorAction SilentlyContinue
+      }
+    }
+    $bExes = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($smiRoot in @('HKLM:\SOFTWARE\Clients\StartMenuInternet', 'HKLM:\SOFTWARE\WOW6432Node\Clients\StartMenuInternet')) {
+      Get-ChildItem $smiRoot -ErrorAction SilentlyContinue | ForEach-Object {
+        $raw = [string](Get-ItemProperty "$($_.PSPath)\shell\open\command" -ErrorAction SilentlyContinue).'(default)'
+        if ($raw -match '^\s*"([^"]+\.exe)"' -or $raw -match '^\s*([^\s"]+\.exe)') {
+          if (Test-Path -LiteralPath $Matches[1]) { [void]$bExes.Add($Matches[1]) }
+        }
+      }
+    }
+    foreach ($exeNm in @('msedge.exe','chrome.exe','firefox.exe','brave.exe','opera.exe','vivaldi.exe','chromium.exe','waterfox.exe','librewolf.exe','floorp.exe','zen.exe','browser.exe','arc.exe')) {
+      $ap = [string](Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\$exeNm" -ErrorAction SilentlyContinue).'(default)'
+      if ($ap) { $ap = $ap.Trim('"'); if (Test-Path -LiteralPath $ap) { [void]$bExes.Add($ap) } }
+    }
+    Get-ChildItem "$env:SystemDrive\Users" -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin @('Public','Default','Default User','All Users') } | ForEach-Object {
+      $la = Join-Path $_.FullName 'AppData\Local'
+      foreach ($rel in @('Programs\Opera\opera.exe','Programs\Opera GX\opera.exe','Programs\BraveSoftware\Brave-Browser\Application\brave.exe','Vivaldi\Application\vivaldi.exe','Google\Chrome\Application\chrome.exe','Mozilla Firefox\firefox.exe','Chromium\Application\chrome.exe','Programs\Yandex\YandexBrowser\Application\browser.exe')) {
+        $fp = Join-Path $la $rel
+        if (Test-Path -LiteralPath $fp) { [void]$bExes.Add($fp) }
+      }
+    }
+    if ($bExes.Count -gt 0) {
+      Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-' -and $_.PSChildName -notlike '*_Classes' } | ForEach-Object {
+        $gk = "Registry::$($_.Name)\Software\Microsoft\DirectX\UserGpuPreferences"
+        if (-not (Test-Path $gk)) { New-Item -Path $gk -Force -ErrorAction SilentlyContinue | Out-Null }
+        foreach ($bx in $bExes) {
+          if ((Get-ItemProperty -Path $gk -Name $bx -ErrorAction SilentlyContinue).$bx -ne 'GpuPreference=2;') {
+            Set-ItemProperty -Path $gk -Name $bx -Value 'GpuPreference=2;' -Type String -ErrorAction SilentlyContinue
+          }
+        }
+      }
+    }
+  } catch { L "browser-gpu: $($_.Exception.Message)" }
+
+  # v1.3.4-pre1: Guard against S4 hibernation / Fast Startup (Hiberboot) re-enablement (PS5 has no S3/S4 support)
+  try {
+    $hbVal = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -Name HiberbootEnabled -ErrorAction SilentlyContinue).HiberbootEnabled
+    $heVal = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' -Name HibernateEnabled -ErrorAction SilentlyContinue).HibernateEnabled
+    if ([IO.File]::Exists("$env:SystemDrive\hiberfil.sys") -or ($hbVal -ne 0) -or ($heVal -ne 0)) {
+      & powercfg.exe /hibernate off 2>$null | Out-Null
+      Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -Name HiberbootEnabled -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
+      Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' -Name HibernateEnabled -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
+      Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' -Name HibernateEnabledDefault -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
+      L 'power: disabled unsupported hibernation / Fast Startup (S4)'
+    }
+  } catch { L "hiber-guard: $($_.Exception.Message)" }
+
+  # v1.3.4-pre1: Log detected GPU architecture (Non-Pro Oberon vs PS5 Pro Viola firmware/CU state)
+  # v1.4-beta-r7: Auto-stage PS5 Pro viola_*.bin from ESP (\PSWloader\viola) or USB (\PSW\lib\firmware\amdgpu) into System32\drivers\
+  $violaStagedCount = 0
+  try {
+    $gpLog = Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.PNPDeviceID -match 'VEN_1002' } | Select-Object -First 1
+    if ($gpLog) {
+      $isProGpu = ($gpLog.PNPDeviceID -match 'DEV_13D[AC]')
+      $arch = if ($isProGpu) { 'Viola (PS5 Pro)' } else { 'Oberon (PS5)' }
+      L "gpu: $arch name='$($gpLog.Name)' drv=$($gpLog.DriverVersion) id=$($gpLog.PNPDeviceID)"
+      if ($isProGpu) {
+        $vFiles = @('viola_ce.bin','viola_me.bin','viola_mec.bin','viola_mec2.bin','viola_pfp.bin','viola_rlc.bin','viola_sdma.bin','viola_sdma1.bin')
+        $drvDir = Join-Path $env:SystemRoot 'System32\drivers'
+        $haveAll = (@($vFiles | Where-Object { (Test-Path -LiteralPath (Join-Path $drvDir $_)) -and (Get-Item -LiteralPath (Join-Path $drvDir $_)).Length -gt 0 }).Count -eq 8)
+        if (-not $haveAll) {
+          $mountedEsp = @()
+          try {
+            $cands = New-Object System.Collections.Generic.List[string]
+            foreach ($d in (Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) {
+              $r = $d.Root.TrimEnd('\')
+              $cands.Add((Join-Path $r 'PSWloader\viola'))
+              $cands.Add((Join-Path $r 'PSW\lib\firmware\amdgpu'))
+            }
+            if (Get-Command Get-Partition -ErrorAction SilentlyContinue) {
+              $espParts = @(Get-Partition -ErrorAction SilentlyContinue | Where-Object { $_.GptType -eq '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' })
+              foreach ($ep in $espParts) {
+                if ($ep.DriveLetter) {
+                  $cands.Add("$($ep.DriveLetter):\PSWloader\viola")
+                  continue
+                }
+                $freeL = [char[]](83..90) | Where-Object { -not (Test-Path "$($_):\") } | Select-Object -First 1
+                if ($freeL) {
+                  try {
+                    Set-Partition -DiskNumber $ep.DiskNumber -PartitionNumber $ep.PartitionNumber -NewDriveLetter $freeL -ErrorAction Stop
+                    $mountedEsp += [pscustomobject]@{ Disk = $ep.DiskNumber; Part = $ep.PartitionNumber; Letter = $freeL }
+                    $cands.Add("$($freeL):\PSWloader\viola")
+                  } catch { }
+                }
+              }
+            }
+            $sFree = [char[]](70..82) | Where-Object { -not (Test-Path "$($_):\") } | Select-Object -Last 1
+            if ($sFree) {
+              $null = & mountvol.exe "$($sFree):" /S 2>&1
+              if ($LASTEXITCODE -eq 0 -and (Test-Path "$($sFree):\")) {
+                $mountedEsp += [pscustomobject]@{ Mountvol = "$($sFree):" }
+                $cands.Add("$($sFree):\PSWloader\viola")
+              }
+            }
+            foreach ($vSrc in $cands) {
+              if (@($vFiles | Where-Object { (Test-Path -LiteralPath (Join-Path $vSrc $_)) -and (Get-Item -LiteralPath (Join-Path $vSrc $_)).Length -gt 0 }).Count -ne 8) { continue }
+              foreach ($vf in $vFiles) {
+                $s = Join-Path $vSrc $vf; $t = Join-Path $drvDir $vf; $h = (Get-FileHash -LiteralPath $s -Algorithm SHA256).Hash
+                if ((Test-Path -LiteralPath $t) -and (Get-FileHash -LiteralPath $t -Algorithm SHA256).Hash -eq $h) { continue }
+                Copy-Item -LiteralPath $s -Destination "$t.new" -Force -ErrorAction Stop
+                if ((Get-FileHash -LiteralPath "$t.new" -Algorithm SHA256).Hash -ne $h) { throw "hash mismatch on $vf" }
+                Move-Item -LiteralPath "$t.new" -Destination $t -Force -ErrorAction Stop
+                $violaStagedCount++
+              }
+              L "viola-sync: staged $violaStagedCount new file(s) from $vSrc into $drvDir"
+              break
+            }
+          } finally {
+            foreach ($m in $mountedEsp) {
+              if ($m.Mountvol) { $null = & mountvol.exe $m.Mountvol /D 2>&1 }
+              elseif ($m.Letter) { try { Remove-PartitionAccessPath -DiskNumber $m.Disk -PartitionNumber $m.Part -AccessPath "$($m.Letter):\" -ErrorAction SilentlyContinue } catch { } }
+            }
+          }
+        }
+        $vp = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters' -ErrorAction SilentlyContinue
+        if ($vp) { $vRes = if ($null -ne $vp.ViolaWgpResult) { $v64 = [int64]$vp.ViolaWgpResult; if ($v64 -gt 2147483647) { [int]($v64 - 4294967296) } else { [int]$v64 } } else { '' }; L "viola: fw=$($vp.ViolaFirmware) state=$($vp.ViolaState) wgp=$($vp.ViolaWgpBefore)->$($vp.ViolaWgpAfter) ($([int]$vp.ViolaWgpAfter * 2) CU) result=$vRes" }
+      }
+    }
+  } catch { L "viola-sync: $($_.Exception.Message)" }
+
+  # Idempotent unified RAM / SysMain convergence (in case Windows Update or first-boot OOBE re-enabled SysMain/Prefetch)
+  try {
+    $smPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\SysMain'
+    $pfPath = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters'
+    $smStart = (Get-ItemProperty -LiteralPath $smPath -Name 'Start' -ErrorAction SilentlyContinue).Start
+    $sfVal = (Get-ItemProperty -LiteralPath $pfPath -Name 'EnableSuperfetch' -ErrorAction SilentlyContinue).EnableSuperfetch
+    $maDirty = $false
+    try {
+      $ma = Get-MMAgent -ErrorAction Stop
+      if ($ma.MemoryCompression -or $ma.PageCombining -or $ma.ApplicationLaunchPrefetching -or $ma.ApplicationPreLaunch -or $ma.OperationAPI) { $maDirty = $true }
+    } catch { }
+    if ($maDirty -or $smStart -ne 4 -or $sfVal -ne 0) {
+      foreach ($mmSw in @('MemoryCompression','PageCombining','ApplicationLaunchPrefetching','ApplicationPreLaunch','OperationAPI')) {
+        try { $mmP = @{ $mmSw = $true; ErrorAction = 'SilentlyContinue' }; Disable-MMAgent @mmP } catch { }
+      }
+      if (-not (Test-Path -LiteralPath $pfPath)) { New-Item -Path $pfPath -Force -ErrorAction SilentlyContinue | Out-Null }
+      Set-ItemProperty -LiteralPath $pfPath -Name 'EnableSuperfetch' -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
+      Set-Service -Name 'SysMain' -StartupType Disabled -ErrorAction SilentlyContinue
+      if (Test-Path -LiteralPath $smPath) { Set-ItemProperty -LiteralPath $smPath -Name 'Start' -Value 4 -Type DWord -Force -ErrorAction SilentlyContinue }
+      & sc.exe stop SysMain 2>$null | Out-Null
+      L "ram-opt: converged MMAgent/EnableSuperfetch=0/SysMain=Disabled"
+    }
+  } catch { L "ram-opt: $($_.Exception.Message)" }
+
+  # Persist highest confirmed native PSWloader.elf boot revision across future ESP-chainloaded reboots
+  try {
+    $oems = @((Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).OEMStringArray)
+    foreach ($o in $oems) {
+      if ([string]$o -match '^PSW_BOOT=elf:(r(\d+)\.(\d+)\.(\d+))$') {
+        $newRev = $Matches[1]
+        $newVal = [int64]$Matches[2] * 1000000 + [int64]$Matches[3] * 1000 + [int64]$Matches[4]
+        $curRev = [string](Get-ItemProperty 'HKLM:\SOFTWARE\PSWloader' -Name 'ConfirmedElfRev' -ErrorAction SilentlyContinue).ConfirmedElfRev
+        $curVal = 0
+        if ($curRev -match '^r(\d+)\.(\d+)\.(\d+)$') { $curVal = [int64]$Matches[1] * 1000000 + [int64]$Matches[2] * 1000 + [int64]$Matches[3] }
+        if ($newVal -gt $curVal) {
+          if (-not (Test-Path 'HKLM:\SOFTWARE\PSWloader')) { New-Item -Path 'HKLM:\SOFTWARE\PSWloader' -Force -ErrorAction SilentlyContinue | Out-Null }
+          Set-ItemProperty -Path 'HKLM:\SOFTWARE\PSWloader' -Name 'ConfirmedElfRev' -Value $newRev -Type String -Force -ErrorAction SilentlyContinue
+          L "elf-rev: persisted ConfirmedElfRev=$newRev"
+        }
+        break
+      }
+    }
+  } catch { L "elf-rev: $($_.Exception.Message)" }
+
   # v1.2.2: post-update verification + reboot-cover lifecycle with strict loop guard (max 1 automatic restart).
   # Verifies all PS5 drivers (GPU, power/fan, Ethernet, Wi-Fi IW620/MediaTek, Bluetooth) and checks whether
   # another restart is still needed (GPU real-mode settings, CM_PROB_NEED_RESTART=14, CONFIGFLAG_REINSTALL=0x20).
   # Stage cap: stage < 2 -> at most ONE automatic restart; stage >= 2 -> ALWAYS clear cover & show desktop (never loops).
   $marker = 'C:\PSWSetup\Update\reboot-pending.txt'
+  $violaRebootFlag = 'C:\ProgramData\PSWloader\viola-rebooted.flag'
+  $vpStateNow = -1
+  try { $vpS = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters' -ErrorAction SilentlyContinue; if ($vpS -and $null -ne $vpS.ViolaState) { $vpStateNow = [int]$vpS.ViolaState } } catch { }
   if (Test-Path $marker) {
     $mk = @{}; foreach ($ln in (Get-Content $marker -ErrorAction SilentlyContinue)) { if ($ln -match '^\s*([^=]+)=(.*)$') { $mk[$Matches[1].Trim()] = $Matches[2].Trim() } }
     $stage = 0; [void][int]::TryParse([string]$mk['stage'], [ref]$stage)
@@ -117,6 +311,11 @@ try {
 
     $reasons = New-Object System.Collections.Generic.List[string]
     if ($hotplugChanged) { $reasons.Add('gpu-realmode') }
+    if ($violaStagedCount -gt 0 -and $vpStateNow -ne 1 -and -not (Test-Path $violaRebootFlag)) {
+      New-Item -ItemType Directory -Force 'C:\ProgramData\PSWloader' -ErrorAction SilentlyContinue | Out-Null
+      Set-Content -LiteralPath $violaRebootFlag -Value (Get-Date).ToString('o') -Encoding ASCII -ErrorAction SilentlyContinue
+      $reasons.Add('viola-fw-staged')
+    }
     $drvReport = New-Object System.Collections.Generic.List[object]
     foreach ($svc in 'bc250kmd', 'ps5pwr', 'ps5gbe', 'ps5wifi', 'mtkwlex', 'mtkwecx', 'ps5btx') {
       $devs = @(Get-CimInstance Win32_PnPEntity -Filter "Service='$svc'" -ErrorAction SilentlyContinue)
@@ -134,7 +333,7 @@ try {
     if ($reasons.Count -gt 0 -and $stage -lt 2 -and $deskNow) {
       Set-Content $marker "phase=applying`r`nstage=2`r`nstep=Finishing driver setup and restarting once more" -Encoding UTF8
       L "reboot-cover: restart needed ($($reasons -join ', ')) -> one automatic restart (stage $stage->2), loop-guarded"
-      Start-Process -FilePath "$env:SystemRoot\System32\shutdown.exe" -ArgumentList '/r', '/t', '6', '/c', 'PSWloader finishes driver updates' -WindowStyle Hidden
+      Start-Process -FilePath "$env:SystemRoot\System32\shutdown.exe" -ArgumentList '/r', '/t', '6', '/f', '/c', '"PSWloader finishes driver updates"' -WindowStyle Hidden
     } elseif ($reasons.Count -eq 0 -or $deskNow -or $stage -ge 2) {
       try {
         [ordered]@{
@@ -150,12 +349,23 @@ try {
       Remove-Item $marker -Force -ErrorAction SilentlyContinue
       Unregister-ScheduledTask -TaskName 'PSWloader Reboot Cover' -Confirm:$false -ErrorAction SilentlyContinue
       try {
-        $sc = "$env:ProgramFiles\PSWloader\PSWSelfCheck.ps1"
-        if (Test-Path -LiteralPath $sc) { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $sc -ChecksOnly 2>&1 | Out-Null }
+        $sc = @('C:\PSWloader\selfcheck\PSWSelfCheck.ps1', "$env:ProgramFiles\PSWloader\PSWSelfCheck.ps1") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+        if ($sc) { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $sc -ChecksOnly 2>&1 | Out-Null }
       } catch { }
       L "reboot-cover: verification complete (stage=$stage desktop=$deskNow) -> marker removed + cover task unregistered + checks refreshed"
     } else {
       L "reboot-cover: waiting for desktop (stage=$stage reasons=$($reasons -join ','))"
+    }
+  } elseif ($violaStagedCount -gt 0) {
+    try {
+      $sc = @('C:\PSWloader\selfcheck\PSWSelfCheck.ps1', "$env:ProgramFiles\PSWloader\PSWSelfCheck.ps1") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+      if ($sc) { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $sc -ChecksOnly 2>&1 | Out-Null }
+    } catch { }
+    if ($vpStateNow -ne 1 -and -not (Test-Path $violaRebootFlag) -and $desk) {
+      New-Item -ItemType Directory -Force 'C:\ProgramData\PSWloader' -ErrorAction SilentlyContinue | Out-Null
+      Set-Content -LiteralPath $violaRebootFlag -Value (Get-Date).ToString('o') -Encoding ASCII -ErrorAction SilentlyContinue
+      L "viola-sync: staged $violaStagedCount file(s), ViolaState=$vpStateNow -> one automatic restart to activate 60-CU Viola firmware"
+      Start-Process -FilePath "$env:SystemRoot\System32\shutdown.exe" -ArgumentList '/r', '/t', '6', '/f', '/c', '"PSWloader activates PS5 Pro 60-CU GPU firmware"' -WindowStyle Hidden
     }
   }
 } catch { L "ERROR $($_.Exception.Message)"; exit 1 }

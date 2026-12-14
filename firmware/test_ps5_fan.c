@@ -13,6 +13,6 @@ int main(void)
     ps5_fan_get_request(get); if (get[0] || get[19]) { puts("FAIL get"); fail++; }
     unsigned char du[4] = { 0, 0, 0x00, 0x02 }; if (ps5_fan_duty(du, 4, &d) || d != 512) { puts("FAIL duty"); fail++; }
     unsigned char bad[4] = { 0, 0, 0x01, 0x04 }; if (!ps5_fan_duty(bad, 4, &d)) { puts("FAIL duty range"); fail++; }
-    if (ps5_fan_target_for_preset(0) != 72 || ps5_fan_target_for_preset(1) != 70 || ps5_fan_target_for_preset(2) != 66 || ps5_fan_target_for_preset(9) != 70)   /* r5.23: TM v1.6 presets */ { puts("FAIL preset"); fail++; }
+    if (ps5_fan_target_for_preset(0) != 80 || ps5_fan_target_for_preset(1) != 80 || ps5_fan_target_for_preset(2) != 80 || ps5_fan_target_for_preset(9) != 80)   /* #94: unified 80 C GameOS-quiet target */ { puts("FAIL preset"); fail++; }
     puts(fail ? "FAILED" : "ALL OK"); return fail;
 }

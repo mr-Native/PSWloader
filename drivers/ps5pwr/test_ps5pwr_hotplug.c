@@ -1062,6 +1062,28 @@ static void test_verde_hotplug_storm_guard(void)
     CHECK(HP.pending && HP.verde_hp_suppressed == 0);
 }
 
+static void test_flava3_frl_failure_cleanup(void)
+{
+    /* v1.36.10 (GitHub #122): if FLAVA3 FRL training times out at step 23 (-110, 0x7019 bit 6 = 0),
+     * ps5_hp_program_timing must run ps5_flava3_frl_cleanup (disable_encode + SCDC 0x31=0x00)
+     * before returning to TMDS so the sink/bridge is not left in broken FRL state. */
+    struct ps5_timing t4k120 = { 1188000, 3840, 3840 + 176, 3840 + 264, 4400, 2160, 2160 + 8, 2160 + 18, 2250, 1, 1 };
+    unsigned st[PS5_HP_MAX_STAGES], n = 0;
+    int res[PS5_HP_MAX_STAGES];
+    static const uint8_t scdc_frl_clr[6] = { 0x7a, 0x80, 0xa8, 0x31, 0x00, 0x80 };
+    int found_scdc_clr = 0;
+
+    mock_reset(); hp_setup(PS5_HP_PICK, 0);
+    M.regs[0x7019] = 0x00;                                  /* bit 6 never rises -> step 22 (with 0x7c00=0) returns -110 */
+    int rc = ps5_hp_program_timing(&HP, &IO, &PKT, &t4k120, 0, 0, st, res, &n);
+    CHECK(rc == -110 && n == 1 && st[0] == 22 && res[0] == -110);
+    CHECK(!HP.frl_active && HP.last_stage == 22);
+    for (unsigned i = 0; i < M.submits; i++)
+        for (unsigned j = 0; j + sizeof scdc_frl_clr <= M.sub_len[i]; j++)
+            if (!memcmp(M.sub[i] + j, scdc_frl_clr, sizeof scdc_frl_clr)) found_scdc_clr = 1;
+    CHECK(found_scdc_clr == 1);
+}
+
 int main(int argc, char **argv)
 {
     verbose = argc > 1 && !strcmp(argv[1], "-v");
@@ -1093,6 +1115,7 @@ int main(int argc, char **argv)
         { "v1.33 FLAVA3 SCDC clear on <=340 MHz for SCDC sinks only (#42)", test_flava3_scdc_clear },
         { "v1.36 VERDE CTA HDR EDID strip and event 3 link-up tracking (c8fe83a4)", test_verde_hdr_and_linkup },
         { "v1.36 VERDE identical-EDID hotplug storm guard (ps5-linux)", test_verde_hotplug_storm_guard },
+        { "v1.36.10 FLAVA3 FRL failure SCDC/encode cleanup (#122)", test_flava3_frl_failure_cleanup },
     };
     for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
         int before = failures;

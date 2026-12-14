@@ -3,7 +3,7 @@
 # v1.3.x install stick (make-v1.3-release-stick.sh output) and the repository - never from an older updater stage.
 # The package updates v1.3 installations only (payload version.json minInstalled = v1.3): v1.3 needed a new installation.
 #
-# Usage: ./make-v1.3-updater.sh <stick_out_dir> <version, e.g. v1.3.4-beta-r1> <out_dir>
+# Usage: ./make-v1.3-updater.sh <stick_out_dir> <version, e.g. v1.4-beta-r7> <out_dir>
 #   payload/   drivers (CKS-signed, as on the stick), tools, firmware (stick PSW/pswloader-upl.bin + pswloader-kernel.bin),
 #              certs, cks, vcruntime, updater, version.json (+ minInstalled)
 #   setup/     PSWSetup engine + the stick payload without the large driver packages (the components the updater runs:
@@ -38,10 +38,11 @@ for f in psw-uefi-bootmanager.ps1 psw-hide-testmode.ps1 psw-startpins.ps1 psw-we
   [ -f "$SP/payload/scripts/$f" ] && cp "$SP/payload/scripts/$f" "$P/tools/"
 done
 cp "$STICK/PSW/pswloader-upl.bin" "$STICK/PSW/pswloader-kernel.bin" "$P/firmware/"
+export SPEC_MIN_INSTALLED
 python3 - "$SP/payload/version.json" "$P/version.json" <<'PYEOF'
-import json, sys
+import json, os, sys
 v = json.load(open(sys.argv[1]))
-v["minInstalled"] = "v1.3"
+v["minInstalled"] = os.environ.get("SPEC_MIN_INSTALLED", "v1.3")
 json.dump(v, open(sys.argv[2], "w"), indent=2)
 PYEOF
 

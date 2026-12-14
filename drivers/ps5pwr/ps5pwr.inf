@@ -11,7 +11,8 @@ Class       = System
 ClassGUID   = {4d36e97d-e325-11ce-bfc1-08002be10318}
 Provider    = %Mfg%
 CatalogFile = ps5pwr.cat
-DriverVer   = 12/08/2026,1.36.6.0
+; v1.4-PRE1: dynamic backup servo target/min per active fan profile + seamless warm-reentry fan table
+DriverVer   = 12/14/2026,1.36.15.0
 PnpLockdown = 1
 
 [Manufacturer]

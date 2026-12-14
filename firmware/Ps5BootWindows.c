@@ -96,6 +96,26 @@ STATIC VOID Ps5UsbMassAllow(CONST CHAR8 *Why);   /* r5.21: before the boot menu 
 #ifdef PS5_NATIVE_DP_SOURCE
 #include "ps5-native-dp-source.h"
 #endif
+STATIC UINT32 mPs5EarlyLang;
+STATIC BOOLEAN Ps5WaitIsGerman(VOID) {
+  if (mPs5LangDe != 0 || mPs5EarlyLang == 1) return TRUE;
+  CHAR8 Lang[16]; UINTN Sz = sizeof(Lang) - 1;
+  if (!EFI_ERROR(gRT->GetVariable(L"PlatformLang", &gEfiGlobalVariableGuid, NULL, &Sz, Lang)) && Sz >= 2) {
+    if (Lang[0] == 'd' && Lang[1] == 'e') return TRUE;
+  }
+  return FALSE;
+}
+STATIC VOID Ps5ShowWaitStatus(CONST CHAR16 *MsgEn, CONST CHAR16 *MsgDe, CONST CHAR16 *SubEn, CONST CHAR16 *SubDe,
+                              UINTN RemSec, UINTN TotalSec, BOOLEAN ShowSec) {
+  EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop = NULL;
+  if (EFI_ERROR(gBS->LocateProtocol(&gEfiGraphicsOutputProtocolGuid, NULL, (VOID **)&Gop)) || Gop == NULL) return;
+  BOOLEAN De = Ps5WaitIsGerman();
+  CHAR16 Line[128];
+  if (ShowSec) UnicodeSPrint(Line, sizeof(Line), L"%s ... %u s", De ? MsgDe : MsgEn, RemSec);
+  else UnicodeSPrint(Line, sizeof(Line), L"%s ...", De ? MsgDe : MsgEn);
+  UINTN Elapsed = (TotalSec > RemSec) ? (TotalSec - RemSec) : 0;
+  Ps5BootScreenWait(Gop, Line, De ? SubDe : SubEn, Elapsed, TotalSec);
+}
 #endif
 
 STATIC EFI_GUID mWindowsEsp={0xbd21c511,0x2781,0x4058,{0xb8,0x47,0xf6,0x25,0xa7,0xec,0xcb,0xb6}};
@@ -103,6 +123,7 @@ STATIC CHAR16 mWindowsPath[]=L"\\EFI\\Boot\\bootx64.efi";
 #ifdef PS5_NATIVE_SETUP
 #include "ps5-vbios-export.h"
 #include "ps5-wifi-fw-export.h"
+#include "ps5-viola-fw-export.h"
 #include "ps5-rescue-log.h"
 #endif
 
@@ -326,7 +347,9 @@ STATIC VOID Ps5LogFirmwareDeviceTree (EFI_HANDLE Esp)
  * never auto-booted over an internal install). */
 /* r5.25.4 (an installed USB NVMe could be missing from the boot list although the firmware saw the disk): Windows Setup
  * writes \EFI\Microsoft\Boot\bootmgfw.efi; the removable-media fallback \EFI\Boot\bootx64.efi is not always there.
- * Either file makes a volume bootable; the boot uses the one that exists (fallback first, as before). */
+ * r6.2.39 (dual-boot Linux/Bazzite SSD sharing one ESP): Windows Setup writes \EFI\Microsoft\Boot\bootmgfw.efi while
+ * keeping Linux/GRUB/shim at \EFI\Boot\bootx64.efi. Prefer \EFI\Microsoft\Boot\bootmgfw.efi over \EFI\Boot\bootx64.efi
+ * so shared ESPs always launch Windows Boot Manager while USB installer sticks (which only have bootx64.efi) are unchanged. */
 STATIC CHAR16 mWindowsPathMs[]=L"\\EFI\\Microsoft\\Boot\\bootmgfw.efi";
 STATIC BOOLEAN Ps5VolHasPath (EFI_HANDLE Handle, CHAR16 *Path)
 {
@@ -340,8 +363,20 @@ STATIC BOOLEAN Ps5VolHasPath (EFI_HANDLE Handle, CHAR16 *Path)
 }
 STATIC CHAR16 *Ps5VolumeBootFile (EFI_HANDLE Handle)
 {
-  if (Ps5VolHasPath(Handle,mWindowsPath)) return mWindowsPath;
-  if (Ps5VolHasPath(Handle,mWindowsPathMs)) return mWindowsPathMs;
+  EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *Fs; EFI_FILE_PROTOCOL *Root=NULL,*File=NULL;
+  if (EFI_ERROR(gBS->HandleProtocol(Handle,&gEfiSimpleFileSystemProtocolGuid,(VOID **)&Fs))) return NULL;
+  if (EFI_ERROR(Fs->OpenVolume(Fs,&Root)) || Root==NULL) return NULL;
+  if (!EFI_ERROR(Root->Open(Root,&File,mWindowsPathMs,EFI_FILE_MODE_READ,0))) {
+    if (File!=NULL) File->Close(File);
+    Root->Close(Root);
+    return mWindowsPathMs;
+  }
+  if (!EFI_ERROR(Root->Open(Root,&File,mWindowsPath,EFI_FILE_MODE_READ,0))) {
+    if (File!=NULL) File->Close(File);
+    Root->Close(Root);
+    return mWindowsPath;
+  }
+  Root->Close(Root);
   return NULL;
 }
 STATIC BOOLEAN Ps5VolumeHasBootx64 (EFI_HANDLE Handle) { return Ps5VolumeBootFile(Handle)!=NULL; }
@@ -666,7 +701,12 @@ STATIC VOID Ps5UsbSettle (EFI_HANDLE Boot, CONST CHAR8 *Where)
       Where,(UINT32)(Since/Hz),(UINT32)(PS5_USB_SETTLE_S-Since/Hz)));
     ConsoleSnapshot();
     while (AsmReadTsc()-Cut<PS5_USB_SETTLE_S*Hz) {
-      PS5_SCREEN(L"\rStarting the USB drive: %u s   ",(UINT32)(PS5_USB_SETTLE_S-(AsmReadTsc()-Cut)/Hz));
+      UINTN Rem=(UINTN)(PS5_USB_SETTLE_S-(AsmReadTsc()-Cut)/Hz);
+      PS5_SCREEN(L"\rStarting the USB drive: %u s   ",Rem);
+      Ps5ShowWaitStatus(L"Initializing USB drive",L"USB-Laufwerk wird initialisiert",
+                        L"Waiting for USB controller \x2014 please do not unplug",
+                        L"Warte auf USB-Controller \x2014 Laufwerk bitte nicht abziehen",
+                        Rem,PS5_USB_SETTLE_S,TRUE);
       gBS->Stall(1000000);
     }
     PS5_SCREEN(L"\r                                  \r");
@@ -774,6 +814,14 @@ VOID Ps5WarmProbePoint(UINTN N)
 {
 #if defined(PS5_WARM_WATCHDOG)
   Ps5WarmProgress((unsigned)N);   /* diagnostic: 46..49 from PlatformBootManager.c */
+#endif
+  /* r6.2.29/r6.2.31: a restart from Windows leaves the NVMe function in Windows' interrupt state (real MSI-X on, INTx off,
+   * shadow bus master off, shadow MSI-X function mask). Run hand-over at point 46 before EfiBootManagerConnectAll(). */
+#ifdef PS5_NVME_PREINIT
+  if(N==46 && *(volatile UINT64 *)(UINTN)PS5_WARM_RECORD==0x314D524157575350ULL){
+    DEBUG((DEBUG_ERROR,"PS5 warm re-entry: NVMe hand-over before ConnectAll\n"));
+    Ps5NvmeWarmHandover();
+  }
 #endif
 #if defined(PS5_WARM_PROBE)
   if(N==PS5_WARM_PROBE)Ps5WarmProbeOff();
@@ -1271,6 +1319,7 @@ STATIC VOID Ps5PowerPresetLoad(EFI_HANDLE Esp) {
   EFI_STATUS S=gRT->SetVariable(L"Ps5PowerPreset",&mPs5PresetGuid,EFI_VARIABLE_BOOTSERVICE_ACCESS|EFI_VARIABLE_RUNTIME_ACCESS,sizeof(V),&V);
   CHAR8 *Lang=mPs5Set.lang==1?"de-DE":"en-US";
   mPs5LangDe=mPs5Set.lang==1;   /* r5.17: start screen language */
+  mPs5EarlyLang=mPs5Set.lang;
   { UINT32 Fb=mPs5Set.fastboot; mPs5FastBoot=Fb; gRT->SetVariable(L"Ps5FastBoot",&mPs5PresetGuid,EFI_VARIABLE_BOOTSERVICE_ACCESS|EFI_VARIABLE_RUNTIME_ACCESS,sizeof(Fb),&Fb); }
   { UINT32 Fr=mPs5Set.fastrestart; gRT->SetVariable(L"Ps5FastRestart",&mPs5PresetGuid,EFI_VARIABLE_BOOTSERVICE_ACCESS|EFI_VARIABLE_RUNTIME_ACCESS,sizeof(Fr),&Fr); }   /* r5.25.12 */
   { UINT32 Uc=mPs5Set.usbcycle; gRT->SetVariable(L"Ps5UsbCycle",&mPs5PresetGuid,EFI_VARIABLE_BOOTSERVICE_ACCESS|EFI_VARIABLE_RUNTIME_ACCESS,sizeof(Uc),&Uc); }   /* r5.25.1 */
@@ -1368,7 +1417,151 @@ STATIC EFI_STATUS Ps5PowerPresetSave(EFI_HANDLE Esp) {
  * Off with testsign=off in \PS5UEFI.CFG. Called before bootmgr (Ps5LaunchWindows) and at ReadyToBoot for boots from the
  * boot menu (BootCurrent). */
 #include "ps5-bcd.h"
+#include "ps5-pro-madt.h"
 STATIC BOOLEAN Ps5VolumeHasFile (EFI_HANDLE Handle, CHAR16 *Path);
+STATIC BOOLEAN Ps5HandleBehindUsb (EFI_HANDLE Handle);
+STATIC BOOLEAN Ps5IsProConsole (VOID)
+{
+  UINT32 Eax = 0;
+  AsmCpuid (1, &Eax, NULL, NULL, NULL);
+  UINT32 Fam = ((Eax >> 8) & 0xFU) + ((Eax >> 20) & 0xFFU);
+  UINT32 Model = ((Eax >> 4) & 0xFU) | (((Eax >> 16) & 0xFU) << 4);
+  return (BOOLEAN)(Fam == 0x17U && Model == 0x4DU);
+}
+STATIC BOOLEAN Ps5IsUsbInstallerVol (EFI_HANDLE Vol)
+{
+  if (Vol == NULL || !Ps5HandleBehindUsb (Vol)) {
+    return FALSE;
+  }
+  if (Ps5VolumeHasFile (Vol, L"\\sources\\boot.wim")) {
+    return TRUE;
+  }
+  if (!Ps5VolumeHasFile (Vol, L"\\EFI\\Microsoft\\Boot\\BCD")) {
+    return TRUE;
+  }
+  return FALSE;
+}
+/* r6.2.41: PS5 Pro needs 1-CPU ACPI MADT clamp during BOTH WinPE (USB installer) AND Windows Setup Stage 2
+ * (\PSWloader\installing.flag present without \PSWloader\stage2-done.flag), before psw-specialize pins 1022:13DE/13DD
+ * permanently to 1 MSI on CPU 0. Once specialize writes stage2-done.flag, OOBE & Desktop boot with all 16 CPUs. */
+STATIC BOOLEAN Ps5ProNeeds1Cpu (EFI_HANDLE Vol)
+{
+  if (!Ps5IsProConsole () || Vol == NULL) {
+    return FALSE;
+  }
+  if (Ps5IsUsbInstallerVol (Vol)) {
+    return TRUE;
+  }
+  if (Ps5VolumeHasFile (Vol, L"\\PSWloader\\installing.flag") &&
+      !Ps5VolumeHasFile (Vol, L"\\PSWloader\\stage2-done.flag")) {
+    return TRUE;
+  }
+  return FALSE;
+}
+STATIC VOID Ps5CollectMadtFromRsdp (UINT8 *Rsdp, VOID **Madts, UINTN *MadtN, UINTN MaxMadts)
+{
+  if (Rsdp == NULL || CompareMem (Rsdp, "RSD PTR ", 8) != 0) {
+    return;
+  }
+  UINT8 Rev = Rsdp[15];
+  if (Rev >= 2) {
+    UINT64 XsdtAddr = 0;
+    CopyMem (&XsdtAddr, Rsdp + 24, sizeof (XsdtAddr));
+    if (XsdtAddr != 0) {
+      UINT8 *Xsdt = (UINT8 *)(UINTN)XsdtAddr;
+      if (CompareMem (Xsdt, "XSDT", 4) == 0) {
+        UINT32 Len = ps5_madt_r32 (Xsdt + 4);
+        if (Len >= 36U && Len <= 65536U) {
+          for (UINT32 Off = 36U; Off + 8U <= Len; Off += 8U) {
+            UINT64 TblAddr = 0;
+            CopyMem (&TblAddr, Xsdt + Off, sizeof (TblAddr));
+            if (TblAddr == 0) continue;
+            VOID *Tbl = (VOID *)(UINTN)TblAddr;
+            if (CompareMem (Tbl, "APIC", 4) == 0) {
+              BOOLEAN Dup = FALSE;
+              for (UINTN K = 0; K < *MadtN; K++) if (Madts[K] == Tbl) { Dup = TRUE; break; }
+              if (!Dup && *MadtN < MaxMadts) Madts[(*MadtN)++] = Tbl;
+            }
+          }
+        }
+      }
+    }
+  }
+  UINT32 RsdtAddr = ps5_madt_r32 (Rsdp + 16);
+  if (RsdtAddr != 0) {
+    UINT8 *Rsdt = (UINT8 *)(UINTN)RsdtAddr;
+    if (CompareMem (Rsdt, "RSDT", 4) == 0) {
+      UINT32 Len = ps5_madt_r32 (Rsdt + 4);
+      if (Len >= 36U && Len <= 65536U) {
+        for (UINT32 Off = 36U; Off + 4U <= Len; Off += 4U) {
+          UINT32 TblAddr = ps5_madt_r32 (Rsdt + Off);
+          if (TblAddr == 0) continue;
+          VOID *Tbl = (VOID *)(UINTN)TblAddr;
+          if (CompareMem (Tbl, "APIC", 4) == 0) {
+            BOOLEAN Dup = FALSE;
+            for (UINTN K = 0; K < *MadtN; K++) if (Madts[K] == Tbl) { Dup = TRUE; break; }
+            if (!Dup && *MadtN < MaxMadts) Madts[(*MadtN)++] = Tbl;
+          }
+        }
+      }
+    }
+  }
+}
+/* r6.2.38: Clamp live UEFI ACPI MADT to 1 CPU (BSP only) when booting a USB Windows Installer (WinPE)
+ * on PS5 Pro, avoiding 1022:13DE/13DD 9-MSI-X DRIVER_PNP_WATCHDOG (0x1D5) before setup/psw-drivers runs. */
+STATIC VOID Ps5ProWinPeMadtClamp (BOOLEAN Enable, CONST CHAR8 *Why)
+{
+  STATIC BOOLEAN Clamped = FALSE;
+  STATIC UINTN SavedN = 0;
+  STATIC struct ps5_madt_saved Saved[4];
+  STATIC CONST EFI_GUID Acpi20Guid = {0x8868e871,0xe4f1,0x11d3,{0xbc,0x22,0x00,0x80,0xc7,0x3c,0x88,0x81}};
+  STATIC CONST EFI_GUID Acpi10Guid = {0xeb9d2d30,0x2d88,0x11d3,{0x9a,0x16,0x00,0x90,0x27,0x3f,0xc1,0x4d}};
+  if (!Ps5IsProConsole ()) {
+    return;
+  }
+  if (!Enable) {
+    if (Clamped) {
+      for (UINTN I = 0; I < SavedN; I++) {
+        (VOID)ps5_madt_restore (&Saved[I]);
+      }
+      DEBUG ((DEBUG_ERROR, "PS5 Pro WinPE MADT (%a): restored full 16-CPU MADT (%u table(s))\n", Why, (UINT32)SavedN));
+      Clamped = FALSE;
+      SavedN = 0;
+    }
+    return;
+  }
+  if (Clamped) {
+    return;
+  }
+  UINT64 Ab = AsmReadMsr64 (0x1B);
+  UINT8 BspId = (Ab & BIT10) ? (UINT8)AsmReadMsr64 (0x802) : (UINT8)((*(volatile UINT32 *)(UINTN)((Ab & 0xFFFFF000ULL) + 0x20)) >> 24);
+  VOID *Madts[4];
+  UINTN MadtN = 0;
+  if (gST != NULL && gST->ConfigurationTable != NULL) {
+    for (UINTN I = 0; I < gST->NumberOfTableEntries; I++) {
+      if (CompareGuid (&gST->ConfigurationTable[I].VendorGuid, &Acpi20Guid) ||
+          CompareGuid (&gST->ConfigurationTable[I].VendorGuid, &Acpi10Guid)) {
+        Ps5CollectMadtFromRsdp ((UINT8 *)gST->ConfigurationTable[I].VendorTable, Madts, &MadtN, 4);
+      }
+    }
+  }
+  SavedN = 0;
+  for (UINTN I = 0; I < MadtN && SavedN < 4; I++) {
+    unsigned Dis = 0;
+    if (ps5_madt_clamp_1cpu ((uint8_t *)Madts[I], BspId, &Saved[SavedN], &Dis) == 0) {
+      if (Dis > 0) {
+        SavedN++;
+        DEBUG ((DEBUG_ERROR, "PS5 Pro WinPE MADT clamp (%a): kept BSP APIC %u, disabled %u AP(s) at %p (1-CPU WinPE avoids 1022:13DE/13DD 9-MSI 0x1D5)\n",
+                Why, (UINT32)BspId, (UINT32)Dis, Madts[I]));
+      } else {
+        (VOID)ps5_madt_restore (&Saved[SavedN]);
+      }
+    }
+  }
+  if (SavedN > 0) {
+    Clamped = TRUE;
+  }
+}
 STATIC EFI_STATUS Ps5BcdRename(EFI_FILE_PROTOCOL *Dir,CHAR16 *From,CHAR16 *To,UINT64 Attr)
 {
   EFI_FILE_PROTOCOL *F=NULL;UINTN Sz=0;EFI_FILE_INFO *Info=NULL;
@@ -1482,12 +1675,18 @@ STATIC VOID Ps5RecordLastBoot(EFI_HANDLE Vol,CONST CHAR8 *Why)
  * disk's ESP; Windows Boot Manager entries: the same HD() node) */
 STATIC VOID Ps5RecordBmBoot(EFI_DEVICE_PATH_PROTOCOL *Fp)
 {
-  EFI_HANDLE *H=NULL; UINTN N=0;
+  EFI_HANDLE *H=NULL, Match=NULL; UINTN N=0; BOOLEAN MatchHasMs=FALSE;
   if(Fp==NULL) return;
   EfiBootManagerConnectDevicePath(Fp,NULL);
   if(EFI_ERROR(gBS->LocateHandleBuffer(ByProtocol,&gEfiSimpleFileSystemProtocolGuid,NULL,&N,&H))) return;
-  for(UINTN I=0;I<N;I++)
-    if(Ps5BootPathMatches(Fp,DevicePathFromHandle(H[I])) && Ps5VolumeHasBootx64(H[I])) { Ps5RecordLastBoot(H[I],"boot menu"); break; }
+  for(UINTN I=0;I<N;I++) {
+    if(!Ps5BootPathMatches(Fp,DevicePathFromHandle(H[I]))) continue;
+    CHAR16 *Bf=Ps5VolumeBootFile(H[I]);
+    if(Bf==NULL) continue;
+    BOOLEAN HasMs=(Bf==mWindowsPathMs);
+    if(Match==NULL || (HasMs && !MatchHasMs)) { Match=H[I]; MatchHasMs=HasMs; if(MatchHasMs) break; }
+  }
+  if(Match!=NULL) Ps5RecordLastBoot(Match,"boot menu");
   if(H!=NULL) FreePool(H);
 }
 STATIC VOID Ps5WarmMsixUnmask(VOID);   /* r5.27.0: also for starts from the Boot Manager, see below */
@@ -1507,20 +1706,31 @@ STATIC VOID EFIAPI Ps5BcdReadyToBoot(EFI_EVENT Event,VOID *Context)
   if(mPs5ConfigEsp!=NULL || mPs5BootSelected!=NULL) Ps5PowerPresetSave(mPs5ConfigEsp?mPs5ConfigEsp:mPs5BootSelected);
   if(mPs5ConfigEsp!=NULL || mPs5BootSelected!=NULL) Ps5ApplyFanTarget("boot menu",mPs5ConfigEsp?mPs5ConfigEsp:mPs5BootSelected);   /* r5.28.7: only if not up yet */
   Ps5PublishBtPairings();
-  if(mPs5Set.testsign==1 || EFI_ERROR(gRT->GetVariable(L"BootCurrent",&gEfiGlobalVariableGuid,NULL,&S,&Cur)))return;
+  if(EFI_ERROR(gRT->GetVariable(L"BootCurrent",&gEfiGlobalVariableGuid,NULL,&S,&Cur)))return;
   UnicodeSPrint(Name,sizeof(Name),L"Boot%04X",Cur);
   if(EFI_ERROR(EfiBootManagerVariableToLoadOption(Name,&Opt)))return;
   EFI_HANDLE MatchedVol=NULL;
+  BOOLEAN AnyUsb=FALSE, HasWim=FALSE, HasBcd=FALSE, IsStage2=FALSE;
   if(!EFI_ERROR(gBS->LocateHandleBuffer(ByProtocol,&gEfiSimpleFileSystemProtocolGuid,NULL,&Count,&H))) {
     for(UINTN I=0;I<Count;I++) {
       if(Ps5BootPathMatches(Opt.FilePath,DevicePathFromHandle(H[I]))) {
         if(MatchedVol==NULL) MatchedVol=H[I];
-        if(Ps5VolumeHasFile(H[I],L"\\EFI\\Microsoft\\Boot\\BCD"))
-          Ps5BcdTestsign(H[I],"boot menu");
+        if(Ps5HandleBehindUsb(H[I])) AnyUsb=TRUE;
+        if(Ps5VolumeHasFile(H[I],L"\\sources\\boot.wim")) HasWim=TRUE;
+        if(Ps5VolumeHasFile(H[I],L"\\EFI\\Microsoft\\Boot\\BCD")) {
+          HasBcd=TRUE;
+          if(mPs5Set.testsign!=1) Ps5BcdTestsign(H[I],"boot menu");
+        }
+        if(Ps5IsProConsole() &&
+           Ps5VolumeHasFile(H[I],L"\\PSWloader\\installing.flag") &&
+           !Ps5VolumeHasFile(H[I],L"\\PSWloader\\stage2-done.flag")) {
+          IsStage2=TRUE;
+        }
       }
     }
     FreePool(H);
   }
+  if(MatchedVol!=NULL) Ps5ProWinPeMadtClamp((BOOLEAN)((AnyUsb && (HasWim || !HasBcd)) || IsStage2),"boot menu");
   {
     STATIC BOOLEAN RescueRtbLogged=FALSE;
     if(!RescueRtbLogged) {
@@ -1555,11 +1765,13 @@ STATIC VOID Ps5ApplyFanTarget(CONST CHAR8 *When,EFI_HANDLE Esp) {
    * regulates by itself (auto) until ps5pwr drives the curve - also in Windows Setup and WinPE, where no ps5pwr runs. The
    * GameOS table goes to ps5pwr in the volatile variable PswFanOriginal (restored at shutdown). The presets still set the
    * clock limits. */
-  UINT32 Flags=0,D0=0,D1=0;INT32 T=-1;UINT32 Target=ps5_fan_target_for_preset(mPs5Set.preset);   /* r5.28.10: 72/70/66 C */
+  UINT32 Flags=0,D0=0,D1=0;INT32 T=-1;
+  UINT32 Target=(mPs5Set.fantarget>=PS5_FQ_TARGET_MIN && mPs5Set.fantarget<=PS5_FQ_TARGET_MAX)?mPs5Set.fantarget:ps5_fan_target_for_preset(mPs5Set.preset);
+  UINT32 MinPct=(mPs5Set.fanmin>=PS5_FQ_MIN_PCT_MIN && mPs5Set.fanmin<=PS5_FQ_MIN_PCT_MAX)?mPs5Set.fanmin:PS5_FQ_MIN_PCT_MIN;
   if(Applied)return;
   if(EFI_ERROR(gBS->LocateProtocol(&mPs5HdmiVideoGuid,NULL,(VOID **)&Video)) || !Video || !Video->FanQuiet) {
     DEBUG((DEBUG_ERROR,"PS5 fan: %a: no HDMI/ICC protocol, EMC table unchanged\n",When));return; }
-  Flags=Target<<24;   /* r5.28.10: the servo target goes to HdmiProbeDxe in bits 24-31 */
+  Flags=(Target<<24)|(MinPct<<16);   /* r5.28.10 + v1.4-PRE1: target C in bits 24-31, min duty % in bits 16-23 */
   EFI_STATUS S=Video->FanQuiet(Original,sizeof(Original),&Flags,&D0,&D1,&T);
   if(!EFI_ERROR(S) || (Flags & 2))Applied=1;
   /* r5.26.4 (the quiet table survived a hard power-off AND a GameOS start - GameOS does not put its own table
@@ -1591,7 +1803,7 @@ STATIC VOID Ps5ApplyFanTarget(CONST CHAR8 *When,EFI_HANDLE Esp) {
     EFI_STATUS V=gRT->SetVariable(L"PswFanOriginal",&PswGuid,EFI_VARIABLE_BOOTSERVICE_ACCESS|EFI_VARIABLE_RUNTIME_ACCESS,sizeof(Original),Original);
     DEBUG((DEBUG_ERROR,"PS5 fan: PswFanOriginal published (%a): %r\n",(Flags & 0x100)?"from the ESP":"snapshot",V));
   }
-  DEBUG((DEBUG_ERROR,"PS5 fan: %a: quiet backup table, target %u C: %r (flags %x, MainSoC %d mC, duty %u.%u%% -> %u.%u%%)\n",When,Target,S,Flags,T,
+  DEBUG((DEBUG_ERROR,"PS5 fan: %a: quiet backup table, target %u C, min %u%%: %r (flags %x, MainSoC %d mC, duty %u.%u%% -> %u.%u%%)\n",When,Target,MinPct,S,Flags,T,
     D0<=1024?D0*100/1024:0,D0<=1024?(D0*1000/1024)%10:0,D1<=1024?D1*100/1024:0,D1<=1024?(D1*1000/1024)%10:0));
 }
 #include "ps5-bt-handoff.h"
@@ -1755,6 +1967,7 @@ STATIC EFI_STATUS Ps5LaunchWindows(EFI_HANDLE Selected)
   Ps5PowerPresetSave(mPs5ConfigEsp?mPs5ConfigEsp:Selected);      /* r5.6: only if changed in the menu; r5.15.2: config ESP */
   Ps5FirmwareUpdateConfirm(mPs5ConfigEsp?mPs5ConfigEsp:Selected,Selected); /* r5.25.13; r6.2.8: both ESPs */
   Ps5InstallPStateSsdt();                                        /* r5.12: only with pstates=1 */
+  Ps5ProWinPeMadtClamp(Ps5ProNeeds1Cpu(Selected),"launch"); /* r6.2.41: 1-CPU MADT clamp for WinPE + Stage 2 */
   Ps5PublishBtPairings();                                        /* r6.2.16: GameOS BT pairings -> PswBtPairings volatile var */
 #ifdef PS5_LAB_SANDISK
   Ps5LabSanDiskDefault(Selected);
@@ -1832,11 +2045,18 @@ STATIC EFI_HANDLE Ps5MenuOrderFirst(VOID)
   for(UINTN I=0;I<PS5_BOOTDEV_MAX && Sel.Order[I] && Found==NULL;I++) {
     UINTN Ix=(UINTN)Sel.Order[I]-1;
     if(Ix>=mPs5Devs.Count)continue;
-    for(UINTN V=0;V<N;V++) if(Ps5VolumeHasBootx64(H[V]) && Ps5DiskId(Ps5DiskOf(H[V]))==mPs5Devs.Id[Ix]) {
-      Found=H[V];
-      DEBUG((DEBUG_ERROR,"PS5 boot menu: boot order place %u = %s\n",(UINT32)I+1,mPs5Devs.Name[Ix]));
-      break;
+    BOOLEAN FoundHasMs=FALSE;
+    for(UINTN V=0;V<N;V++) {
+      if(Ps5DiskId(Ps5DiskOf(H[V]))!=mPs5Devs.Id[Ix]) continue;
+      CHAR16 *Bf=Ps5VolumeBootFile(H[V]);
+      if(Bf==NULL) continue;
+      BOOLEAN HasMs=(Bf==mWindowsPathMs);
+      if(Found==NULL || (HasMs && !FoundHasMs)) {
+        Found=H[V]; FoundHasMs=HasMs;
+        if(FoundHasMs) break;
+      }
     }
+    if(Found!=NULL) DEBUG((DEBUG_ERROR,"PS5 boot menu: boot order place %u = %s\n",(UINT32)I+1,mPs5Devs.Name[Ix]));
   }
   FreePool(H);
   return Found;
@@ -2151,10 +2371,14 @@ STATIC VOID Ps5UsbMassAllow(CONST CHAR8 *Why)
         Shown=Left;
         if (mPs5Set.lang==1) Print(L"\rUSB-Laufwerk wird gestartet ... noch h\x00f6chstens %2u s   ",Left);
         else Print(L"\rStarting USB drive ... at most %2u s left   ",Left);
+        Ps5ShowWaitStatus(L"Starting USB drive",L"USB-Laufwerk wird gestartet",
+                          L"Preparing boot menu drive list",L"Bootmen\x00fc-Laufwerksliste wird vorbereitet",
+                          Left,60,TRUE);
         if (Left%5==0) EfiBootManagerConnectAll();
       }
       gBS->Stall(200000);
     }
+    Ps5BootScreenResetWait();
     DEBUG((DEBUG_ERROR,"PS5 menu: USB drives after the power cycle: %u working, %u expected\n",(UINT32)Ps5UsbWorkingDisks(),(UINT32)mPs5CycleWant));
     mPs5CycleTsc=0; Print(L"\r                                                        \r");
     EfiBootManagerConnectAll();
@@ -2355,6 +2579,9 @@ STATIC VOID EFIAPI Ps5PreBootCycle(EFI_DEVICE_PATH_PROTOCOL *FilePath)
   for (UINTN A=0; A<PS5_WARM_USB_WAIT_ATTEMPTS; A++) {
     if (Ps5VolumeDiskPresent(Want)) { DEBUG((DEBUG_ERROR,"PS5 pre-boot: chosen disk %08x back after %u.%u s\n",Want,(UINT32)(A/10),(UINT32)(A%10)));
       Ps5UsbSettle(H,"boot menu"); return; }   /* r5.28.14: the menu start just cut the ports itself (chosen disk kept: no wait) */
+    if (A>=10) Ps5ShowWaitStatus(L"Waiting for selected boot drive",L"Warte auf gew\x00e4hltes Boot-Laufwerk",
+                                 L"USB ports were reset for Windows",L"USB-Ports wurden f\x00fcr Windows zur\x00fcckgesetzt",
+                                 (PS5_WARM_USB_WAIT_ATTEMPTS-A+9)/10,60,TRUE);
     if (A%20==10) EfiBootManagerConnectAll();
     gBS->Stall(100000);
   }
@@ -2400,10 +2627,14 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
   }
 #endif
   for (UINTN Attempt=0; Attempt<PS5_BOOT_MEDIUM_ATTEMPTS; Attempt++) {
+#ifdef PS5_NATIVE_SETUP
+    UINTN WarmWaitRemSec=0, WarmWaitTotalSec=0;
+#endif
     EFI_HANDLE *Handles=NULL; UINTN Count=0;
     EFI_HANDLE Internal=NULL, Pinned=NULL, Removable=NULL; UINTN PinnedCount=0;
+    BOOLEAN InternalHasMs=FALSE, RemovableHasMs=FALSE, UsbInstalledHasMs=FALSE;   /* r6.2.39 */
     EFI_HANDLE UsbInstalled=NULL, UsbInstaller=NULL;    /* r5.15 */
-    EFI_HANDLE VolH[PS5_BOOTLIST_MAX]; UINTN VolN=0;     /* r5.21: every volume with bootx64.efi */
+    EFI_HANDLE VolH[PS5_BOOTLIST_MAX]; BOOLEAN VolHasMs[PS5_BOOTLIST_MAX]; UINTN VolN=0;     /* r5.21 + r6.2.39 */
 #ifdef PS5_NATIVE_SETUP
     BOOLEAN CycleQuiet=CycleDone && !CycleBack && CycleWantId!=0 && (Attempt-CycleAt)%50!=0;   /* r5.25.2: no per-pass lines while waiting */
 #else
@@ -2413,23 +2644,27 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
                                              NULL,&Count,&Handles);
     if (!EFI_ERROR(Status)) {
       for (UINTN Index=0; Index<Count; Index++) {
-        if (!Ps5VolumeHasBootx64(Handles[Index])) continue;
-        if (VolN<PS5_BOOTLIST_MAX) VolH[VolN++]=Handles[Index];
+        CHAR16 *BootFile=Ps5VolumeBootFile(Handles[Index]);
+        if (BootFile==NULL) continue;
+        BOOLEAN HasMs=(BootFile==mWindowsPathMs);
+        if (VolN<PS5_BOOTLIST_MAX) { VolH[VolN]=Handles[Index]; VolHasMs[VolN]=HasMs; VolN++; }
         EFI_PARTITION_INFO_PROTOCOL *Partition=NULL; BOOLEAN IsPinned=FALSE;
         if (!EFI_ERROR(gBS->HandleProtocol(Handles[Index],&gEfiPartitionInfoProtocolGuid,(VOID **)&Partition)) &&
             Partition!=NULL && Partition->Type==PARTITION_TYPE_GPT &&
             CompareGuid(&Partition->Info.Gpt.UniquePartitionGUID,&mWindowsEsp)) { IsPinned=TRUE; PinnedCount++; }
         BOOLEAN Usb=Ps5HandleRemovable(Handles[Index]);
         CHAR16 *T=ConvertDevicePathToText(DevicePathFromHandle(Handles[Index]),TRUE,TRUE);
-        if (!CycleQuiet) DEBUG((DEBUG_ERROR,"PS5 boot enum: idx=%u bootx64=1 pinned=%u usb=%u path=%s\n",
-          (UINT32)Index,(UINT32)IsPinned,(UINT32)Usb,T?T:L"?"));
+        if (!CycleQuiet) DEBUG((DEBUG_ERROR,"PS5 boot enum: idx=%u bootx64=1 ms=%u pinned=%u usb=%u path=%s\n",
+          (UINT32)Index,(UINT32)HasMs,(UINT32)IsPinned,(UINT32)Usb,T?T:L"?"));
         if (T) FreePool(T);
         if (IsPinned) { if (Pinned==NULL) Pinned=Handles[Index]; }
-        else if (!Usb) { if (Internal==NULL) Internal=Handles[Index]; }
+        else if (!Usb) { if (Internal==NULL || (HasMs && !InternalHasMs)) { Internal=Handles[Index]; InternalHasMs=HasMs; } }
         else {
-          if (Removable==NULL) Removable=Handles[Index];
+          if (Removable==NULL || (HasMs && !RemovableHasMs)) { Removable=Handles[Index]; RemovableHasMs=HasMs; }
           if (Ps5VolumeHasFile(Handles[Index],L"\\sources\\boot.wim")) { if (UsbInstaller==NULL) UsbInstaller=Handles[Index]; }
-          else if (Ps5VolumeHasFile(Handles[Index],L"\\EFI\\Microsoft\\Boot\\BCD")) { if (UsbInstalled==NULL) UsbInstalled=Handles[Index]; }
+          else if (Ps5VolumeHasFile(Handles[Index],L"\\EFI\\Microsoft\\Boot\\BCD")) {
+            if (UsbInstalled==NULL || (HasMs && !UsbInstalledHasMs)) { UsbInstalled=Handles[Index]; UsbInstalledHasMs=HasMs; }
+          }
         }
       }
     }
@@ -2443,8 +2678,11 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
     // r5.15.2: bootorder (and all settings) come from the config ESP = the internal ESP
     // that boots without bootorder=usb. The fixed-GUID Windows ESP is classified Pinned and excluded from Internal, so
     // r5.15.1 never read bootorder in the common "pinned internal ESP only" case. Duplicate/removable pinned = ambiguous.
-    EFI_HANDLE ConfigEsp=Internal;
+    // r6.2.39: on a dual-ESP internal SSD (Linux/Bazzite ESP + Windows ESP), prefer the Windows ESP (InternalHasMs)
+    // and let a Bazzite-only internal ESP yield to a Windows USB stick/install when no internal Windows ESP exists.
+    EFI_HANDLE ConfigEsp=(Internal && InternalHasMs)?Internal:NULL;
     if (ConfigEsp==NULL && PinnedCount==1 && Pinned!=NULL && !Ps5HandleRemovable(Pinned)) ConfigEsp=Pinned;
+    if (ConfigEsp==NULL && Internal!=NULL) ConfigEsp=Internal;
     mPs5ConfigEsp=ConfigEsp;
     if (ConfigEsp!=BootOrderEsp) {
       BootOrderEsp=ConfigEsp;
@@ -2452,6 +2690,7 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
         BootListN=ConfigEsp?Pk.bootlist_n:0; CopyMem(BootList,Pk.bootlist,sizeof(BootList));
 #ifdef PS5_NATIVE_SETUP
         UsbCycle=Pk.usbcycle;   /* r5.25.1: default 1, also without a config ESP */
+        mPs5EarlyLang=Pk.lang;
 #endif
         if (BootListN) DEBUG((DEBUG_ERROR,"PS5 boot list: %u ids from \\PS5UEFI.CFG, first %08x\n",BootListN,BootList[0])); }
       if (ConfigEsp!=NULL)
@@ -2460,7 +2699,7 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
       else
         DEBUG((DEBUG_ERROR,"PS5 boot order: config ESP disappeared; default internal\n"));
     }
-    EFI_HANDLE Selected = Internal ? Internal : (Pinned ? Pinned : Removable);
+    EFI_HANDLE Selected = (Internal && InternalHasMs) ? Internal : (Pinned ? Pinned : (Removable ? Removable : Internal));
     if (BootOrder==1 && Removable==NULL && Attempt<200) {  /* r5.15.1: bootorder=usb but no USB volume yet (hub devices bind
                                                               * late): up to 20 s, ConnectAll every 2 s, before internal */
       if (Attempt%20==0) {
@@ -2513,10 +2752,14 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
 #endif
     BOOLEAN ListDecided=FALSE;
     if (BootListN) {   /* r5.21: the first disk of bootlist that is present wins; 3 s for a better-placed disk to appear */
-      EFI_HANDLE Best=NULL; UINTN BestPos=BootListN;
+      EFI_HANDLE Best=NULL; UINTN BestPos=BootListN; BOOLEAN BestHasMs=FALSE;
       for (UINTN V=0; V<VolN; V++) {
         UINT32 Id=Ps5DiskId(Ps5DiskOf(VolH[V]));
-        for (UINTN P=0; P<BestPos; P++) if (BootList[P]==Id) { Best=VolH[V]; BestPos=P; break; }
+        for (UINTN P=0; P<=BestPos && P<BootListN; P++) {
+          if (BootList[P]==Id && (P<BestPos || (VolHasMs[V] && !BestHasMs))) {
+            Best=VolH[V]; BestPos=P; BestHasMs=VolHasMs[V]; break;
+          }
+        }
       }
       if (Best!=NULL) {
         ListDecided=TRUE; Selected=Best;
@@ -2541,23 +2784,35 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
       if (mPs5WarmNextPending) {
         if (mPs5WarmNextDisk!=NULL) {   /* r5.27.4: the ESP whose device path starts with the BootNext disk path */
           UINTN Pl=GetDevicePathSize(mPs5WarmNextDisk)-END_DEVICE_PATH_LENGTH;
-          for (UINTN V=0; V<VolN && T==NULL; V++) {
+          BOOLEAN BestMs=FALSE;
+          for (UINTN V=0; V<VolN; V++) {
             EFI_DEVICE_PATH_PROTOCOL *Vp=DevicePathFromHandle(VolH[V]);
-            if (Vp!=NULL && GetDevicePathSize(Vp)>Pl && CompareMem(Vp,mPs5WarmNextDisk,Pl)==0 && Ps5VolumeHasFile(VolH[V],L"\\EFI\\Boot\\bootx64.efi")) T=VolH[V];
+            if (Vp!=NULL && GetDevicePathSize(Vp)>Pl && CompareMem(Vp,mPs5WarmNextDisk,Pl)==0 &&
+                (T==NULL || (VolHasMs[V] && !BestMs))) {
+              T=VolH[V]; BestMs=VolHasMs[V];
+              if (BestMs) break;
+            }
           }
         }
         /* r5.28.6 ("Boot once" from the internal Windows into a Windows behind an RTL9210B ended in GameOS - the disk and
          * its ESP were there, but the entry's device path no longer matched: the bridge came back on another path, or the entry
          * was an older copy): the disk whose firmware name equals the entry's name ("USB: <model> <size>") is taken instead */
-        for (UINTN V=0; V<VolN && T==NULL && (mPs5WarmNextName!=NULL || mPs5WarmNextHashOk); V++) {   /* r5.28.7: or by the name hash */
-          EFI_HANDLE Dk; CHAR16 *Nm;
-          if (!Ps5VolumeHasFile(VolH[V],L"\\EFI\\Boot\\bootx64.efi") || (Dk=Ps5DiskOf(VolH[V]))==NULL) continue;
-          Nm=Ps5BootDescription(Dk,NULL);
-          if (Nm!=NULL && (mPs5WarmNextHashOk ? Ps5NameHash(Nm)==mPs5WarmNextHash : StrCmp(Nm,mPs5WarmNextName)==0)) {
-            T=VolH[V];
-            if (!mPs5WarmNotified) DEBUG((DEBUG_ERROR,"PS5 warm re-entry: BootNext disk found by its name '%s' (the device path changed)\n",Nm));
+        if (T==NULL && (mPs5WarmNextName!=NULL || mPs5WarmNextHashOk)) {   /* r5.28.7: or by the name hash */
+          BOOLEAN BestMs=FALSE;
+          for (UINTN V=0; V<VolN; V++) {
+            EFI_HANDLE Dk; CHAR16 *Nm;
+            if ((Dk=Ps5DiskOf(VolH[V]))==NULL) continue;
+            Nm=Ps5BootDescription(Dk,NULL);
+            if (Nm!=NULL && (mPs5WarmNextHashOk ? Ps5NameHash(Nm)==mPs5WarmNextHash : StrCmp(Nm,mPs5WarmNextName)==0) &&
+                (T==NULL || (VolHasMs[V] && !BestMs))) {
+              if (T==NULL && !mPs5WarmNotified) DEBUG((DEBUG_ERROR,"PS5 warm re-entry: BootNext disk found by its name '%s' (the device path changed)\n",Nm));
+              T=VolH[V]; BestMs=VolHasMs[V];
+              FreePool(Nm);
+              if (BestMs) break;
+              continue;
+            }
+            if (Nm!=NULL) FreePool(Nm);
           }
-          if (Nm!=NULL) FreePool(Nm);
         }
       }
       /* r6.2.3: applies to a new BootOrder entry as well (see Ps5WarmReadRecord). r6.2.1 (generic for every disk): BootOrder's first Windows entry was unchanged since the OS started (the
@@ -2600,6 +2855,9 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
       }
       if (WarmWaitInstalled) {
         Selected=NULL;
+#ifdef PS5_NATIVE_SETUP
+        WarmWaitRemSec=(50>Attempt)?((50-Attempt+9)/10):0; WarmWaitTotalSec=5;
+#endif
       } else if (T!=NULL) {
         Selected=T; ListDecided=TRUE; mPs5WarmDirectHit=TRUE;
         if (!mPs5WarmNotified) { mPs5WarmNotified=TRUE; DEBUG((DEBUG_ERROR,"PS5 warm re-entry: target found - booting it directly\n")); }
@@ -2625,6 +2883,12 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
         if (Attempt<Limit) {
           if (Attempt%20==10) EfiBootManagerConnectAll();
           Selected=NULL;
+#ifdef PS5_NATIVE_SETUP
+          WarmWaitRemSec=(Limit>Attempt)?((Limit-Attempt+9)/10):0;
+          WarmWaitTotalSec=(Limit+9)/10;
+          if (WarmWaitTotalSec>60) WarmWaitTotalSec=60;
+          if (WarmWaitRemSec>WarmWaitTotalSec) WarmWaitRemSec=WarmWaitTotalSec;
+#endif
         } else {
           /* r5.28.6 (a restart into a disk that does not come back must not end in GameOS; generic, for every disk): a
            * missing BootNext target falls back to the disk the restart came from (last-boot record); a missing target after that,
@@ -2646,18 +2910,18 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
         }
       }
     } else if (BootListN) {
+      BOOLEAN NewHasMs=FALSE; UINT32 NewId=0;
       for (UINTN V=0; V<VolN; V++) {
         UINT32 Id=Ps5DiskId(Ps5DiskOf(VolH[V])); BOOLEAN Known=FALSE;
         if (!Id) continue;
         for (UINTN P=0; P<BootListN; P++) if (BootList[P]==Id) Known=TRUE;
-        if (!Known) {
-          Selected=VolH[V]; ListDecided=TRUE;
-          if (mPs5NewDiskId!=Id) DEBUG((DEBUG_ERROR,"PS5 boot list: new bootable disk %08x - place 1\n",Id));
-          mPs5NewDiskId=Id; break;
+        if (!Known && (Selected==NULL || (Id==NewId && VolHasMs[V] && !NewHasMs))) {
+          Selected=VolH[V]; ListDecided=TRUE; NewId=Id; NewHasMs=VolHasMs[V];
+          if (mPs5NewDiskId!=Id) { DEBUG((DEBUG_ERROR,"PS5 boot list: new bootable disk %08x - place 1\n",Id)); mPs5NewDiskId=Id; }
         }
       }
     }
-    if (!ListDecided && Selected!=NULL && Internal==NULL && M2Expect && Attempt<20 && BootOrder!=1) {   /* r4-nvme: internal preferred, USB only as fallback */
+    if (!ListDecided && Selected!=NULL && (Internal==NULL || !InternalHasMs) && M2Expect && Attempt<20 && BootOrder!=1) {   /* r4-nvme + r6.2.39: internal Windows ESP preferred, USB only as fallback */
       if (Attempt==0) DEBUG((DEBUG_ERROR,"PS5 Windows boot: USB medium found first, waiting up to 2 s for the internal M.2 ESP\n"));
       Selected=NULL;
     }
@@ -2673,6 +2937,10 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
       CycleDone=TRUE; CycleAt=Attempt; CycleWantId=Ps5DiskId(Ps5DiskOf(Selected));
       DEBUG((DEBUG_ERROR,"PS5 usbpowercycle: port power cycle of the xHCI root ports before booting (chosen disk %08x, pass %u)\n",
         CycleWantId,(UINT32)Attempt));
+      if (Ps5UsbWorkingDisks()==0 && !mPs5ForceCycle) {
+        DEBUG((DEBUG_ERROR,"PS5 usbpowercycle: binding USB disks before cycle check\n"));
+        EfiBootManagerConnectAll();
+      }
       Ps5LogUsbDisks("before the cycle");
       Ps5LogUsbPorts("before the cycle");
       /* r5.28.4: the r5.28.3 stop marker for internal targets is gone again - it hid USB disks that appear late (an RTL9210B after
@@ -2721,6 +2989,7 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
       PS5_TS("vbios-export-begin");
       EFI_STATUS VbiosStatus=Ps5ExportVbios(Selected);
       (VOID)Ps5ExportWifiFw(Selected);
+      (VOID)Ps5ExportViolaFw(Selected);
       PS5_TS("vbios-export-end");
       DEBUG((DEBUG_ERROR,"PS5 native VBIOS export: %r; external ESP copy only\n",VbiosStatus));
       ConsoleSnapshot();
@@ -2829,6 +3098,9 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
       Ps5HdmiEnsureUnmuted("pre-windows-launch");
 #endif
       Ps5RescueLogWrite("pre-windows-launch",Selected,"Handing off to Windows EFI boot manager");
+      if (SkipScreen && Ps5BootScreenIsWaiting()) {
+        Ps5ShowWaitStatus(L"Starting Windows",L"Windows wird gestartet",L"",L"",0,0,FALSE);
+      }
 #endif
       { EFI_STATUS Ls=Ps5LaunchWindows(Selected);
 #ifdef PS5_NATIVE_SETUP
@@ -2851,6 +3123,37 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
       PS5_TS("display-end-no-medium");
       Ps5RescueLogWrite("no-boot-medium-display",NULL,"No bootx64.efi medium found in initial scan; display started");
     }
+    {
+      UINTN LateNow=Attempt+1-PS5_BOOT_MEDIUM_QUIET_ATTEMPTS;
+      if (CycleHold) {
+        UINTN CyRem=(CycleAt+600>Attempt)?((CycleAt+600-Attempt+9)/10):0;
+        Ps5ShowWaitStatus(L"Waiting for USB drive after reset",L"Warte auf USB-Laufwerk nach Reset",
+                          L"USB controller is re-initializing \x2014 please wait",
+                          L"USB-Controller wird neu gestartet \x2014 bitte warten",
+                          CyRem,60,TRUE);
+      } else if (mPs5WarmDirect && WarmWaitTotalSec>0) {
+        Ps5ShowWaitStatus(L"Waiting for Windows target drive",L"Warte auf Windows-Ziellaufwerk",
+                          L"Warm restart \x2014 waiting for boot medium",
+                          L"Warmneustart \x2014 warte auf Boot-Medium",
+                          WarmWaitRemSec,WarmWaitTotalSec,TRUE);
+      } else if (BootOrder==1 && Removable==NULL && Attempt<200) {
+        Ps5ShowWaitStatus(L"Searching for USB boot drive",L"Suche nach USB-Boot-Laufwerk",
+                          L"Waiting for USB storage to connect",
+                          L"Warte auf Verbindung zum USB-Speicher",
+                          (200-Attempt+9)/10,20,TRUE);
+      } else if (BootListN>0 && Attempt<PS5_BOOTLIST_WAIT_ATTEMPTS) {
+        Ps5ShowWaitStatus(L"Searching for preferred boot drive",L"Suche nach bevorzugtem Boot-Laufwerk",
+                          L"Checking configured boot order",
+                          L"Pr\x00fcfe konfigurierte Boot-Reihenfolge",
+                          (PS5_BOOTLIST_WAIT_ATTEMPTS-Attempt+9)/10,10,TRUE);
+      } else if (!NoMediumMenuEntered) {
+        UINTN NmRem=(LateNow<100)?((100-LateNow+9)/10):0;
+        Ps5ShowWaitStatus(L"Searching for boot drive",L"Suche nach Boot-Laufwerk",
+                          L"Waiting for USB or M.2 storage",
+                          L"Warte auf USB- oder M.2-Speicher",
+                          NmRem,10,(BOOLEAN)(LateNow<100));
+      }
+    }
     if (CycleHold) continue;   /* r5.25.2: waiting after usbpowercycle - no second power cycle, no "no medium" lines */
     UINTN Late=Attempt+1-PS5_BOOT_MEDIUM_QUIET_ATTEMPTS;       /* passes since the display came up */
     if (!NoMediumMenuEntered && Late==100 && !(mPs5WarmDirect && mPs5WarmUsb)) {   /* r5.25.10: open the graphical UEFI menu even without any bootable medium; r5.25.23: not while a restart waits for its USB disk */
@@ -2870,6 +3173,7 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
 #endif
       Ps5UsbMassAllow("no medium setup");
       Ps5RescueLogWrite("no-boot-medium-menu",NULL,"No bootx64.efi medium after 13 s; opening UEFI Boot Manager");
+      Ps5BootScreenResetWait();
       Ps5NativeSetupEnter(NULL);
     }
     if (Late%50!=0) continue;

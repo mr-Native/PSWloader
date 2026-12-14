@@ -1,4 +1,4 @@
-# PSWFix.ps1 v2.1 (PSWloader v1.3; v2.1: HDMI sound repair (hdmiaudio: cause, kill switch, audio services, codec restart); v2.0: rebuilt - every finding is diagnosed first (why it happened), the repair follows the cause,
+﻿# PSWFix.ps1 v2.1 (PSWloader v1.3; v2.1: HDMI sound repair (hdmiaudio: cause, kill switch, audio services, codec restart); v2.0: rebuilt - every finding is diagnosed first (why it happened), the repair follows the cause,
 # every repair is verified, and a report says per finding: problem, cause, what was done, result, next step; ps5pwr is never
 # restarted while Windows runs, external tools have time limits, one run at a time; v1.1: driver reinstall forces the PSWloader
 # package onto the devices) - Dashboard troubleshooting. Runs as SYSTEM from the task "PSWloader Fix", which every account may
@@ -92,6 +92,7 @@ function Wait-Devices([string]$Svc, [int]$Sec) {   # until every device of the s
 function Get-SecureBoot { try { [bool](Confirm-SecureBootUEFI -ErrorAction Stop) } catch { $false } }
 function Get-TestSigning { ((& bcdedit.exe /enum '{current}' 2>$null | Select-String -Pattern 'testsigning') -join ' ') -match 'Yes' }
 function Enable-TestSigning {
+  if (Get-SecureBoot) { L 'Enable-TestSigning skipped: Secure Boot is ON'; return $false }
   $out = (& bcdedit.exe /set '{current}' testsigning on 2>&1) -join ' '
   L "bcdedit: $out"
   Get-TestSigning }
@@ -272,6 +273,17 @@ function Fix-Device([string]$Svc, $c, [bool]$Missing) {
 # DefaultsV2 - with the 1230 INF's hotplug values it failed on every fresh install (code 37, 0xC0000182). Values out,
 # device restarted, state created, values back (they are read at the next driver start).
 function Reset-GpuBootLoopGuard {
+  # Also ensure generic browser GPU acceleration is active during GPU troubleshoot
+  try {
+    $wvArgs = [Environment]::GetEnvironmentVariable('WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS', 'Machine')
+    if ($wvArgs -and $wvArgs -match '--disable-gpu') { [Environment]::SetEnvironmentVariable('WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS', $null, 'Machine') }
+    foreach ($bp in @('HKLM:\SOFTWARE\Policies\Microsoft\Edge','HKLM:\SOFTWARE\Policies\Google\Chrome','HKLM:\SOFTWARE\Policies\BraveSoftware\Brave','HKLM:\SOFTWARE\Policies\Chromium','HKLM:\SOFTWARE\Policies\Vivaldi','HKLM:\SOFTWARE\Policies\Opera Software','HKLM:\SOFTWARE\Policies\YandexBrowser')) {
+      if (-not (Test-Path $bp)) { New-Item -Path $bp -Force -ErrorAction SilentlyContinue | Out-Null }
+      Set-ItemProperty -Path $bp -Name HardwareAccelerationModeEnabled -Value 1 -Type DWord -ErrorAction SilentlyContinue
+    }
+    if (-not (Test-Path 'HKLM:\SOFTWARE\Policies\Mozilla\Firefox')) { New-Item -Path 'HKLM:\SOFTWARE\Policies\Mozilla\Firefox' -Force -ErrorAction SilentlyContinue | Out-Null }
+    Set-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Mozilla\Firefox' -Name HardwareAcceleration -Value 1 -Type DWord -ErrorAction SilentlyContinue
+  } catch { }
   $st = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2'
   $a = (Get-ItemProperty $st -Name Active -ErrorAction SilentlyContinue).Active
   if (-not $a) { return $false }
@@ -416,7 +428,15 @@ function Fix-FreeSpace {
   $dumps = @(Get-ChildItem "$env:SystemRoot\Minidump" -Filter *.dmp -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-30) })
   $md = Get-Item "$env:SystemRoot\MEMORY.DMP" -ErrorAction SilentlyContinue; if ($md -and $md.LastWriteTime -lt (Get-Date).AddDays(-7)) { $dumps += $md }
   foreach ($d in $dumps) { try { Remove-Item -LiteralPath $d.FullName -Force -ErrorAction Stop; $sum['old crash dumps'] = [double]$sum['old crash dumps'] + $d.Length } catch { } }
-  if (Test-Path "$env:SystemDrive\hiberfil.sys") { [void](Invoke-Tool 'powercfg.exe' @('/hibernate', 'off') 30); $acts += 'hibernation file removed (PSWloader keeps hibernation off)' }
+  $hbVal = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -Name HiberbootEnabled -ErrorAction SilentlyContinue).HiberbootEnabled
+  $heVal = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' -Name HibernateEnabled -ErrorAction SilentlyContinue).HibernateEnabled
+  if ([IO.File]::Exists("$env:SystemDrive\hiberfil.sys") -or ($hbVal -ne 0) -or ($heVal -ne 0)) {
+    [void](Invoke-Tool 'powercfg.exe' @('/hibernate', 'off') 30)
+    Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -Name HiberbootEnabled -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
+    Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' -Name HibernateEnabled -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
+    Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' -Name HibernateEnabledDefault -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
+    $acts += 'hibernation and Fast Startup disabled (unsupported on PS5)'
+  }
   foreach ($k in $sum.Keys) { if ($sum[$k] -ge 1MB) { $acts += ('{0} ({1:0.0} GB)' -f $k, ($sum[$k] / 1GB)) } }
   $free1 = [double](Get-PSDrive C).Free
   $act = ('freed {0:0.0} GB: {1}' -f (($free1 - $free0) / 1GB), $(if ($acts.Count) { $acts -join ', ' } else { 'nothing could be removed' }))
@@ -685,19 +705,30 @@ function Get-CksLicenseValue {
   } catch { return -1 }
 }
 
+function Get-CksLockedEnabled {
+  try {
+    $v = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Protected' -Name CustomKernelSignerLockedEnabled -ErrorAction Stop).CustomKernelSignerLockedEnabled
+    if ($null -eq $v) { return -1 }
+    return [int]$v
+  } catch { return -1 }
+}
+
 function Fix-CksPolicy {
   $cipName = '{C8424424-16CB-4E5F-A0D9-4B7DDF387BFE}.cip'
   $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue
   $edId = if ($cv) { [string]$cv.EditionID } else { '' }
   $osBuild = if ($cv) { "$($cv.CurrentBuild).$($cv.UBR)" } else { 'unknown' }
   $cksLic = Get-CksLicenseValue
+  $cksLock = Get-CksLockedEnabled
+  $sbOn = Get-SecureBoot
+  $tsOn = Get-TestSigning
   $utcNow = (Get-Date).ToUniversalTime()
   $cp = $null
   try {
     $ciRaw = CiTool.exe --list-policies -json 2>$null
     if ($ciRaw) { $cp = ($ciRaw | ConvertFrom-Json).Policies | Where-Object { $_.FriendlyName -like '*PS5-CKS*' } | Select-Object -First 1 }
   } catch { }
-  if ($cp -and $cp.IsSignedPolicy -and $cp.IsEnforced -and $cp.IsAuthorized) {
+  if ($cp -and $cp.IsSignedPolicy -and $cp.IsEnforced -and $cp.IsAuthorized -and ($cksLock -eq 1) -and $sbOn) {
     return New-FixResult 'PS5-CKS-2026 policy is authorized and enforced' 'nothing changed' 'fixed' ''
   }
 
@@ -705,7 +736,7 @@ function Fix-CksPolicy {
   if ($utcNow -lt [datetime]'2026-11-28T00:00:00Z') {
     try { Set-Date -Date ([datetime]'2026-12-08T12:00:00Z').ToLocalTime() -ErrorAction Stop | Out-Null } catch { }
     [void](Invoke-Tool 'w32tm.exe' @('/resync', '/nowait') 15)
-    if ($cksLic -eq 1) {
+    if ($cksLic -eq 1 -and $cksLock -eq 1) {
       return New-FixResult "system UTC clock was $($utcNow.ToString('u')) (before CKS certificate NotBefore 2026-11-27)" 'advanced system clock past certificate NotBefore' 'restart' 'Restart Windows and update PSWloader.elf to r8 or newer so offline boots start with a valid clock.'
     }
   }
@@ -725,12 +756,20 @@ function Fix-CksPolicy {
   } catch { L "Fix-CksPolicy ESP lookup: $($_.Exception.Message)" }
 
   try {
-    # 2) Windows does not license Custom Kernel Signers (Home edition or pre-April-2026 build < 26100.8328)
-    if ($cksLic -eq 0 -or ($edId -match '^Core')) {
+    # 2) Windows cannot enforce CKS when CustomKernelSigners=0, Home edition, OR CustomKernelSignerLockedEnabled!=1 (upgraded/deferred pre-CKS install #113)
+    $cannotCks = ($cksLic -ne 1) -or ($edId -match '^Core') -or ($cksLock -ne 1)
+    if ($cannotCks) {
       $why = if ($edId -match '^Core') {
-        "Windows 11 Home ($edId, build $osBuild) does not support Custom Kernel Signers (CustomKernelSigners=0)"
+        "Windows 11 Home ($edId, build $osBuild) does not support Custom Kernel Signers (CustomKernelSigners=$cksLic)"
+      } elseif ($cksLic -ne 1) {
+        "Windows $edId build $osBuild reports CustomKernelSigners=$cksLic (Microsoft CKS requires the April 2026 update KB5083631 / 26100.8328+ or 26H2 26300+)"
       } else {
-        "Windows $edId build $osBuild reports CustomKernelSigners=0 (Microsoft CKS requires the April 2026 update KB5083631 / 26100.8328+ or 26H2 26300+)"
+        "Windows $edId build $osBuild licenses CKS (CustomKernelSigners=1), but this installation is in compatibility mode (CustomKernelSignerLockedEnabled=$cksLock)"
+      }
+      $nextCompat = if ($cksLic -eq 1 -and $cksLock -ne 1) {
+        'Restart Windows (it will boot cleanly in safe compatibility mode without 0x7B/577). To enable Secure Boot + CKS later without losing files, run Windows Push-Button Reset (Keep my files) or clean install with the latest PSWloader.'
+      } else {
+        'Restart Windows (it will now boot without F8/7). Install Windows Updates (April 2026 KB5083631 / 26100.8328+ on Pro/Enterprise/Education) or use an April 2026+ ISO for full Secure Boot + CKS.'
       }
       if ($drvRoot) {
         $actCip = Join-Path $drvRoot "EFI\Microsoft\Boot\CiPolicies\Active\$cipName"
@@ -740,14 +779,19 @@ function Fix-CksPolicy {
           New-Item -ItemType Directory -Force $pendDir | Out-Null
           Move-Item -LiteralPath $actCip -Destination $pendCip -Force
           Set-Content -LiteralPath (Join-Path $drvRoot 'PSWloader\cks-deferred.txt') -Value $why -Encoding ASCII
-          return New-FixResult $why 'moved PS5-CKS-2026 policy to ESP\PSWloader\cks-pending so UEFI boots in safe compatibility mode (no 0xc0000428 / F8-7 loop)' 'restart' 'Restart Windows (it will now boot without F8/7). Install Windows Updates (April 2026 KB5083631 / 26100.8328+ on Pro/Enterprise/Education) or use an April 2026+ ISO for full Secure Boot + CKS.'
+          if (-not $sbOn -and -not $tsOn) { [void](Enable-TestSigning) }
+          return New-FixResult $why 'moved PS5-CKS-2026 policy to ESP\PSWloader\cks-pending so UEFI boots in safe compatibility mode (no 0x7B / 0xc0000428 loop)' 'restart' $nextCompat
         }
       }
-      return New-FixResult $why 'CKS policy already deferred (compatibility mode)' 'manual' 'Install Windows Updates (April 2026 KB5083631 / 26100.8328+ on Windows 11 Pro/Enterprise/Education) or reinstall using an April 2026+ ISO.'
+      if (-not $sbOn -and -not $tsOn) {
+        $on = Enable-TestSigning
+        return New-FixResult "$why (compatibility mode needs test signing)" $(if ($on) { 'CKS stays deferred in compatibility mode and test signing turned on' } else { 'could not enable test signing' }) $(if ($on) { 'restart' } else { 'failed' }) $(if ($on) { $NextRestart } else { $NextZip })
+      }
+      return New-FixResult $why 'CKS policy already safely deferred in compatibility mode (no changes needed)' 'fixed' ''
     }
 
-    # 3) Windows DOES support CKS (CustomKernelSigners=1), check/restore .cip onto ESP
-    if ($cksLic -eq 1 -and $drvRoot) {
+    # 3) Windows DOES support AND lock CKS (CustomKernelSigners=1 AND CustomKernelSignerLockedEnabled=1): safe to ensure active .cip on ESP
+    if ($drvRoot) {
       $actDir = Join-Path $drvRoot 'EFI\Microsoft\Boot\CiPolicies\Active'
       $actCip = Join-Path $actDir $cipName
       $pendCip = Join-Path $drvRoot "PSWloader\cks-pending\$cipName"
@@ -758,14 +802,145 @@ function Fix-CksPolicy {
         Copy-Item -LiteralPath $srcCip -Destination $actCip -Force
         Remove-Item -LiteralPath (Join-Path $drvRoot 'PSWloader\cks-deferred.txt') -Force -ErrorAction SilentlyContinue
         [void](Invoke-Tool 'bcdedit.exe' @('/deletevalue', '{current}', 'testsigning') 30)
-        return New-FixResult "Windows supports CKS (CustomKernelSigners=1 on $edId $osBuild) but PS5-CKS-2026 policy was not in ESP CiPolicies\Active" 'restored PS5-CKS-2026 policy to ESP and cleared BCD testsigning' 'restart' $NextRestart
+        return New-FixResult "Windows supports and locked CKS (CustomKernelSigners=1, LockedEnabled=1 on $edId $osBuild) but PS5-CKS-2026 policy was not in ESP CiPolicies\Active" 'restored PS5-CKS-2026 policy to ESP and cleared BCD testsigning' 'restart' $NextRestart
       }
     }
   } finally {
     if ($addedLetter -and $own -and $drvRoot) { Remove-PartitionAccessPath -InputObject $own -AccessPath $drvRoot -ErrorAction SilentlyContinue }
   }
 
-  return New-FixResult "PS5-CKS-2026 policy not enforced (CustomKernelSigners=$cksLic, $edId $osBuild)" 'nothing changed - policy is present on ESP but not authorized by Windows' 'manual' 'Ensure PSWloader.elf is r8 or newer and Windows 11 Pro/Enterprise/Education is updated to April 2026+ (26100.8328+); if upgraded from an older Secure-Boot-OFF install, run Windows Reset or clean install with an April 2026+ ISO.'
+  return New-FixResult "PS5-CKS-2026 policy not enforced (CustomKernelSigners=$cksLic, LockedEnabled=$cksLock, $edId $osBuild)" 'nothing changed - policy is present on ESP but not active' 'manual' 'Ensure PSWloader.elf is r6.2.30+ and run Windows Push-Button Reset (Keep my files) or clean install if CKS remains unverified.'
+}
+
+function Fix-SignedDrivers {
+  $payloadDrv = 'C:\PSWSetup\payload\drivers'
+  $catRoot = Join-Path $env:SystemRoot 'System32\catroot\{F750E6C3-38EE-11D1-85E5-00C04FC295EE}'
+  $ps5Infs = @('ps5gpu.inf', 'ps5pwr.inf', 'ps5gbe.inf', 'ps5wifi.inf', 'ps5btx.inf', 'ps5nvmsi.inf', 'ps5m2flt.inf', 'ps5cmos.inf', 'mtkwl6ex.inf', 'mtkwecx.inf')
+
+  # Clean any leftover device-local signing private key
+  try {
+    foreach ($c in @(Get-ChildItem Cert:\LocalMachine\My -ErrorAction SilentlyContinue | Where-Object { $_.Subject -like 'CN=PS5 Windows Setup local driver signing*' })) {
+      Remove-Item -LiteralPath "Cert:\LocalMachine\My\$($c.Thumbprint)" -DeleteKey -ErrorAction SilentlyContinue
+    }
+  } catch { }
+
+  # Trust shipped CKS certificates before validating/staging replacement packages
+  $certsDir = 'C:\PSWSetup\payload\certs'
+  if (Test-Path -LiteralPath $certsDir) {
+    foreach ($cf in @(Get-ChildItem -LiteralPath $certsDir -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.cer', '.crt' })) {
+      try {
+        $cx = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($cf.FullName)
+        if ((Get-Date) -lt $cx.NotBefore.AddHours(1)) { try { Set-Date -Date $cx.NotBefore.AddHours(1) -ErrorAction Stop | Out-Null } catch { } }
+        foreach ($sn in @('Root', 'TrustedPublisher')) {
+          if (-not (Test-Path "Cert:\LocalMachine\$sn\$($cx.Thumbprint)")) {
+            [void](Invoke-Tool 'certutil.exe' @('-addstore', '-f', $sn, $cf.FullName) 30)
+          }
+        }
+      } catch { }
+    }
+  }
+
+  # Scan DriverStore via pnputil /enum-drivers for stale local-signing catalogs
+  $rEnum = Invoke-Tool 'pnputil.exe' @('/enum-drivers') 60
+  $staleByInf = @{}
+  if ($rEnum.Out) {
+    foreach ($blk in ($rEnum.Out -split '\s*(?:Published Name|Ver(?:|ö|o)ffentlichter Name)\s*:')) {
+      $lines = @($blk -split "`r?`n")
+      $oem = ''; $orig = ''; $signer = ''
+      if ($blk -match '^\s*(oem\d+\.inf)\b') { $oem = $Matches[1].ToLower() }
+      elseif ($blk -match '\b(oem\d+\.inf)\b') { $oem = $Matches[1].ToLower() }
+      if ($blk -match '(?im)^\s*(?:Original Name|Originalname)\s*:\s*(\S+)') { $orig = $Matches[1].ToLower() }
+      if ($blk -match '(?im)^\s*(?:Signer Name|Name des Signaturgebers)\s*:\s*(.+)$') { $signer = $Matches[1].Trim() }
+      if (-not $oem -or ($ps5Infs -notcontains $orig)) { continue }
+      $isLocal = ($signer -match 'local driver signing')
+      if (-not $isLocal) {
+        $catFile = Join-Path $catRoot ([IO.Path]::ChangeExtension($oem, '.cat'))
+        if (Test-Path -LiteralPath $catFile) {
+          $sig = Get-AuthenticodeSignature -LiteralPath $catFile -ErrorAction SilentlyContinue
+          if ($sig -and $sig.SignerCertificate -and $sig.SignerCertificate.Subject -match 'local driver signing') { $isLocal = $true }
+        }
+      }
+      if ($isLocal) {
+        if (-not $staleByInf.ContainsKey($orig)) { $staleByInf[$orig] = New-Object System.Collections.Generic.List[string] }
+        $staleByInf[$orig].Add($oem)
+      }
+    }
+  }
+  # Fallback scan via Win32_PnPSignedDriver in case localized pnputil output had different headers
+  foreach ($sd in @(Get-CimInstance Win32_PnPSignedDriver -ErrorAction SilentlyContinue | Where-Object { $_.InfName -like 'oem*.inf' -and ($_.DeviceName -match 'PS5|Oberon|Salina|MediaTek|AMD') })) {
+    $oem = ([string]$sd.InfName).ToLower()
+    $catFile = Join-Path $catRoot ([IO.Path]::ChangeExtension($oem, '.cat'))
+    $sig = if (Test-Path -LiteralPath $catFile) { Get-AuthenticodeSignature -LiteralPath $catFile -ErrorAction SilentlyContinue } else { $null }
+    if ($sig -and $sig.SignerCertificate -and $sig.SignerCertificate.Subject -match 'local driver signing') {
+      $svcInf = if ($sd.DeviceName -match 'GPU|Oberon|Viola|Display|Audio') { 'ps5gpu.inf' }
+                elseif ($sd.DeviceName -match 'Power|Fan') { 'ps5pwr.inf' }
+                elseif ($sd.DeviceName -match 'Ethernet|GbE') { 'ps5gbe.inf' }
+                elseif ($sd.DeviceName -match 'MT7925|Wi-Fi 7') { 'mtkwecx.inf' }
+                elseif ($sd.DeviceName -match 'MT7921|MT7922|Wi-Fi 6') { 'mtkwl6ex.inf' }
+                elseif ($sd.DeviceName -match 'Wi-Fi|IW620') { 'ps5wifi.inf' }
+                elseif ($sd.DeviceName -match 'Bluetooth') { 'ps5btx.inf' }
+                else { '' }
+      if ($svcInf) {
+        if (-not $staleByInf.ContainsKey($svcInf)) { $staleByInf[$svcInf] = New-Object System.Collections.Generic.List[string] }
+        if (-not ($staleByInf[$svcInf] -contains $oem)) { $staleByInf[$svcInf].Add($oem) }
+      }
+    }
+  }
+
+  if (-not $staleByInf.Count) {
+    return New-FixResult 'all PS5/platform driver catalogs are CKS/WHQL signed' 'nothing changed' 'fixed' ''
+  }
+  if (-not (Test-Path -LiteralPath $payloadDrv)) {
+    return New-FixResult "found $($staleByInf.Count) driver package(s) with device-local fallback catalog ($($staleByInf.Keys -join ', '))" 'nothing changed - C:\PSWSetup\payload\drivers is missing' 'manual' $NextUpdater
+  }
+
+  $shippedInfs = @{}
+  foreach ($f in @(Get-ChildItem -LiteralPath $payloadDrv -Filter '*.inf' -Recurse -File -ErrorAction SilentlyContinue)) {
+    $shippedInfs[$f.Name.ToLower()] = $f
+  }
+  $replaced = @(); $failed = @()
+  foreach ($origInf in $staleByInf.Keys) {
+    $srcInf = $shippedInfs[$origInf]
+    if (-not $srcInf) { $failed += "$origInf (not in payload)"; continue }
+    $rAdd = Invoke-Tool 'pnputil.exe' @('/add-driver', $srcInf.FullName) 120
+    if ($rAdd.TimedOut -or ($rAdd.Code -notin 0, 3010, 259)) { $failed += "$origInf (add exit $($rAdd.Code))"; continue }
+    $newOem = ''
+    if ($rAdd.Out -match '(?i)\b(oem\d+\.inf)\b') { $newOem = $Matches[1].ToLower() }
+    foreach ($oldOem in $staleByInf[$origInf]) {
+      if ($newOem -and $oldOem -eq $newOem) { continue }
+      [void](Invoke-Tool 'pnputil.exe' @('/delete-driver', $oldOem, '/force') 60)
+    }
+    if ($origInf -eq 'ps5pwr.inf') {
+      $repoHit = Get-ChildItem "$env:SystemRoot\System32\DriverStore\FileRepository\ps5pwr.inf_amd64_*\ps5pwr.sys" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+      if ($repoHit) {
+        Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr' -Name ImagePath -Value ('\SystemRoot\System32\DriverStore\FileRepository\' + $repoHit.Directory.Name + '\ps5pwr.sys') -Type ExpandString -ErrorAction SilentlyContinue
+      }
+      foreach ($d in @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { @($_.HardwareID) -like 'PCI\VEN_104D&DEV_9107*' })) {
+        $ek = "HKLM:\SYSTEM\CurrentControlSet\Enum\$($d.InstanceId)"
+        $cf = 0; try { $cf = [int](Get-ItemProperty -LiteralPath $ek -Name ConfigFlags -ErrorAction SilentlyContinue).ConfigFlags } catch { }
+        Set-ItemProperty -LiteralPath $ek -Name ConfigFlags -Value ($cf -bor 0x20) -Type DWord -ErrorAction SilentlyContinue
+      }
+    } else {
+      $svcMap = @{ 'ps5gpu.inf' = 'bc250kmd'; 'ps5gbe.inf' = 'ps5gbe'; 'ps5wifi.inf' = 'ps5wifi'; 'ps5btx.inf' = 'ps5btx'; 'mtkwl6ex.inf' = 'mtkwlex'; 'mtkwecx.inf' = 'mtkwecx' }
+      $sTarget = $svcMap[$origInf]
+      if ($sTarget) {
+        foreach ($d in @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.Service -eq $sTarget })) {
+          $ek = "HKLM:\SYSTEM\CurrentControlSet\Enum\$($d.InstanceId)"
+          $cf = 0; try { $cf = [int](Get-ItemProperty -LiteralPath $ek -Name ConfigFlags -ErrorAction SilentlyContinue).ConfigFlags } catch { }
+          Set-ItemProperty -LiteralPath $ek -Name ConfigFlags -Value ($cf -bor 0x20) -Type DWord -ErrorAction SilentlyContinue
+        }
+      }
+    }
+    $replaced += $origInf
+  }
+
+  if ($replaced.Count -and -not $failed.Count) {
+    return New-FixResult "driver catalog(s) used a device-local fallback signature ($($replaced -join ', '))" "replaced with CKS-signed packages ($($replaced -join ', ')) and scheduled next-boot rebind" 'restart' $NextRestart
+  }
+  if ($replaced.Count) {
+    return New-FixResult "driver catalog(s) used a device-local fallback signature" "replaced $($replaced -join ', '); failed: $($failed -join ', ')" 'restart' $NextRestart
+  }
+  return New-FixResult "could not replace local-signed driver catalogs ($($failed -join ', '))" 'nothing changed' 'manual' $NextUpdater
 }
 
 # ---------------------------------------------------------------- findings without a repair: cause and next step
@@ -929,13 +1104,14 @@ function Invoke-Fix($c) {
     'servicecrashes' { return Fix-ServiceCrashes $c }
     'bootpart' { return Fix-BootPart }
     'cks' { return Fix-CksPolicy }
+    'signeddrivers' { return Fix-SignedDrivers }
     'displaymode' { return Fix-DisplayMode }
     'pcvr' { return Fix-Pcvr }
   }
   New-FixResult "no automatic repair for '$($c.fix)'" 'nothing changed' 'manual' $NextUpdater }
 
 # ---------------------------------------------------------------- run
-$Order = @{ bootpart = 0; hardware = 1; cks = 2; testsigning = 3; driver = 4; device = 5; displaymode = 6; m2filter = 7; usbbot = 8; watchtask = 9; task = 10; service = 11; network = 12; freespace = 13; hdmiaudio = 14; pcvr = 15; crashes = 16; servicecrashes = 17 }
+$Order = @{ bootpart = 0; hardware = 1; cks = 2; signeddrivers = 3; testsigning = 4; driver = 5; device = 6; displaymode = 7; m2filter = 8; usbbot = 9; watchtask = 10; task = 11; service = 12; network = 13; freespace = 14; hdmiaudio = 15; pcvr = 16; crashes = 17; servicecrashes = 18 }
 try {
   L '--- troubleshooting started'
   P 5 'Reading the last check'

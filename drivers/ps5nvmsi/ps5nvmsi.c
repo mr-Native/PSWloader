@@ -170,6 +170,8 @@ typedef struct _FDX {
   BOOLEAN Armed;                              /* fully armed: the D0 re-arm may run */
   BOOLEAN Gone;                               /* v0.4: surprise-removed - never touch SFC/MMIO again */
   BOOLEAN Bypass;                             /* v0.8.6: not on Sony proxy bus 0x40 -> 100% transparent passthrough */
+  BOOLEAN ClampOnly;                          /* v0.9.4: PS5 Pro xHCI (1022:13DE/13DD) -> 1 MSI on CPU 0 clamp only, no ARI/SFC */
+  BOOLEAN ShuttingDown;                       /* v0.9.4: PowerSystemShutdown seen -> disarm real proxy on D3 */
   ULONG DevFn;                                /* v0.8.9: the proxy function of THIS device on bus 0x40 (0x15 on the reference console) */
   KSPIN_LOCK StateLock;                       /* re-arm vs restore/unmap (order: StateLock, then SfcLock) */
   ULONG ArmAddr, ArmData;                     /* what entry 0 must hold while armed */
@@ -500,20 +502,23 @@ static NTSTATUS Arm (PFDX F, PCM_RESOURCE_LIST Raw, PCM_RESOURCE_LIST Translated
   ULONGLONG RealBar = ((ULONGLONG)Bar0Hi << 32) | (Bar0Lo & ~0xFU);
   if (!NT_SUCCESS (PairResources (Raw, Translated, RealBar, F->Generic ? GENERIC_BAR0_MAX : BAR0_MAX_SIZE, &Res))) FAIL ("resources (shape, BAR, single message)");
   USHORT Cmd = RealRead16 (F, 4);
-  if (F->Generic && (Cmd & 6) != 6) {                      /* v0.9.0: pci.sys enabled the shadow; the real function follows it */
+  if ((Cmd & 6) != 6) {                                    /* v0.9.1: pci.sys enabled the shadow; the real function (generic OR NVMe) follows it */
     USHORT ShadowCmd = READ_REGISTER_USHORT ((PUSHORT)(F->Shadow + 4));
     LOGP ("real command %04x, shadow command %04x\n", Cmd, ShadowCmd);
     if ((ShadowCmd & 6) != 6) FAIL ("memory decode / bus master off in the shadow too");
     Cmd = (USHORT)(Cmd | 6);                                /* written by ApplyArm (ArmCmd), restored on STOP/REMOVE */
+    if (!F->Generic) RealWrite16 (F, 4, (USHORT)(RealRead16 (F, 4) | 2));   /* memory decode ONLY, so the CC.EN=0 gate can reach
+                                                             * BAR0; bus mastering waits for ApplyArm, after the controller is
+                                                             * quiescent (an enabled controller with stale queues must not DMA) */
   }
-  if ((Cmd & 6) != 6) FAIL ("memory decode / bus master off");
-  ULONG Cap = RealRead32 (F, 0x34) & 0xFC; F->MsixCap = 0;
+  ULONG Cap = RealRead32 (F, 0x34) & 0xFC; F->MsixCap = 0; F->MsiCap = 0;
   for (ULONG N = 0; N < 48 && Cap >= 0x40 && Cap <= 0xF4; N++) {
     ULONG H = RealRead32 (F, Cap);
-    if ((H & 0xFF) == 0x11) { F->MsixCap = Cap; break; }
+    ULONG Id = H & 0xFF;
+    if (Id == 0x11 && F->MsixCap == 0) F->MsixCap = Cap;
+    else if (Id == 0x05 && F->MsiCap == 0) F->MsiCap = Cap;
     Cap = (H >> 8) & 0xFC;
   }
-  if (F->MsixCap == 0 && !F->Generic) FAIL ("no real MSI-X capability");
   {                                                                                /* v0.8.4: PCIe device control, real vs shadow */
     ULONG C = RealRead32 (F, 0x34) & 0xFC; F->PcieCap = 0; F->ArmDevCtl = 0;
     for (ULONG N = 0; N < 48 && C >= 0x40 && C <= 0xF4; N++) { ULONG H = RealRead32 (F, C); if ((H & 0xFF) == 0x10) { F->PcieCap = C; break; } C = (H >> 8) & 0xFC; }
@@ -533,31 +538,43 @@ static NTSTATUS Arm (PFDX F, PCM_RESOURCE_LIST Raw, PCM_RESOURCE_LIST Translated
       if (F->ArmDevCtl) LOGP ("pcie: real DevCtl will be %04x (MPS %lu MRRS %lu)\n", F->ArmDevCtl, 128UL << ((F->ArmDevCtl >> 5) & 7), 128UL << ((F->ArmDevCtl >> 12) & 7));
     }
   }
-  F->UseMsi = F->Generic || gUseMsi != 0; F->MsiCap = 0;
-  if (F->UseMsi) {                                                                 /* v0.8 */
-    ULONG C = RealRead32 (F, 0x34) & 0xFC;
-    for (ULONG N = 0; N < 48 && C >= 0x40 && C <= 0xF4; N++) {
-      ULONG H = RealRead32 (F, C);
-      if ((H & 0xFF) == 0x05) { F->MsiCap = C; break; }
-      C = (H >> 8) & 0xFC;
-    }
-    if (F->MsiCap == 0 && F->Generic && F->MsixCap) F->UseMsi = FALSE;             /* v0.9.0: MSI-X when there is no MSI */
-    else if (F->MsiCap == 0) FAIL (F->Generic ? "no real MSI or MSI-X capability" : "MsiUseMsi=1 but no real MSI capability");
+  USHORT Ctl = 0;
+  ULONG CandEntries = 0, CandTableOff = 0;
+  BOOLEAN MsixGeoOk = FALSE;
+  if (F->MsixCap) {
+    Ctl = RealRead16 (F, F->MsixCap + 2);
+    ULONG Tbl = RealRead32 (F, F->MsixCap + 4);
+    CandEntries = (Ctl & 0x7FF) + 1;
+    CandTableOff = Tbl & ~7U;
+    MsixGeoOk = ((Tbl & 7) == 0 && CandEntries <= MAX_ENTRIES &&
+                 (ULONGLONG)CandTableOff + (ULONGLONG)CandEntries * 16 <= Res.BarLen);
+    if (!MsixGeoOk)
+      LOGP ("msix @%lx geometry incompatible (ctl %04x tbl %08lx entries %lu barlen %lx)\n",
+            F->MsixCap, Ctl, Tbl, CandEntries, Res.BarLen);
   }
+  F->UseMsi = F->Generic || gUseMsi != 0;
+  if (F->UseMsi && F->MsiCap == 0) {
+    if (F->Generic && F->MsixCap && MsixGeoOk) F->UseMsi = FALSE;                  /* v0.9.0: MSI-X when there is no MSI */
+    else FAIL (F->Generic ? "no real MSI or MSI-X capability" : "MsiUseMsi=1 but no real MSI capability");
+  }
+  if (!F->UseMsi && (!F->MsixCap || !MsixGeoOk)) {
+    if (F->MsiCap != 0) {
+      LOGP ("MSI-X unavailable/incompatible on real function - falling back to real MSI @%lx\n", F->MsiCap);
+      F->UseMsi = TRUE;
+    } else {
+      FAIL ("no usable real MSI-X or MSI capability");
+    }
+  }
+  F->Entries = 0; F->TableOff = 0;
   if (F->UseMsi) {
     USHORT Mc = RealRead16 (F, F->MsiCap + 2);
     F->Msi64 = (Mc & 0x80) != 0;
-    if (Mc & 1) FAIL ("real MSI already enabled");
+    if (F->Generic && (Mc & 1)) FAIL ("real MSI already enabled");
     LOGP ("MSI mode: cap @%x ctl %04x 64bit %u\n", F->MsiCap, Mc, (ULONG)F->Msi64);
-  }
-  USHORT Ctl = 0;
-  F->Entries = 0; F->TableOff = 0;
-  if (F->MsixCap) {                                                                /* v0.9.0: a generic MSI function may have none */
-    Ctl = RealRead16 (F, F->MsixCap + 2);
-    ULONG Tbl = RealRead32 (F, F->MsixCap + 4);
-    F->Entries = (Ctl & 0x7FF) + 1; F->TableOff = Tbl & ~7U;
-    if ((Ctl & 0x8000) != 0 || (Tbl & 7) != 0 || F->Entries > MAX_ENTRIES ||
-        (ULONGLONG)F->TableOff + (ULONGLONG)F->Entries * 16 > Res.BarLen) FAIL ("MSI-X geometry / already enabled");
+  } else {
+    F->Entries = CandEntries;
+    F->TableOff = CandTableOff;
+    if (F->Generic && (Ctl & 0x8000) != 0) FAIL ("MSI-X already enabled");
   }
   ULONG HalAddr = 0, HalData = 0;
   if (gDestKind == 2) {
@@ -599,6 +616,25 @@ static NTSTATUS Arm (PFDX F, PCM_RESOURCE_LIST Raw, PCM_RESOURCE_LIST Translated
   }
   if (Csts == 0xFFFFFFFFU || (Csts & 1)) FAIL ("CSTS.RDY still 1 with CC.EN=0 - controller not quiescent");
   if (READ_REGISTER_ULONG ((PULONG)(F->Bar0 + 0x14)) & 1) FAIL ("CC.EN reads 1 after the disable write");
+  /* v0.9.1: if warm re-entry or an interrupted PnP cycle left real MSI-X or MSI enabled, clear it now that NVMe is quiescent */
+  if (F->MsixCap) {
+    Ctl = RealRead16 (F, F->MsixCap + 2);
+    if (Ctl & 0x8000) {
+      LOGP ("real MSI-X was already enabled on quiescent NVMe (ctl %04x) - clearing\n", Ctl);
+      RealWrite16 (F, F->MsixCap + 2, (USHORT)(Ctl & ~0xC000));
+      Ctl = RealRead16 (F, F->MsixCap + 2);
+      if (Ctl & 0x8000) FAIL ("real MSI-X failed to disable");
+    }
+  }
+  if (F->MsiCap) {
+    USHORT Mc = RealRead16 (F, F->MsiCap + 2);
+    if (Mc & 1) {
+      LOGP ("real MSI was already enabled on quiescent NVMe (ctl %04x) - clearing\n", Mc);
+      RealWrite16 (F, F->MsiCap + 2, (USHORT)(Mc & ~0x71));
+      Mc = RealRead16 (F, F->MsiCap + 2);
+      if (Mc & 1) FAIL ("real MSI failed to disable");
+    }
+  }
   }
   TakeSnapshot (F);
   F->ArmAddr = gDestKind == 2 ? HalAddr : gAddrTemplate | (Dest << 12);
@@ -706,12 +742,32 @@ static NTSTATUS DispatchPower (PDEVICE_OBJECT D, PIRP Irp)
   NTSTATUS S = IoAcquireRemoveLock (&F->RemoveLock, Irp);
   PoStartNextPowerIrp (Irp);
   if (!NT_SUCCESS (S)) { Irp->IoStatus.Status = S; IoCompleteRequest (Irp, IO_NO_INCREMENT); return S; }
-  if (F->Bypass) return ForwardHeld (F, Irp, TRUE);
-  if (Sp->MinorFunction == IRP_MN_SET_POWER && Sp->Parameters.Power.Type == DevicePowerState &&
-      Sp->Parameters.Power.State.DeviceState == PowerDeviceD0) {
-    IoCopyCurrentIrpStackLocationToNext (Irp);
-    IoSetCompletionRoutine (Irp, PowerUpCompletion, F, TRUE, TRUE, TRUE);
-    return PoCallDriver (F->Lower, Irp);
+  if (F->Bypass || F->ClampOnly) return ForwardHeld (F, Irp, TRUE);
+  if (Sp->MinorFunction == IRP_MN_SET_POWER) {
+    if (Sp->Parameters.Power.Type == SystemPowerState) {
+      KIRQL Irql;
+      KeAcquireSpinLock (&F->StateLock, &Irql);
+      if (Sp->Parameters.Power.State.SystemState == PowerSystemShutdown) F->ShuttingDown = TRUE;
+      else if (Sp->Parameters.Power.State.SystemState == PowerSystemWorking) F->ShuttingDown = FALSE;
+      KeReleaseSpinLock (&F->StateLock, Irql);
+    } else if (Sp->Parameters.Power.Type == DevicePowerState) {
+      if (Sp->Parameters.Power.State.DeviceState == PowerDeviceD0) {
+        IoCopyCurrentIrpStackLocationToNext (Irp);
+        IoSetCompletionRoutine (Irp, PowerUpCompletion, F, TRUE, TRUE, TRUE);
+        return PoCallDriver (F->Lower, Irp);
+      }
+      KIRQL Irql;
+      BOOLEAN DidDisarm = FALSE, Ok = FALSE;
+      KeAcquireSpinLock (&F->StateLock, &Irql);
+      if (F->ShuttingDown && F->Armed && !F->Gone && F->Bar0 && F->Sfc) {
+        F->Armed = FALSE;
+        Ok = Restore (F);
+        if (Ok) F->Touched = FALSE;
+        DidDisarm = TRUE;
+      }
+      KeReleaseSpinLock (&F->StateLock, Irql);
+      if (DidDisarm) LOGP ("D3-shutdown: disarmed real proxy MSI/MSI-X (%s)\n", Ok ? "verified" : "FAILED");
+    }
   }
   return ForwardHeld (F, Irp, TRUE);
 }
@@ -756,18 +812,107 @@ static VOID EnsurePdoMsiLimit (PDEVICE_OBJECT Pdo)
   ZwClose (DevKey);
 }
 
-/* v0.8.6: clamp message-signaled interrupt requirements to 1 message (belt-and-suspenders for first boot) */
-static VOID ClampResourceRequirements (PIO_RESOURCE_REQUIREMENTS_LIST List)
+/* v0.9.4: case-insensitive substring helper without CRT imports (for PS5 Pro HardwareID match). */
+static BOOLEAN WcsContainsI (PCWSTR Hay, PCWSTR Needle)
+{
+  if (!Hay || !Needle || !Needle[0]) return FALSE;
+  for (; *Hay; Hay++) {
+    PCWSTR h = Hay, n = Needle;
+    while (*h && *n) {
+      WCHAR ch = *h, cn = *n;
+      if (ch >= L'a' && ch <= L'z') ch = (WCHAR)(ch - (L'a' - L'A'));
+      if (cn >= L'a' && cn <= L'z') cn = (WCHAR)(cn - (L'a' - L'A'));
+      if (ch != cn) break;
+      h++; n++;
+    }
+    if (*n == 0) return TRUE;
+  }
+  return FALSE;
+}
+
+static BOOLEAN IsPs5ProXhci (PDEVICE_OBJECT Pdo)
+{
+  WCHAR HwIds[256];
+  ULONG Len = 0;
+  RtlZeroMemory (HwIds, sizeof (HwIds));
+  if (!NT_SUCCESS (IoGetDeviceProperty (Pdo, DevicePropertyHardwareID, sizeof (HwIds) - 2 * sizeof (WCHAR), HwIds, &Len))) {
+    return FALSE;
+  }
+  for (PCWSTR P = HwIds; *P != 0; P += wcslen (P) + 1) {
+    if (WcsContainsI (P, L"VEN_1022&DEV_13DE") || WcsContainsI (P, L"VEN_1022&DEV_13DD")) {
+      return TRUE;
+    }
+  }
+  return FALSE;
+}
+
+/* v0.9.4: write MSISupported=1, MessageNumberLimit=1, and CPU 0 Affinity Policy into PDO Interrupt Management. */
+static VOID EnsurePdoMsiLimitCpu0 (PDEVICE_OBJECT Pdo)
+{
+  HANDLE DevKey = NULL, IntKey = NULL, MsiKey = NULL, AffKey = NULL;
+  if (!NT_SUCCESS (IoOpenDeviceRegistryKey (Pdo, PLUGPLAY_REGKEY_DEVICE, KEY_ALL_ACCESS, &DevKey))) return;
+  UNICODE_STRING U1, U2, U3, V1, V2, V3, V4;
+  OBJECT_ATTRIBUTES Oa;
+  RtlInitUnicodeString (&U1, L"Interrupt Management");
+  InitializeObjectAttributes (&Oa, &U1, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, DevKey, NULL);
+  if (NT_SUCCESS (ZwCreateKey (&IntKey, KEY_ALL_ACCESS, &Oa, 0, NULL, 0, NULL))) {
+    RtlInitUnicodeString (&U2, L"MessageSignaledInterruptProperties");
+    InitializeObjectAttributes (&Oa, &U2, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, IntKey, NULL);
+    if (NT_SUCCESS (ZwCreateKey (&MsiKey, KEY_ALL_ACCESS, &Oa, 0, NULL, 0, NULL))) {
+      ULONG One = 1;
+      RtlInitUnicodeString (&V1, L"MSISupported");
+      RtlInitUnicodeString (&V2, L"MessageNumberLimit");
+      ZwSetValueKey (MsiKey, &V1, 0, REG_DWORD, &One, sizeof (One));
+      ZwSetValueKey (MsiKey, &V2, 0, REG_DWORD, &One, sizeof (One));
+      ZwClose (MsiKey);
+    }
+    RtlInitUnicodeString (&U3, L"Affinity Policy");
+    InitializeObjectAttributes (&Oa, &U3, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, IntKey, NULL);
+    if (NT_SUCCESS (ZwCreateKey (&AffKey, KEY_ALL_ACCESS, &Oa, 0, NULL, 0, NULL))) {
+      ULONG Pol = 4, Prio = 3;
+      UNICODE_STRING V5;
+      UCHAR Cpu0Mask[8] = { 1, 0, 0, 0, 0, 0, 0, 0 };
+      RtlInitUnicodeString (&V3, L"DevicePolicy");
+      RtlInitUnicodeString (&V4, L"AssignmentSetOverride");
+      RtlInitUnicodeString (&V5, L"DevicePriority");
+      ZwSetValueKey (AffKey, &V3, 0, REG_DWORD, &Pol, sizeof (Pol));
+      ZwSetValueKey (AffKey, &V5, 0, REG_DWORD, &Prio, sizeof (Prio));
+      ZwSetValueKey (AffKey, &V4, 0, REG_BINARY, Cpu0Mask, sizeof (Cpu0Mask));
+      ZwClose (AffKey);
+    }
+    ZwClose (IntKey);
+  }
+  ZwClose (DevKey);
+}
+
+/* v0.8.6 / v0.9.4 / v0.9.6: clamp message-signaled interrupt requirements to 1 message (and optionally pin to CPU 0).
+ * For MSI-X controllers whose IO_RESOURCE_LIST emits multiple message descriptors, keep only the first and demote extras to Null. */
+static VOID ClampResourceRequirements (PIO_RESOURCE_REQUIREMENTS_LIST List, BOOLEAN PinCpu0)
 {
   if (List == NULL || List->AlternativeLists == 0) return;
   PIO_RESOURCE_LIST Alt = List->List;
   for (ULONG A = 0; A < List->AlternativeLists; A++) {
+    BOOLEAN KeptOneMsg = FALSE;
     for (ULONG I = 0; I < Alt->Count; I++) {
       PIO_RESOURCE_DESCRIPTOR D = &Alt->Descriptors[I];
       if (D->Type == CmResourceTypeInterrupt && (D->Flags & CM_RESOURCE_INTERRUPT_MESSAGE)) {
+        if (PinCpu0 && KeptOneMsg) {
+          D->Type = CmResourceTypeNull;
+          continue;
+        }
         if (D->u.Interrupt.MaximumVector > D->u.Interrupt.MinimumVector) {
           D->u.Interrupt.MaximumVector = D->u.Interrupt.MinimumVector;
         }
+        if (PinCpu0) {
+          D->Flags |= CM_RESOURCE_INTERRUPT_POLICY_INCLUDED;
+          D->u.Interrupt.AffinityPolicy = IrqPolicySpecifiedProcessors;
+          D->u.Interrupt.PriorityPolicy = IrqPriorityHigh;
+#ifdef NT_PROCESSOR_GROUPS
+          D->u.Interrupt.Group = 0;
+#endif
+          D->u.Interrupt.TargetedProcessors = 1;
+        }
+        KeptOneMsg = TRUE;
       }
     }
     Alt = (PIO_RESOURCE_LIST)(Alt->Descriptors + Alt->Count);
@@ -791,13 +936,62 @@ static NTSTATUS DispatchPnp (PDEVICE_OBJECT D, PIRP Irp)
     }
     return ForwardHeld (F, Irp, FALSE);
   }
+  if (F->ClampOnly) {
+    if (Sp->MinorFunction == IRP_MN_FILTER_RESOURCE_REQUIREMENTS) {
+      S = ForwardSync (F, Irp);
+      if (NT_SUCCESS (S) || S == STATUS_NOT_SUPPORTED) {
+        PIO_RESOURCE_REQUIREMENTS_LIST Req = (PIO_RESOURCE_REQUIREMENTS_LIST)Irp->IoStatus.Information;
+        if (Req == NULL) Req = Sp->Parameters.FilterResourceRequirements.IoResourceRequirementList;
+        if (Req != NULL) ClampResourceRequirements (Req, TRUE);
+      }
+      Irp->IoStatus.Status = S;
+      IoCompleteRequest (Irp, IO_NO_INCREMENT);
+      IoReleaseRemoveLock (&F->RemoveLock, Irp);
+      return S;
+    }
+    if (Sp->MinorFunction == IRP_MN_START_DEVICE) {
+      S = ForwardSync (F, Irp);
+      ULONG MsgCount = 0;
+      KAFFINITY FirstAff = 0;
+      PCM_RESOURCE_LIST Tr = Sp->Parameters.StartDevice.AllocatedResourcesTranslated;
+      if (Tr != NULL) {
+        PCM_FULL_RESOURCE_DESCRIPTOR Ft = Tr->List;
+        for (ULONG L = 0; L < Tr->Count; L++) {
+          PCM_PARTIAL_RESOURCE_LIST Tl = &Ft->PartialResourceList;
+          for (ULONG I = 0; I < Tl->Count; I++) {
+            PCM_PARTIAL_RESOURCE_DESCRIPTOR Pd = &Tl->PartialDescriptors[I];
+            if (Pd->Type == CmResourceTypeInterrupt && (Pd->Flags & CM_RESOURCE_INTERRUPT_MESSAGE)) {
+              MsgCount++;
+              if (FirstAff == 0) FirstAff = Pd->u.MessageInterrupt.Translated.Affinity;
+            }
+          }
+          Ft = (PCM_FULL_RESOURCE_DESCRIPTOR)(Tl->PartialDescriptors + Tl->Count);
+        }
+      }
+      LOGP ("ClampOnly START: status=%08x msgs=%lu aff=%Ix\n", S, MsgCount, FirstAff);
+      Ps5LogFlush (S, S);
+      Irp->IoStatus.Status = S;
+      IoCompleteRequest (Irp, IO_NO_INCREMENT);
+      IoReleaseRemoveLock (&F->RemoveLock, Irp);
+      return S;
+    }
+    if (Sp->MinorFunction == IRP_MN_REMOVE_DEVICE) {
+      IoReleaseRemoveLockAndWait (&F->RemoveLock, Irp);
+      IoSkipCurrentIrpStackLocation (Irp);
+      S = IoCallDriver (F->Lower, Irp);
+      IoDetachDevice (F->Lower);
+      IoDeleteDevice (D);
+      return S;
+    }
+    return ForwardHeld (F, Irp, FALSE);
+  }
   switch (Sp->MinorFunction) {
   case IRP_MN_FILTER_RESOURCE_REQUIREMENTS:
     S = ForwardSync (F, Irp);
     if (NT_SUCCESS (S) || S == STATUS_NOT_SUPPORTED) {
       PIO_RESOURCE_REQUIREMENTS_LIST Req = (PIO_RESOURCE_REQUIREMENTS_LIST)Irp->IoStatus.Information;
       if (Req == NULL) Req = Sp->Parameters.FilterResourceRequirements.IoResourceRequirementList;
-      if (Req != NULL) ClampResourceRequirements (Req);
+      if (Req != NULL) ClampResourceRequirements (Req, FALSE);
     }
     Irp->IoStatus.Status = S;
     IoCompleteRequest (Irp, IO_NO_INCREMENT);
@@ -885,16 +1079,25 @@ static NTSTATUS AddDevice (PDRIVER_OBJECT Drv, PDEVICE_OBJECT Pdo)
                   EnumName[0] == L'P' && EnumName[1] == L'C' && EnumName[2] == L'I' && EnumName[3] == 0;
   BOOLEAN IsProxyBus = NT_SUCCESS (IoGetDeviceProperty (Pdo, DevicePropertyBusNumber, sizeof (BusNum), &BusNum, &BusLen)) &&
                        BusNum == PROXY_BUS;
-  if (!IsPci || !IsProxyBus) {
+  BOOLEAN IsProXhci = IsPci && !IsProxyBus && IsPs5ProXhci (Pdo);
+  if (!IsPci || (!IsProxyBus && !IsProXhci)) {
     return STATUS_SUCCESS;
   }
-  EnsurePdoMsiLimit (Pdo);
+  if (IsProXhci) {
+    EnsurePdoMsiLimitCpu0 (Pdo);
+  } else {
+    EnsurePdoMsiLimit (Pdo);
+  }
   PDEVICE_OBJECT D = NULL;
   NTSTATUS S = IoCreateDevice (Drv, sizeof (FDX), NULL, FILE_DEVICE_UNKNOWN, FILE_DEVICE_SECURE_OPEN, FALSE, &D);
   if (!NT_SUCCESS (S)) return S;
   PFDX F = (PFDX)D->DeviceExtension;
   RtlZeroMemory (F, sizeof (*F));
   F->Self = D; F->Pdo = Pdo;
+  F->ClampOnly = IsProXhci;
+  if (IsProXhci) {
+    LOGP ("AddDevice: PS5 Pro xHCI (1022:13DE/13DD) -> ClampOnly (1 MSI on CPU 0)\n");
+  }
   IoInitializeRemoveLock (&F->RemoveLock, TAG, 0, 0);
   KeInitializeSpinLock (&F->SfcLock);
   KeInitializeSpinLock (&F->StateLock);
@@ -954,7 +1157,7 @@ NTSTATUS DriverEntry (PDRIVER_OBJECT Drv, PUNICODE_STRING RegPath)
     if (gFormatOk) RtlQueryRegistryValues (RTL_REGISTRY_ABSOLUTE, Path, Q3, NULL, NULL);
     if (gDevCtlMode > 2) gDevCtlMode = 0;
   }
-  LOGP ("v0.9.0 msi-mode %lu, format %s (addr %08lx data %08lx kind %lu)\n", gUseMsi, gFormatOk ? "ok" : "MISSING/INCONSISTENT - will not arm", gAddrTemplate, gDataTemplate, gDestKind);
+  LOGP ("v0.9.6 msi-mode %lu, format %s (addr %08lx data %08lx kind %lu)\n", gUseMsi, gFormatOk ? "ok" : "MISSING/INCONSISTENT - will not arm", gAddrTemplate, gDataTemplate, gDestKind);
   for (ULONG I = 0; I <= IRP_MJ_MAXIMUM_FUNCTION; I++) Drv->MajorFunction[I] = PassThrough;
   Drv->MajorFunction[IRP_MJ_PNP] = DispatchPnp;
   Drv->MajorFunction[IRP_MJ_POWER] = DispatchPower;

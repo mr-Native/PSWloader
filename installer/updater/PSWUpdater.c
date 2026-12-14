@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include <wctype.h>
 
 static char *read_file_utf8(const wchar_t *path)
 {
@@ -108,11 +109,18 @@ static int nat_wcscmp(const wchar_t *a, const wchar_t *b)
             while (*b >= L'0' && *b <= L'9') { vb = vb * 10 + (unsigned long long)(*b - L'0'); b++; }
             if (va != vb) return va < vb ? -1 : 1;
         } else {
-            if (*a != *b) return *a < *b ? -1 : 1;
-            if (*a) { a++; b++; }
+            wint_t ca = towlower((wint_t)*a), cb = towlower((wint_t)*b);
+            if (ca != cb) return ca < cb ? -1 : 1;
+            a++; b++;
         }
     }
     return 0;
+}
+
+static int is_pre1_rev(const wchar_t *p)
+{
+    if (!p || _wcsnicmp(p, L"PRE1-rev", 8) != 0) return 0;
+    return p[8] >= L'0' && p[8] <= L'9';
 }
 
 static int ver_cmp(const wchar_t *a, const wchar_t *b)
@@ -121,9 +129,13 @@ static int ver_cmp(const wchar_t *a, const wchar_t *b)
     if (!parse_ver(a, x, &pa) || !parse_ver(b, y, &pb)) return 2;
     for (int i = 0; i < 4; i++) if (x[i] != y[i]) return x[i] < y[i] ? -1 : 1;
     if (!pa && !pb) return 0;
+    if (pa && pb && x[0] == 1 && x[1] == 4 && x[2] == 0 && x[3] == 0) {
+        if (_wcsicmp(pa, L"PRE1") == 0 && is_pre1_rev(pb)) return 1;
+        if (_wcsicmp(pb, L"PRE1") == 0 && is_pre1_rev(pa)) return -1;
+    }
     if (!pa) return 1;
     if (!pb) return -1;
-    return nat_wcscmp(pa, pb);
+    return nat_wcscmp(pa, pb);   /* rev1: natural pre-release ordering (beta-r10 > beta-r9, beta-rev2 > beta-rev1) */
 }
 
 /* v1.3.1: up to three warning lines of the update ("- text\n" each), empty when there were none */
@@ -296,11 +308,20 @@ static void hkcu_set(const wchar_t *name, const wchar_t *value)
 {
     RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\PSWloader", name, REG_SZ, value, (DWORD)((wcslen(value) + 1) * sizeof(wchar_t)));
 }
+static void hkcu_delete(const wchar_t *name)
+{
+    HKEY k = NULL;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\PSWloader", 0, KEY_SET_VALUE, &k) == ERROR_SUCCESS) {
+        RegDeleteValueW(k, name);
+        RegCloseKey(k);
+    }
+}
 /* v1.6.1: open or instantly wake the running Dashboard on its Updates page (HKCU OpenPage + ShowEvt) - 1 when started/woken */
 static int open_dashboard_updates(const wchar_t *dash)
 {
     wchar_t sys[MAX_PATH], conhost[MAX_PATH], line[2048];
     hkcu_set(L"OpenPage", L"Updates");
+    AllowSetForegroundWindow(ASFW_ANY);
     HANDLE ev = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"Local\\PSWloaderDashboardShow");
     if (ev) { SetEvent(ev); CloseHandle(ev); return 1; }
     GetSystemDirectoryW(sys, MAX_PATH);
@@ -312,15 +333,30 @@ static int open_dashboard_updates(const wchar_t *dash)
     return 1;
 }
 
+static void ps_sq_escape(const wchar_t *in, wchar_t *out, size_t cap)
+{
+    size_t j = 0;
+    for (size_t i = 0; in[i] && j + 2 < cap; i++) {
+        out[j++] = in[i];
+        if (in[i] == L'\'') out[j++] = L'\'';
+    }
+    out[j] = 0;
+}
+
 /* v1.6: stage a local/unpublished updater folder into C:\ProgramData\PSWloader\update\pkg + status.json (phase=ready)
  * so the Dashboard runs the exact same native update + full-screen cover flow as a public GitHub release.
  * Requires Administrator rights (enforced by C:\ProgramData\PSWloader\update ACL). Returns 1 on success. */
-static int stage_local_for_dashboard(const wchar_t *src_dir, const wchar_t *target_ver, int payload_changed)
+static int stage_local_for_dashboard(const wchar_t *src_dir, const wchar_t *target_ver, int payload_changed, const wchar_t *elf_req_rev)
 {
     const wchar_t *upd = L"C:\\ProgramData\\PSWloader\\update";
     const wchar_t *pkg = L"C:\\ProgramData\\PSWloader\\update\\pkg";
     CreateDirectoryW(L"C:\\ProgramData\\PSWloader", NULL);
     CreateDirectoryW(upd, NULL);
+
+    wchar_t esc_dir[MAX_PATH * 2], esc_ver[128], esc_rev[128];
+    ps_sq_escape(src_dir, esc_dir, MAX_PATH * 2);
+    ps_sq_escape(target_ver, esc_ver, 128);
+    ps_sq_escape(elf_req_rev ? elf_req_rev : L"", esc_rev, 128);
 
     wchar_t ps[MAX_PATH], cmd[4096];
     GetSystemDirectoryW(ps, MAX_PATH);
@@ -329,11 +365,12 @@ static int stage_local_for_dashboard(const wchar_t *src_dir, const wchar_t *targ
         L"\"%ls\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \""
         L"$ErrorActionPreference='Stop';"
         L"$pkg='%ls'; if(Test-Path -LiteralPath $pkg){Remove-Item -LiteralPath $pkg -Recurse -Force};"
+        L"Remove-Item -LiteralPath 'C:\\ProgramData\\PSWloader\\update-req\\request.json' -Force -ErrorAction SilentlyContinue;"
         L"New-Item -ItemType Directory -Force -Path $pkg|Out-Null;"
         L"foreach($s in 'engine','payload','setup'){$sp=Join-Path '%ls' $s; if(Test-Path -LiteralPath $sp){Copy-Item -LiteralPath $sp -Destination (Join-Path $pkg $s) -Recurse -Force}};"
-        L"$st=[ordered]@{phase='ready';text='PSWloader %ls is ready to install.';percent=100;at=(Get-Date).ToString('o');version='%ls';payloadChanged=$%ls};"
+        L"$st=[ordered]@{phase='ready';source='local';text='PSWloader %ls is ready to install.';percent=100;at=(Get-Date).ToString('o');version='%ls';payloadChanged=$%ls;elfRequiredRev='%ls'};"
         L"($st|ConvertTo-Json -Depth 3)|Set-Content -LiteralPath '%ls\\status.json' -Encoding UTF8\"",
-        ps, pkg, src_dir, target_ver, target_ver, payload_changed ? L"true" : L"false", upd);
+        ps, pkg, esc_dir, esc_ver, esc_ver, payload_changed ? L"true" : L"false", esc_rev, upd);
 
     STARTUPINFOW si; PROCESS_INFORMATION pi; ZeroMemory(&si, sizeof(si)); si.cb = sizeof(si); ZeroMemory(&pi, sizeof(pi));
     if (!CreateProcessW(ps, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, src_dir, &si, &pi)) return 0;
@@ -348,7 +385,7 @@ int wmain(int argc, wchar_t **argv)
 {
     wchar_t dir[MAX_PATH], engine[MAX_PATH], pkg_ver_path[MAX_PATH];
     wchar_t ps[MAX_PATH], cmd[8192], extra[4096] = L"";
-    int quiet = 0, no_reboot = 0, legacy = 0, stage_dash = 0;
+    int quiet = 0, no_reboot = 0, legacy = 0, stage_only = 0;
 
     DWORD n = GetModuleFileNameW(NULL, dir, MAX_PATH);
     if (!n || n >= MAX_PATH) return 1;
@@ -369,7 +406,8 @@ int wmain(int argc, wchar_t **argv)
         if (!_wcsicmp(argv[i], L"/quiet")) { quiet = 1; wcscat(extra, L" -Quiet"); }
         else if (!_wcsicmp(argv[i], L"/noreboot")) { no_reboot = 1; }
         else if (!_wcsicmp(argv[i], L"/legacy")) { legacy = 1; }
-        else if (!_wcsicmp(argv[i], L"/stage-dashboard")) { stage_dash = 1; }
+        else if (!_wcsicmp(argv[i], L"/stage-only")) { stage_only = 1; }
+        else if (!_wcsicmp(argv[i], L"/stage-dashboard")) { /* v1.6 compat from older Dashboard */ }
         else if (wcslen(extra) + wcslen(argv[i]) + 4 < 4096) {
             wcscat(extra, L" \""); wcscat(extra, argv[i]); wcscat(extra, L"\"");
         }
@@ -380,6 +418,7 @@ int wmain(int argc, wchar_t **argv)
     wchar_t payload_ver[64] = L"";
     wchar_t cur_ver[64] = L"";
     wchar_t min_ver[64] = L"";
+    wchar_t elf_req_rev[64] = L"";
     int payload_changed = 0;
 
     swprintf(pkg_ver_path, MAX_PATH, L"%ls\\payload\\version.json", dir);
@@ -389,6 +428,7 @@ int wmain(int argc, wchar_t **argv)
         if (!target_ver[0]) wcscpy(target_ver, L"latest");
         payload_changed = json_get_bool(pkg_json, "payloadChanged");
         json_get_string(pkg_json, "minInstalled", min_ver, 64);
+        json_get_string(pkg_json, "elfRequiredRev", elf_req_rev, 64);
         if (!json_get_string(pkg_json, "payloadVersion", payload_ver, 64))
             wcsncpy(payload_ver, target_ver, 63);
         free(pkg_json);
@@ -441,25 +481,61 @@ int wmain(int argc, wchar_t **argv)
      * Exception: v1.3.31's installed Dashboard lacked the 1.3.31 -> 1.3.3.1 SemVer normalization and treats 1.3.31 (patch 31)
      * as newer than 1.3.4 (patch 4), disabling the install button. Bypass the old Dashboard when cur_ver is v1.3.31 and run
      * the built-in elevated PSWUpdate.ps1 directly (which knows 1.3.31 == 1.3.3.1 and upgrades the Dashboard to the fixed version). */
-    /* Bypass any installed Dashboard older than v1.3.4-beta-r10 (covers v1.3.31 patch-31 bug and
-     * v1.3.0..v1.3.4-beta-r9 lexicographic CompareOrdinal where "beta-r10" < "beta-r9") and run
-     * the built-in elevated PSWUpdate.ps1 directly to upgrade the Dashboard to the fixed version. */
-    int old_buggy_dash = (cur_ver[0] && ver_cmp(cur_ver, L"v1.3.4-beta-r10") < 0);
-    if (!legacy && !quiet && !old_buggy_dash) {
+    int old_1331_dash = (cur_ver[0] && (_wcsicmp(cur_ver, L"v1.3.31") == 0 || _wcsicmp(cur_ver, L"1.3.31") == 0));
+    /* Old v1.3.2 / v1.3.3-beta_r1 Dashboards overwrote staged phase=ready on Find-Update or rejected hyphenated tags */
+    const wchar_t *cv = (cur_ver[0] == L'v' || cur_ver[0] == L'V') ? cur_ver + 1 : cur_ver;
+    int old_132_dash = (cv[0] && (_wcsicmp(cv, L"1.3.2") == 0 || _wcsnicmp(cv, L"1.3.2-", 6) == 0 || _wcsicmp(cv, L"1.3.3-beta_r1") == 0));
+    /* Old v1.3.4-beta-* Dashboards used case-sensitive CompareOrdinal ('P' < 'b'): bypass them too if target has an uppercase pre-release tag */
+    int old_case_beta_dash = 0;
+    if (cur_ver[0] && (_wcsnicmp(cur_ver, L"v1.3.4-beta-", 12) == 0 || _wcsnicmp(cur_ver, L"1.3.4-beta-", 11) == 0)) {
+        const wchar_t *dash = wcschr(target_ver, L'-');
+        if (dash) for (const wchar_t *p = dash + 1; *p; p++) {
+            if (*p >= L'A' && *p <= L'Z') { old_case_beta_dash = 1; break; }
+        }
+    }
+    /* v1.4-PRE1-rev* Dashboards treat v1.4-PRE1 as older than v1.4-PRE1-rev1; bypass them and run built-in PSWUpdate.ps1 */
+    int old_pre1_rev_dash = (cv[0] && _wcsnicmp(cv, L"1.4-PRE1-rev", 12) == 0);
+    if (!legacy && !quiet && !old_1331_dash && !old_132_dash && !old_case_beta_dash && !old_pre1_rev_dash) {
         wchar_t dash[MAX_PATH], self[MAX_PATH];
+        if (stage_only) {
+            if (!is_elevated()) return 5;
+            return stage_local_for_dashboard(dir, target_ver, payload_changed, elf_req_rev) ? 0 : 1;
+        }
         if (dashboard_ready(dash, MAX_PATH)) {
             GetModuleFileNameW(NULL, self, MAX_PATH);
-            if (is_elevated()) {
-                if (stage_local_for_dashboard(dir, target_ver, payload_changed)) {
+            if (!is_elevated()) {
+                /* Single UAC prompt upfront to stage the local package into C:\ProgramData\PSWloader\update\pkg,
+                 * then immediately open/focus the non-elevated Dashboard Updates page where "Start update" runs cleanly. */
+                SHELLEXECUTEINFOW sei; ZeroMemory(&sei, sizeof(sei));
+                sei.cbSize = sizeof(sei);
+                sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+                sei.lpVerb = L"runas";
+                sei.lpFile = self;
+                sei.lpParameters = L"/stage-only";
+                sei.lpDirectory = g_dir;
+                sei.nShow = SW_HIDE;
+                if (!ShellExecuteExW(&sei)) return 5;
+                DWORD rc = 1;
+                if (sei.hProcess) {
+                    WaitForSingleObject(sei.hProcess, 180000);
+                    GetExitCodeProcess(sei.hProcess, &rc);
+                    CloseHandle(sei.hProcess);
+                }
+                if (rc != 0) {
+                    pswdlg(title, L"PSWloader update could not be prepared",
+                           L"The local update package could not be copied to ProgramData\\PSWloader\\update.",
+                           L"Close", NULL, MB_OK | MB_ICONERROR);
+                    return (int)rc;
+                }
+                hkcu_delete(L"UpdLocalVersion");
+                hkcu_delete(L"UpdLocalExe");
+                if (open_dashboard_updates(dash)) return 0;
+            } else {
+                if (stage_local_for_dashboard(dir, target_ver, payload_changed, elf_req_rev)) {
+                    hkcu_delete(L"UpdLocalVersion");
+                    hkcu_delete(L"UpdLocalExe");
                     if (open_dashboard_updates(dash)) return 0;
                 }
-            } else if (stage_dash) {
-                HINSTANCE h = ShellExecuteW(NULL, L"runas", self, L"/stage-dashboard", g_dir, SW_SHOWNORMAL);
-                return ((INT_PTR)h > 32) ? 0 : 5;
-            } else {
-                hkcu_set(L"UpdLocalVersion", target_ver);
-                hkcu_set(L"UpdLocalExe", self);
-                if (open_dashboard_updates(dash)) return 0;
             }
         }
     }

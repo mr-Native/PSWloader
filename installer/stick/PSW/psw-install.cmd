@@ -21,7 +21,7 @@ rem   /edition "NAME"             image name, default "Windows 11 Pro"
 rem   /from-setup                 started by autounattend.xml on this stick (no Shift+F10 needed); otherwise like by hand
 rem   /force-wipe                 by hand only: allow a disk that already has partitions (Linux, Windows, data) to be erased.
 rem                               Without it the script refuses every disk that is not empty. Never used with /auto.
-rem Log: X:\psw-install.log, copied to the stick as PSW\psw-install.log
+rem Log: X:\psw-install.log, copied to PSWLOGS\run-N\psw-install.log on the stick
 setlocal enabledelayedexpansion
 set "SRC=%~d0"
 set "LOG=X:\psw-install.log"
@@ -66,14 +66,17 @@ for /f "usebackq tokens=1,* delims=:" %%a in ("X:\psw-wiminfo.txt") do (
   if defined V for /f "tokens=*" %%v in ("!V!") do set "V=%%v"
   if /i "!K!"=="Index" set "CUR=!V!"
   if /i "!K!"=="Name" (
-    if not defined FIRST_IDX ( set "FIRST_IDX=!CUR!" & set "FIRST_NAME=!V!" )
+    set "IS_HOME="
+    if not "!V: Home=!"=="!V!" set "IS_HOME=1"
+    if not "!V:Core=!"=="!V!" set "IS_HOME=1"
+    if not defined IS_HOME if not defined FIRST_IDX ( set "FIRST_IDX=!CUR!" & set "FIRST_NAME=!V!" )
     if /i "!V!"=="%EDITION%" if not defined INDEX set "INDEX=!CUR!"
   )
 )
 if not defined INDEX if "%CUSTOM_ED%"=="0" if defined FIRST_IDX (
   set "INDEX=!FIRST_IDX!"
   set "EDITION=!FIRST_NAME!"
-  echo Default edition not in WIM; falling back to index !INDEX! ("!EDITION!") >> %LOG%
+  echo Default edition not in WIM; falling back to index !INDEX! ^("!EDITION!"^) >> %LOG%
 )
 if not defined INDEX ( echo Image "%EDITION%" not found in %IMG% - see X:\psw-wiminfo.txt & goto fail )
 echo edition "%EDITION%" = index %INDEX% >> %LOG%
@@ -249,8 +252,25 @@ if defined UNATTEND (
   copy /y "%UNATTEND%" %W%:\Windows\Panther\unattend.xml >> %LOG% 2>&1 || goto fail_auto
   echo unattend copied >> %LOG%
 )
+if exist "X:\PSW\language.txt" (
+  mkdir %W%:\ProgramData\PSWloader 2> nul
+  copy /y "X:\PSW\language.txt" %W%:\ProgramData\PSWloader\language.txt >> %LOG% 2>&1
+) else if exist "%SRC%\PSW\winpe-language.txt" (
+  mkdir %W%:\ProgramData\PSWloader 2> nul
+  copy /y "%SRC%\PSW\winpe-language.txt" %W%:\ProgramData\PSWloader\language.txt >> %LOG% 2>&1
+)
+mkdir %W%:\ProgramData\PSWloader\install 2> nul
+for %%F in ("X:\PSW\winpe-telemetry.json" "X:\PSW\drives.json" "X:\PSW\sysinfo.json" "X:\PSW\install-monitor.log" "X:\PSW\install-timeline.csv") do (
+  if exist %%F copy /y %%F %W%:\ProgramData\PSWloader\install\ > nul 2>&1
+)
+if exist "X:\PSW\drives.json" copy /y "X:\PSW\drives.json" %W%:\ProgramData\PSWloader\install\winpe-drives.json > nul 2>&1
+if exist "X:\PSW\sysinfo.json" copy /y "X:\PSW\sysinfo.json" %W%:\ProgramData\PSWloader\install\winpe-sysinfo.json > nul 2>&1
 echo DONE >> %LOG%
-copy /y %LOG% "%SRC%\PSW\psw-install.log" > nul 2>&1
+set "RUNDIR=%SRC%\PSWLOGS"
+if exist "X:\PSW\run-dir.txt" set /p RUNDIR=<"X:\PSW\run-dir.txt"
+if not exist "!RUNDIR!" md "!RUNDIR!" > nul 2>&1
+copy /y %LOG% "!RUNDIR!\psw-install.log" > nul 2>&1
+copy /y %LOG% %W%:\ProgramData\PSWloader\install\psw-install.log > nul 2>&1
 echo.
 if defined AUTO ( echo Done. Windows restarts now and installs the PSWloader drivers and tools by itself.
 ) else echo Done. Windows restarts now. After the first sign-in run C:\PSWSetup\PSWSetup.exe.
@@ -373,7 +393,7 @@ for %%S in (USBXHCI UCX01000 USBHUB3 USBSTOR UASPStor) do (
 if exist "%DW%:\Windows\System32\drivers\pswbot.sys" (
   reg query "%OFF%\Services\UASPStor" > nul 2>&1 && (
     reg add "%OFF%\Services\UASPStor" /v ImagePath /t REG_EXPAND_SZ /d "\SystemRoot\System32\drivers\pswbot.sys" /f >> %LOG% 2>&1
-    echo bootcritical_usb: UASPStor -> pswbot.sys (BOT mode) >> %LOG%
+    echo bootcritical_usb: UASPStor -> pswbot.sys ^(BOT mode^) >> %LOG%
   )
 )
 reg unload HKLM\PSWOFFSYS >> %LOG% 2>&1 || exit /b 1

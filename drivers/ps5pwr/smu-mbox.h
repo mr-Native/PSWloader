@@ -173,6 +173,7 @@ int ps5_smu_test_send(const struct ps5_smn_ops *o, struct ps5_smu_state *s, uint
  * WC CPU get, set to 1 if it is not 1. Step B (after the MSR writes): 80 L3, gfx_cacw_len GFX weights, every active
  * BAPM param - all values from the fixed table. Both stop at the first error and fill *r. */
 int ps5_smu_bapm_prepare(const struct ps5_smn_ops *o, struct ps5_smu_state *s, struct ps5_bapm_report *r);
+int ps5_smu_wake_if_zero(const struct ps5_smn_ops *o, struct ps5_smu_state *s, uint32_t *ver);
 int ps5_smu_viola_enable_wgps(const struct ps5_smn_ops *o, struct ps5_smu_state *s, uint32_t *before, uint32_t *after);   /* v0.9 */
 int ps5_smu_bapm_weights(const struct ps5_smn_ops *o, struct ps5_smu_state *s, struct ps5_bapm_report *r);
 /* v0.9: same with every GFX CAC weight scaled to gfx_pct % (ps5_bapm_scale_gfx), 85..100; 100 = the table bit for bit.

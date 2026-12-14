@@ -50,12 +50,29 @@ STATIC VOID Ps5ScreenText(EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop, EFI_HII_FONT_PROTOC
 }
 
 STATIC UINTN mPs5ScreenBarX, mPs5ScreenBarY, mPs5ScreenBarW, mPs5ScreenBarH;
+STATIC BOOLEAN mPs5ScreenWaitActive;
+
+STATIC VOID Ps5BootScreenResetWait(VOID) {
+  mPs5ScreenWaitActive = FALSE;
+}
+
+STATIC BOOLEAN Ps5BootScreenIsWaiting(VOID) {
+  return mPs5ScreenWaitActive;
+}
+
+STATIC VOID Ps5BootScreenWait(EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop, CONST CHAR16 *StatusLine, CONST CHAR16 *SubLine, UINTN ElapsedSec, UINTN TotalSec) {
+  (VOID)SubLine; (VOID)ElapsedSec; (VOID)TotalSec;
+  if (Gop == NULL || Gop->Mode == NULL || Gop->Mode->Info == NULL || StatusLine == NULL) return;
+  if (Gop->Mode->Info->HorizontalResolution < 640 || Gop->Mode->Info->VerticalResolution < 400) return;
+  mPs5ScreenWaitActive = TRUE;
+}
 
 /* The whole screen; returns FALSE when nothing could be drawn. */
 STATIC BOOLEAN Ps5BootScreenDraw(EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop, BOOLEAN German) {
   EFI_HII_FONT_PROTOCOL *Font = NULL;
   UINTN W, H, Big, Small, Hint, Y;
   CONST CHAR16 *Keys = German ? L"ESC: UEFI-BIOS  \x00b7  ENTF: Bootmen\x00fc" : L"ESC: UEFI BIOS  \x00b7  DEL: Boot Menu";
+  mPs5ScreenWaitActive = FALSE;
   if (Gop == NULL || Gop->Mode == NULL || Gop->Mode->Info == NULL) return FALSE;
   W = Gop->Mode->Info->HorizontalResolution;
   H = Gop->Mode->Info->VerticalResolution;

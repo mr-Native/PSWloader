@@ -91,7 +91,7 @@ If you enjoy this project and want to support my work, I'd be really happy if yo
 
 If you're a content creator showcasing PSWloader, it would be great if you could link this GitHub repository as well as my [Buy Me a Coffee](https://buymeacoffee.com/mrnative) page and give it a quick mention.
 
-**Thanks to our Supporters!:** melongasoil, nolla58, OMEGA-ALMIGHTY, blackie chan, Raiyan Hussain & all other supporters
+**Thanks to our Supporters!:** melongasoil, nolla58, blackie chan, Raiyan Hussain, the_mentoe, W & all other supporters
 
 ## Building from source
 

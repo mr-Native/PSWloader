@@ -258,8 +258,8 @@ __asm__ (
   "  ud2\n"   /* debug probe: triple fault right after the IDT went away - calibrates probe 3 (does a triple fault reset the PS5?) */
 #endif
   "  mov $2, %edi\n  mov $0x00ff8000, %esi\n  call 20f\n"
-  /* r6.2.26: quiesce running xHCI (halt USBCMD.RS=0, INTE=0) and clear bus mastering before PCI replay */
-  "  call 60f\n"
+  /* r6.2.26 / r6.2.35: halt D0 xHCI MMIO (skip D3hot via PMCSR) + clear BME before Pass 0a/0b PCI replay */
+  "  xor %r12d, %r12d\n  call 60f\n"
   "  movabs $0x111806688, %rdi\n  movq $0x902, (%rdi)\n"
   /* r5.25.5: PCI hand-over state back (list from WarmPciSnapshot at 0x1_1182_0000) */
   "  movabs $0x111820000, %rsi\n  movabs $0xF0000000, %r8\n"
@@ -276,8 +276,8 @@ __asm__ (
   "  jmp 40f\n"   /* debug probe: GPU-D3 signal at PCI hand-over state replayed */
 #endif
   "  mov $7, %edi\n  mov $0x0000ff80, %esi\n  call 20f\n"
-  /* PCI: halt any xHCI woken in Pass 0/1 and ensure bus master is off for USB (0c03), NVMe (0108), Ethernet (0200), Wi-Fi (0280) */
-  "  call 60f\n"
+  /* PCI: now all bridges/endpoints are in D0 — halt every xHCI via MMIO (%r12d=1) and keep BME=0 for 0c03/0108/0200/0280 */
+  "  mov $1, %r12d\n  call 60f\n"
   "  movabs $0x111806688, %rdi\n  movq $0x904, (%rdi)\n"
   "  mov $3, %edi\n  mov $0x00ffff00, %esi\n  call 20f\n"
   /* x2APIC -> xAPIC; INIT to all excluding self */
@@ -362,12 +362,20 @@ __asm__ (
 #endif
   "  mov 32(%rbx), %rcx\n  mov 24(%rbx), %rax\n  and $-16, %rsp\n  sub $32, %rsp\n  call *%rax\n"
   "9:\n  cli\n  hlt\n  jmp 9b\n"
-  /* 60: halt running xHCI controllers (USBCMD.RS=0, INTE=0) and clear bus mastering for 0c03/0108/0200/0280 */
+  /* 60: %r12d=0: halt D0 xHCI MMIO (skip D3hot via PMCSR) + BME=0; %r12d=1: post-D0 halt xHCI MMIO + BME=0 for 0c03/0108/0200/0280 */
   "60:\n  movabs $0xF0000000, %r8\n  xor %r9d, %r9d\n"
   "63:\n  mov %r9, %r10\n  shl $12, %r10\n  add %r8, %r10\n"
   "  mov (%r10), %eax\n  cmp $0xffffffff, %eax\n  je 64f\n"
   "  mov 8(%r10), %eax\n  mov %eax, %edx\n  shr $16, %edx\n"
   "  cmp $0x0c03, %dx\n  jne 62f\n"
+  "  test %r12d, %r12d\n  jnz 70f\n"
+  "  testw $0x10, 6(%r10)\n  jz 70f\n"
+  "  movzbl 0x34(%r10), %esi\n  and $0xfc, %esi\n  mov $48, %ecx\n"
+  "68:\n  cmp $0x40, %esi\n  jb 70f\n  mov (%r10,%rsi), %edx\n  cmp $0xffffffff, %edx\n  je 65f\n"
+  "  cmp $1, %dl\n  jne 69f\n"
+  "  testb $3, 4(%r10,%rsi)\n  jnz 65f\n  jmp 70f\n"
+  "69:\n  shr $8, %edx\n  movzbl %dl, %esi\n  and $0xfc, %esi\n  dec %ecx\n  jnz 68b\n"
+  "70:\n  mov 8(%r10), %eax\n"
   "  shr $8, %eax\n  cmp $0x30, %al\n  jne 65f\n"
   "  testw $2, 4(%r10)\n  jz 65f\n"
   "  mov 0x10(%r10), %eax\n  mov %eax, %ecx\n  and $~0xf, %eax\n"
@@ -551,22 +559,7 @@ STATIC UINT8 WarmCap (UINT32 Fn, UINT8 Id) {
 }
 STATIC VOID WarmPciSnapshot (VOID) {
   mWarmPciN = 0;
-  /* r5.25.11: network functions (class 02: Ethernet, Wi-Fi) clear bus mastering and get an FLR when supported -
-   * FLR stops every DMA ring (incl. IW620 / Salina / MT7925); Pass 1 below keeps BME off until drivers start anew. */
-  { UINTN Flr = 0;
-    for (UINT32 I = 0; I < 0x8000; I++) {
-      UINT32 Fn = I << 12;
-      if (WarmCfg (Fn) == 0xFFFFFFFF || (WarmCfg (Fn + 8) >> 24) != 0x02 || ((WarmCfg (Fn + 0x0C) >> 16) & 0x7F) != 0) continue;
-      WarmPciPut (Fn + 4, WarmCfg (Fn + 4) & ~4u);                       /* ALWAYS stop DMA (incl. adapters without FLR) */
-      UINT8 Exp = WarmCap (Fn, 0x10);
-      if (!Exp || !(WarmCfg (Fn + Exp + 4) & BIT28)) continue;
-      WarmPciPut (Fn + Exp + 8, (WarmCfg (Fn + Exp + 8) & 0xFFFF) | 0x8000u);   /* initiate FLR */
-      DEBUG ((DEBUG_ERROR, "PS5 warm re-entry: FLR planned for %x (%08x)\n", Fn, WarmCfg (Fn)));
-      Flr++;
-    }
-    if (Flr) WarmPciPut (0xFFFFFFFF, 0);   /* one replay wait = 20M pause loops, well above the 100 ms FLR time */
-  }
-  /* r6.2.26: Pass 0a wakes Bus 0 PCIe bridges first so downstream Bus 20/40 links/endpoints settle before Pass 0b */
+  /* r6.2.26 / v1.4-beta-r3: Pass 0a wakes Bus 0 PCIe bridges first so downstream Bus 20/40 links settle before Pass 0b */
   { UINTN Br = 0;
     for (UINT32 I = 0; I < 0x100; I++) {
       UINT32 Fn = I << 12;
@@ -576,48 +569,69 @@ STATIC VOID WarmPciSnapshot (VOID) {
     }
     if (Br) WarmPciPut (0xFFFFFFFF, 0);
   }
-  for (UINT32 Pass = 0; Pass < 2; Pass++) {
+  /* Pass 0b: wake downstream functions to D0 BEFORE issuing FLR so D3hot endpoints (e.g. PS5 Pro MT7925) accept FLR safely */
+  for (UINT32 I = 0x100; I < 0x8000; I++) {
+    UINT32 Fn = I << 12;
+    if (WarmCfg (Fn) == 0xFFFFFFFF) continue;
+#ifdef PS5_WARM_KEEP_GPU
+    if ((UINT16)WarmCfg (Fn) == 0x1002) continue;
+#endif
+    UINT8 Pm = WarmCap (Fn, 0x01);
+    if (Pm) WarmPciPut (Fn + Pm + 4, WarmCfg (Fn + Pm + 4) & ~0x8000u);
+  }
+  WarmPciPut (0xFFFFFFFF, 0);
+  /* r5.25.11: network functions (class 02: Ethernet, Wi-Fi) clear bus mastering and get an FLR when supported (now in D0).
+   * Skip FLR on Sony proxy bus 0x40 / SSVID 0x104D devices (e.g. PS5 Pro MT7925 at 40:00.7) to protect the Sony ARI proxy. */
+  { UINTN Flr = 0;
     for (UINT32 I = 0; I < 0x8000; I++) {
       UINT32 Fn = I << 12;
-      if (WarmCfg (Fn) == 0xFFFFFFFF) continue;
-#ifdef PS5_WARM_KEEP_GPU
-      if ((UINT16)WarmCfg (Fn) == 0x1002) continue;   /* debug build: GPU/HDMI audio stay as the OS left them (no D3 -> D0 reset) */
-#endif
-      UINT32 ClsSub = (WarmCfg (Fn + 8) >> 16) & 0xFFFFu;
-      if (Pass == 0) {
-        if (I >= 0x100) {
-          UINT8 Pm = WarmCap (Fn, 0x01);
-          if (Pm) WarmPciPut (Fn + Pm + 4, WarmCfg (Fn + Pm + 4) & ~0x8000u);   /* downstream functions to D0 */
-        }
+      if (WarmCfg (Fn) == 0xFFFFFFFF || (WarmCfg (Fn + 8) >> 24) != 0x02 || ((WarmCfg (Fn + 0x0C) >> 16) & 0x7F) != 0) continue;
+      WarmPciPut (Fn + 4, WarmCfg (Fn + 4) & ~4u);
+      if ((I >> 8) == 0x40u || (WarmCfg (Fn + 0x2C) & 0xFFFFu) == 0x104Du) {
+        DEBUG ((DEBUG_ERROR, "PS5 warm re-entry: skip FLR on proxy NIC %x (%08x subsys %08x)\n", Fn, WarmCfg (Fn), WarmCfg (Fn + 0x2C)));
         continue;
       }
-      if (ClsSub == 0x0600u || ClsSub == 0x0806u) continue;   /* skip Host Bridges, Data Fabric (00:18.x), and IOMMU */
-      UINT8 Type = (UINT8)(WarmCfg (Fn + 0x0C) >> 16) & 0x7F;
-      UINT32 Cmd = WarmCfg (Fn + 4);
-      WarmPciPut (Fn + 4, 0);                                /* decode off while the BARs are written */
-      UINT32 Last = Type == 1 ? 0x30 : 0x24;
-      for (UINT32 R = 0x10; R <= Last; R += 4) WarmPciPut (Fn + R, WarmCfg (Fn + R));
-      WarmPciPut (Fn + 0x3C, WarmCfg (Fn + 0x3C));
-      UINT8 Msi = WarmCap (Fn, 0x05);
-      if (Msi) {
-        UINT32 Ctl = WarmCfg (Fn + Msi); BOOLEAN B64 = (Ctl & 0x800000) != 0;
-        WarmPciPut (Fn + Msi + 4, WarmCfg (Fn + Msi + 4));
-        if (B64) WarmPciPut (Fn + Msi + 8, WarmCfg (Fn + Msi + 8));
-        WarmPciPut (Fn + Msi + (B64 ? 0xC : 8), WarmCfg (Fn + Msi + (B64 ? 0xC : 8)));
-        if (Ctl & 0x1000000) WarmPciPut (Fn + Msi + (B64 ? 0x10 : 0xC), WarmCfg (Fn + Msi + (B64 ? 0x10 : 0xC)));
-        WarmPciPut (Fn + Msi, Ctl);
-      }
-      UINT8 Msix = WarmCap (Fn, 0x11);
-      if (Msix) WarmPciPut (Fn + Msix, WarmCfg (Fn + Msix) | 0x40000000u);   /* + function mask */
       UINT8 Exp = WarmCap (Fn, 0x10);
-      if (Exp) { WarmPciPut (Fn + Exp + 8, WarmCfg (Fn + Exp + 8) & 0xFFFF); WarmPciPut (Fn + Exp + 0x10, WarmCfg (Fn + Exp + 0x10) & 0xFFFF); }
-      if (ClsSub == 0x0C03u || ClsSub == 0x0108u || ClsSub == 0x0200u || ClsSub == 0x0280u) Cmd &= ~4u;   /* keep BME off */
-      WarmPciPut (Fn + 4, Cmd & 0xFFFF);
+      if (!Exp || !(WarmCfg (Fn + Exp + 4) & BIT28)) continue;
+      WarmPciPut (Fn + Exp + 8, (WarmCfg (Fn + Exp + 8) & 0xFFFF) | 0x8000u);
+      DEBUG ((DEBUG_ERROR, "PS5 warm re-entry: FLR planned for %x (%08x)\n", Fn, WarmCfg (Fn)));
+      Flr++;
     }
-    if (Pass == 0) WarmPciPut (0xFFFFFFFF, 0);
+    if (Flr) WarmPciPut (0xFFFFFFFF, 0);
+  }
+  /* Pass 1: replay BARs, interrupt routing, MSI/MSI-X, PCIe control, and keep BME off for 0c03/0108/0200/0280 */
+  for (UINT32 I = 0; I < 0x8000; I++) {
+    UINT32 Fn = I << 12;
+    if (WarmCfg (Fn) == 0xFFFFFFFF) continue;
+#ifdef PS5_WARM_KEEP_GPU
+    if ((UINT16)WarmCfg (Fn) == 0x1002) continue;
+#endif
+    UINT32 ClsSub = (WarmCfg (Fn + 8) >> 16) & 0xFFFFu;
+    if (ClsSub == 0x0600u || ClsSub == 0x0806u) continue;
+    UINT8 Type = (UINT8)(WarmCfg (Fn + 0x0C) >> 16) & 0x7F;
+    UINT32 Cmd = WarmCfg (Fn + 4);
+    WarmPciPut (Fn + 4, 0);
+    UINT32 Last = Type == 1 ? 0x30 : 0x24;
+    for (UINT32 R = 0x10; R <= Last; R += 4) WarmPciPut (Fn + R, WarmCfg (Fn + R));
+    WarmPciPut (Fn + 0x3C, WarmCfg (Fn + 0x3C));
+    UINT8 Msi = WarmCap (Fn, 0x05);
+    if (Msi) {
+      UINT32 Ctl = WarmCfg (Fn + Msi); BOOLEAN B64 = (Ctl & 0x800000) != 0;
+      WarmPciPut (Fn + Msi + 4, WarmCfg (Fn + Msi + 4));
+      if (B64) WarmPciPut (Fn + Msi + 8, WarmCfg (Fn + Msi + 8));
+      WarmPciPut (Fn + Msi + (B64 ? 0xC : 8), WarmCfg (Fn + Msi + (B64 ? 0xC : 8)));
+      if (Ctl & 0x1000000) WarmPciPut (Fn + Msi + (B64 ? 0x10 : 0xC), WarmCfg (Fn + Msi + (B64 ? 0x10 : 0xC)));
+      WarmPciPut (Fn + Msi, Ctl);
+    }
+    UINT8 Msix = WarmCap (Fn, 0x11);
+    if (Msix) WarmPciPut (Fn + Msix, WarmCfg (Fn + Msix) | 0x40000000u);
+    UINT8 Exp = WarmCap (Fn, 0x10);
+    if (Exp) { WarmPciPut (Fn + Exp + 8, WarmCfg (Fn + Exp + 8) & 0xFFFF); WarmPciPut (Fn + Exp + 0x10, WarmCfg (Fn + Exp + 0x10) & 0xFFFF); }
+    if (ClsSub == 0x0C03u || ClsSub == 0x0108u || ClsSub == 0x0200u || ClsSub == 0x0280u) Cmd &= ~4u;
+    WarmPciPut (Fn + 4, Cmd & 0xFFFF);
   }
   WarmPciPut (0xFFFFFFFE, 0);
-  if (mWarmPciN >= PS5W_PCI_MAX) *(volatile UINT32 *)(UINTN)PS5W_PCI_LIST = 0xFFFFFFFE;   /* too many: replay nothing */
+  if (mWarmPciN >= PS5W_PCI_MAX) *(volatile UINT32 *)(UINTN)PS5W_PCI_LIST = 0xFFFFFFFE;
   DEBUG ((DEBUG_ERROR, "PS5 warm re-entry: PCI hand-over state %u writes\n", (UINT32)mWarmPciN));
 }
 /* r5.25.13 firmware self-update (the ELF stays, later updates only replace the firmware from Windows): the BDS of the
