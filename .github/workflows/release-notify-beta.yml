@@ -1,4 +1,4 @@
-name: Notify issues #70 and #111 about fixed v1.3.4-beta-r10 updater
+name: Moderate and notify issues for v1.4-PRE1
 
 on:
   workflow_dispatch:
@@ -12,27 +12,262 @@ permissions:
   issues: write
 
 jobs:
-  notify-r10-updater-fix:
+  moderate-v14-pre1:
     runs-on: ubuntu-latest
     steps:
-      - name: Post update fix notice on issues #70 and #111
+      - name: Moderate open issues and link PSWloader v1.4-PRE1
         uses: actions/github-script@v7
         with:
           script: |
             const { owner, repo } = context.repo;
-            const r10Url = `https://github.com/${owner}/${repo}/releases/tag/v1.3.4-beta-r10`;
-            const marker = 'natural version comparison';
-            const msg =
-              `Good catch! Because beta-r9 compared pre-release names alphabetically, it treated beta-r10 as older than beta-r9 and stayed on r9.\n\n` +
-              `This is now fixed (natural version comparison in Dashboard and PSWUpdater, plus direct upgrade bypass from pre-r10 versions) and the files in v1.3.4-beta-r10 have been re-uploaded directly: ${r10Url}\n\n` +
-              `Please re-download pswloader-v1.3.4-beta-r10-Updater.zip from that page, extract it, and run PSWUpdater-v1.3.4-beta-r10.exe directly (and also replace PSWloader.elf on your PS5).`;
-
-            const targets = [70, 111];
-            for (const num of targets) {
+            const header = "**Note:** This message was prepared with the assistance of an AI tool and has been manually reviewed and approved for accuracy by the project author before being sent.\n\nWe use AI-assisted tools to help process issues more efficiently, maintain a clear overview, and ensure that requests are handled in a timely and structured manner.\n\n";
+            const marker = "PSWloader v1.4-PRE1";
+            const actions = [
+              {
+                "num": 86,
+                "labels": [
+                  "bug"
+                ],
+                "state": "closed",
+                "state_reason": "not_planned",
+                "text": "Closing this issue due to inactivity while waiting for feedback. Please update to PSWloader v1.4-PRE1 (including PSWloader.elf) and test again: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1\n\nIf the problem still occurs, please open a new issue with fresh logs so we can track it cleanly."
+              },
+              {
+                "num": 101,
+                "labels": [
+                  "bug"
+                ],
+                "state": "closed",
+                "state_reason": "not_planned",
+                "text": "Closing this issue due to inactivity while waiting for feedback. Please update to PSWloader v1.4-PRE1 (including PSWloader.elf) and test again: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1\n\nIf the problem still occurs, please open a new issue with fresh logs so we can track it cleanly."
+              },
+              {
+                "num": 103,
+                "labels": [
+                  "bug"
+                ],
+                "state": "closed",
+                "state_reason": "not_planned",
+                "text": "Closing this issue due to inactivity while waiting for feedback. Please update to PSWloader v1.4-PRE1 (including PSWloader.elf) and test again: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1\n\nIf the problem still occurs, please open a new issue with fresh logs so we can track it cleanly."
+              },
+              {
+                "num": 105,
+                "labels": [
+                  "bug"
+                ],
+                "state": "closed",
+                "state_reason": "not_planned",
+                "text": "Closing this issue due to inactivity while waiting for feedback. Please update to PSWloader v1.4-PRE1 (including PSWloader.elf) and test again: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1\n\nIf the problem still occurs, please open a new issue with fresh logs so we can track it cleanly."
+              },
+              {
+                "num": 107,
+                "labels": [
+                  "bug"
+                ],
+                "state": "closed",
+                "state_reason": "not_planned",
+                "text": "Closing this issue due to inactivity while waiting for feedback. Please update to PSWloader v1.4-PRE1 (including PSWloader.elf) and test again: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1\n\nIf the problem still occurs, please open a new issue with fresh logs so we can track it cleanly."
+              },
+              {
+                "num": 110,
+                "labels": [
+                  "documentation"
+                ],
+                "state": "open",
+                "text": "Thanks again for sharing this working dual monitor setup guide with the community. We are keeping this open under documentation, and PSWloader v1.4-PRE1 is now available if you would like to test the latest build: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1"
+              },
+              {
+                "num": 70,
+                "labels": [
+                  "bug",
+                  "waiting for feedback"
+                ],
+                "state": "open",
+                "text": "PSWloader v1.4-PRE1 includes the updated graphics driver and rendering fixes: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1\n\nPlease update both Windows and PSWloader.elf on your PS5, test SteamVR and ALVR again, and let us know if the dashboard UI renders properly now."
+              },
+              {
+                "num": 94,
+                "labels": [
+                  "bug",
+                  "waiting for feedback"
+                ],
+                "state": "open",
+                "text": "PSWloader v1.4-PRE1 brings a new quiet GameOS style default fan curve across UEFI, restarts, and Windows (with an 80 C failsafe table) plus up to 5 custom fan profiles: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1\n\nPlease update both Windows and PSWloader.elf and let us know how temperatures and fan behavior look now."
+              },
+              {
+                "num": 95,
+                "labels": [
+                  "bug",
+                  "waiting for feedback"
+                ],
+                "state": "open",
+                "text": "PSWloader v1.4-PRE1 includes rewritten PS5 Pro USB setup handling, RAM staged driver setup, and first boot stabilization: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1\n\nPlease test with fresh Install Files and the new PSWloader.elf and let us know if the setup completes smoothly now."
+              },
+              {
+                "num": 98,
+                "labels": [
+                  "bug",
+                  "waiting for feedback"
+                ],
+                "state": "open",
+                "text": "PSWloader v1.4-PRE1 fixes the PS5 Pro setup restart freeze and post copy boot hang, and adds an active UEFI wait screen showing progress: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1\n\nPlease retry with fresh Install Files and the new PSWloader.elf and let us know how it goes."
+              },
+              {
+                "num": 99,
+                "labels": [
+                  "bug",
+                  "waiting for feedback"
+                ],
+                "state": "open",
+                "text": "PSWloader v1.4-PRE1 updates the graphics driver, includes built in Windows 11 debloat defaults, and tunes memory usage cleanly (fixed VRAM allocation remains part of the driver design): https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1\n\nPlease update Windows and PSWloader.elf and let us know if exclusive fullscreen works properly now."
+              },
+              {
+                "num": 111,
+                "labels": [
+                  "bug",
+                  "waiting for feedback"
+                ],
+                "state": "open",
+                "text": "PSWloader v1.4-PRE1 includes the updated graphics driver, high refresh display fixes, and our unified v1.3+ updater: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1\n\nPlease update both Windows and PSWloader.elf and let us know if 4K 100 and 120 Hz options behave properly now."
+              },
+              {
+                "num": 112,
+                "labels": [
+                  "bug",
+                  "waiting for feedback"
+                ],
+                "state": "open",
+                "text": "PSWloader v1.4-PRE1 includes the updated graphics driver and fixes for blank or white WPF application windows after boot: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1\n\nPlease update Windows and PSWloader.elf and let us know if CompactGUI displays normally now."
+              },
+              {
+                "num": 113,
+                "labels": [
+                  "bug",
+                  "waiting for feedback"
+                ],
+                "state": "open",
+                "text": "PSWloader v1.4-PRE1 updates driver signing and Stage 2 CKS boot handling, adds an upfront compatibility dialog if an older Windows ISO needs test mode fallback, and refines security status reporting: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1\n\nPlease test with this release (including PSWloader.elf) and share your feedback."
+              },
+              {
+                "num": 114,
+                "labels": [
+                  "bug",
+                  "waiting for feedback"
+                ],
+                "state": "open",
+                "text": "PSWloader v1.4-PRE1 fixes blank WPF rendering and updates the graphics driver for smoother app compatibility: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1\n\nPlease update Windows and PSWloader.elf and let us know if LuaTools and Steam run without blank screens or freezes now."
+              },
+              {
+                "num": 115,
+                "labels": [
+                  "enhancement",
+                  "question",
+                  "waiting for feedback"
+                ],
+                "state": "open",
+                "text": "PSWloader v1.4-PRE1 adds safe built in Windows 11 debloat defaults, toggleable Windows tweaks in Dashboard Tools, and balanced memory optimization for both standard PS5 and PS5 Pro: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1\n\nPlease test the new build and share your thoughts on usable memory and performance."
+              },
+              {
+                "num": 117,
+                "labels": [
+                  "bug",
+                  "waiting for feedback"
+                ],
+                "state": "open",
+                "text": "PSWloader v1.4-PRE1 brings full PS5 Pro GPU support with automatic firmware handoff from RAM (no extra USB step needed), all 60 compute units active, updated Bluetooth drivers, and HDMI audio self repair: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1\n\nPlease test with fresh Install Files or the Updater plus the new PSWloader.elf and let us know how everything works."
+              },
+              {
+                "num": 118,
+                "labels": [
+                  "bug",
+                  "waiting for feedback"
+                ],
+                "state": "open",
+                "text": "PSWloader v1.4-PRE1 unblocks browser GPU hardware acceleration across major browsers and updates the graphics driver: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1\n\nPlease update Windows and PSWloader.elf and let us know if online video decoding is smooth now."
+              },
+              {
+                "num": 120,
+                "labels": [
+                  "bug",
+                  "waiting for feedback"
+                ],
+                "state": "open",
+                "text": "PSWloader v1.4-PRE1 fixes PS5 Pro setup hangs, improves external drive detection with a live UEFI wait screen, and improves display stability: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1\n\nPlease retry with fresh Install Files and the new PSWloader.elf and let us know how it goes."
+              },
+              {
+                "num": 121,
+                "labels": [
+                  "bug",
+                  "waiting for feedback"
+                ],
+                "state": "open",
+                "text": "PSWloader v1.4-PRE1 resolves the blank window and system freeze regressions seen on beta r10 and includes an updated graphics driver and rebuilt driver stack: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1\n\nPlease update Windows and PSWloader.elf and let us know if Steam, Terminal, and PowerShell open normally now."
+              },
+              {
+                "num": 122,
+                "labels": [
+                  "bug",
+                  "waiting for feedback"
+                ],
+                "state": "open",
+                "text": "PSWloader v1.4-PRE1 includes an updated graphics driver and display output fixes for high refresh monitors: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1\n\nPlease update both Windows and PSWloader.elf and let us know if colors and stability are resolved."
+              },
+              {
+                "num": 123,
+                "labels": [
+                  "bug",
+                  "waiting for feedback"
+                ],
+                "state": "open",
+                "text": "PSWloader v1.4-PRE1 updates the M.2 protection filter against accidental partition layout changes, disables hibernation and fast startup cleanly, and hardens restart handling: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1\n\nPlease update both Windows and PSWloader.elf and let us know if everything stays solid."
+              },
+              {
+                "num": 124,
+                "labels": [
+                  "enhancement",
+                  "waiting for feedback"
+                ],
+                "state": "open",
+                "text": "PSWloader v1.4-PRE1 adds dual boot EFI support so Windows can boot cleanly alongside Linux or Bazzite on the same SSD: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1\n\nPlease test with fresh Install Files and the new PSWloader.elf and let us know if it boots directly into Windows setup and desktop now."
+              },
+              {
+                "num": 125,
+                "labels": [
+                  "bug",
+                  "waiting for feedback"
+                ],
+                "state": "open",
+                "text": "PSWloader v1.4-PRE1 fixes PS5 Pro 10.01 firmware detection: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1\n\nPlease replace PSWloader.elf in your Payload Manager with the one from this release and let us know if it boots right into Windows setup."
+              },
+              {
+                "num": 126,
+                "labels": [
+                  "bug",
+                  "waiting for feedback"
+                ],
+                "state": "open",
+                "text": "PSWloader v1.4-PRE1 hardens warm restarts from Windows, fixes shutdown freeze paths, and disables hibernation and fast startup cleanly: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1\n\nPlease update Windows and PSWloader.elf and let us know if restarting Windows works reliably now."
+              },
+              {
+                "num": 128,
+                "labels": [
+                  "bug",
+                  "waiting for feedback"
+                ],
+                "state": "open",
+                "text": "PSWloader v1.4-PRE1 adds full PS5 Pro board recognition, automatic Viola GPU firmware handoff from RAM, 60 compute unit support, and fixes for Code 43 and Boot Loop Guard: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1\n\nPlease test with fresh Install Files and the new PSWloader.elf and share how it runs on your setup."
+              }
+            ];
+            for (const a of actions) {
+              const { data: issue } = await github.rest.issues.get({
+                owner,
+                repo,
+                issue_number: a.num,
+              });
               const { data: comments } = await github.rest.issues.listComments({
                 owner,
                 repo,
-                issue_number: num,
+                issue_number: a.num,
                 per_page: 100,
               });
               const alreadyPosted = comments.some(c => (c.body || '').includes(marker));
@@ -40,18 +275,23 @@ jobs:
                 await github.rest.issues.createComment({
                   owner,
                   repo,
-                  issue_number: num,
-                  body: msg,
+                  issue_number: a.num,
+                  body: header + a.text,
                 });
-                console.log(`#${num}: commented`);
+                console.log('#' + a.num + ': commented');
               } else {
-                console.log(`#${num}: already notified`);
+                console.log('#' + a.num + ': already notified for ' + marker);
               }
-              await github.rest.issues.update({
+              const upd = {
                 owner,
                 repo,
-                issue_number: num,
-                labels: ['bug', 'waiting for feedback'],
-              });
-              console.log(`#${num}: labels set to [bug, waiting for feedback]`);
+                issue_number: a.num,
+                labels: a.labels,
+              };
+              if (a.state === 'closed') {
+                upd.state = 'closed';
+                if (a.state_reason) upd.state_reason = a.state_reason;
+              }
+              await github.rest.issues.update(upd);
+              console.log('#' + a.num + ': updated labels=[' + a.labels.join(', ') + '] state=' + (a.state || 'open'));
             }
