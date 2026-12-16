@@ -725,8 +725,13 @@ while ($true) {
     }
   }
   $newCpu = $cpu
-  if ($t -ge $CpuHighC -and $raw -ge $CpuHighC -and $cpu -gt $CpuMinPercent) { $newCpu = [Math]::Max($CpuMinPercent, $cpu - 10) }
-  elseif ($raw -le $CpuLowC -and $cpu -lt $CpuMaxPercent) { $newCpu = $CpuMaxPercent }   # v1.14.1: instant CPU recovery once live Tctl cools <= CpuLowC
+  if ($t -ge $CpuHighC -and $raw -ge $CpuHighC) {
+    $script:cpuHotTicks = [int]$script:cpuHotTicks + 1
+    if ($script:cpuHotTicks -ge 2 -and $cpu -gt $CpuMinPercent) { $newCpu = [Math]::Max($CpuMinPercent, $cpu - 10) }
+  } else {
+    $script:cpuHotTicks = 0
+    if ($raw -le $CpuLowC -and $cpu -lt $CpuMaxPercent) { $newCpu = $CpuMaxPercent }   # v1.14.1: instant CPU recovery once live Tctl cools <= CpuLowC
+  }
   if ($newCpu -ne $cpu) { W ([ordered]@{ event = 'cpu_max'; tctl_c = $t; tctl_raw_c = $raw; from = $cpu; to = $newCpu; user_max = $script:UserCpuMax }); $cpu = $newCpu; Update-CpuMax }
   if (((Get-Date) - $lastPlanPoll).TotalSeconds -ge 10) {   # v1.13.0: user plan value + Windows power mode
     $lastPlanPoll = Get-Date
@@ -881,13 +886,14 @@ while ($true) {
         $script:cpuWakeTicks = 0
       }
     }
-    if ($DriverHasBridge -and $WinMode -ne 'off') {   # v1.14.0: instant GPU bridge pause (>=75% busy, or >=55% during active PCVR for 90/120 Hz VSync frame pacing) with 45s transition hold
-      $brPauseThresh = if ($script:vrActive) { 550 } else { 750 }
-      if ($bp -ge $brPauseThresh) { $brHigh++; $brLow = 0 } elseif ($bp -lt 400) { $brLow++; $brHigh = 0 } else { $brHigh = 0; $brLow = 0 }
+    if ($DriverHasBridge -and $WinMode -ne 'off') {   # v1.18.0: only pause CPU boost bridge when GPU is truly saturated (>=93% for 6s); resume promptly <82%
+      $brPauseThresh = if ($script:vrActive) { 800 } else { 930 }
+      $brResumeThresh = if ($script:vrActive) { 650 } else { 820 }
+      if ($bp -ge $brPauseThresh) { $brHigh++; $brLow = 0 } elseif ($bp -lt $brResumeThresh) { $brLow++; $brHigh = 0 } else { $brHigh = 0; $brLow = 0 }
       $brElapsed = ((Get-Date) - $brLast).TotalSeconds
-      $pureCpuLoad = ($bp -lt 200 -and $cpuPct -ge 60)
-      if (-not $brPaused -and $brHigh -ge 1) { Set-BridgeReg 'CpuBridgePause' 1; $brPaused = $true; $brLast = Get-Date; W ([ordered]@{ event = 'bridge_pause'; reason = 'gpu_saturated'; gfx_busy_permille = $bp; tctl_c = $t }) }
-      elseif ($brPaused -and (($pureCpuLoad -and $brLow -ge 2) -or ($brLow -ge 22 -and $brElapsed -ge 45))) { Set-BridgeReg 'CpuBridgePause' 0; $brPaused = $false; $brLast = Get-Date; W ([ordered]@{ event = 'bridge_resume'; reason = $(if ($pureCpuLoad) { 'cpu_load' } else { 'gpu_idle' }); gfx_busy_permille = $bp; cpu_pct = [Math]::Round($cpuPct, 1); tctl_c = $t }) }
+      $pureCpuLoad = ($bp -lt 300 -and $cpuPct -ge 50)
+      if (-not $brPaused -and $brHigh -ge 3) { Set-BridgeReg 'CpuBridgePause' 1; $brPaused = $true; $brLast = Get-Date; W ([ordered]@{ event = 'bridge_pause'; reason = 'gpu_saturated'; gfx_busy_permille = $bp; tctl_c = $t }) }
+      elseif ($brPaused -and (($pureCpuLoad -and $brLow -ge 2) -or ($brLow -ge 3 -and $brElapsed -ge 10))) { Set-BridgeReg 'CpuBridgePause' 0; $brPaused = $false; $brLast = Get-Date; W ([ordered]@{ event = 'bridge_resume'; reason = $(if ($pureCpuLoad) { 'cpu_load' } else { 'gpu_idle' }); gfx_busy_permille = $bp; cpu_pct = [Math]::Round($cpuPct, 1); tctl_c = $t }) }
     }
   }
   # v1.17.0: PswMemGuard — keeps idle RAM <= 1.5 GB and frees maximum RAM/Shared-VRAM on game launch & during gaming
@@ -937,7 +943,7 @@ namespace PswMemGuard {
       "ApplicationFrameHost","UserOOBEBroker","backgroundTaskHost","PhoneExperienceHost","TiWorker",
       "TrustedInstaller","CompatTelRunner","MoUsoCoreWorker","SearchIndexer","SearchProtocolHost","SearchFilterHost",
       "mscorsvw","ngen","ngentask","smartscreen","sppsvc",
-      "spoolsv","WmiApSrv","dasHost","AggregatorHost","steamwebhelper","EpicWebHelper","Discord",
+      "spoolsv","WmiApSrv","dasHost","AggregatorHost","steam","steamservice","steamwebhelper","EpicGamesLauncher","EpicWebHelper","Battle.net","EADesktop","EABackgroundService","upc","GalaxyClient","XboxPcApp","XboxPcAppFT","GamingServices","Discord",
       "fontdrvhost","WUDFHost","SecurityHealthService","DefenderSessionHelper","DefenderAiPlatformHost","NisSrv",
       "cmd","PSWEdition","ps5-powerbutton","winrshost","SearchApp","LockApp"
     };
@@ -1023,10 +1029,25 @@ namespace PswMemGuard {
   if ('PswMemGuard.Native' -as [type]) {
     try {
       $mgNow = Get-Date
-      if (-not $script:mgStartAt) { $script:mgStartAt = $mgNow; $script:mgBootTrimDone = $false }
+      if (-not $script:mgStartAt) { $script:mgStartAt = $mgNow; $script:mgBootTrimDone = $false; $script:mgIdleCooldown = 60; $script:mgLowTicks = 0; $script:mgLastStartAt = $mgNow.AddMinutes(-10) }
       if (-not $script:mgLastTrim) { $script:mgLastTrim = $mgNow.AddMinutes(-10) }
-      $mgGameNow = ($bp -ge 250) -or [bool]$script:vrActive
-      $mgTrueIdle = (-not $mgGameNow) -and ($bp -lt 40) -and ($cpuPct -ge 0 -and $cpuPct -lt 15)
+      if (-not $script:mgIdleCooldown) { $script:mgIdleCooldown = 60 }
+      $mgActiveNow = ($bp -ge 250) -or [bool]$script:vrActive
+      if ($mgActiveNow) {
+        $script:mgLowTicks = 0
+        $mgGameNow = $true
+      } elseif ($script:mgWasGame) {
+        if ($bp -lt 100 -and -not $script:vrActive) {
+          $script:mgLowTicks = [int]$script:mgLowTicks + 1
+          $mgGameNow = ($script:mgLowTicks -lt 15)
+        } else {
+          $script:mgLowTicks = 0
+          $mgGameNow = $true
+        }
+      } else {
+        $mgGameNow = $false
+      }
+      $mgTrueIdle = (-not $mgGameNow) -and ($bp -lt 50) -and ($cpuPct -ge 0 -and $cpuPct -lt 22)
       $mgJustStartedGame = ($mgGameNow -and -not $script:mgWasGame)
       $mgJustExitedGame  = (-not $mgGameNow -and $script:mgWasGame)
       $script:mgWasGame = $mgGameNow
@@ -1034,23 +1055,39 @@ namespace PswMemGuard {
       $mgUsedMB  = [PswMemGuard.Native]::GetUsedPhysMB()
       $mgAvailMB = [PswMemGuard.Native]::GetAvailPhysMB()
       if ($mgJustStartedGame) {
-        $nTr = [PswMemGuard.Native]::TrimIdleBackground($true, $true, $false)
-        $script:mgLastTrim = $mgNow
-        W ([ordered]@{ event = 'memguard_game_start'; trimmed = $nTr; used_before_mb = $mgUsedMB; used_after_mb = [PswMemGuard.Native]::GetUsedPhysMB(); avail_after_mb = [PswMemGuard.Native]::GetAvailPhysMB() })
+        $script:mgPostGameCleanAt = $null
+        if (($mgNow - $script:mgLastStartAt).TotalSeconds -ge 60) {
+          $script:mgLastStartAt = $mgNow
+          $nTr = [PswMemGuard.Native]::TrimIdleBackground($true, $true, $false)
+          $script:mgLastTrim = $mgNow
+          W ([ordered]@{ event = 'memguard_game_start'; trimmed = $nTr; used_before_mb = $mgUsedMB; used_after_mb = [PswMemGuard.Native]::GetUsedPhysMB(); avail_after_mb = [PswMemGuard.Native]::GetAvailPhysMB() })
+        }
       } elseif ($mgJustExitedGame) {
         $nTr = [PswMemGuard.Native]::TrimIdleBackground($false, $true, ($mgTrueIdle -and $mgUsedMB -gt 1400))
         $script:mgLastTrim = $mgNow
+        $script:mgPostGameCleanAt = $mgNow.AddSeconds(15)
+        $script:mgIdleCooldown = 60
         W ([ordered]@{ event = 'memguard_game_exit'; trimmed = $nTr; used_after_mb = [PswMemGuard.Native]::GetUsedPhysMB() })
+      } elseif ($script:mgPostGameCleanAt -and $mgNow -ge $script:mgPostGameCleanAt -and (-not $mgGameNow) -and ($bp -lt 60)) {
+        $script:mgPostGameCleanAt = $null
+        $nTr = [PswMemGuard.Native]::TrimIdleBackground($false, $true, $true)
+        $script:mgLastTrim = $mgNow
+        $afterMB = [PswMemGuard.Native]::GetUsedPhysMB()
+        W ([ordered]@{ event = 'memguard_postgame_clean'; trimmed = $nTr; used_before_mb = $mgUsedMB; used_after_mb = $afterMB })
       } elseif (-not $script:mgBootTrimDone -and $mgTrueIdle -and ($mgNow - $script:mgStartAt).TotalSeconds -ge 20) {
         $script:mgBootTrimDone = $true
         $nTr = [PswMemGuard.Native]::TrimIdleBackground($false, $true, ($mgUsedMB -gt 1400))
         $script:mgLastTrim = $mgNow
+        $script:mgIdleCooldown = 60
         W ([ordered]@{ event = 'memguard_idle'; reason = 'boot'; trimmed = $nTr; used_before_mb = $mgUsedMB; used_after_mb = [PswMemGuard.Native]::GetUsedPhysMB() })
-      } elseif ($mgTrueIdle -and (($mgUsedMB -gt 1450 -and $mgElapsed -ge 45) -or $mgElapsed -ge 150)) {
+      } elseif ($mgTrueIdle -and (($mgUsedMB -gt 1450 -and $mgElapsed -ge $script:mgIdleCooldown) -or $mgElapsed -ge 150)) {
         $nTr = [PswMemGuard.Native]::TrimIdleBackground($false, $true, ($mgUsedMB -gt 1450))
         $script:mgLastTrim = $mgNow
+        $afterMB = [PswMemGuard.Native]::GetUsedPhysMB()
+        $freedMB = $mgUsedMB - $afterMB
+        $script:mgIdleCooldown = if ($freedMB -ge 48) { 60 } else { 120 }
         if ($mgUsedMB -gt 1450 -or $nTr -gt 0) {
-          W ([ordered]@{ event = 'memguard_idle'; reason = 'periodic'; trimmed = $nTr; used_before_mb = $mgUsedMB; used_after_mb = [PswMemGuard.Native]::GetUsedPhysMB() })
+          W ([ordered]@{ event = 'memguard_idle'; reason = 'periodic'; trimmed = $nTr; used_before_mb = $mgUsedMB; used_after_mb = $afterMB })
         }
       } elseif ($mgGameNow -and (($mgAvailMB -lt 3072 -and $mgElapsed -ge 60) -or $mgElapsed -ge 120)) {
         [void][PswMemGuard.Native]::TrimIdleBackground($true, $true, $false)

@@ -31,6 +31,7 @@
 
 /* ms-tpm-20-ref platform & TPM entry points */
 extern int  _plat__NVEnable(void *platParameter, size_t paramSize);
+extern int  _plat__NVNeedsManufacture(void);
 extern void _plat__NVDisable(void *platParameter, size_t paramSize);
 extern int  _plat__Signal_PowerOn(void);
 extern void _plat__Signal_PowerOff(void);
@@ -247,18 +248,34 @@ static int InitTpmEngine(void) {
     _chdir(PS5TPM_STATE_DIR);
 
     _plat__NVEnable(NULL, 0);
-    int manuf = TPM_Manufacture(1); /* 0=OK, 1=ALREADY_DONE */
-    if (manuf != 0 && manuf != 1) {
-        TPM_Manufacture(0);
+    if (_plat__NVNeedsManufacture()) {
+        int manuf = TPM_Manufacture(1); /* 0=OK, 1=ALREADY_DONE */
+        if (manuf != 0 && manuf != 1) {
+            TPM_Manufacture(0);
+        }
     }
     _plat__Signal_PowerOn();
     _TPM_Init();
 
-    /* Run initial TPM2_Startup(CLEAR) + SelfTest(YES) so TPM is immediately operational */
+    /* Run initial TPM2_Startup(CLEAR) + SelfTest(YES) so TPM is immediately operational;
+     * if existing NVChip failed integrity/startup, self-heal with a clean manufacture. */
     uint8_t su[12] = { 0x80, 0x01, 0x00, 0x00, 0x00, 0x0C, 0x00, 0x00, 0x01, 0x44, 0x00, 0x00 };
     uint8_t st[11] = { 0x80, 0x01, 0x00, 0x00, 0x00, 0x0B, 0x00, 0x00, 0x01, 0x43, 0x01 };
     uint8_t rsp[CRB_BUF_MAX]; uint32_t rLen = 0;
-    ExecTpm(su, sizeof(su), rsp, &rLen);
+    uint32_t suRc = ExecTpm(su, sizeof(su), rsp, &rLen);
+    if (suRc != 0 && suRc != 0x00000100u) {
+        /* First retry non-destructively after reset before regenerating seeds via TPM_Manufacture */
+        _plat__Signal_PowerOn();
+        _TPM_Init();
+        suRc = ExecTpm(su, sizeof(su), rsp, &rLen);
+    }
+    if (suRc != 0 && suRc != 0x00000100u) {
+        int manuf = TPM_Manufacture(1);
+        if (manuf != 0 && manuf != 1) TPM_Manufacture(0);
+        _plat__Signal_PowerOn();
+        _TPM_Init();
+        ExecTpm(su, sizeof(su), rsp, &rLen);
+    }
     ExecTpm(st, sizeof(st), rsp, &rLen);
     ProvisionEkCertificate();
     return 0;
@@ -339,6 +356,11 @@ static void RunBridgeLoop(void) {
     }
 
     if (hDev != INVALID_HANDLE_VALUE) CloseHandle(hDev);
+    /* Commit orderly TPM state to NVChip on service stop/shutdown if not already shut down */
+    {
+        uint8_t sd[12] = { 0x80, 0x01, 0x00, 0x00, 0x00, 0x0C, 0x00, 0x00, 0x01, 0x45, 0x00, 0x00 };
+        ExecTpm(sd, sizeof(sd), NULL, NULL);
+    }
     _plat__Signal_PowerOff();
     _plat__NVDisable(NULL, 0);
 }

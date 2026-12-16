@@ -38,10 +38,17 @@ static RING gCmd, gEv, gEp0, gIntIn, gBulkIn, gBulkOut;
 static ULONGLONG gErstPa, gDcbaaPa, gOutPa, gInPa, gBufPa; static ULONGLONG *gDcbaa; static UCHAR *gOutCtx, *gInCtx, *gBuf;
 static UCHAR gEpInt, gEpBin, gEpBout, gIvInt, gCfgVal; static USHORT gMpsInt, gMpsBin, gMpsBout;
 static ULONG gDciInt, gDciBin, gDciBout;
-static PVOID gPages[48]; static ULONG gNPages; static BOOLEAN gRunning;
+static PVOID gPages[64]; static ULONG gNPages; static BOOLEAN gRunning;
 static HANDLE gLog; static ULONG gLogged;
 static ULONG gNEv, gNAclIn, gNAclOut, gNCmd, gNDrop, gNErr;
 static struct ps5_iw620_bt_quirks gIwQuirks;
+static BOOLEAN gLkReplyPending;
+static UCHAR gLkReplyCmd[PS5_IW620_LK_REPLY_CMD_LEN];
+static void ClearPendingLkReply(void)
+{
+    gLkReplyPending = FALSE;
+    RtlSecureZeroMemory(gLkReplyCmd, sizeof(gLkReplyCmd));
+}
 static ULONG RegReadDword(PCWSTR name, ULONG defVal)
 {
     UNICODE_STRING kp, vn; OBJECT_ATTRIBUTES oa; HANDLE h = NULL; ULONG out = defVal;
@@ -60,13 +67,15 @@ static ULONG RegReadDword(PCWSTR name, ULONG defVal)
 }
 typedef struct { ULONG code, major, outLen, inLen; LONG st; } IOTR; static IOTR gIoTr[32]; static volatile LONG gIoTrN, gIoTrShown;   /* v0.3 */
 static volatile LONG gIoN[6], gIoOther; static volatile LONG gIoLastCode, gIoLastSt, gIoLastOut, gIoLastIn;   /* v0.2: IOCTL counters (any IRQL) */
-/* buffers inside gBuf (one page): 0 control data, 1024 interrupt IN (event), 2048 bulk IN (ACL, 1024 bytes + 4) */
-#define EVB (gBuf + 1024)
-#define EVP (gBufPa + 1024)
+/* buffers: gBuf control data, gEvBuf 8x512B interrupt IN (event) slots, gAclBuf 8x512B bulk IN (ACL) slots */
+#define RX_SLOTS 8
+#define RX_SLOT_STRIDE 512
+static UCHAR *gEvBuf;  static ULONGLONG gEvPa;       /* dedicated page for interrupt IN (event) RX ring */
 static UCHAR *gAclBuf; static ULONGLONG gAclPa;      /* separate page for ACL IN (up to 4096) */
 static UCHAR *gOutBuf; static ULONGLONG gOutBufPa;   /* separate page for ACL OUT / command data */
 #define ACL_IN_MAX 1028
-static ULONG gEvArmed, gAclArmed;
+static ULONG gEvArmedMask, gAclArmedMask;
+static ULONGLONG gEvTrbPa[RX_SLOTS], gAclTrbPa[RX_SLOTS];
 static UCHAR gEvAsm[260]; static ULONG gEvAsmLen;    /* event reassembly across interrupt transfers (one packet each) */
 static UCHAR gAclAsm[ACL_IN_MAX + 512]; static ULONG gAclAsmLen;   /* ACL reassembly across bulk packets */
 
@@ -93,7 +102,7 @@ static void LogOpen(void)
     RtlInitUnicodeString(&p, L"\\??\\C:\\PSWloader\\logs\\ps5btx.log");
     InitializeObjectAttributes(&oa, &p, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
     if (!NT_SUCCESS(ZwCreateFile(&gLog, FILE_APPEND_DATA | SYNCHRONIZE, &oa, &io, NULL, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ,
-                                 FILE_OPEN_IF, FILE_SYNCHRONOUS_IO_NONALERT | FILE_WRITE_THROUGH, NULL, 0))) gLog = NULL;
+                                 FILE_OPEN_IF, FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0))) gLog = NULL;
 }
 static void LogHex(const char *tag, UCHAR type, const UCHAR *d, ULONG n)
 {
@@ -200,7 +209,7 @@ static PVOID Page(ULONGLONG *pa)
     PVOID v = MmAllocateContiguousMemorySpecifyCache(PAGE_SIZE, lo, hi, b, MmNonCached);
     if (!v) return NULL;
     RtlZeroMemory(v, PAGE_SIZE); *pa = (ULONGLONG)MmGetPhysicalAddress(v).QuadPart;
-    if (gNPages < 48) gPages[gNPages++] = v;
+    if (gNPages < 64) gPages[gNPages++] = v;
     return v;
 }
 static int RingInit(RING *r)
@@ -328,8 +337,8 @@ static int DeviceUp(void)
     Sleep(20000);
     TRB e; if (Command(0, 0, 0, 9 << 10, &e)) return -1; gSlot = e.d[3] >> 24;
     gOutCtx = (UCHAR *)Page(&gOutPa); gInCtx = (UCHAR *)Page(&gInPa); gBuf = (UCHAR *)Page(&gBufPa);
-    gAclBuf = (UCHAR *)Page(&gAclPa); gOutBuf = (UCHAR *)Page(&gOutBufPa);
-    if (!gOutCtx || !gInCtx || !gBuf || !gAclBuf || !gOutBuf || RingInit(&gEp0)) return -1;
+    gEvBuf = (UCHAR *)Page(&gEvPa); gAclBuf = (UCHAR *)Page(&gAclPa); gOutBuf = (UCHAR *)Page(&gOutBufPa);
+    if (!gOutCtx || !gInCtx || !gBuf || !gEvBuf || !gAclBuf || !gOutBuf || RingInit(&gEp0)) return -1;
     gDcbaa[gSlot] = gOutPa;
     gMps0 = gSpeed == 3 ? 64 : gSpeed == 2 ? 8 : 64;
     ULONG *icc = (ULONG *)Ctx(gInCtx, 0), *sl = (ULONG *)Ctx(gInCtx, 1), *ep0 = (ULONG *)Ctx(gInCtx, 2);
@@ -389,6 +398,7 @@ static int DeviceUp(void)
 }
 
 static void ArmEvent(void);
+static ULONG FindRxSlot(const ULONGLONG *trbPa, ULONG mask, ULONG count, ULONGLONG ptr);
 static void FreeRings(void);
 static void MtkBtInit(int allowReset);
 
@@ -428,11 +438,16 @@ static int MtkProbeHciReset(void)
         LogF("mtk: hci_reset probe timed out on ep %02x", gEpInt);
         return -1;
     }
-    gEvArmed = 0;
+    ULONGLONG ptr = (ULONGLONG)ev.d[0] | ((ULONGLONG)ev.d[1] << 32);
+    ULONG s = FindRxSlot(gEvTrbPa, gEvArmedMask, RX_SLOTS, ptr);
+    const UCHAR *buf = (s < RX_SLOTS) ? (gEvBuf + (ULONGLONG)s * RX_SLOT_STRIDE) : gEvBuf;
+    if (s < RX_SLOTS) gEvArmedMask &= ~(1UL << s);
     ULONG cc = ev.d[2] >> 24;
-    ULONG n = (cc == 1 || cc == 13) ? (gMpsInt - (ev.d[2] & 0xFFFFFF)) : 0;
+    ULONG evCap = (gMpsInt <= RX_SLOT_STRIDE) ? gMpsInt : RX_SLOT_STRIDE;
+    ULONG rem = ev.d[2] & 0xFFFFFF;
+    ULONG n = ((cc == 1 || cc == 13) && rem <= evCap) ? (evCap - rem) : 0;
     LogF("mtk: hci_reset probe ok (cc=%u len=%u first=%02x %02x %02x)",
-         cc, n, n > 0 ? EVB[0] : 0, n > 1 ? EVB[1] : 0, n > 2 ? EVB[2] : 0);
+         cc, n, n > 0 ? buf[0] : 0, n > 1 ? buf[1] : 0, n > 2 ? buf[2] : 0);
     return (cc == 1 || cc == 13) ? 0 : -1;
 }
 static void MtkSubsysReset7925(void)
@@ -618,50 +633,86 @@ static void Deliver(UCHAR type, const UCHAR *d, ULONG n)
     else gNDrop++;
     KeReleaseSpinLock(&gFifoLock, q);
 }
+static ULONG FindRxSlot(const ULONGLONG *trbPa, ULONG mask, ULONG count, ULONGLONG ptr)
+{
+    for (ULONG s = 0; s < count; s++) {
+        if ((mask & (1UL << s)) && trbPa[s] == ptr) return s;
+    }
+    return count;
+}
+static ULONG AclSlotStride(void) { return (gMpsBin > RX_SLOT_STRIDE) ? 1024u : RX_SLOT_STRIDE; }
+static ULONG AclSlotCount(void) { ULONG st = AclSlotStride(); ULONG n = PAGE_SIZE / st; return n > RX_SLOTS ? RX_SLOTS : n; }
 static void ArmEvent(void)
 {
-    if (gEvArmed) return;
-    RingPush(&gIntIn, (ULONG)EVP, (ULONG)(EVP >> 32), gMpsInt, (1 << 10) | (1 << 5) | (1 << 2)); KeMemoryBarrier();   /* one packet, like btusb */
-    XW(gDb + 4 * gSlot, gDciInt); gEvArmed = 1;
+    int armed = 0;
+    if (!gRunning || !gSlot || !gEvBuf || !gMpsInt) return;
+    ULONG xferLen = (gMpsInt <= RX_SLOT_STRIDE) ? gMpsInt : RX_SLOT_STRIDE;
+    for (ULONG s = 0; s < RX_SLOTS; s++) {
+        if (gEvArmedMask & (1UL << s)) continue;
+        ULONGLONG pa = gEvPa + (ULONGLONG)s * RX_SLOT_STRIDE;
+        gEvTrbPa[s] = RingPush(&gIntIn, (ULONG)pa, (ULONG)(pa >> 32), xferLen, (1 << 10) | (1 << 5) | (1 << 2));
+        gEvArmedMask |= (1UL << s);
+        armed = 1;
+    }
+    if (armed) { KeMemoryBarrier(); XW(gDb + 4 * gSlot, gDciInt); }
 }
 static void ArmAcl(void)
 {
-    if (gAclArmed) return;
-    RingPush(&gBulkIn, (ULONG)gAclPa, (ULONG)(gAclPa >> 32), gMpsBin, (1 << 10) | (1 << 5) | (1 << 2)); KeMemoryBarrier();   /* one packet */
-    XW(gDb + 4 * gSlot, gDciBin); gAclArmed = 1;
+    int armed = 0;
+    if (!gRunning || !gSlot || !gAclBuf || !gMpsBin) return;
+    ULONG count = AclSlotCount(), stride = AclSlotStride();
+    ULONG xferLen = (gMpsBin <= stride) ? gMpsBin : stride;
+    for (ULONG s = 0; s < count; s++) {
+        if (gAclArmedMask & (1UL << s)) continue;
+        ULONGLONG pa = gAclPa + (ULONGLONG)s * stride;
+        gAclTrbPa[s] = RingPush(&gBulkIn, (ULONG)pa, (ULONG)(pa >> 32), xferLen, (1 << 10) | (1 << 5) | (1 << 2));
+        gAclArmedMask |= (1UL << s);
+        armed = 1;
+    }
+    if (armed) { KeMemoryBarrier(); XW(gDb + 4 * gSlot, gDciBin); }
 }
 static void Dispatch(TRB *e)
 {
     ULONG t = (e->d[3] >> 10) & 0x3F, dci = (e->d[3] >> 16) & 0x1F, cc = e->d[2] >> 24;
     if (t != 32) return;                                 /* port status etc. */
     if (dci == gDciInt) {
-        ULONG n = gMpsInt - (e->d[2] & 0xFFFFFF); gEvArmed = 0;
+        ULONGLONG ptr = (ULONGLONG)e->d[0] | ((ULONGLONG)e->d[1] << 32);
+        ULONG s = FindRxSlot(gEvTrbPa, gEvArmedMask, RX_SLOTS, ptr);
+        const UCHAR *slotBuf = (s < RX_SLOTS) ? (gEvBuf + (ULONGLONG)s * RX_SLOT_STRIDE) : gEvBuf;
+        if (s < RX_SLOTS) gEvArmedMask &= ~(1UL << s);
+        ULONG cap = (gMpsInt <= RX_SLOT_STRIDE) ? gMpsInt : RX_SLOT_STRIDE;
+        ULONG rem = e->d[2] & 0xFFFFFF;
+        ULONG n = (rem <= cap) ? (cap - rem) : 0;
         if (cc == 1 || cc == 13) {
-            for (ULONG i = 0; i < n && gEvAsmLen < sizeof gEvAsm; i++) gEvAsm[gEvAsmLen++] = EVB[i];
+            for (ULONG i = 0; i < n && gEvAsmLen < sizeof gEvAsm; i++) gEvAsm[gEvAsmLen++] = slotBuf[i];
+            if (!gStop) ArmEvent();
             while (gEvAsmLen >= 2 && gEvAsmLen >= 2u + gEvAsm[1]) {   /* complete event(s) */
                 ULONG len = 2u + gEvAsm[1];
                 UCHAR lkCmd[PS5_IW620_LK_REPLY_CMD_LEN];
                 ULONGLONG nowMs = KeQueryInterruptTime() / 10000ULL;
                 enum ps5_iw620_bt_action act = ps5_iw620_bt_filter_event(&gIwQuirks, gEvAsm, len, nowMs, lkCmd);
                 if (act == PS5_BT_INJECT_LK_REPLY) {
-                    LogF("iw620: repeated link key request for %02x:%02x:%02x:%02x:%02x:%02x -> replying directly",
-                         lkCmd[8], lkCmd[7], lkCmd[6], lkCmd[5], lkCmd[4], lkCmd[3]);
-                    if (Control(0x20, 0, 0, 0, PS5_IW620_LK_REPLY_CMD_LEN, 0, lkCmd, NULL)) {
-                        gIwQuirks.pending_reply_cc = 0;
-                        gNErr++;
-                        LogF("iw620: link key reply control transfer failed");
-                    }
+                    RtlCopyMemory(gLkReplyCmd, lkCmd, sizeof(gLkReplyCmd));
+                    gLkReplyPending = TRUE;
                     RtlSecureZeroMemory(lkCmd, sizeof(lkCmd));
                 } else if (act == PS5_BT_PASS) {
                     Deliver(HciPacketEvent, gEvAsm, len);
                 }
                 RtlMoveMemory(gEvAsm, gEvAsm + len, gEvAsmLen - len); gEvAsmLen -= len;
             }
-        } else { gNErr++; gEvAsmLen = 0; }
+        } else { gNErr++; gEvAsmLen = 0; if (!gStop) ArmEvent(); }
     } else if (dci == gDciBin) {
-        ULONG n = gMpsBin - (e->d[2] & 0xFFFFFF); gAclArmed = 0;
+        ULONGLONG ptr = (ULONGLONG)e->d[0] | ((ULONGLONG)e->d[1] << 32);
+        ULONG count = AclSlotCount(), stride = AclSlotStride();
+        ULONG s = FindRxSlot(gAclTrbPa, gAclArmedMask, count, ptr);
+        const UCHAR *slotBuf = (s < count) ? (gAclBuf + (ULONGLONG)s * stride) : gAclBuf;
+        if (s < count) gAclArmedMask &= ~(1UL << s);
+        ULONG cap = (gMpsBin <= stride) ? gMpsBin : stride;
+        ULONG rem = e->d[2] & 0xFFFFFF;
+        ULONG n = (rem <= cap) ? (cap - rem) : 0;
         if (cc == 1 || cc == 13) {
-            for (ULONG i = 0; i < n && gAclAsmLen < sizeof gAclAsm; i++) gAclAsm[gAclAsmLen++] = gAclBuf[i];
+            for (ULONG i = 0; i < n && gAclAsmLen < sizeof gAclAsm; i++) gAclAsm[gAclAsmLen++] = slotBuf[i];
+            if (!gStop) ArmAcl();
             while (gAclAsmLen >= 4) {
                 ULONG len = 4u + (gAclAsm[2] | (ULONG)gAclAsm[3] << 8);
                 if (len > ACL_IN_MAX) { gNErr++; gAclAsmLen = 0; break; }          /* lost sync: drop */
@@ -669,7 +720,7 @@ static void Dispatch(TRB *e)
                 Deliver(HciPacketAclData, gAclAsm, len);
                 RtlMoveMemory(gAclAsm, gAclAsm + len, gAclAsmLen - len); gAclAsmLen -= len;
             }
-        } else { gNErr++; gAclAsmLen = 0; }
+        } else { gNErr++; gAclAsmLen = 0; if (!gStop) ArmAcl(); }
     }
 }
 static void FreeRings(void)
@@ -677,7 +728,8 @@ static void FreeRings(void)
     Halt();
     for (ULONG i = 0; i < gNPages; i++) MmFreeContiguousMemorySpecifyCache(gPages[i], PAGE_SIZE, MmNonCached);
     gNPages = 0;
-    gEvArmed = gAclArmed = 0;
+    gEvArmedMask = gAclArmedMask = 0;
+    gEvBuf = gAclBuf = NULL; gEvPa = gAclPa = 0;
     gEvAsmLen = gAclAsmLen = 0;
     gSlot = gPort = 0;
 }
@@ -692,9 +744,26 @@ static int RecoverController(const char *why)
     }
     if (gVid == 0x0E8D) MtkBtInit(1);
     ps5_iw620_bt_clear_key(&gIwQuirks);
+    ClearPendingLkReply();
     ArmEvent(); ArmAcl();
     LogF("recover: ok (slot %u port %u)", gSlot, gPort);
     return 0;
+}
+/* Deferred outside Dispatch/WaitEvent so EP0 gBuf and ring state are never re-entered while a Control() transfer is active. */
+static void FlushPendingLkReply(void)
+{
+    UCHAR cmd[PS5_IW620_LK_REPLY_CMD_LEN];
+    if (!gLkReplyPending || gStop) return;
+    RtlCopyMemory(cmd, gLkReplyCmd, sizeof(cmd));
+    ClearPendingLkReply();
+    LogF("iw620: repeated link key request for %02x:%02x:%02x:%02x:%02x:%02x -> replying directly",
+         cmd[8], cmd[7], cmd[6], cmd[5], cmd[4], cmd[3]);
+    if (Control(0x20, 0, 0, 0, PS5_IW620_LK_REPLY_CMD_LEN, 0, cmd, NULL)) {
+        gIwQuirks.pending_reply_cc = 0;
+        gNErr++;
+        LogF("iw620: link key reply control transfer failed");
+    }
+    RtlSecureZeroMemory(cmd, sizeof(cmd));
 }
 /* one write request: command or ACL; runs on the poll thread */
 static NTSTATUS DoWrite(WDFREQUEST r)
@@ -735,15 +804,16 @@ static NTSTATUS DoWrite(WDFREQUEST r)
 static VOID PollThread(PVOID ctx)
 {
     UNREFERENCED_PARAMETER(ctx);
-    LARGE_INTEGER ms1; ms1.QuadPart = -10000; ULONG tick = 0, recFail = 0;
+    LARGE_INTEGER ms1; ms1.QuadPart = -10000; ULONG tick = 0, recFail = 0, lastDrop = 0, lastErr = 0;
     ExSetTimerResolution(10000, TRUE);
     while (!gStop) {
-        if (!gLog && tick % 1000 == 0) { LogOpen(); if (gLog) LogF("==== ps5btx v0.10.4 log opened late (boot start: C: was not ready)"); }   /* v0.10.4 */
+        if (!gLog && tick % 1000 == 0) { LogOpen(); if (gLog) LogF("==== ps5btx v0.10.6 log opened late (boot start: C: was not ready)"); }
         WDFREQUEST r;
         while (NT_SUCCESS(WdfIoQueueRetrieveNextRequest(gWriteQ, &r))) {   /* v0.4: Information = sizeof(ULONG) (bytes written in the output) */
             NTSTATUS ws = DoWrite(r); WdfRequestCompleteWithInformation(r, ws, NT_SUCCESS(ws) ? sizeof(ULONG) : 0); }
         ArmEvent(); ArmAcl();
         TRB e; while (EvPeek(&e)) Dispatch(&e);
+        FlushPendingLkReply();
         ULONG st = OPR(4);
         ULONG psc = gPort ? OPR(0x400 + 0x10 * (gPort - 1)) : 0;
         if ((st & ((1 << 2) | (1 << 12))) || st == 0xFFFFFFFF || (gPort && (psc & 3) != 3)) {
@@ -754,11 +824,16 @@ static VOID PollThread(PVOID ctx)
         recFail = 0;
         while (gIoTrShown < gIoTrN && gIoTrShown < 32) { IOTR *t = &gIoTr[gIoTrShown];
             LogF("ioctl #%d: code %08x (fn %03x) major %u out %u in %u", gIoTrShown, t->code, (t->code >> 2) & 0xFFF, t->major, t->outLen, t->inLen); gIoTrShown++; }
-        if (++tick % 60000 == 0 || (tick < 60000 && tick % 3000 == 0))
+        ++tick;
+        if ((tick < 60000 && tick % 3000 == 0) ||
+            (tick % 60000 == 0 && (gNDrop != lastDrop || gNErr != lastErr))) {
+            lastDrop = gNDrop;
+            lastErr = gNErr;
             LogF("stats: events %u acl in %u acl out %u cmds %u dropped %u errors %u | iw620 le_feat %u le_cmd %u lk_fix %u lk_cc %u | ioctl ver %d setver %d caps %d write %d read %d other %d last %08x major %d out %d in %d | fifo %u",
                  gNEv, gNAclIn, gNAclOut, gNCmd, gNDrop, gNErr,
                  gIwQuirks.masked_le_features, gIwQuirks.masked_le_cmds, gIwQuirks.lk_replied, gIwQuirks.lk_cc_absorbed,
                  gIoN[0], gIoN[1], gIoN[2], gIoN[3], gIoN[4], gIoOther, gIoLastCode, gIoLastSt, gIoLastOut, gIoLastIn, gFifoCount);
+        }
         KeWaitForSingleObject(&gWake, Executive, KernelMode, FALSE, &ms1);
     }
     ExSetTimerResolution(0, FALSE);
@@ -855,7 +930,7 @@ static void FreeAll(void)
 static NTSTATUS PrepareHw(WDFDEVICE dev, WDFCMRESLIST raw, WDFCMRESLIST tr)
 {
     UNREFERENCED_PARAMETER(raw);
-    LogOpen(); LogF("==== ps5btx v0.10.4 start");
+    LogOpen(); LogF("==== ps5btx v0.10.6 start");
     for (ULONG i = 0; i < WdfCmResourceListGetCount(tr); i++) {
         PCM_PARTIAL_RESOURCE_DESCRIPTOR d = WdfCmResourceListGetDescriptor(tr, i);
         if (d->Type == CmResourceTypeMemory && !gXhci && d->u.Memory.Length >= 0x130000) {
@@ -899,6 +974,7 @@ static NTSTATUS ReleaseHw(WDFDEVICE dev, WDFCMRESLIST tr)
     UNREFERENCED_PARAMETER(dev); UNREFERENCED_PARAMETER(tr);
     if (gThread) { gStop = 1; KeSetEvent(&gWake, 0, FALSE); KeWaitForSingleObject(gThread, Executive, KernelMode, FALSE, NULL); ObDereferenceObject(gThread); gThread = NULL; }
     ps5_iw620_bt_clear_key(&gIwQuirks);
+    ClearPendingLkReply();
     LogF("stop: events %u acl in %u acl out %u cmds %u dropped %u errors %u | iw620 le_feat %u le_cmd %u lk_fix %u",
          gNEv, gNAclIn, gNAclOut, gNCmd, gNDrop, gNErr,
          gIwQuirks.masked_le_features, gIwQuirks.masked_le_cmds, gIwQuirks.lk_replied);
@@ -924,6 +1000,7 @@ static NTSTATUS D0Exit(WDFDEVICE dev, WDF_POWER_DEVICE_STATE target)
     LogF("d0exit: entering D%d", (int)(target - WdfPowerDeviceD0));
     if (gThread) { gStop = 1; KeSetEvent(&gWake, 0, FALSE); KeWaitForSingleObject(gThread, Executive, KernelMode, FALSE, NULL); ObDereferenceObject(gThread); gThread = NULL; }
     ps5_iw620_bt_clear_key(&gIwQuirks);
+    ClearPendingLkReply();
     FreeRings();
     return STATUS_SUCCESS;
 }

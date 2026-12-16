@@ -830,7 +830,7 @@ static BOOLEAN WcsContainsI (PCWSTR Hay, PCWSTR Needle)
   return FALSE;
 }
 
-static BOOLEAN IsPs5ProXhci (PDEVICE_OBJECT Pdo)
+static BOOLEAN IsPs5Xhci (PDEVICE_OBJECT Pdo)
 {
   WCHAR HwIds[256];
   ULONG Len = 0;
@@ -839,7 +839,8 @@ static BOOLEAN IsPs5ProXhci (PDEVICE_OBJECT Pdo)
     return FALSE;
   }
   for (PCWSTR P = HwIds; *P != 0; P += wcslen (P) + 1) {
-    if (WcsContainsI (P, L"VEN_1022&DEV_13DE") || WcsContainsI (P, L"VEN_1022&DEV_13DD")) {
+    if (WcsContainsI (P, L"VEN_1022&DEV_13DE") || WcsContainsI (P, L"VEN_1022&DEV_13DD") ||
+        WcsContainsI (P, L"VEN_1022&DEV_13ED") || WcsContainsI (P, L"VEN_1022&DEV_13EE")) {
       return TRUE;
     }
   }
@@ -1079,11 +1080,11 @@ static NTSTATUS AddDevice (PDRIVER_OBJECT Drv, PDEVICE_OBJECT Pdo)
                   EnumName[0] == L'P' && EnumName[1] == L'C' && EnumName[2] == L'I' && EnumName[3] == 0;
   BOOLEAN IsProxyBus = NT_SUCCESS (IoGetDeviceProperty (Pdo, DevicePropertyBusNumber, sizeof (BusNum), &BusNum, &BusLen)) &&
                        BusNum == PROXY_BUS;
-  BOOLEAN IsProXhci = IsPci && !IsProxyBus && IsPs5ProXhci (Pdo);
-  if (!IsPci || (!IsProxyBus && !IsProXhci)) {
+  BOOLEAN IsXhci = IsPci && !IsProxyBus && IsPs5Xhci (Pdo);
+  if (!IsPci || (!IsProxyBus && !IsXhci)) {
     return STATUS_SUCCESS;
   }
-  if (IsProXhci) {
+  if (IsXhci) {
     EnsurePdoMsiLimitCpu0 (Pdo);
   } else {
     EnsurePdoMsiLimit (Pdo);
@@ -1094,9 +1095,9 @@ static NTSTATUS AddDevice (PDRIVER_OBJECT Drv, PDEVICE_OBJECT Pdo)
   PFDX F = (PFDX)D->DeviceExtension;
   RtlZeroMemory (F, sizeof (*F));
   F->Self = D; F->Pdo = Pdo;
-  F->ClampOnly = IsProXhci;
-  if (IsProXhci) {
-    LOGP ("AddDevice: PS5 Pro xHCI (1022:13DE/13DD) -> ClampOnly (1 MSI on CPU 0)\n");
+  F->ClampOnly = IsXhci;
+  if (IsXhci) {
+    LOGP ("AddDevice: PS5 xHCI (1022:13DE/13DD/13ED/13EE) -> ClampOnly (1 MSI on CPU 0)\n");
   }
   IoInitializeRemoveLock (&F->RemoveLock, TAG, 0, 0);
   KeInitializeSpinLock (&F->SfcLock);
@@ -1157,7 +1158,7 @@ NTSTATUS DriverEntry (PDRIVER_OBJECT Drv, PUNICODE_STRING RegPath)
     if (gFormatOk) RtlQueryRegistryValues (RTL_REGISTRY_ABSOLUTE, Path, Q3, NULL, NULL);
     if (gDevCtlMode > 2) gDevCtlMode = 0;
   }
-  LOGP ("v0.9.6 msi-mode %lu, format %s (addr %08lx data %08lx kind %lu)\n", gUseMsi, gFormatOk ? "ok" : "MISSING/INCONSISTENT - will not arm", gAddrTemplate, gDataTemplate, gDestKind);
+  LOGP ("v0.9.7 msi-mode %lu, format %s (addr %08lx data %08lx kind %lu)\n", gUseMsi, gFormatOk ? "ok" : "MISSING/INCONSISTENT - will not arm", gAddrTemplate, gDataTemplate, gDestKind);
   for (ULONG I = 0; I <= IRP_MJ_MAXIMUM_FUNCTION; I++) Drv->MajorFunction[I] = PassThrough;
   Drv->MajorFunction[IRP_MJ_PNP] = DispatchPnp;
   Drv->MajorFunction[IRP_MJ_POWER] = DispatchPower;

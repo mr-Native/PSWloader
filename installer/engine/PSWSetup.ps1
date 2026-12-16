@@ -600,11 +600,15 @@ function Get-ProxyNetInstanceKeys {
   foreach ($dev in Get-ChildItem "$CS\Enum\PCI" -ErrorAction SilentlyContinue) {
     foreach ($inst in Get-ChildItem $dev.PSPath -ErrorAction SilentlyContinue) {
       $p = Get-ItemProperty $inst.PSPath -ErrorAction SilentlyContinue
-      if (-not $p -or ([string]$p.LocationInformation) -notmatch '\(64,\d+,\d+\)\s*$') { continue }
-      if ((@($p.CompatibleIDs) -join "`n") -notmatch '(?i)PCI\\CC_02') { continue }
+      if (-not $p) { continue }
       if ([string]$p.Service -in @('ps5gbe', 'ps5wifi')) { continue }
+      $hw = (@($p.HardwareID) -join "`n")
+      $comp = (@($p.CompatibleIDs) -join "`n")
+      $isMtkWifi = ($hw -match '(?i)PCI\\VEN_14C3&DEV_(7961|7921|7922|7925|0608|0616)')
+      $isBus64Net = (([string]$p.LocationInformation -match '\(64,\d+,\d+\)\s*$') -and ($comp -match '(?i)PCI\\CC_02'))
+      if (-not $isMtkWifi -and -not $isBus64Net) { continue }
       $out += "$CS\Enum\PCI\$($dev.PSChildName)\$($inst.PSChildName)" } }
-  $out
+  @($out | Select-Object -Unique)
 }
 $Comp.NetMsi = @{ Default = $true; Phase = 2
   Detect = {
@@ -641,10 +645,10 @@ $Comp.NetMsi = @{ Default = $true; Phase = 2
 # (AMD 13DD/13DE, 9 messages each) USB disks on a controller can stall ~20 s. Takes effect at the next start; -Mode Uninstall undoes it (journal).
 function Get-XhciInstanceKeys {
   $out = @()
-  foreach ($d in @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'PCI\*' -and @($_.CompatibleID) -contains 'PCI\CC_0C0330' })) {
-    if ((Get-RegValue "$CS\Enum\$($d.InstanceId)" 'Service') -ne 'USBXHCI') { continue }
+  foreach ($d in @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'PCI\*' -and (@($_.CompatibleID) -contains 'PCI\CC_0C0330' -or $_.InstanceId -match 'VEN_1022&DEV_13[DE][DE]') })) {
+    if ((Get-RegValue "$CS\Enum\$($d.InstanceId)" 'Service') -ne 'USBXHCI' -and $d.InstanceId -notmatch 'VEN_1022&DEV_13[DE][DE]') { continue }
     $max = 0; try { $max = [int](Get-PnpDeviceProperty -InstanceId $d.InstanceId -KeyName 'DEVPKEY_PciDevice_InterruptMessageMaximum' -ErrorAction Stop).Data } catch { }
-    if ($max -gt 1) { $out += "$CS\Enum\$($d.InstanceId)" }
+    if ($max -gt 1 -or $d.InstanceId -match 'VEN_1022&DEV_13[DE][DE]') { $out += "$CS\Enum\$($d.InstanceId)" }
   }
   return $out
 }
@@ -653,20 +657,34 @@ $Comp.UsbMsi = @{ Default = $true; Phase = 2
     $inst = @(Get-XhciInstanceKeys)
     $usbClass = "$CS\Control\Class\{36fc9e60-c465-11cf-8056-444553540000}"
     $ulf = @(@(Get-RegValue $usbClass 'LowerFilters') | ForEach-Object { $_ } | Where-Object { $_ })
-    [ordered]@{ MsiLimit1 = (@($inst | Where-Object { (Get-RegValue "$_\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties" 'MessageNumberLimit') -ne 1 }).Count -eq 0)
+    [ordered]@{ MsiLimit1 = (@($inst | Where-Object { $mk = "$_\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties"
+                    (Get-RegValue $mk 'MSISupported') -ne 1 -or (Get-RegValue $mk 'MessageNumberLimit') -ne 1 }).Count -eq 0)
                 Cpu0 = (@($inst | Where-Object { $ap = "$_\Device Parameters\Interrupt Management\Affinity Policy"; $m = @(@(Get-RegValue $ap 'AssignmentSetOverride') | ForEach-Object { $_ })   # flat: Get-RegValue returns the byte array as ONE object
                     (Get-RegValue $ap 'DevicePolicy') -ne 4 -or $m.Count -lt 1 -or $m[0] -ne 1 }).Count -eq 0)
                 NoUsbClassFilter = -not ($ulf -icontains 'ps5nvmsi') } }
   Install = {
     $inst = @(Get-XhciInstanceKeys)
+    $all1MsiAlready = $true
     if ($inst.Count -eq 0) { Log '  no USB 3 host controller with more than one MSI message - nothing to do' }
     foreach ($k in $inst) {
+      $mk = "$k\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties"
       $ap = "$k\Device Parameters\Interrupt Management\Affinity Policy"
-      $ch = Set-RegValue UsbMsi "$k\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties" 'MessageNumberLimit' 1 DWord
+      $ch = Set-RegValue UsbMsi $mk 'MSISupported' 1 DWord
+      if (Set-RegValue UsbMsi $mk 'MessageNumberLimit' 1 DWord) { $ch = $true }
       if (Set-RegValue UsbMsi $ap 'DevicePolicy' 4 DWord) { $ch = $true }
       if (Set-RegValue UsbMsi $ap 'AssignmentSetOverride' ([byte[]](1, 0, 0, 0, 0, 0, 0, 0)) Binary) { $ch = $true }
       Log "  USB 3 host controller $(Split-Path -Leaf (Split-Path -Parent $k))\$(Split-Path -Leaf $k): one MSI message on CPU 0$(if ($ch) { ' (set, active at next start)' })"
-      if ($ch) { $script:RebootNeeded = $true }
+      if ($ch) { $all1MsiAlready = $false; $script:RebootNeeded = $true }
+    }
+    Set-RegValue UsbMsi "$CS\Services\USB" 'DisableSelectiveSuspend' 1 DWord | Out-Null
+    if (Test-Path "$CS\Services\UASPStor") {
+      Set-RegValue UsbMsi "$CS\Services\UASPStor\Parameters" 'EnableIdlePowerManagement' 0 DWord | Out-Null
+      $drvDir = "$env:SystemRoot\System32\drivers"
+      $forceBot = Get-RegValue 'HKLM:\SOFTWARE\PSWloader' 'UsbForceBot'
+      $uaspFallback = Get-RegValue 'HKLM:\SOFTWARE\PSWloader' 'UsbUaspFallback'
+      if ($all1MsiAlready -and (Test-Path "$drvDir\uaspstor.sys") -and ($forceBot -ne 1) -and ($uaspFallback -ne 1)) {
+        if (Set-RegValue UsbMsi "$CS\Services\UASPStor" 'ImagePath' '\SystemRoot\System32\drivers\uaspstor.sys' ExpandString) { $script:RebootNeeded = $true }
+      }
     }
     $usbClass = "$CS\Control\Class\{36fc9e60-c465-11cf-8056-444553540000}"
     $ulfRaw = @(@(Get-RegValue $usbClass 'LowerFilters') | ForEach-Object { $_ } | Where-Object { $_ -and $_.Trim() })
@@ -942,6 +960,52 @@ namespace PswMftReg {
           (Get-Item 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers').Property | Where-Object { $_ -match '(?i)(ps5gpu|bc250kmd)\.inf' -and $_ -ne $vk32 } | ForEach-Object { Remove-ItemProperty -Path 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers' -Name $_ -Force -ErrorAction SilentlyContinue }
         }
         Set-RegValue System 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers' $vk32 0 DWord | Out-Null
+      }
+      # Ensure latest AMD Software: Adrenalin identity is exposed across Class, Video, and HKLM\SOFTWARE\AMD\CN
+      $amdVer = ''; $amdRelVer = ''
+      try {
+        $vj = Get-Content (Join-Path $Payload 'version.json') -Raw -ErrorAction Stop | ConvertFrom-Json
+        if ($vj.amdAdrenalinVersion) { $amdVer = [string]$vj.amdAdrenalinVersion }
+        if ($vj.amdReleaseVersion) { $amdRelVer = [string]$vj.amdReleaseVersion }
+      } catch { }
+      if (-not $amdVer -and $vk64) {
+        $infP = Join-Path (Split-Path (Split-Path $vk64 -Parent) -Parent) 'ps5gpu.inf'
+        if (Test-Path $infP) {
+          $infTxt = Get-Content $infP -Raw -ErrorAction SilentlyContinue
+          if ($infTxt -match '(?m)^RadeonSoftwareVersion\s*=\s*"([^"]+)"') { $amdVer = $Matches[1] }
+          if ($infTxt -match '(?m)^AmdReleaseVersion\s*=\s*"([^"]+)"') { $amdRelVer = $Matches[1] }
+        }
+      }
+      if ($amdVer) {
+        $amdEd = 'AMD Software: Adrenalin Edition'
+        $kmdVerStr = [string](Get-ItemProperty "$gpuClsBase\0000" -Name DriverVersion -ErrorAction SilentlyContinue).DriverVersion
+        Get-ChildItem $gpuClsBase -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^\d{4}$' } | ForEach-Object {
+          $cp = Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue
+          if ($cp -and ([string]$cp.MatchingDeviceId -match 'VEN_1002' -or [string]$cp.DriverDesc -match 'Oberon|Viola|BC-250|amdgpu-wddm')) {
+            if ($cp.DriverVersion) { $kmdVerStr = [string]$cp.DriverVersion }
+            Set-RegValue System $_.PSPath 'RadeonSoftwareVersion' $amdVer String | Out-Null
+            Set-RegValue System $_.PSPath 'Catalyst_Version' $amdVer String | Out-Null
+            Set-RegValue System $_.PSPath 'RadeonSoftwareEdition' $amdEd String | Out-Null
+            if ($amdRelVer) { Set-RegValue System $_.PSPath 'ReleaseVersion' $amdRelVer String | Out-Null }
+          }
+        }
+        Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Video' -ErrorAction SilentlyContinue | ForEach-Object {
+          $vp = Join-Path $_.PSPath '0000'
+          if (Test-Path $vp) {
+            $vpp = Get-ItemProperty $vp -ErrorAction SilentlyContinue
+            if ($vpp -and ([string]$vpp.MatchingDeviceId -match 'VEN_1002' -or [string]$vpp.DriverDesc -match 'Oberon|Viola|BC-250|amdgpu-wddm')) {
+              Set-RegValue System $vp 'RadeonSoftwareVersion' $amdVer String | Out-Null
+              Set-RegValue System $vp 'Catalyst_Version' $amdVer String | Out-Null
+              Set-RegValue System $vp 'RadeonSoftwareEdition' $amdEd String | Out-Null
+              if ($amdRelVer) { Set-RegValue System $vp 'ReleaseVersion' $amdRelVer String | Out-Null }
+            }
+          }
+        }
+        foreach ($cnKey in @('HKLM:\SOFTWARE\AMD\CN', 'HKLM:\SOFTWARE\WOW6432Node\AMD\CN')) {
+          Set-RegValue System $cnKey 'RadeonSoftwareVersion' $amdVer String | Out-Null
+          if ($amdRelVer) { Set-RegValue System $cnKey 'ReleaseVersion' $amdRelVer String | Out-Null }
+          if ($kmdVerStr) { Set-RegValue System $cnKey 'DriverVersion' $kmdVerStr String | Out-Null }
+        }
       }
     } catch { }
     # v1.3.3 (PCVR / VR): disable USB Selective Suspend globally & on root hubs for wired PCVR (Quest Link, PSVR2 PC, Index/Vive)
@@ -1225,14 +1289,15 @@ $Comp.BootMenu = @{ Default = $true; Phase = 2   # v0.5.5: Start-menu entry "PSW
 # SYSTEM task that every signed-in account may start but not change. Those tasks only run scripts from C:\Program Files\PSWloader
 # (writable for administrators only); their results go to C:\ProgramData\PSWloader\dashboard (users read only).
 $DashFiles = @(@('PSWDashboard.ps1', 'tools/dashboard/PSWDashboard.ps1'), @('PSWLang.ps1', 'tools/dashboard/PSWLang.ps1'),
+               @('PSWOverlay.exe', 'tools/dashboard/PSWOverlay.exe'),
                @('PSWFix.ps1', 'tools/dashboard/PSWFix.ps1'),
                @('PSWPowerApply.ps1', 'tools/dashboard/PSWPowerApply.ps1'), @('PSWDisplay.ps1', 'tools/dashboard/PSWDisplay.ps1'),
                @('PSWSelfCheck.ps1', 'tools/selfcheck/PSWSelfCheck.ps1'), @('psw-welcome.ps1', 'scripts/psw-welcome.ps1'),
                @('psw-display.ps1', 'scripts/psw-display.ps1'),
                @('PSWUpdateRun.ps1', 'tools/dashboard/PSWUpdateRun.ps1'), @('PSWUpdateScreen.ps1', 'tools/dashboard/PSWUpdateScreen.ps1'),
                @('lang\de.json', 'tools/dashboard/lang/de.json'), @('lang\es.json', 'tools/dashboard/lang/es.json'),
-               @('lang\fr.json', 'tools/dashboard/lang/fr.json'), @('lang\zh-CN.json', 'tools/dashboard/lang/zh-CN.json'))   # PSWloader v1.3.3: updates + display rescue + i18n in the Dashboard
-$DashTasks = 'PSWloader Check', 'PSWloader Support Zip', 'PSWloader Boot Manager', 'PSWloader Fix', 'PSWloader Power', 'PSWloader Update'
+               @('lang\fr.json', 'tools/dashboard/lang/fr.json'), @('lang\zh-CN.json', 'tools/dashboard/lang/zh-CN.json'))   # PSWloader v1.3.3: updates + display rescue + i18n + FPS overlay in the Dashboard
+$DashTasks = 'PSWloader Check', 'PSWloader Support Zip', 'PSWloader Boot Manager', 'PSWloader Fix', 'PSWloader Power', 'PSWloader Update', 'PSWloader Overlay Collector'
 $DashLinks = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\PSWloader Dashboard.lnk", "$env:PUBLIC\Desktop\PSWloader Dashboard.lnk"
 $DashRun = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'   # v0.6.4: Dashboard at every sign-in
 $DashOld = 'PSWloader Support', 'PSWloader UEFI Boot Manager', 'PSWloader Display' | ForEach-Object { "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\$_.lnk" }
@@ -1299,6 +1364,7 @@ $Comp.Dashboard = @{ Default = $true; Phase = 2
       @{ n = 'PSWloader Boot Manager'; a = (New-ScheduledTaskAction -Execute $ps -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -Command `"& '$env:SystemRoot\System32\shutdown.exe' /r /fw /t 2; if (`$LASTEXITCODE) { Start-Sleep -Seconds 3; & '$env:SystemRoot\System32\shutdown.exe' /r /fw /t 2 }; exit `$LASTEXITCODE`""); t = $null; m = 5 },
       @{ n = 'PSWloader Fix'; a = (New-ScheduledTaskAction -Execute $ps -Argument "$psArgs `"$pf\PSWFix.ps1`""); t = $null; m = 30 },
       @{ n = 'PSWloader Power'; a = (New-ScheduledTaskAction -Execute $ps -Argument "$psArgs `"$pf\PSWPowerApply.ps1`""); t = $null; m = 5 },
+      @{ n = 'PSWloader Overlay Collector'; a = (New-ScheduledTaskAction -Execute "$pf\PSWOverlay.exe" -Argument '--collector'); t = $null; m = 0 },
       # PSWloader v1.3.2: download + check + install of an update (PSWUpdateRun.ps1 reads update-req\request.json)
       @{ n = 'PSWloader Update'; a = (New-ScheduledTaskAction -Execute $ps -Argument "$psArgs `"$pf\PSWUpdateRun.ps1`""); t = $null; m = 90 })
     $svc = New-Object -ComObject Schedule.Service; $svc.Connect()

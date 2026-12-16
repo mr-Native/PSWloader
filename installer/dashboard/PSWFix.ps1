@@ -59,10 +59,12 @@ function Invoke-Tool([string]$Exe, [string[]]$ArgList, [int]$Sec = 120) {   # ex
   try {
     $q = @($ArgList | ForEach-Object { if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
     $p = Start-Process -FilePath $Exe -ArgumentList $q -NoNewWindow -PassThru -RedirectStandardOutput $o -RedirectStandardError $e
+    $null = $p.Handle   # Windows PowerShell 5.1: keep OS handle alive so ExitCode is never $null
     $done = $p.WaitForExit($Sec * 1000)
-    if (-not $done) { try { $p.Kill() } catch { }; L "$Exe $q -> time limit ($Sec s)" }
+    if ($done) { $p.WaitForExit() }
+    else { try { $p.Kill() } catch { }; L "$Exe $q -> time limit ($Sec s)" }
     $out = ((Get-Content -LiteralPath $o -ErrorAction SilentlyContinue) + (Get-Content -LiteralPath $e -ErrorAction SilentlyContinue)) -join ' '
-    $code = if ($done) { $p.ExitCode } else { -1 }
+    $code = if ($done -and $null -ne $p.ExitCode) { [int]$p.ExitCode } else { -1 }
     L "$Exe $q -> exit $code $(if ($out.Length -gt 300) { $out.Substring(0, 300) } else { $out })"
     @{ Code = $code; Out = $out; TimedOut = -not $done }
   } finally { Remove-Item -LiteralPath $o, $e -Force -ErrorAction SilentlyContinue } }
@@ -150,6 +152,10 @@ function Install-Package([string]$Svc) {
     $b = $false; $ret = [PswFixNative.PswNewDev]::UpdateDriverForPlugAndPlayDevicesW([IntPtr]::Zero, $f.Id, $src, 1, [ref]$b)
     if ($ret) { $rb = $true; $txt += "PSWloader driver put on the device (it had $was)" }
     else { $ok = $false; $txt += "the PSWloader driver could not be put on the device (it has $was, error $([Runtime.InteropServices.Marshal]::GetLastWin32Error()))" } }
+  if ($ok -and $Svc -in 'mtkwlex', 'mtkwecx') {
+    $nm = Ensure-ProxyWifiNetMsi
+    if ($nm.Changed) { $txt += 'PS5 NetMsi (ps5nvmsi / 1-MSI limit) applied' }
+  }
   @{ Ok = $ok; Restart = $rb; Text = ($txt -join '; ') } }
 function Set-NoWindowsUpdateDrivers {   # Windows Update stops replacing device drivers (both switches: policy + "device installation settings")
   $pk = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate'; $dk = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DriverSearching'
@@ -177,6 +183,12 @@ $TaskResText = @{ '0x1' = 'its script stopped with an error'; '0x2' = 'a file it
 
 # ---------------------------------------------------------------- repairs (one per fix key; each returns R cause action result next)
 function Fix-Device([string]$Svc, $c, [bool]$Missing) {
+  if ($Svc -eq 'ps5wifi' -and -not (Get-SvcDevices 'ps5wifi').Count) {
+    $mtkHw = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -match '^PCI\\VEN_14C3&DEV_(7961|7921|7922|7925|0608|0616)' })
+    if ($mtkHw.Count) {
+      $Svc = if ($mtkHw[0].InstanceId -match 'DEV_7925') { 'mtkwecx' } else { 'mtkwlex' }
+    }
+  }
   $what = if ($DevName.ContainsKey($Svc)) { $DevName[$Svc] } else { $Svc }
   $pkg = Get-StorePackage $Svc
   $foreign = @(Get-ForeignDevices $Svc $pkg)
@@ -474,13 +486,109 @@ function Fix-Filter([string]$Key) {   # m2filter / usbbot: PSWloader Watch sets 
                 Where-Object { @((Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Enum\$($_.InstanceId)" -Name LowerFilters -ErrorAction SilentlyContinue).LowerFilters) -notcontains 'ps5nvmsi' }).Count -eq 0 }
     $what = 'filter set on the SSD'
   } else {
-    if (-not (Test-Path "$env:SystemRoot\System32\drivers\pswbot.sys")) { $cause = 'USB disks use UAS, and the Bulk-Only driver pswbot.sys is missing' } else { $cause = 'USB disks use UAS (Windows may set it back after an update), which can crash the PS5 USB stack' }
-    $test = { [string](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\UASPStor' -Name ImagePath -ErrorAction SilentlyContinue).ImagePath -match '(?i)\\pswbot\.sys$' }
-    $what = 'USB disks set to Bulk-Only'
+    $cause = 'USB disks use UAS without verified 1-MSI xHCI pinning (or hit UASP resets), which can crash the PS5 USB stack'
+    $test = {
+      $uipF = [string](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\UASPStor' -Name ImagePath -ErrorAction SilentlyContinue).ImagePath
+      if ($uipF -match '(?i)\\pswbot\.sys$') { return $true }
+      if ($uipF -match '(?i)\\uaspstor\.sys$') {
+        $all1MsiF = (@(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'PCI\*' -and @($_.CompatibleID) -contains 'PCI\CC_0C0330' } |
+          Where-Object { (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Enum\$($_.InstanceId)" -Name Service -ErrorAction SilentlyContinue).Service -eq 'USBXHCI' } |
+          Where-Object { $m = 0; try { $m = [int](Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName 'DEVPKEY_PciDevice_InterruptMessageMaximum' -ErrorAction Stop).Data } catch { }; $m -gt 1 } |
+          Where-Object { (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Enum\$($_.InstanceId)\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties" -Name MessageNumberLimit -ErrorAction SilentlyContinue).MessageNumberLimit -ne 1 }).Count -eq 0)
+        return $all1MsiF
+      }
+      $false
+    }
+    $what = 'USB xHCI 1-MSI / disk mode updated'
   }
   $w = Invoke-Watch
   if (& $test) { return New-FixResult $cause "PSWloader Watch ran - $what" 'restart' $NextRestart }
   New-FixResult $cause "PSWloader Watch ran$(if ($w) { " ($w)" }), but it is not set" 'failed' $(if ($w -match 'missing') { $NextUpdater } else { $NextZip }) }
+
+function Get-ProxyWifiInstances {
+  $cs = 'HKLM:\SYSTEM\CurrentControlSet'
+  $out = @()
+  foreach ($dev in Get-ChildItem "$cs\Enum\PCI" -ErrorAction SilentlyContinue) {
+    foreach ($inst in Get-ChildItem $dev.PSPath -ErrorAction SilentlyContinue) {
+      $p = Get-ItemProperty $inst.PSPath -ErrorAction SilentlyContinue
+      if (-not $p -or [string]$p.Service -in @('ps5gbe', 'ps5wifi')) { continue }
+      $hw = (@($p.HardwareID) -join ' ')
+      $comp = (@($p.CompatibleIDs) -join ' ')
+      $isMtk = ($hw -match '(?i)PCI\\VEN_14C3&DEV_(7961|7921|7922|7925|0608|0616)')
+      $isBus64 = (([string]$p.LocationInformation -match '\(64,\d+,\d+\)\s*$') -and ($comp -match '(?i)PCI\\CC_02'))
+      if ($isMtk -or $isBus64) {
+        $out += [pscustomobject]@{ Key = $inst.PSPath; InstId = "PCI\$($dev.PSChildName)\$($inst.PSChildName)" }
+      }
+    }
+  }
+  $out
+}
+
+function Ensure-ProxyWifiNetMsi([switch]$RestartDevs) {
+  $cs = 'HKLM:\SYSTEM\CurrentControlSet'
+  $insts = @(Get-ProxyWifiInstances)
+  if (-not $insts.Count) { return @{ Found = 0; Changed = $false; Restart = $false } }
+
+  $sv = "$cs\Services\ps5nvmsi"
+  $nvInf = 'C:\PSWSetup\payload\drivers\ps5nvmsi\ps5nvmsi.inf'
+  if (-not (Test-Path $sv) -and (Test-Path -LiteralPath $nvInf)) {
+    [void](Invoke-Tool 'pnputil.exe' @('/add-driver', $nvInf) 90)
+  }
+  $nvSrc = 'C:\PSWSetup\payload\drivers\ps5nvmsi\ps5nvmsi.sys'
+  $nvDst = "$env:SystemRoot\System32\drivers\ps5nvmsi.sys"
+  if ((Test-Path -LiteralPath $nvSrc) -and -not (Test-Path -LiteralPath $nvDst)) {
+    Copy-Item -LiteralPath $nvSrc -Destination $nvDst -Force -ErrorAction SilentlyContinue
+  }
+  if (-not (Test-Path $sv)) {
+    New-Item -Path $sv -Force | Out-Null
+    Set-ItemProperty -LiteralPath $sv -Name Type -Value 1 -Type DWord
+    Set-ItemProperty -LiteralPath $sv -Name Start -Value 3 -Type DWord
+    Set-ItemProperty -LiteralPath $sv -Name ErrorControl -Value 1 -Type DWord
+    Set-ItemProperty -LiteralPath $sv -Name ImagePath -Value 'System32\drivers\ps5nvmsi.sys' -Type ExpandString
+    Set-ItemProperty -LiteralPath $sv -Name DisplayName -Value 'ps5nvmsi' -Type String
+  }
+  $nvP = "$sv\Parameters"
+  if (-not (Test-Path $nvP)) { New-Item -Path $nvP -Force | Out-Null }
+  foreach ($kv in @(@('MsiAddrTemplate', 0xFEE0000C), @('MsiDataTemplate', 0x4900), @('MsiDestKind', 2))) {
+    if ($null -eq (Get-ItemProperty -LiteralPath $nvP -Name $kv[0] -ErrorAction SilentlyContinue).($kv[0])) {
+      Set-ItemProperty -LiteralPath $nvP -Name $kv[0] -Value $kv[1] -Type DWord
+    }
+  }
+
+  $changed = $false; $needReboot = $false
+  foreach ($it in $insts) {
+    $lf = @(@((Get-ItemProperty -LiteralPath $it.Key -Name LowerFilters -ErrorAction SilentlyContinue).LowerFilters) | ForEach-Object { $_ } | ForEach-Object { "$_" -split '\s+' } | Where-Object { $_ })
+    $want = @(@($lf | Where-Object { $_ -ine 'ps5nvmsi' } | Select-Object -Unique) + 'ps5nvmsi')
+    if (($lf -join '|') -ne ($want -join '|')) {
+      Set-ItemProperty -LiteralPath $it.Key -Name LowerFilters -Value ([string[]]$want) -Type MultiString
+      $changed = $true; $needReboot = $true
+    }
+    $mk = "$($it.Key)\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties"
+    if (-not (Test-Path $mk)) { New-Item -Path $mk -Force | Out-Null }
+    if ((Get-ItemProperty -LiteralPath $mk -Name MSISupported -ErrorAction SilentlyContinue).MSISupported -ne 1) {
+      Set-ItemProperty -LiteralPath $mk -Name MSISupported -Value 1 -Type DWord; $changed = $true; $needReboot = $true
+    }
+    if ((Get-ItemProperty -LiteralPath $mk -Name MessageNumberLimit -ErrorAction SilentlyContinue).MessageNumberLimit -ne 1) {
+      Set-ItemProperty -LiteralPath $mk -Name MessageNumberLimit -Value 1 -Type DWord; $changed = $true; $needReboot = $true
+    }
+    if ($RestartDevs) {
+      $rr = Invoke-Tool 'pnputil.exe' @('/restart-device', $it.InstId) 90
+      if ($rr.Code -eq 3010) { $needReboot = $true }
+    }
+  }
+  @{ Found = $insts.Count; Changed = $changed; Restart = $needReboot }
+}
+
+function Fix-NetMsi {
+  $r = Ensure-ProxyWifiNetMsi -RestartDevs
+  if (-not $r.Found) { return New-FixResult 'no proxy MediaTek Wi-Fi device found' 'nothing changed' 'fixed' '' }
+  $left = @((Get-SvcDevices 'mtkwlex') + (Get-SvcDevices 'mtkwecx') | Where-Object { $_.ConfigManagerErrorCode -ne 0 })
+  $cause = 'the PS5 MSI filter (ps5nvmsi / 1-MSI limit) was missing or corrupt on the proxy MediaTek Wi-Fi device'
+  if (-not $left.Count -and -not $r.Restart) {
+    return New-FixResult $cause 'restored ps5nvmsi LowerFilters + 1-MSI limit and restarted MediaTek Wi-Fi (device OK)' 'fixed' ''
+  }
+  return New-FixResult $cause 'restored ps5nvmsi LowerFilters + 1-MSI limit on MediaTek Wi-Fi' 'restart' $NextRestart
+}
 
 function Fix-HdmiAudio {   # v2.1: HDMI sound - cause first (controller, codec, graphics driver audio start, services), then the fitting step
   $ctl = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'PCI\VEN_1002*' -and @($_.CompatibleID) -match 'CC_0403' }) | Select-Object -First 1
@@ -767,7 +875,7 @@ function Fix-CksPolicy {
         "Windows $edId build $osBuild licenses CKS (CustomKernelSigners=1), but this installation is in compatibility mode (CustomKernelSignerLockedEnabled=$cksLock)"
       }
       $nextCompat = if ($cksLic -eq 1 -and $cksLock -ne 1) {
-        'Restart Windows (it will boot cleanly in safe compatibility mode without 0x7B/577). To enable Secure Boot + CKS later without losing files, run Windows Push-Button Reset (Keep my files) or clean install with the latest PSWloader.'
+        'Restart Windows (it will boot cleanly in safe compatibility mode without 0x7B/577). To enable Secure Boot + CKS later without losing files, boot the PSWloader USB stick -> Tools -> Activate Secure Boot + CKS.'
       } else {
         'Restart Windows (it will now boot without F8/7). Install Windows Updates (April 2026 KB5083631 / 26100.8328+ on Pro/Enterprise/Education) or use an April 2026+ ISO for full Secure Boot + CKS.'
       }
@@ -796,11 +904,11 @@ function Fix-CksPolicy {
       $actCip = Join-Path $actDir $cipName
       $pendCip = Join-Path $drvRoot "PSWloader\cks-pending\$cipName"
       $srcCip = @($pendCip, 'C:\PSWSetup\payload\cks\' + $cipName) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+      Remove-Item -LiteralPath (Join-Path $drvRoot 'PSWloader\cks-deferred.txt'), $pendCip -Force -ErrorAction SilentlyContinue
       if (-not (Test-Path -LiteralPath $actCip) -and $srcCip) {
         New-Item -ItemType Directory -Force $actDir | Out-Null
         Get-ChildItem -LiteralPath $actDir -Filter '._*.cip' -Force -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
         Copy-Item -LiteralPath $srcCip -Destination $actCip -Force
-        Remove-Item -LiteralPath (Join-Path $drvRoot 'PSWloader\cks-deferred.txt') -Force -ErrorAction SilentlyContinue
         [void](Invoke-Tool 'bcdedit.exe' @('/deletevalue', '{current}', 'testsigning') 30)
         return New-FixResult "Windows supports and locked CKS (CustomKernelSigners=1, LockedEnabled=1 on $edId $osBuild) but PS5-CKS-2026 policy was not in ESP CiPolicies\Active" 'restored PS5-CKS-2026 policy to ESP and cleared BCD testsigning' 'restart' $NextRestart
       }
@@ -809,7 +917,7 @@ function Fix-CksPolicy {
     if ($addedLetter -and $own -and $drvRoot) { Remove-PartitionAccessPath -InputObject $own -AccessPath $drvRoot -ErrorAction SilentlyContinue }
   }
 
-  return New-FixResult "PS5-CKS-2026 policy not enforced (CustomKernelSigners=$cksLic, LockedEnabled=$cksLock, $edId $osBuild)" 'nothing changed - policy is present on ESP but not active' 'manual' 'Ensure PSWloader.elf is r6.2.30+ and run Windows Push-Button Reset (Keep my files) or clean install if CKS remains unverified.'
+  return New-FixResult "PS5-CKS-2026 policy not enforced (CustomKernelSigners=$cksLic, LockedEnabled=$cksLock, $edId $osBuild)" 'nothing changed - policy is present on ESP but not active' 'manual' 'Ensure PSWloader.elf is r6.2.30+ and run Activate Secure Boot + CKS from PSWloader USB -> Tools (or clean install) if CKS remains unverified.'
 }
 
 function Fix-SignedDrivers {
@@ -899,16 +1007,21 @@ function Fix-SignedDrivers {
     $shippedInfs[$f.Name.ToLower()] = $f
   }
   $replaced = @(); $failed = @()
+  $safeUninstallInfs = @('ps5gbe.inf', 'ps5wifi.inf', 'ps5btx.inf', 'mtkwl6ex.inf', 'mtkwecx.inf')
   foreach ($origInf in $staleByInf.Keys) {
     $srcInf = $shippedInfs[$origInf]
     if (-not $srcInf) { $failed += "$origInf (not in payload)"; continue }
-    $rAdd = Invoke-Tool 'pnputil.exe' @('/add-driver', $srcInf.FullName) 120
-    if ($rAdd.TimedOut -or ($rAdd.Code -notin 0, 3010, 259)) { $failed += "$origInf (add exit $($rAdd.Code))"; continue }
-    $newOem = ''
-    if ($rAdd.Out -match '(?i)\b(oem\d+\.inf)\b') { $newOem = $Matches[1].ToLower() }
+    # Delete stale local-signed oem*.inf BEFORE adding the shipped INF so Windows PnP does not deduplicate against byte-identical .inf/.sys and keep the local catalog (#130)
+    $canUninst = $origInf -in $safeUninstallInfs
     foreach ($oldOem in $staleByInf[$origInf]) {
-      if ($newOem -and $oldOem -eq $newOem) { continue }
-      [void](Invoke-Tool 'pnputil.exe' @('/delete-driver', $oldOem, '/force') 60)
+      $delArgs = if ($canUninst) { @('/delete-driver', $oldOem, '/uninstall', '/force') } else { @('/delete-driver', $oldOem, '/force') }
+      [void](Invoke-Tool 'pnputil.exe' $delArgs 60)
+    }
+    $addArgs = if ($origInf -in @('ps5pwr.inf', 'ps5nvmsi.inf', 'ps5m2flt.inf', 'ps5cmos.inf')) { @('/add-driver', $srcInf.FullName) } else { @('/add-driver', $srcInf.FullName, '/install') }
+    $rAdd = Invoke-Tool 'pnputil.exe' $addArgs 120
+    if ($rAdd.TimedOut -or ($rAdd.Code -notin 0, 3010, 259)) { $failed += "$origInf (add exit $($rAdd.Code))"; continue }
+    if ($origInf -in @('mtkwl6ex.inf', 'mtkwecx.inf')) {
+      [void](Ensure-ProxyWifiNetMsi -RestartDevs)
     }
     if ($origInf -eq 'ps5pwr.inf') {
       $repoHit = Get-ChildItem "$env:SystemRoot\System32\DriverStore\FileRepository\ps5pwr.inf_amd64_*\ps5pwr.sys" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
@@ -997,6 +1110,53 @@ function Fix-Pcvr {
     (Get-Item $k32).Property | Where-Object { $_ -match '(?i)(ps5gpu|bc250kmd)\.inf' -and $_ -ne $vk32 } | ForEach-Object { Remove-ItemProperty -Path $k32 -Name $_ -Force -ErrorAction SilentlyContinue }
     New-ItemProperty -Path $k32 -Name $vk32 -Value 0 -PropertyType DWord -Force | Out-Null
     $done += 'Vulkan ICD x86 registered'
+  }
+  $amdVer = ''; $amdRelVer = ''
+  try {
+    $vjF = Get-Content (Join-Path $Data 'version.json') -Raw -ErrorAction Stop | ConvertFrom-Json
+    if ($vjF.amdAdrenalinVersion) { $amdVer = [string]$vjF.amdAdrenalinVersion }
+    if ($vjF.amdReleaseVersion) { $amdRelVer = [string]$vjF.amdReleaseVersion }
+  } catch { }
+  if (-not $amdVer -and $vk64) {
+    $infP = Join-Path (Split-Path (Split-Path $vk64 -Parent) -Parent) 'ps5gpu.inf'
+    if (Test-Path $infP) {
+      $infTxt = Get-Content $infP -Raw -ErrorAction SilentlyContinue
+      if ($infTxt -match '(?m)^RadeonSoftwareVersion\s*=\s*"([^"]+)"') { $amdVer = $Matches[1] }
+      if ($infTxt -match '(?m)^AmdReleaseVersion\s*=\s*"([^"]+)"') { $amdRelVer = $Matches[1] }
+    }
+  }
+  if ($amdVer) {
+    $amdEd = 'AMD Software: Adrenalin Edition'
+    $kmdVerStr = [string](Get-ItemProperty "$gpuClsBase\0000" -Name DriverVersion -ErrorAction SilentlyContinue).DriverVersion
+    Get-ChildItem $gpuClsBase -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^\d{4}$' } | ForEach-Object {
+      $cp = Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue
+      if ($cp -and ([string]$cp.MatchingDeviceId -match 'VEN_1002' -or [string]$cp.DriverDesc -match 'Oberon|Viola|BC-250|amdgpu-wddm')) {
+        if ($cp.DriverVersion) { $kmdVerStr = [string]$cp.DriverVersion }
+        New-ItemProperty -Path $_.PSPath -Name 'RadeonSoftwareVersion' -Value $amdVer -PropertyType String -Force | Out-Null
+        New-ItemProperty -Path $_.PSPath -Name 'Catalyst_Version' -Value $amdVer -PropertyType String -Force | Out-Null
+        New-ItemProperty -Path $_.PSPath -Name 'RadeonSoftwareEdition' -Value $amdEd -PropertyType String -Force | Out-Null
+        if ($amdRelVer) { New-ItemProperty -Path $_.PSPath -Name 'ReleaseVersion' -Value $amdRelVer -PropertyType String -Force | Out-Null }
+      }
+    }
+    Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Video' -ErrorAction SilentlyContinue | ForEach-Object {
+      $vp = Join-Path $_.PSPath '0000'
+      if (Test-Path $vp) {
+        $vpp = Get-ItemProperty $vp -ErrorAction SilentlyContinue
+        if ($vpp -and ([string]$vpp.MatchingDeviceId -match 'VEN_1002' -or [string]$vpp.DriverDesc -match 'Oberon|Viola|BC-250|amdgpu-wddm')) {
+          New-ItemProperty -Path $vp -Name 'RadeonSoftwareVersion' -Value $amdVer -PropertyType String -Force | Out-Null
+          New-ItemProperty -Path $vp -Name 'Catalyst_Version' -Value $amdVer -PropertyType String -Force | Out-Null
+          New-ItemProperty -Path $vp -Name 'RadeonSoftwareEdition' -Value $amdEd -PropertyType String -Force | Out-Null
+          if ($amdRelVer) { New-ItemProperty -Path $vp -Name 'ReleaseVersion' -Value $amdRelVer -PropertyType String -Force | Out-Null }
+        }
+      }
+    }
+    foreach ($cnKey in @('HKLM:\SOFTWARE\AMD\CN', 'HKLM:\SOFTWARE\WOW6432Node\AMD\CN')) {
+      if (-not (Test-Path $cnKey)) { New-Item -Path $cnKey -Force | Out-Null }
+      New-ItemProperty -Path $cnKey -Name 'RadeonSoftwareVersion' -Value $amdVer -PropertyType String -Force | Out-Null
+      if ($amdRelVer) { New-ItemProperty -Path $cnKey -Name 'ReleaseVersion' -Value $amdRelVer -PropertyType String -Force | Out-Null }
+      if ($kmdVerStr) { New-ItemProperty -Path $cnKey -Name 'DriverVersion' -Value $kmdVerStr -PropertyType String -Force | Out-Null }
+    }
+    $done += "AMD Adrenalin identity $amdVer"
   }
   if ((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\Dwm' -Name OverlayTestMode -ErrorAction SilentlyContinue).OverlayTestMode -eq 5) {
     Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\Dwm' -Name OverlayTestMode -ErrorAction SilentlyContinue
@@ -1092,6 +1252,7 @@ function Invoke-Fix($c) {
       return New-FixResult 'test signing is off, so Windows refuses the PS5 drivers (it was turned off by hand, by an update, or by a tool)' $(if ($on) { 'test signing turned on' } else { 'test signing could not be turned on' }) $(if ($on) { 'restart' } else { 'failed' }) $(if ($on) { $NextRestart } else { $NextZip }) }
     'driver' { return Fix-Device $arg $c $true }
     'device' { return Fix-Device $arg $c $false }
+    'netmsi' { return Fix-NetMsi }
     { $_ -in 'm2filter', 'usbbot' } { return Fix-Filter $key }
     'watchtask' { return Fix-WatchTask }
     'task' { return Fix-Task $arg }
@@ -1111,7 +1272,7 @@ function Invoke-Fix($c) {
   New-FixResult "no automatic repair for '$($c.fix)'" 'nothing changed' 'manual' $NextUpdater }
 
 # ---------------------------------------------------------------- run
-$Order = @{ bootpart = 0; hardware = 1; cks = 2; signeddrivers = 3; testsigning = 4; driver = 5; device = 6; displaymode = 7; m2filter = 8; usbbot = 9; watchtask = 10; task = 11; service = 12; network = 13; freespace = 14; hdmiaudio = 15; pcvr = 16; crashes = 17; servicecrashes = 18 }
+$Order = @{ bootpart = 0; hardware = 1; cks = 2; signeddrivers = 3; testsigning = 4; driver = 5; device = 6; netmsi = 7; displaymode = 8; m2filter = 9; usbbot = 10; watchtask = 11; task = 12; service = 13; network = 14; freespace = 15; hdmiaudio = 16; pcvr = 17; crashes = 18; servicecrashes = 19 }
 try {
   L '--- troubleshooting started'
   P 5 'Reading the last check'

@@ -96,6 +96,12 @@ static int gZipVolIdx = 0;
 static volatile int gZipBusy = 0;
 static wchar_t gZipStatus[180] = L"";
 static int gZipOk = -1;     /* -1=idle, 0=err, 1=ok */
+static volatile int gCksBusy = 0;
+static wchar_t gCksStatus[180] = L"";
+static int gCksOk = -1;     /* -1=idle, 0=err, 1=ok */
+static volatile int gBotBusy = 0;
+static wchar_t gBotStatus[180] = L"";
+static int gBotOk = -1;     /* -1=idle, 0=err, 1=ok */
 static PswMonState gMon;
 
 static int parse_lang_str(const wchar_t *s)
@@ -594,6 +600,145 @@ static void start_supportzip_async(void)
     HANDLE ht = CreateThread(NULL, 0, supportzip_worker, (LPVOID)(ULONG_PTR)dest, 0, NULL);
     if (ht) CloseHandle(ht);
     else { gZipBusy = 0; gZipOk = 0; lstrcpynW(gZipStatus, tr(STR_ZIP_THREAD_ERR), 180); }
+}
+
+static DWORD WINAPI activatecks_worker(LPVOID arg)
+{
+    (void)arg;
+    wchar_t cmd[MAX_PATH + 64];
+    wchar_t cks[MAX_PATH] = L"X:\\PSW\\pswcks.exe";
+    if (GetFileAttributesW(cks) == INVALID_FILE_ATTRIBUTES && gStickLetter) {
+        swprintf(cks, MAX_PATH, L"%lc:\\PSW\\pswcks.exe", gStickLetter);
+    }
+    if (gStickLetter) swprintf(cmd, MAX_PATH + 64, L"\"%ls\" --activate %lc:", cks, gStickLetter);
+    else swprintf(cmd, MAX_PATH + 64, L"\"%ls\" --activate", cks);
+
+    SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, TRUE };
+    HANDLE rp = NULL, wp = NULL;
+    CreatePipe(&rp, &wp, &sa, 0);
+    SetHandleInformation(rp, HANDLE_FLAG_INHERIT, 0);
+
+    STARTUPINFOW si; PROCESS_INFORMATION pi;
+    ZeroMemory(&si, sizeof si); ZeroMemory(&pi, sizeof pi);
+    si.cb = sizeof si; si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.hStdOutput = wp; si.hStdError = wp; si.wShowWindow = SW_HIDE;
+
+    DWORD erc = 1;
+    char out[512] = "";
+    if (CreateProcessW(NULL, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+        CloseHandle(wp); wp = NULL;
+        DWORD rd = 0, got = 0;
+        while (got + 1 < sizeof out && ReadFile(rp, out + got, (DWORD)(sizeof out - 1 - got), &rd, NULL) && rd > 0) got += rd;
+        out[got] = 0;
+        WaitForSingleObject(pi.hProcess, 60000);
+        GetExitCodeProcess(pi.hProcess, &erc);
+        CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    } else {
+        if (wp) CloseHandle(wp);
+    }
+    if (rp) CloseHandle(rp);
+
+    wchar_t wout[512] = L"";
+    MultiByteToWideChar(CP_UTF8, 0, out, -1, wout, 512);
+    wchar_t *okp = wcsstr(wout, L"OK:");
+    wchar_t *errp = wcsstr(wout, L"ERR:");
+    if (erc == 0 && okp) {
+        lstrcpynW(gCksStatus, tr(STR_TOOLS_CKS_OK), 180);
+        gCksOk = 1;
+    } else if (errp) {
+        wchar_t *e = errp + 4;
+        while (*e && *e != L'\r' && *e != L'\n') e++;
+        *e = 0;
+        lstrcpynW(gCksStatus, errp + 4, 180);
+        gCksOk = 0;
+    } else {
+        swprintf(gCksStatus, 180, tr(STR_TOOLS_CKS_FAIL), (unsigned long)erc);
+        gCksOk = 0;
+    }
+    gCksBusy = 0;
+    return 0;
+}
+
+static void start_activatecks_async(void)
+{
+    if (gCksBusy) return;
+    gCksBusy = 1;
+    gCksOk = -1;
+    lstrcpynW(gCksStatus, tr(STR_TOOLS_CKS_RUNNING), 180);
+    HANDLE ht = CreateThread(NULL, 0, activatecks_worker, NULL, 0, NULL);
+    if (ht) CloseHandle(ht);
+    else { gCksBusy = 0; gCksOk = 0; lstrcpynW(gCksStatus, tr(STR_ZIP_THREAD_ERR), 180); }
+}
+
+static DWORD WINAPI usbbot_worker(LPVOID arg)
+{
+    (void)arg;
+    wchar_t cmd[MAX_PATH + 64];
+    wchar_t svc[MAX_PATH] = L"X:\\PSW\\pswsvc.exe";
+    if (GetFileAttributesW(svc) == INVALID_FILE_ATTRIBUTES && gStickLetter) {
+        swprintf(svc, MAX_PATH, L"%lc:\\PSW\\pswsvc.exe", gStickLetter);
+    }
+    swprintf(cmd, MAX_PATH + 64, L"\"%ls\" usbbot toggle", svc);
+
+    SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, TRUE };
+    HANDLE rp = NULL, wp = NULL;
+    CreatePipe(&rp, &wp, &sa, 0);
+    SetHandleInformation(rp, HANDLE_FLAG_INHERIT, 0);
+
+    STARTUPINFOW si; PROCESS_INFORMATION pi;
+    ZeroMemory(&si, sizeof si); ZeroMemory(&pi, sizeof pi);
+    si.cb = sizeof si; si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.hStdOutput = wp; si.hStdError = wp; si.wShowWindow = SW_HIDE;
+
+    DWORD erc = 1;
+    char out[512] = "";
+    if (CreateProcessW(NULL, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+        CloseHandle(wp); wp = NULL;
+        DWORD rd = 0, got = 0;
+        while (got + 1 < sizeof out && ReadFile(rp, out + got, (DWORD)(sizeof out - 1 - got), &rd, NULL) && rd > 0) got += rd;
+        out[got] = 0;
+        WaitForSingleObject(pi.hProcess, 30000);
+        GetExitCodeProcess(pi.hProcess, &erc);
+        CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    } else {
+        if (wp) CloseHandle(wp);
+    }
+    if (rp) CloseHandle(rp);
+
+    wchar_t wout[512] = L"";
+    MultiByteToWideChar(CP_UTF8, 0, out, -1, wout, 512);
+    wchar_t *botp = wcsstr(wout, L"OK:BOT:");
+    wchar_t *uasp = wcsstr(wout, L"OK:UASP:");
+    wchar_t *errp = wcsstr(wout, L"ERR:");
+    if (erc == 0 && (botp || uasp)) {
+        wchar_t *drv = botp ? (botp + 7) : (uasp + 8);
+        wchar_t dstr[16] = L"C:";
+        if (drv[0] >= L'C' && drv[0] <= L'Z') { dstr[0] = drv[0]; dstr[1] = L':'; dstr[2] = 0; }
+        swprintf(gBotStatus, 180, tr(botp ? STR_TOOLS_BOT_OK_BOT : STR_TOOLS_BOT_OK_UASP), dstr);
+        gBotOk = 1;
+    } else if (errp) {
+        wchar_t *e = errp + 4;
+        while (*e && *e != L'\r' && *e != L'\n') e++;
+        *e = 0;
+        lstrcpynW(gBotStatus, errp + 4, 180);
+        gBotOk = 0;
+    } else {
+        swprintf(gBotStatus, 180, tr(STR_TOOLS_BOT_FAIL), (unsigned long)erc);
+        gBotOk = 0;
+    }
+    gBotBusy = 0;
+    return 0;
+}
+
+static void start_usbbot_async(void)
+{
+    if (gBotBusy) return;
+    gBotBusy = 1;
+    gBotOk = -1;
+    lstrcpynW(gBotStatus, tr(STR_TOOLS_BOT_RUNNING), 180);
+    HANDLE ht = CreateThread(NULL, 0, usbbot_worker, NULL, 0, NULL);
+    if (ht) CloseHandle(ht);
+    else { gBotBusy = 0; gBotOk = 0; lstrcpynW(gBotStatus, tr(STR_ZIP_THREAD_ERR), 180); }
 }
 
 static void load_preview_samples(void)

@@ -2,7 +2,7 @@
   "_meta": {
     "language": "Français",
     "code": "fr",
-    "version": "v1.4-PRE1.1"
+    "version": "v1.4-PRE1.2"
   },
   "Overview": "Aperçu",
   "Power & Fan": "Alimentation et ventilateur",
@@ -416,7 +416,12 @@
   "The HDMI audio codec was not found on the GPU audio controller.": "Le codec audio HDMI est introuvable sur le contrôleur audio du GPU.",
   "No report from the graphics driver about the PS5 Pro GPU firmware yet (graphics driver 0.7.216.1233 and ps5pwr 1.27 report it).": "Aucun rapport du pilote graphique sur le firmware GPU PS5 Pro pour le moment.",
   "USB disks use UAS, which can crash the PS5 USB stack.": "Les disques USB utilisent UAS, ce qui peut faire planter la pile USB de la PS5.",
+  "USB disks use UAS without verified 1-MSI xHCI pinning (or hit UASP resets), which can crash the PS5 USB stack": "Les disques USB utilisent UAS sans verrouillage 1-MSI xHCI vérifié, ce qui peut faire planter la pile USB de la PS5.",
+  "USB disks use UAS without 1-MSI xHCI pinning, which can crash the PS5 USB stack.": "Les disques USB utilisent UAS sans verrouillage 1-MSI xHCI, ce qui peut faire planter la pile USB de la PS5.",
   "Bulk-Only is set and takes effect after the next restart.": "Le mode Bulk-Only est configuré et prendra effet au prochain redémarrage.",
+  "USB disk mode change takes effect after the next restart.": "Le changement de mode du disque USB prendra effet au prochain redémarrage.",
+  "USB disks run Native UASP (1-MSI verified).": "Les disques USB utilisent UASP natif (1-MSI vérifié).",
+  "USB disks run Bulk-Only (the stable fallback mode).": "Les disques USB fonctionnent en mode Bulk-Only (repli stable).",
   "The background check is not active.": "La vérification en arrière-plan n'est pas active.",
   "Starts after the restart.": "Démarrera après le redémarrage.",
   "Windows stopped with an error once in the last 7 days (the reports are in the zip).": "Windows s'est arrêté suite à une erreur une fois ces 7 derniers jours (rapports dans le ZIP).",
@@ -755,5 +760,15 @@
   "Transparency & window animations": "Transparence et animations",
   "Enable acrylic transparency, taskbar animations, and window minimize/maximize animations.": "Activer la transparence acrylique et les animations des fenêtres.",
   "Windows tweaks": "Options Windows",
-  "Explorer, context menu, taskbar and appearance options": "Options d'Explorateur, menu contextuel, barre des tâches et apparence"
+  "Explorer, context menu, taskbar and appearance options": "Options d'Explorateur, menu contextuel, barre des tâches et apparence",
+  "PERFORMANCE OVERLAY": "OVERLAY DE PERFORMANCES",
+  "Shows live FPS (AVG, MIN, MAX, 1% Low), auto-scaling graphs, and GPU/CPU/VRAM stats in the top-right corner of games.": "Affiche les FPS en direct (AVG, MIN, MAX, 1% Low), des graphes auto-ajustables et GPU/CPU/VRAM en haut à droite en jeu.",
+  "Active in games": "Actif en jeu",
+  "{0} partitions": "{0} partitions",
+  "USB compatibility mode (BOT)": "Mode compatibilité USB (BOT)",
+  "Use Bulk-Only fallback instead of Native UASP for incompatible USB enclosures (requires restart).": "Utiliser Bulk-Only au lieu de l'UASP natif pour les boîtiers USB incompatibles (redémarrage requis).",
+  "Restart required to apply.": "Redémarrage requis pour appliquer.",
+  "The PSWloader Power task is missing - use Health > Troubleshoot or run the updater once.": "La tâche PSWloader Power est manquante - utilisez Santé > Dépannage ou lancez la mise à jour.",
+  "USB disks run Bulk-Only (manual compatibility mode).": "Les disques USB utilisent Bulk-Only (mode de compatibilité manuel).",
+  "USB disks run Bulk-Only (automatic fallback after a UASP error).": "Les disques USB utilisent Bulk-Only (basculement automatique après une erreur UASP)."
 }

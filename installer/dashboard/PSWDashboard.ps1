@@ -10,7 +10,7 @@
 # ("PSWloader Check", "PSWloader Support Zip", "PSWloader Boot Manager", "PSWloader Fix", set up by PSWSetup component Dashboard).
 # Open source, part of PSWloader (https://github.com/mr-Native/PSWloader). -Preview <png> [-Page ...] renders a page with sample
 # graphs; -SelfTest <png> opens the real window, lets it read live values for 8 s, saves a picture of it and closes (test).
-param([string]$Preview = '', [ValidateSet('Overview', 'Power', 'Graphics', 'Health', 'Tools', 'Updates', 'Support', 'WhatsNew', 'Vram')][string]$Page = 'Overview', [string]$SelfTest = '', [switch]$Autostart, [string]$ReportJson = '', [string]$Lang = '', [int]$PreviewSpanSec = 0, [int]$PreviewSamples = 60, [switch]$PreviewScan, [switch]$PreviewTweaksOpen)   # -Preview <png> -ReportJson <fix-result.json>: the troubleshooting report
+param([string]$Preview = '', [ValidateSet('Overview', 'Power', 'Graphics', 'Health', 'Tools', 'Updates', 'Support', 'WhatsNew', 'Vram')][string]$Page = 'Overview', [string]$SelfTest = '', [switch]$Autostart, [string]$ReportJson = '', [string]$Lang = '', [int]$PreviewSpanSec = 0, [int]$PreviewSamples = 60, [switch]$PreviewScan, [switch]$PreviewTweaksOpen, [switch]$PreviewCksPending, [switch]$PreviewMultiDisk)   # -Preview <png> -ReportJson <fix-result.json>: the troubleshooting report
 $ErrorActionPreference = 'SilentlyContinue'
 $script:SelfPath = if ($PSCommandPath) { $PSCommandPath } else { "$env:ProgramFiles\PSWloader\PSWDashboard.ps1" }
 [Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::GetCultureInfo('en-GB')   # v1.6: 1.2 Gbps and 56.9 degrees - not a localized decimal comma
@@ -254,6 +254,143 @@ public static class PswDxgi {
 }
 '@ -ErrorAction Stop
   }
+  if (-not ('PswPdh' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+
+public static class PswFg {
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+  static readonly uint s_pid = (uint)Process.GetCurrentProcess().Id;
+  public static bool IsSelfForeground() {
+    IntPtr h = GetForegroundWindow();
+    if (h == IntPtr.Zero) return false;
+    uint pid; GetWindowThreadProcessId(h, out pid);
+    return pid == s_pid;
+  }
+}
+
+public sealed class PswPdh : IDisposable {
+  [StructLayout(LayoutKind.Sequential)] struct FMT_DBL { public uint CStatus; public double Dbl; }
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct ITEM_DBL { public IntPtr szName; public FMT_DBL FmtValue; }
+  [StructLayout(LayoutKind.Sequential)] struct FMT_I64 { public uint CStatus; public long I64; }
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct ITEM_I64 { public IntPtr szName; public FMT_I64 FmtValue; }
+
+  const uint PDH_FMT_DOUBLE = 0x00000200u;
+  const uint PDH_FMT_LARGE  = 0x00000400u;
+  const uint PDH_MORE_DATA  = 0x800007D2u;
+  const uint PDH_VALID      = 0x00000000u;
+  const uint PDH_NEW        = 0x00000001u;
+
+  [DllImport("pdh.dll", CharSet = CharSet.Unicode)] static extern uint PdhOpenQueryW(string src, IntPtr user, out IntPtr q);
+  [DllImport("pdh.dll", CharSet = CharSet.Unicode)] static extern uint PdhAddEnglishCounterW(IntPtr q, string path, IntPtr user, out IntPtr c);
+  [DllImport("pdh.dll")] static extern uint PdhCollectQueryData(IntPtr q);
+  [DllImport("pdh.dll")] static extern uint PdhGetFormattedCounterValue(IntPtr c, uint fmt, out uint type, out FMT_DBL val);
+  [DllImport("pdh.dll", CharSet = CharSet.Unicode)] static extern uint PdhGetFormattedCounterArrayW(IntPtr c, uint fmt, ref uint sz, ref uint cnt, IntPtr buf);
+  [DllImport("pdh.dll")] static extern uint PdhCloseQuery(IntPtr q);
+
+  IntPtr _q, _cpu, _mem, _disk, _rx, _tx, _vd, _vs;
+  bool _disposed;
+
+  public bool Valid { get { return _q != IntPtr.Zero; } }
+
+  public PswPdh() {
+    if (PdhOpenQueryW(null, IntPtr.Zero, out _q) != 0) { _q = IntPtr.Zero; return; }
+    if (PdhAddEnglishCounterW(_q, "\\Processor(_Total)\\% Processor Time", IntPtr.Zero, out _cpu) != 0)
+      if (PdhAddEnglishCounterW(_q, "\\Processor Information(_Total)\\% Processor Time", IntPtr.Zero, out _cpu) != 0) _cpu = IntPtr.Zero;
+    if (PdhAddEnglishCounterW(_q, "\\Memory\\Available Bytes", IntPtr.Zero, out _mem) != 0) _mem = IntPtr.Zero;
+    if (PdhAddEnglishCounterW(_q, "\\PhysicalDisk(_Total)\\% Idle Time", IntPtr.Zero, out _disk) != 0) _disk = IntPtr.Zero;
+    if (PdhAddEnglishCounterW(_q, "\\Network Interface(*)\\Bytes Received/sec", IntPtr.Zero, out _rx) != 0) _rx = IntPtr.Zero;
+    if (PdhAddEnglishCounterW(_q, "\\Network Interface(*)\\Bytes Sent/sec", IntPtr.Zero, out _tx) != 0) _tx = IntPtr.Zero;
+    if (PdhAddEnglishCounterW(_q, "\\GPU Adapter Memory(*)\\Dedicated Usage", IntPtr.Zero, out _vd) != 0) _vd = IntPtr.Zero;
+    if (PdhAddEnglishCounterW(_q, "\\GPU Adapter Memory(*)\\Shared Usage", IntPtr.Zero, out _vs) != 0) _vs = IntPtr.Zero;
+    PdhCollectQueryData(_q);
+  }
+
+  static bool ReadSingle(IntPtr c, out double v) {
+    v = 0;
+    if (c == IntPtr.Zero) return false;
+    uint tp; FMT_DBL val;
+    if (PdhGetFormattedCounterValue(c, PDH_FMT_DOUBLE, out tp, out val) == 0 && (val.CStatus == PDH_VALID || val.CStatus == PDH_NEW)) {
+      v = val.Dbl; return true;
+    }
+    return false;
+  }
+
+  static double SumArrayDbl(IntPtr c, out bool ok) {
+    ok = false;
+    if (c == IntPtr.Zero) return 0;
+    uint sz = 0, cnt = 0;
+    if (PdhGetFormattedCounterArrayW(c, PDH_FMT_DOUBLE, ref sz, ref cnt, IntPtr.Zero) != PDH_MORE_DATA || sz == 0) return 0;
+    IntPtr buf = Marshal.AllocHGlobal((int)sz);
+    try {
+      if (PdhGetFormattedCounterArrayW(c, PDH_FMT_DOUBLE, ref sz, ref cnt, buf) != 0) return 0;
+      double sum = 0;
+      int stride = Marshal.SizeOf(typeof(ITEM_DBL));
+      for (uint i = 0; i < cnt; i++) {
+        var it = Marshal.PtrToStructure<ITEM_DBL>(new IntPtr(buf.ToInt64() + (long)i * stride));
+        if (it.FmtValue.CStatus == PDH_VALID || it.FmtValue.CStatus == PDH_NEW) { sum += it.FmtValue.Dbl; ok = true; }
+      }
+      return sum;
+    } finally { Marshal.FreeHGlobal(buf); }
+  }
+
+  static Dictionary<string, double> ReadMapI64(IntPtr c) {
+    var map = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+    if (c == IntPtr.Zero) return map;
+    uint sz = 0, cnt = 0;
+    if (PdhGetFormattedCounterArrayW(c, PDH_FMT_LARGE, ref sz, ref cnt, IntPtr.Zero) != PDH_MORE_DATA || sz == 0) return map;
+    IntPtr buf = Marshal.AllocHGlobal((int)sz);
+    try {
+      if (PdhGetFormattedCounterArrayW(c, PDH_FMT_LARGE, ref sz, ref cnt, buf) != 0) return map;
+      int stride = Marshal.SizeOf(typeof(ITEM_I64));
+      for (uint i = 0; i < cnt; i++) {
+        var it = Marshal.PtrToStructure<ITEM_I64>(new IntPtr(buf.ToInt64() + (long)i * stride));
+        if ((it.FmtValue.CStatus == PDH_VALID || it.FmtValue.CStatus == PDH_NEW) && it.szName != IntPtr.Zero) {
+          string nm = Marshal.PtrToStringUni(it.szName) ?? "";
+          double v = Math.Max(0.0, (double)it.FmtValue.I64);
+          double cur;
+          if (!map.TryGetValue(nm, out cur) || v > cur) map[nm] = v;
+        }
+      }
+    } finally { Marshal.FreeHGlobal(buf); }
+    return map;
+  }
+
+  public double Cpu = 0, Avail = 0, Disk = -1, Rx = 0, Tx = 0, VramDed = -1, VramShr = 0;
+
+  public void Collect() {
+    if (_q == IntPtr.Zero) return;
+    if (PdhCollectQueryData(_q) != 0) return;
+    double v;
+    if (ReadSingle(_cpu, out v)) Cpu = Math.Max(0.0, Math.Min(100.0, v));
+    if (ReadSingle(_mem, out v)) Avail = Math.Max(0.0, v);
+    if (ReadSingle(_disk, out v)) Disk = Math.Max(0.0, 100.0 - Math.Min(100.0, v));
+    bool ok;
+    double rx = SumArrayDbl(_rx, out ok); if (ok) Rx = Math.Max(0.0, rx);
+    double tx = SumArrayDbl(_tx, out ok); if (ok) Tx = Math.Max(0.0, tx);
+    var dedMap = ReadMapI64(_vd);
+    var shrMap = ReadMapI64(_vs);
+    if (dedMap.Count > 0) {
+      double bestD = -1, bestS = 0;
+      foreach (var kv in dedMap) {
+        double s = 0; shrMap.TryGetValue(kv.Key, out s);
+        if (bestD < 0 || kv.Value > bestD) { bestD = kv.Value; bestS = s; }
+      }
+      if (bestD >= 0) { VramDed = bestD; VramShr = bestS; }
+    }
+  }
+
+  public void Dispose() {
+    if (_disposed) return; _disposed = true;
+    if (_q != IntPtr.Zero) { PdhCloseQuery(_q); _q = IntPtr.Zero; }
+  }
+}
+'@ -ErrorAction Stop
+  }
 } catch { }
 
 # ---------------------------------------------------------------- window
@@ -354,11 +491,10 @@ $xaml = @"
       </StackPanel>
       <StackPanel DockPanel.Dock="Bottom" Margin="18,0,12,0">
         <Button x:Name="SideSupport" Style="{StaticResource Btn}" Height="32" Padding="12,0" Margin="0,0,6,6" HorizontalAlignment="Stretch" ToolTip="Opens the PSWloader page on Buy Me a Coffee">
-          <StackPanel Orientation="Horizontal"><TextBlock Text="&#x2665;" Foreground="#E5534B" FontSize="14" VerticalAlignment="Center" Margin="0,0,8,0" RenderTransformOrigin="0.5,0.55"><TextBlock.RenderTransform><ScaleTransform/></TextBlock.RenderTransform><TextBlock.Effect><DropShadowEffect Color="#E5534B" BlurRadius="10" ShadowDepth="0" Opacity="0"/></TextBlock.Effect><TextBlock.Triggers><EventTrigger RoutedEvent="FrameworkElement.Loaded"><BeginStoryboard><Storyboard Timeline.DesiredFrameRate="40" RepeatBehavior="Forever">
-            <!-- heartbeat: two beats, then a pause -->
+          <StackPanel Orientation="Horizontal"><TextBlock Text="&#x2665;" Foreground="#E5534B" FontSize="14" VerticalAlignment="Center" Margin="0,0,8,0" RenderTransformOrigin="0.5,0.55"><TextBlock.RenderTransform><ScaleTransform/></TextBlock.RenderTransform><TextBlock.Triggers><EventTrigger RoutedEvent="FrameworkElement.Loaded"><BeginStoryboard><Storyboard Timeline.DesiredFrameRate="15" RepeatBehavior="Forever">
+            <!-- heartbeat: two beats, then a pause (no DropShadowEffect software bitmap allocation per frame) -->
             <DoubleAnimationUsingKeyFrames Storyboard.TargetProperty="RenderTransform.ScaleX"><EasingDoubleKeyFrame KeyTime="0:0:0" Value="1"><EasingDoubleKeyFrame.EasingFunction><SineEase EasingMode="EaseInOut"/></EasingDoubleKeyFrame.EasingFunction></EasingDoubleKeyFrame><EasingDoubleKeyFrame KeyTime="0:0:0.14" Value="1.24"><EasingDoubleKeyFrame.EasingFunction><SineEase EasingMode="EaseInOut"/></EasingDoubleKeyFrame.EasingFunction></EasingDoubleKeyFrame><EasingDoubleKeyFrame KeyTime="0:0:0.28" Value="1"><EasingDoubleKeyFrame.EasingFunction><SineEase EasingMode="EaseInOut"/></EasingDoubleKeyFrame.EasingFunction></EasingDoubleKeyFrame><EasingDoubleKeyFrame KeyTime="0:0:0.42" Value="1.14"><EasingDoubleKeyFrame.EasingFunction><SineEase EasingMode="EaseInOut"/></EasingDoubleKeyFrame.EasingFunction></EasingDoubleKeyFrame><EasingDoubleKeyFrame KeyTime="0:0:0.64" Value="1"><EasingDoubleKeyFrame.EasingFunction><SineEase EasingMode="EaseInOut"/></EasingDoubleKeyFrame.EasingFunction></EasingDoubleKeyFrame><EasingDoubleKeyFrame KeyTime="0:0:1.6" Value="1"><EasingDoubleKeyFrame.EasingFunction><SineEase EasingMode="EaseInOut"/></EasingDoubleKeyFrame.EasingFunction></EasingDoubleKeyFrame></DoubleAnimationUsingKeyFrames>
             <DoubleAnimationUsingKeyFrames Storyboard.TargetProperty="RenderTransform.ScaleY"><EasingDoubleKeyFrame KeyTime="0:0:0" Value="1"><EasingDoubleKeyFrame.EasingFunction><SineEase EasingMode="EaseInOut"/></EasingDoubleKeyFrame.EasingFunction></EasingDoubleKeyFrame><EasingDoubleKeyFrame KeyTime="0:0:0.14" Value="1.24"><EasingDoubleKeyFrame.EasingFunction><SineEase EasingMode="EaseInOut"/></EasingDoubleKeyFrame.EasingFunction></EasingDoubleKeyFrame><EasingDoubleKeyFrame KeyTime="0:0:0.28" Value="1"><EasingDoubleKeyFrame.EasingFunction><SineEase EasingMode="EaseInOut"/></EasingDoubleKeyFrame.EasingFunction></EasingDoubleKeyFrame><EasingDoubleKeyFrame KeyTime="0:0:0.42" Value="1.14"><EasingDoubleKeyFrame.EasingFunction><SineEase EasingMode="EaseInOut"/></EasingDoubleKeyFrame.EasingFunction></EasingDoubleKeyFrame><EasingDoubleKeyFrame KeyTime="0:0:0.64" Value="1"><EasingDoubleKeyFrame.EasingFunction><SineEase EasingMode="EaseInOut"/></EasingDoubleKeyFrame.EasingFunction></EasingDoubleKeyFrame><EasingDoubleKeyFrame KeyTime="0:0:1.6" Value="1"><EasingDoubleKeyFrame.EasingFunction><SineEase EasingMode="EaseInOut"/></EasingDoubleKeyFrame.EasingFunction></EasingDoubleKeyFrame></DoubleAnimationUsingKeyFrames>
-            <DoubleAnimationUsingKeyFrames Storyboard.TargetProperty="Effect.Opacity"><EasingDoubleKeyFrame KeyTime="0:0:0" Value="0"/><EasingDoubleKeyFrame KeyTime="0:0:0.14" Value="0.9"/><EasingDoubleKeyFrame KeyTime="0:0:0.64" Value="0.5"/><EasingDoubleKeyFrame KeyTime="0:0:1.3" Value="0"/><EasingDoubleKeyFrame KeyTime="0:0:1.6" Value="0"/></DoubleAnimationUsingKeyFrames>
           </Storyboard></BeginStoryboard></EventTrigger></TextBlock.Triggers></TextBlock><TextBlock Text="Support project" VerticalAlignment="Center"/></StackPanel></Button>
         <Button x:Name="SideDiscord" Style="{StaticResource Btn}" Height="28" FontSize="12" Padding="10,0" Margin="0,0,6,14" HorizontalAlignment="Stretch" Background="#20222B" BorderBrush="#33374D" Foreground="#D6D7E0" ToolTip="Join the PSWloader Discord community">
           <StackPanel Orientation="Horizontal">
@@ -366,7 +502,7 @@ $xaml = @"
             <TextBlock Text="Discord" VerticalAlignment="Center"/>
           </StackPanel>
         </Button>
-        <StackPanel Orientation="Horizontal"><Rectangle x:Name="SideDot" Width="8" Height="8" Fill="#7A7A75" VerticalAlignment="Center" Margin="0,2,0,0"><Rectangle.Triggers><EventTrigger RoutedEvent="FrameworkElement.Loaded"><BeginStoryboard><Storyboard Timeline.DesiredFrameRate="20"><DoubleAnimation Storyboard.TargetProperty="Opacity" From="1" To="0.35" Duration="0:0:1.2" AutoReverse="True" RepeatBehavior="Forever"><DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut"/></DoubleAnimation.EasingFunction></DoubleAnimation></Storyboard></BeginStoryboard></EventTrigger></Rectangle.Triggers></Rectangle>
+        <StackPanel Orientation="Horizontal"><Rectangle x:Name="SideDot" Width="8" Height="8" Fill="#7A7A75" VerticalAlignment="Center" Margin="0,2,0,0"><Rectangle.Triggers><EventTrigger RoutedEvent="FrameworkElement.Loaded"><BeginStoryboard><Storyboard Timeline.DesiredFrameRate="10"><DoubleAnimation Storyboard.TargetProperty="Opacity" From="1" To="0.35" Duration="0:0:1.2" AutoReverse="True" RepeatBehavior="Forever"><DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut"/></DoubleAnimation.EasingFunction></DoubleAnimation></Storyboard></BeginStoryboard></EventTrigger></Rectangle.Triggers></Rectangle>
           <TextBlock x:Name="SideState" Margin="8,0,0,0" FontSize="12.5" Foreground="#C9C9C4"/></StackPanel>
         <TextBlock x:Name="SideVersion" FontSize="12" Foreground="#7A7A75" Margin="0,6,0,0" TextWrapping="Wrap"/>
       </StackPanel>
@@ -388,7 +524,7 @@ $xaml = @"
       <DockPanel>
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
           <StackPanel x:Name="StatusBanner" Orientation="Horizontal" VerticalAlignment="Center" Cursor="Hand" Background="Transparent" ToolTip="Health">
-            <Rectangle x:Name="StatusDot" Width="9" Height="9" Fill="#7A7A75" VerticalAlignment="Center" Margin="0,2,0,0"><Rectangle.Triggers><EventTrigger RoutedEvent="FrameworkElement.Loaded"><BeginStoryboard><Storyboard Timeline.DesiredFrameRate="20"><DoubleAnimation Storyboard.TargetProperty="Opacity" From="1" To="0.35" Duration="0:0:1.2" AutoReverse="True" RepeatBehavior="Forever"><DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut"/></DoubleAnimation.EasingFunction></DoubleAnimation></Storyboard></BeginStoryboard></EventTrigger></Rectangle.Triggers></Rectangle>
+            <Rectangle x:Name="StatusDot" Width="9" Height="9" Fill="#7A7A75" VerticalAlignment="Center" Margin="0,2,0,0"><Rectangle.Triggers><EventTrigger RoutedEvent="FrameworkElement.Loaded"><BeginStoryboard><Storyboard Timeline.DesiredFrameRate="10"><DoubleAnimation Storyboard.TargetProperty="Opacity" From="1" To="0.35" Duration="0:0:1.2" AutoReverse="True" RepeatBehavior="Forever"><DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut"/></DoubleAnimation.EasingFunction></DoubleAnimation></Storyboard></BeginStoryboard></EventTrigger></Rectangle.Triggers></Rectangle>
             <TextBlock x:Name="StatusHead" Margin="8,0,0,0" FontSize="13.5" Foreground="#F2F2F0" VerticalAlignment="Center"/>
             <TextBlock x:Name="StatusText" Margin="8,0,0,0" FontSize="13.5" Foreground="#9A9A95" VerticalAlignment="Center"/>
           </StackPanel>
@@ -810,7 +946,20 @@ $xaml = @"
               <TextBlock x:Name="GfxProSub" FontSize="12.5" Foreground="#9A9A95" Margin="0,4,0,0" TextWrapping="Wrap" Visibility="Collapsed"/>
             </StackPanel>
           </Border>
-          <!-- Card 2: Dedicated GPU Memory (VRAM) - single unified place -->
+          <!-- Card 2: Performance Overlay (above VRAM allocation) -->
+          <Border Style="{StaticResource Card}" Padding="20,16" Margin="0,0,0,12">
+            <DockPanel>
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0">
+                <TextBlock x:Name="PswOverlayStatus" Text="Off" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="12.5" Foreground="#8A8A85" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                <CheckBox x:Name="PswOverlayToggle" Style="{StaticResource Switch}" VerticalAlignment="Center"/>
+              </StackPanel>
+              <StackPanel VerticalAlignment="Center">
+                <TextBlock Style="{StaticResource Cap}" Text="PERFORMANCE OVERLAY"/>
+                <TextBlock Text="Shows live FPS (AVG, MIN, MAX, 1% Low), auto-scaling graphs, and GPU/CPU/VRAM stats in the top-right corner of games." FontSize="12.5" Foreground="#9A9A95" TextWrapping="Wrap" Margin="0,4,0,0"/>
+              </StackPanel>
+            </DockPanel>
+          </Border>
+          <!-- Card 3: Dedicated GPU Memory (VRAM) - single unified place -->
           <Border Style="{StaticResource Card}" Padding="20,16" Margin="0,0,0,12">
             <StackPanel>
               <TextBlock Style="{StaticResource Cap}" Text="VIDEO MEMORY (VRAM)"/>
@@ -879,11 +1028,6 @@ $xaml = @"
                   <ComboBoxItem Content="App decides" Tag=""/><ComboBoxItem Content="1 frame (Lowest lag)" Tag="1"/><ComboBoxItem Content="2 frames" Tag="2"/><ComboBoxItem Content="3 frames" Tag="3"/>
                 </ComboBox>
               </Grid>
-              <Border Height="1" Background="#2A2A2A" Margin="0,8"/>
-              <DockPanel Margin="0,4,0,4">
-                <CheckBox x:Name="GfxOverlay" DockPanel.Dock="Right" Style="{StaticResource Switch}" VerticalAlignment="Center"/>
-                <StackPanel Margin="0,0,14,0"><TextBlock Text="Performance overlay (FPS)" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="13.5" Foreground="#F2F2F0"/><TextBlock Text="Shows live FPS and frame time in DirectX 11 games." FontSize="12" Foreground="#8A8A85"/></StackPanel>
-              </DockPanel>
               <Border Height="1" Background="#2A2A2A" Margin="0,8"/>
               <DockPanel Margin="0,4,0,4">
                 <CheckBox x:Name="GfxFsr4" DockPanel.Dock="Right" Style="{StaticResource Switch}" VerticalAlignment="Center"/>
@@ -1016,7 +1160,7 @@ $xaml = @"
 "@
 $root = [Windows.Markup.XamlReader]::Parse($xaml)
 $u = @{}; foreach ($n in 'ModalOverlay','ModalHost','LedMixIcon','LedMixRing','LedPurple','LedName','LedMix','LedMixPop','LedSphere','LedKnob','LedMixB','LedMixW','LedMixA','LedIce','LedPct','LedSlider','LedBlue','LedWhite','LedAmber','LoadOverlay','LoadBar','LoadPct','LoadStep','SideSupport','SideDiscord','PageSupport','SupportQr','SupportOpen','SupportDiscord','SideDot','SideState','SideVersion','NavOverview','NavPower','NavGraphics','NavHealth','NavTools','NavUpdates','PageOverview','PagePower','PageGraphics','PageHealth','PageTools','PageUpdates',
-                      'GfxScroll','GfxGpuTitle','GfxProBadge','GfxProDot','GfxProBadgeText','GfxProSub','GfxSumLine','GfxFsrDesc','GfxAdvToggle','GfxAdvArrow','GfxAdvBody','GfxViolaDiag','GfxHangLine','GfxFeatLine','GfxFps','GfxVsync','GfxAf','GfxLatency','GfxVkRoute','GfxOverlay','GfxFsr4','GfxApply','GfxReset','GfxGameStatus','GfxTdr','GfxHwPtr','GfxDwmDxvk','GfxComputeRow','GfxCompute','GfxGdiRow','GfxGdi','GfxDrvApply','GfxDrvRestart','GfxDrvStatus','GfxCacheD3d12Text','GfxCacheD3d12Clear','GfxCacheD3d11Text','GfxCacheD3d11Clear','GfxCacheMesaText','GfxCacheMesaClear','GfxCacheRefresh','GfxCacheClearAll','GfxCacheStatus',
+                      'GfxScroll','GfxGpuTitle','GfxProBadge','GfxProDot','GfxProBadgeText','GfxProSub','GfxSumLine','GfxFsrDesc','GfxAdvToggle','GfxAdvArrow','GfxAdvBody','GfxViolaDiag','GfxHangLine','GfxFeatLine','PswOverlayToggle','PswOverlayStatus','GfxFps','GfxVsync','GfxAf','GfxLatency','GfxVkRoute','GfxFsr4','GfxApply','GfxReset','GfxGameStatus','GfxTdr','GfxHwPtr','GfxDwmDxvk','GfxComputeRow','GfxCompute','GfxGdiRow','GfxGdi','GfxDrvApply','GfxDrvRestart','GfxDrvStatus','GfxCacheD3d12Text','GfxCacheD3d12Clear','GfxCacheD3d11Text','GfxCacheD3d11Clear','GfxCacheMesaText','GfxCacheMesaClear','GfxCacheRefresh','GfxCacheClearAll','GfxCacheStatus',
                       'Facts','StatusBanner','StatusDot','StatusHead','StatusText','OverviewScanBtn','OverviewScanProg','OverviewScanDots','OverviewScanCount','GlobalSpanBar','GlobalSpanStack','Tiles','Specs','Disks','DiskScroll','DiskLive',
                       'FanLiveReadout','FanHint','FanProfileBar','FanProfList','FanProfAdd','FanProfRename','FanProfDelete','FanFooter','PwrEff','PwrEffDesc','PwrOc','PwrOcDesc','CuLine','CuRow','CuUnlock','CuNote','ProGpuLine','ProGpuRow','ProGpuDot','ProGpuText','PageCu','CuHead','CuIntro','CuRisk','CuFoot','CuRestart','CuCancel','VramActive','VramVal','VramSplit','VramMinus','VramPlus','VramSlider','VramDot','VramZoneText','VramFoot','VramApply','VramRestart','FanDefault','FanCustom','FanCanvas','FanApply','FanReset','PwrStatus',
                       'FixNow','CheckNow','HealthSub','HealthList','ToolsScroll','ToolsHelp','ToolsTweaksToggle','ToolsTweaksArrow','ToolsTweaksBody','ToolsTweaks','ToolsTweaksStatus',
@@ -1024,7 +1168,16 @@ $u = @{}; foreach ($n in 'ModalOverlay','ModalHost','LedMixIcon','LedMixRing','L
                       'UpdProg','UpdTrack','UpdBar','UpdPct','UpdProgText','UpdAsk','UpdAskHead','UpdAskText','UpdElfWarn','UpdElfWarnHead','UpdElfWarnText','UpdElfOpen','UpdResult','UpdResultHead','UpdResultText','UpdNews','PageWhatsNew','NewsVer','NewsCards',
                       'PageFixReport','FixRepHead','FixRepSub','FixRepCards','FixRepRestart','FixRepOpen','FixRepClose') { $u[$n] = $root.FindName($n) }
 $bc = New-Object System.Windows.Media.BrushConverter
-function Br([string]$c) { $bc.ConvertFromString($c) }
+$script:BrushCache = @{}
+function Br([string]$c) {
+  $b = $script:BrushCache[$c]
+  if ($null -eq $b) {
+    $b = $bc.ConvertFromString($c)
+    if ($b -and $b.CanFreeze) { $b.Freeze() }
+    $script:BrushCache[$c] = $b
+  }
+  $b
+}
 # v1.9.8: unified JSON i18n via PSWLang.ps1 (en default + de, es, fr, zh-CN; persisted in HKCU + ProgramData\PSWloader\language.txt + HKLM)
 foreach ($lp in @((Join-Path $PSScriptRoot 'PSWLang.ps1'), "$env:ProgramFiles\PSWloader\PSWLang.ps1", "$Data\PSWLang.ps1")) {
   if ($lp -and (Test-Path -LiteralPath $lp)) { try { . $lp; Initialize-PswLang $Lang; break } catch { } }
@@ -1209,17 +1362,22 @@ $script:Hist = @{ cpu = (New-HistSeries); gpu = (New-HistSeries); ram = (New-His
 $script:Pc = $null
 $CounterScript = @'
   $c = @{}
-  try { $c.cpu = New-Object Diagnostics.PerformanceCounter('Processor Information', '% Processor Utility', '_Total'); [void]$c.cpu.NextValue() }
-  catch { try { $c.cpu = New-Object Diagnostics.PerformanceCounter('Processor', '% Processor Time', '_Total'); [void]$c.cpu.NextValue() } catch { $c.cpu = $null } }
-  try { $c.mem = New-Object Diagnostics.PerformanceCounter('Memory', 'Available Bytes'); [void]$c.mem.NextValue() } catch { $c.mem = $null }
-  try { $c.disk = New-Object Diagnostics.PerformanceCounter('PhysicalDisk', '% Idle Time', '_Total'); [void]$c.disk.NextValue() } catch { $c.disk = $null }
-  $c.rx = @(); $c.tx = @()
-  try { foreach ($n in (New-Object Diagnostics.PerformanceCounterCategory('Network Interface')).GetInstanceNames()) {
-          $c.rx += New-Object Diagnostics.PerformanceCounter('Network Interface', 'Bytes Received/sec', $n); $c.tx += New-Object Diagnostics.PerformanceCounter('Network Interface', 'Bytes Sent/sec', $n) } } catch { }
-  # v1.6.3: video memory in use - dedicated and shared (system RAM the GPU uses), per adapter
-  $c.vd = @(); $c.vs = @()
-  try { foreach ($n in (New-Object Diagnostics.PerformanceCounterCategory('GPU Adapter Memory')).GetInstanceNames()) {
-          $c.vd += New-Object Diagnostics.PerformanceCounter('GPU Adapter Memory', 'Dedicated Usage', $n); $c.vs += New-Object Diagnostics.PerformanceCounter('GPU Adapter Memory', 'Shared Usage', $n) } } catch { }
+  try {
+    $pdh = New-Object PswPdh
+    if ($pdh.Valid) { $c.pdh = $pdh } else { $pdh.Dispose() }
+  } catch { }
+  if (-not $c.pdh) {
+    try { $c.cpu = New-Object Diagnostics.PerformanceCounter('Processor', '% Processor Time', '_Total'); [void]$c.cpu.NextValue() }
+    catch { try { $c.cpu = New-Object Diagnostics.PerformanceCounter('Processor Information', '% Processor Time', '_Total'); [void]$c.cpu.NextValue() } catch { $c.cpu = $null } }
+    try { $c.mem = New-Object Diagnostics.PerformanceCounter('Memory', 'Available Bytes'); [void]$c.mem.NextValue() } catch { $c.mem = $null }
+    try { $c.disk = New-Object Diagnostics.PerformanceCounter('PhysicalDisk', '% Idle Time', '_Total'); [void]$c.disk.NextValue() } catch { $c.disk = $null }
+    $c.rx = @(); $c.tx = @()
+    try { foreach ($n in (New-Object Diagnostics.PerformanceCounterCategory('Network Interface')).GetInstanceNames()) {
+            $c.rx += New-Object Diagnostics.PerformanceCounter('Network Interface', 'Bytes Received/sec', $n); $c.tx += New-Object Diagnostics.PerformanceCounter('Network Interface', 'Bytes Sent/sec', $n) } } catch { }
+    $c.vd = @(); $c.vs = @()
+    try { foreach ($n in (New-Object Diagnostics.PerformanceCounterCategory('GPU Adapter Memory')).GetInstanceNames()) {
+            $c.vd += New-Object Diagnostics.PerformanceCounter('GPU Adapter Memory', 'Dedicated Usage', $n); $c.vs += New-Object Diagnostics.PerformanceCounter('GPU Adapter Memory', 'Shared Usage', $n) } } catch { }
+  }
   $c
 '@
 function New-Counters { & ([scriptblock]::Create($CounterScript)) }
@@ -1491,12 +1649,14 @@ function Draw-Spark($Tile, $Series, [double]$Min, [double]$Max, [string]$Unit = 
   $np = $pts.Count
   if ($np -lt 2) { Clear-Spark $Tile; return }
   if ($vcnt -gt 0) { $cv.ToolTip = ("Min {0:0.#} $([char]0xB7) Avg {1:0.#} $([char]0xB7) Max {2:0.#} {3}" -f $vmin, ($vsum / $vcnt), $vmax, $Unit) }
-  $lineFig = New-Object System.Windows.Media.PathFigure; $lineFig.StartPoint = $pts[0]; $lineFig.IsClosed = $false
-  $areaFig = New-Object System.Windows.Media.PathFigure; $areaFig.StartPoint = [System.Windows.Point]::new($pts[0].X, $h); $areaFig.IsClosed = $true
-  [void]$areaFig.Segments.Add([System.Windows.Media.LineSegment]::new($pts[0], $false))
+  $lg = New-Object System.Windows.Media.StreamGeometry; $lctx = $lg.Open()
+  $fg = New-Object System.Windows.Media.StreamGeometry; $fctx = $fg.Open()
+  $lctx.BeginFigure($pts[0], $false, $false)
+  $fctx.BeginFigure([System.Windows.Point]::new($pts[0].X, $h), $true, $true)
+  $fctx.LineTo($pts[0], $false, $false)
   if ($np -eq 2) {
-    [void]$lineFig.Segments.Add([System.Windows.Media.LineSegment]::new($pts[1], $true))
-    [void]$areaFig.Segments.Add([System.Windows.Media.LineSegment]::new($pts[1], $false))
+    $lctx.LineTo($pts[1], $true, $true)
+    $fctx.LineTo($pts[1], $false, $false)
   } else {
     $tau = 0.20; $yLo = 1.0; $yHi = $h - 1.0
     for ($i = 0; $i -lt ($np - 1); $i++) {
@@ -1506,13 +1666,13 @@ function Draw-Spark($Tile, $Series, [double]$Min, [double]$Max, [string]$Unit = 
       $c2x = [Math]::Max($p1.X, [Math]::Min($p2.X, $p2.X - ($p3.X - $p1.X) * $tau))
       $c2y = [Math]::Max($yLo, [Math]::Min($yHi, $p2.Y - ($p3.Y - $p1.Y) * $tau))
       $c1 = [System.Windows.Point]::new($c1x, $c1y); $c2 = [System.Windows.Point]::new($c2x, $c2y)
-      [void]$lineFig.Segments.Add([System.Windows.Media.BezierSegment]::new($c1, $c2, $p2, $true))
-      [void]$areaFig.Segments.Add([System.Windows.Media.BezierSegment]::new($c1, $c2, $p2, $false))
+      $lctx.BezierTo($c1, $c2, $p2, $true, $true)
+      $fctx.BezierTo($c1, $c2, $p2, $false, $false)
     }
   }
-  [void]$areaFig.Segments.Add([System.Windows.Media.LineSegment]::new([System.Windows.Point]::new($pts[$np - 1].X, $h), $false))
-  $lg = New-Object System.Windows.Media.PathGeometry; [void]$lg.Figures.Add($lineFig); $lg.Freeze()
-  $fg = New-Object System.Windows.Media.PathGeometry; [void]$fg.Figures.Add($areaFig); $fg.Freeze()
+  $fctx.LineTo([System.Windows.Point]::new($pts[$np - 1].X, $h), $false, $false)
+  $lctx.Close(); $lg.Freeze()
+  $fctx.Close(); $fg.Freeze()
   $tag.FillPath.Data = $fg
   $tag.LinePath.Data = $lg
 }
@@ -1533,8 +1693,8 @@ function Fact([string]$Label, [string]$Value, [string]$Sub, [bool]$First = $fals
 function Spec([string]$Label, [string]$Value, [bool]$Last = $false) {   # one table row: label, value
   $b = New-Object System.Windows.Controls.Border; $b.Padding = '0,6'; if (-not $Last) { $b.BorderBrush = (Br '#2A2A2A'); $b.BorderThickness = '0,0,0,1' }
   $g = New-Object System.Windows.Controls.Grid
-  foreach ($wd in '92', '*') { $cd = New-Object System.Windows.Controls.ColumnDefinition; $cd.Width = $wd; $g.ColumnDefinitions.Add($cd) }
-  $l = T $Label 12.5 '#8A8A85'
+  foreach ($wd in '108', '*') { $cd = New-Object System.Windows.Controls.ColumnDefinition; $cd.Width = $wd; $g.ColumnDefinitions.Add($cd) }
+  $l = T $Label 12.5 '#8A8A85'; $l.TextWrapping = 'NoWrap'; $l.TextTrimming = 'CharacterEllipsis'; $l.Margin = '0,0,8,0'; if ($Label) { $l.ToolTip = $Label }
   $m = T $Value 12.5 '#E6E6E2'; $m.TextWrapping = 'NoWrap'; $m.TextTrimming = 'CharacterEllipsis'; if ($Value) { $m.ToolTip = $Value }; [System.Windows.Controls.Grid]::SetColumn($m, 1)
   [void]$g.Children.Add($l); [void]$g.Children.Add($m); $b.Child = $g; $b.Tag = $m; $b
 }
@@ -1563,7 +1723,19 @@ function Show-Page([string]$Name) {
   if ($Name -eq 'WhatsNew') { Fill-News }
 }
 function Get-Uptime($Boot) { $up = (Get-Date) - $Boot; if ($up.TotalDays -ge 1) { '{0} d {1} h' -f [int][Math]::Floor($up.TotalDays), $up.Hours } else { '{0} h {1} min' -f [int][Math]::Floor($up.TotalHours), $up.Minutes } }
+$script:LastDiskSig = ''
+function Get-DiskSig($Disks, $Checks) {
+  $p1 = (@($Disks) | ForEach-Object {
+    $vs = (@($_.Vols) | ForEach-Object { "$($_.DriveLetter):$([Math]::Round([double]$_.SizeRemaining / 1MB)):$([Math]::Round([double]$_.Size / 1MB))" }) -join ','
+    "$($_.Name)|$($_.Bus)|$($_.Size)|$vs"
+  }) -join ';'
+  $p2 = if ($Checks -and $Checks.drives) {
+    (@($Checks.drives) | ForEach-Object { "$($_.drive)=$($_.readMBs)/$($_.writeMBs)/$($_.verified)/$($_.result)" }) -join ','
+  } else { '' }
+  "$p1##$p2"
+}
 function Fill-Disks($DiskList) {
+  $script:LastDiskSig = Get-DiskSig $DiskList $(if ($script:Info) { $script:Info.Checks } else { $null })
   $u.Disks.Children.Clear(); $shown = @($DiskList); $dn = 0   # v1.6: all drives - the list scrolls, three fit without scrolling
   foreach ($d in $shown) {
     $dn++; $row = New-Object System.Windows.Controls.Border; $row.Padding = '0,4'; if ($dn -lt $shown.Count) { $row.BorderBrush = (Br '#2A2A2A'); $row.BorderThickness = '0,0,0,1' }
@@ -1589,23 +1761,44 @@ function Fill-Disks($DiskList) {
         $v2 = T $Value 11.5 '#E6E6E2' 'Segoe UI Semibold'; $v2.TextWrapping = 'NoWrap'
         [void]$sp2.Children.Add($a); [void]$sp2.Children.Add($v2); $b.Child = $sp2; $b }
       $tiles = New-Object System.Windows.Controls.StackPanel; $tiles.Orientation = 'Horizontal'; $tiles.VerticalAlignment = 'Center'; $tiles.Margin = '12,0,0,0'
-      foreach ($x in $v) {
-        $dc = @($script:Info.Checks.drives | Where-Object { $_.drive -eq "$($x.DriveLetter):" }) | Select-Object -First 1
-        if (-not $dc) { continue }
-        if ($v.Count -gt 1) { $lt = T "$($x.DriveLetter):" 11.5 '#8A8A85'; $lt.Margin = '8,0,0,0'; $lt.VerticalAlignment = 'Center'; [void]$tiles.Children.Add($lt) }
-        if ($dc.verified) {
-          [void]$tiles.Children.Add((Tile ([string][char]0x2193) (Speed $dc.readMBs) '#3A86E0'))
-          [void]$tiles.Children.Add((Tile ([string][char]0x2191) (Speed $dc.writeMBs) '#7BC67E'))
-          $tiles.ToolTip = [string]::Format($inv, (L 'Drive test: read {0:N0} MB/s, write {1:N0} MB/s - written and read back without errors.'), $dc.readMBs, $dc.writeMBs)
-        } elseif ($dc.result -match 'mismatch|failed') { [void]$tiles.Children.Add((Tile '!' (L 'test failed') '#E5534B')); $tiles.ToolTip = (L 'Drive test') + ": $($dc.result)" }
+      $sysDrv = "$($env:SystemDrive)".TrimEnd('\')
+      $dcs = @($v | ForEach-Object { $x = $_; $dc = @($script:Info.Checks.drives | Where-Object { $_.drive -eq "$($x.DriveLetter):" }) | Select-Object -First 1; if ($dc) { $dc } })
+      $failDc = @($dcs | Where-Object { $_.result -match 'mismatch|failed' }) | Select-Object -First 1
+      $verDcs = @($dcs | Where-Object { $_.verified })
+      $repDc = if ($verDcs.Count) {
+        $osDc = @($verDcs | Where-Object { $_.drive -eq $sysDrv }) | Select-Object -First 1
+        if ($osDc) { $osDc } else { $verDcs | Sort-Object readMBs -Descending | Select-Object -First 1 }
+      } else { $null }
+      if ($repDc) {
+        [void]$tiles.Children.Add((Tile ([string][char]0x2193) (Speed $repDc.readMBs) '#3A86E0'))
+        [void]$tiles.Children.Add((Tile ([string][char]0x2191) (Speed $repDc.writeMBs) '#7BC67E'))
+        if ($verDcs.Count -gt 1) {
+          $partsTip = (@($verDcs | ForEach-Object { [string]::Format($inv, "{0} $([char]0x2193) {1:N0} / $([char]0x2191) {2:N0} MB/s", $_.drive, $_.readMBs, $_.writeMBs) }) -join ', ')
+          $tiles.ToolTip = (L 'Drive test') + ": $partsTip"
+        } else {
+          $tiles.ToolTip = [string]::Format($inv, (L 'Drive test: read {0:N0} MB/s, write {1:N0} MB/s - written and read back without errors.'), $repDc.readMBs, $repDc.writeMBs)
+        }
+      } elseif ($failDc) {
+        [void]$tiles.Children.Add((Tile '!' (L 'test failed') '#E5534B'))
+        $tiles.ToolTip = (L 'Drive test') + ": $($failDc.result)"
       }
       if ($tiles.Children.Count) { [System.Windows.Controls.DockPanel]::SetDock($tiles, 'Right'); [void]$ln.Children.Add($tiles) }
-      $fr = T ((@($bus) + @($v | ForEach-Object { "$($_.DriveLetter): $(Size $_.SizeRemaining) $(L 'free')" }) | Where-Object { $_ }) -join ', ') 11.5 '#8A8A85'; $fr.TextWrapping = 'NoWrap'; $fr.TextTrimming = 'CharacterEllipsis'; $fr.VerticalAlignment = 'Center'
+      $volParts = @($v | ForEach-Object { "$($_.DriveLetter): $(Size $_.SizeRemaining) $(L 'free')" })
       $it = $script:Info.InstallTelemetry
-      if ($it -and @($v | Where-Object { "$($_.DriveLetter):" -eq $env:SystemDrive }).Count -and $it.targetPortLabel) {
-        $fr.ToolTip = [string]::Format($inv, (L 'Installed via {0} (WinPE read {1} MB/s, install avg {2} MB/s).'), [string]$it.targetPortLabel, [int]$it.targetReadMBs, [math]::Round([double]$it.avgMBs))
+      $itTip = if ($it -and @($v | Where-Object { "$($_.DriveLetter):" -eq $env:SystemDrive }).Count -and $it.targetPortLabel) {
+        [string]::Format($inv, (L 'Installed via {0} (WinPE read {1} MB/s, install avg {2} MB/s).'), [string]$it.targetPortLabel, [int]$it.targetReadMBs, [math]::Round([double]$it.avgMBs))
+      } else { $null }
+      if ($v.Count -eq 1) {
+        $fr = T ((@($bus) + $volParts | Where-Object { $_ }) -join ', ') 11.5 '#8A8A85'; $fr.TextWrapping = 'NoWrap'; $fr.TextTrimming = 'CharacterEllipsis'; $fr.VerticalAlignment = 'Center'
+        if ($itTip) { $fr.ToolTip = $itTip }
+        [void]$ln.Children.Add($fr); [void]$sp.Children.Add($ln)
+      } else {
+        $busEl = T ((@($bus, (LF '{0} partitions' @($v.Count))) | Where-Object { $_ }) -join " $([char]0xB7) ") 11.5 '#8A8A85'; $busEl.TextWrapping = 'NoWrap'; $busEl.TextTrimming = 'CharacterEllipsis'; $busEl.VerticalAlignment = 'Center'
+        [void]$ln.Children.Add($busEl); [void]$sp.Children.Add($ln)
+        $partLine = T ($volParts -join "  $([char]0xB7)  ") 11.5 '#8A8A85'; $partLine.TextWrapping = 'Wrap'; $partLine.Margin = '0,2,0,0'
+        if ($itTip) { $partLine.ToolTip = $itTip }
+        [void]$sp.Children.Add($partLine)
       }
-      [void]$ln.Children.Add($fr); [void]$sp.Children.Add($ln)
     } else { [void]$sp.Children.Add((T ((@($bus, (L 'no drive letter')) | Where-Object { $_ }) -join ', ') 11.5 '#8A8A85')) }
     $row.Child = $sp; [void]$u.Disks.Children.Add($row)
   }
@@ -1637,8 +1830,8 @@ function Fill-Overview($i) {
     else { '' }
   } elseif ($i.CuModeApplied -eq 40) { L '40 CU' } else { L '36 CU' }
   $script:GpuSpec = Spec 'Graphics card' ((@($i.Gpu, $cuTag) | Where-Object { $_ }) -join " $([char]0xB7) "); [void]$u.Specs.Children.Add($script:GpuSpec)
-  $gpuVerTxt = if ($i.UmdVersion) { "$($i.GpuDriver) (UMD $($i.UmdVersion))" } else { "$($i.GpuDriver)" }
-  $script:GpuDrvSpec = Spec 'GPU driver' ((@($gpuVerTxt, $(if ($i.Vram) { LF '{0} video memory' @((Size $i.Vram)) })) | Where-Object { $_ }) -join ', '); [void]$u.Specs.Children.Add($script:GpuDrvSpec)
+  $gpuVerTxt = if ($i.UmdVersion) { "$($i.GpuDriver) $([char]0xB7) UMD $($i.UmdVersion)" } else { "$($i.GpuDriver)" }
+  $script:GpuDrvSpec = Spec 'GPU driver' ((@($gpuVerTxt, $(if ($i.Vram) { "$(Size $i.Vram) VRAM" })) | Where-Object { $_ }) -join " $([char]0xB7) "); [void]$u.Specs.Children.Add($script:GpuDrvSpec)
   $script:MemSpec = Spec 'Memory' (L "$(Size $i.RamTotal) usable by Windows"); [void]$u.Specs.Children.Add($script:MemSpec)
   $script:DispSpec = Spec 'Display' ((@($i.Display, $i.Monitor) | Where-Object { $_ }) -join ', '); [void]$u.Specs.Children.Add($script:DispSpec)
   $script:NetSpec = Spec 'Network' $i.Net $true; [void]$u.Specs.Children.Add($script:NetSpec)
@@ -1646,18 +1839,30 @@ function Fill-Overview($i) {
   $u.SideVersion.Text = "PSWloader $($i.Version)`n$(LF 'Firmware {0}' @($fwRel))"
 }
 $script:TipAnim = @{}
-function Update-Live([switch]$Sample) {
+function Update-Live([switch]$Sample, [switch]$BackgroundOnly) {
   $th = Read-Thermal
   if (-not $Sample) { if (-not $script:Pc) { $script:Pc = New-Counters }
     $p = $script:Pc
-    $cpuRaw = if ($p.cpu) { [Math]::Min(100, $p.cpu.NextValue()) } else { 0 }
-    $availRaw = if ($p.mem) { $p.mem.NextValue() } else { 0 }
-    $ramRaw = if ($script:Info.RamTotal -gt 0 -and $availRaw -gt 0) { 100 * (1 - $availRaw / $script:Info.RamTotal) } else { 0 }
-    $dskRaw = if ($p.disk) { [Math]::Max(0, 100 - [Math]::Min(100, $p.disk.NextValue())) } else { $null }
-    $rxRaw = 0.0; foreach ($c in $p.rx) { try { $rxRaw += $c.NextValue() } catch { } }
-    $txRaw = 0.0; foreach ($c in $p.tx) { try { $txRaw += $c.NextValue() } catch { } }
-    $vdRaw = $null; $vs = 0   # the adapter with the most dedicated memory in use (the Basic Render Driver has none)
-    for ($k = 0; $k -lt $p.vd.Count; $k++) { try { $d = [double]$p.vd[$k].NextValue(); if ($null -eq $vdRaw -or $d -gt $vdRaw) { $vdRaw = $d; $vs = [double]$p.vs[$k].NextValue() } } catch { } }
+    if ($p.pdh) {
+      $p.pdh.Collect()
+      $cpuRaw = $p.pdh.Cpu
+      $availRaw = $p.pdh.Avail
+      $ramRaw = if ($script:Info.RamTotal -gt 0 -and $availRaw -gt 0) { 100 * (1 - $availRaw / $script:Info.RamTotal) } else { 0 }
+      $dskRaw = if ($p.pdh.Disk -ge 0) { $p.pdh.Disk } else { $null }
+      $rxRaw = $p.pdh.Rx
+      $txRaw = $p.pdh.Tx
+      $vdRaw = if ($p.pdh.VramDed -ge 0) { $p.pdh.VramDed } else { $null }
+      $vs = if ($p.pdh.VramDed -ge 0) { $p.pdh.VramShr } else { 0.0 }
+    } else {
+      $cpuRaw = if ($p.cpu) { [Math]::Min(100, $p.cpu.NextValue()) } else { 0 }
+      $availRaw = if ($p.mem) { $p.mem.NextValue() } else { 0 }
+      $ramRaw = if ($script:Info.RamTotal -gt 0 -and $availRaw -gt 0) { 100 * (1 - $availRaw / $script:Info.RamTotal) } else { 0 }
+      $dskRaw = if ($p.disk) { [Math]::Max(0, 100 - [Math]::Min(100, $p.disk.NextValue())) } else { $null }
+      $rxRaw = 0.0; foreach ($c in $p.rx) { try { $rxRaw += $c.NextValue() } catch { } }
+      $txRaw = 0.0; foreach ($c in $p.tx) { try { $txRaw += $c.NextValue() } catch { } }
+      $vdRaw = $null; $vs = 0   # the adapter with the most dedicated memory in use (the Basic Render Driver has none)
+      for ($k = 0; $k -lt $p.vd.Count; $k++) { try { $d = [double]$p.vd[$k].NextValue(); if ($null -eq $vdRaw -or $d -gt $vdRaw) { $vdRaw = $d; $vs = [double]$p.vs[$k].NextValue() } } catch { } }
+    }
     $nowSec = ((Get-Date) - $script:HistT0).TotalSeconds
     $cpuSm = Smooth-Metric 'cpu' $cpuRaw 0.18 0.45 15.0 1.5
     $ramSm = Smooth-Metric 'ram' $ramRaw 0.20 0.50 5.0 0.8
@@ -1692,6 +1897,7 @@ function Update-Live([switch]$Sample) {
       $tempDispVal = $tempSm.Shown
       $dutyDispVal = [int][Math]::Round((Smooth-Metric 'fan' ([double]$th.fan.duty_percent) 0.18 0.45 8.0 1.5).Shown)
     }
+    if ($BackgroundOnly) { return }
   } else {
     $avail = $script:Info.RamTotal * (1 - $script:Hist.ram.V[$script:Hist.ram.V.Count - 1] / 100); $dsk = 2; $rx = 14336; $tx = 3072
     if (-not $script:Info.Vram -or [double]$script:Info.Vram -le 0) { $script:Info.Vram = 5120MB }
@@ -2016,6 +2222,57 @@ function Fill-Tools {
   }
   [void]$lg.Children.Add($lsp); [void]$lg.Children.Add($flags); $langRow.Child = $lg
   [void]$u.ToolsHelp.Children.Add($langRow)
+
+  # v1.4-PRE1.2: Safe USB Compatibility Mode (BOT) toggle for external USB enclosures
+  $botRow = New-Object System.Windows.Controls.Border; $botRow.Padding = '18,12'; $botRow.BorderBrush = (Br '#2A2A2A'); $botRow.BorderThickness = '0,0,0,1'
+  $botDp = New-Object System.Windows.Controls.DockPanel
+  $botCb = New-Object System.Windows.Controls.CheckBox; $botCb.Style = $root.Resources['Switch']; $botCb.VerticalAlignment = 'Center'; $botCb.Margin = '16,0,0,0'
+  [System.Windows.Controls.DockPanel]::SetDock($botCb, 'Right')
+  $botSp = New-Object System.Windows.Controls.StackPanel; $botSp.VerticalAlignment = 'Center'
+  [void]$botSp.Children.Add((T 'USB compatibility mode (BOT)' 14 '#F2F2F0' 'Segoe UI Semibold'))
+  [void]$botSp.Children.Add((T 'Use Bulk-Only fallback instead of Native UASP for incompatible USB enclosures (requires restart).' 12.5 '#9A9A95'))
+  $botSt = T '' 12 '#8FB8EC'; $botSt.Margin = '0,4,0,0'; $botSt.Visibility = 'Collapsed'
+  [void]$botSp.Children.Add($botSt)
+  $fbVal = (Get-ItemProperty 'HKLM:\SOFTWARE\PSWloader' -Name UsbForceBot -ErrorAction SilentlyContinue).UsbForceBot
+  $ufVal = (Get-ItemProperty 'HKLM:\SOFTWARE\PSWloader' -Name UsbUaspFallback -ErrorAction SilentlyContinue).UsbUaspFallback
+  $botCb.IsChecked = [bool]($fbVal -eq 1 -or $ufVal -eq 1)
+  $botCb.Tag = $botSt
+  $botCb.Add_Click({
+    param($s, $e)
+    $stTxt = $s.Tag
+    $val = [bool]$s.IsChecked
+    $s.IsEnabled = $false
+    try {
+      $reqDir = "$Data\power-req"; $reqFile = "$reqDir\request.json"
+      if (-not (Test-Path -LiteralPath $reqDir)) { New-Item -ItemType Directory -Force $reqDir | Out-Null }
+      ([ordered]@{ usbForceBot = $val; usbBotOnly = $true } | ConvertTo-Json -Compress) | Set-Content -LiteralPath $reqFile -Encoding UTF8
+      if (-not (Start-UserTask 'PSWloader Power')) {
+        $s.IsChecked = -not $val
+        $stTxt.Foreground = (Br '#E55353')
+        $stTxt.Text = (L 'The PSWloader Power task is missing - use Health > Troubleshoot or run the updater once.')
+        $stTxt.Visibility = 'Visible'
+        return
+      }
+      $wantDw = if ($val) { 1 } else { 0 }
+      $deadline = (Get-Date).AddSeconds(5)
+      do {
+        Start-Sleep -Milliseconds 150
+        $curDw = (Get-ItemProperty 'HKLM:\SOFTWARE\PSWloader' -Name UsbForceBot -ErrorAction SilentlyContinue).UsbForceBot
+      } while ($curDw -ne $wantDw -and (Get-Date) -lt $deadline)
+      $stTxt.Foreground = (Br '#8FB8EC')
+      $stTxt.Text = (L 'Restart required to apply.')
+      $stTxt.Visibility = 'Visible'
+    } catch {
+      $s.IsChecked = -not $val
+      $stTxt.Foreground = (Br '#E55353')
+      $stTxt.Text = $_.Exception.Message
+      $stTxt.Visibility = 'Visible'
+    } finally {
+      $s.IsEnabled = $true
+    }
+  })
+  [void]$botDp.Children.Add($botCb); [void]$botDp.Children.Add($botSp); $botRow.Child = $botDp
+  [void]$u.ToolsHelp.Children.Add($botRow)
   $instDir = "$Data\install"; $instTelFile = "$instDir\winpe-telemetry.json"
   if (Test-Path -LiteralPath $instTelFile) {
     $itDesc = L 'Hardware, port speed, and live copy telemetry saved from Windows PE Setup.'
@@ -2993,10 +3250,10 @@ $script:ActiveFanProfileId = 'default'
 $script:LastCustomProfileId = ''
 $script:LiveSoC = $null; $script:LiveFan = $null
 $script:FanCurvePresets = @{
-  0 = @{ t = @(55,70,76,81,85,89,92,95); d = @(10,10,16,24,34,46,64,100) }   # Default (GameOS-like smooth curve)
+  0 = @{ t = @(55,72,79,84,88,91,94,96); d = @(10,10,14,20,26,33,48,100) }   # Default (whisper-quiet GameOS-like smooth curve)
 }
-$script:FanTemps  = [System.Collections.Generic.List[int]]::new([int[]]@(55,70,76,81,85,89,92,95))
-$script:FanDuties = [System.Collections.Generic.List[int]]::new([int[]]@(10,10,16,24,34,46,64,100))
+$script:FanTemps  = [System.Collections.Generic.List[int]]::new([int[]]@(55,72,79,84,88,91,94,96))
+$script:FanDuties = [System.Collections.Generic.List[int]]::new([int[]]@(10,10,14,20,26,33,48,100))
 $script:FanDragIdx = -1
 $script:FanHoverIdx = -1
 $script:FanDirty = $false
@@ -3952,7 +4209,14 @@ function Load-GraphicsUi {
     Select-ComboTag $u.GfxLatency $(if ($gp -and $null -ne $gp.MaxFrameLatency -and ([int]$gp.MaxFrameLatency -in 1, 2, 3)) { [string]$gp.MaxFrameLatency } else { '' })
     $vkRoute = if ($vp -and $vp.WsiRoute) { ([string]$vp.WsiRoute).Trim().ToLowerInvariant() } else { 'dxgi' }
     Select-ComboTag $u.GfxVkRoute $(if ($vkRoute -eq 'gdi') { 'gdi' } else { 'dxgi' })
-    $u.GfxOverlay.IsChecked = ($gp -and $null -ne $gp.PerformanceOverlay -and [int]$gp.PerformanceOverlay -eq 1)
+    $ovOn = Get-PswOverlayEnabled
+    $script:OverlayLoading = $true
+    if ($u.PswOverlayToggle) { $u.PswOverlayToggle.IsChecked = $ovOn }
+    if ($u.PswOverlayStatus) {
+      $u.PswOverlayStatus.Text = if ($ovOn) { L 'Active in games' } else { L 'Off' }
+      $u.PswOverlayStatus.Foreground = Br $(if ($ovOn) { '#3EC96A' } else { '#8A8A85' })
+    }
+    $script:OverlayLoading = $false
     $u.GfxFsr4.IsChecked    = (-not ($gp -and $null -ne $gp.FsrUpgrade -and [int]$gp.FsrUpgrade -eq 0))
 
     # Driver & Stability
@@ -4026,6 +4290,57 @@ $u.GfxAdvToggle.Add_Click({
     $u.GfxAdvBody.Visibility = 'Visible'; $u.GfxAdvArrow.Text = [string][char]0x25BE
   }
 })
+$script:OverlayLoading = $false
+function Get-PswOverlayEnabled {
+  try {
+    $v = (Get-ItemProperty -Path 'HKCU:\Software\PSWloader' -Name 'PerformanceOverlay' -ErrorAction Stop).PerformanceOverlay
+    return ([int]$v -eq 1)
+  } catch { return $false }
+}
+function Sync-PswOverlayState([bool]$Enabled, [bool]$Persist = $true) {
+  if ($Preview -or $SelfTest) { return }
+  if ($Persist) {
+    try {
+      $k = 'HKCU:\Software\PSWloader'
+      if (-not (Test-Path -LiteralPath $k)) { New-Item -Path $k -Force | Out-Null }
+      New-ItemProperty -Path $k -Name 'PerformanceOverlay' -PropertyType DWord -Value $(if ($Enabled) { 1 } else { 0 }) -Force | Out-Null
+    } catch { }
+  }
+  $ovExe = @("$PSScriptRoot\PSWOverlay.exe", "$env:ProgramFiles\PSWloader\PSWOverlay.exe") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+  if ($u.PswOverlayStatus) {
+    $u.PswOverlayStatus.Text = if ($Enabled) { L 'Active in games' } else { L 'Off' }
+    $u.PswOverlayStatus.Foreground = Br $(if ($Enabled) { '#3EC96A' } else { '#8A8A85' })
+  }
+  # Ensure collector SYSTEM task & legacy registry cleanup via PSWloader Power (non-blocking if timeout)
+  try {
+    $reqDir = "$Data\power-req"; $reqFile = "$reqDir\request.json"
+    if (-not (Test-Path -LiteralPath $reqDir)) { New-Item -ItemType Directory -Force -Path $reqDir | Out-Null }
+    Set-Content -LiteralPath $reqFile -Value (@{ gfxOnly = $true; overlayCollector = $Enabled } | ConvertTo-Json -Compress) -Encoding UTF8
+    [void](Start-UserTask 'PSWloader Power')
+  } catch { }
+  if ($Enabled) {
+    if ($ovExe) {
+      $running = @(Get-Process -Name 'PSWOverlay' -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq [System.Diagnostics.Process]::GetCurrentProcess().SessionId })
+      if (-not $running.Count) {
+        try { Start-Process -FilePath $ovExe -WindowStyle Hidden } catch { }
+      }
+    }
+  } else {
+    if ($ovExe) { try { Start-Process -FilePath $ovExe -ArgumentList '--stop' -WindowStyle Hidden } catch { } }
+    Start-Sleep -Milliseconds 150
+    try {
+      Get-Process -Name 'PSWOverlay' -ErrorAction SilentlyContinue |
+        Where-Object { $_.SessionId -eq [System.Diagnostics.Process]::GetCurrentProcess().SessionId } |
+        Stop-Process -Force -ErrorAction SilentlyContinue
+    } catch { }
+  }
+}
+if ($u.PswOverlayToggle) {
+  $u.PswOverlayToggle.Add_Click({
+    if ($script:OverlayLoading) { return }
+    Sync-PswOverlayState ([bool]$u.PswOverlayToggle.IsChecked) $true
+  })
+}
 $u.GfxApply.Add_Click({
   $fps = Get-ComboTag $u.GfxFps; $vs = Get-ComboTag $u.GfxVsync; $af = Get-ComboTag $u.GfxAf; $lat = Get-ComboTag $u.GfxLatency
   $g = @{
@@ -4033,7 +4348,6 @@ $u.GfxApply.Add_Click({
     VSync              = $(if ($vs -ne '') { [int]$vs } else { $null })
     Anisotropy         = $(if ($af) { [int]$af } else { $null })
     MaxFrameLatency    = $(if ($lat) { [int]$lat } else { $null })
-    PerformanceOverlay = $(if ([bool]$u.GfxOverlay.IsChecked) { 1 } else { 0 })
     FsrUpgrade         = $(if ([bool]$u.GfxFsr4.IsChecked) { 1 } else { 0 })
   }
   Send-GfxRequest @{ gfxOnly = $true; gfxSettings = $g } $u.GfxGameStatus $u.GfxApply $u.GfxReset $false
@@ -4064,6 +4378,7 @@ function Show-Info {   # everything that depends on the data read from the PC
   if (-not $script:TData) { $script:TData = [int]((Get-Date) - $script:T0).TotalMilliseconds }
   $script:IsPro = [bool]$script:Info.IsPro
   Fill-Overview $script:Info; Fill-Health $script:Info; Update-ConsoleModeUi; Update-VramUi; Load-GraphicsUi
+  if (-not $Preview -and -not $SelfTest -and (Get-PswOverlayEnabled)) { Sync-PswOverlayState $true $false }
   $u.UpdInstalled.Text = $script:Info.Version; $u.UpdFirmware.Text = $script:Info.Firmware
   Update-ElfWarn
   if (-not $Preview -and -not $SelfTest -and -not $script:HealthPending -and -not $script:AutoCheckStarted) {
@@ -4078,7 +4393,48 @@ function Show-Info {   # everything that depends on the data read from the PC
 $script:T0 = [Diagnostics.Process]::GetCurrentProcess().StartTime   # start times for -SelfTest
 Fill-Tools; Show-Page $Page
 $script:UpdAutoFind = $false
-if ($Preview) { $u.LoadOverlay.Visibility = 'Collapsed'; $script:Info = Get-Info; $script:Info.Cores = [int]((Get-CimInstance Win32_Processor | Measure-Object NumberOfCores -Sum).Sum); Show-Info }
+if ($Preview) {
+  $u.LoadOverlay.Visibility = 'Collapsed'; $script:Info = Get-Info; $script:Info.Cores = [int]((Get-CimInstance Win32_Processor | Measure-Object NumberOfCores -Sum).Sum)
+  if ($PreviewMultiDisk) {
+    $script:Info.Disks = @(
+      [pscustomobject]@{ Name = 'Samsung SSD 990 PRO 2TB'; Bus = 'NVMe'; Size = [uint64]2000398934016; Vols = @(
+        [pscustomobject]@{ DriveLetter = 'C'; Size = [uint64]536870912000; SizeRemaining = [uint64]312458805248 },
+        [pscustomobject]@{ DriveLetter = 'D'; Size = [uint64]1462400000000; SizeRemaining = [uint64]892458805248 }
+      ) },
+      [pscustomobject]@{ Name = 'SanDisk Extreme Pro USB'; Bus = 'USB'; Size = [uint64]128035676160; Vols = @(
+        [pscustomobject]@{ DriveLetter = 'E'; Size = [uint64]128000000000; SizeRemaining = [uint64]96000000000 }
+      ) }
+    )
+    $script:Info.Checks = [pscustomobject]@{
+      time = (Get-Date).ToString('o')
+      checks = @()
+      drives = @(
+        [pscustomobject]@{ drive = 'C:'; readMBs = 6840; writeMBs = 5920; verified = $true; result = 'ok' },
+        [pscustomobject]@{ drive = 'D:'; readMBs = 6810; writeMBs = 5880; verified = $true; result = 'ok' },
+        [pscustomobject]@{ drive = 'E:'; readMBs = 410; writeMBs = 340; verified = $true; result = 'ok' }
+      )
+    }
+  }
+  if ($PreviewCksPending) {
+    $script:Info.SecSb = $false; $script:Info.SecTestSign = 'Test Mode ON'; $script:Info.SecCks = 'Compat mode (pre-CKS install)'
+    $script:Info.SecCksDetail = 'Compatibility mode (Test Signing ON) - CustomKernelSignerLockedEnabled=0 (PSWloader USB -> Tools -> Activate Secure Boot + CKS enables CKS without losing files)'
+    if ($script:Info.Checks -and $script:Info.Checks.checks) {
+      $newChks = @()
+      foreach ($c in @($script:Info.Checks.checks)) {
+        if ($c.name -eq 'Secure Boot & CKS') {
+          $c = [pscustomobject]@{ name = 'Secure Boot & CKS'; state = 1; detail = 'Compatibility mode (Test signing ON): Windows Pro 26200.10248 licenses CKS, but CustomKernelSignerLockedEnabled=0. Drivers run safely; for full Secure Boot + CKS without losing files, boot the PSWloader USB stick -> Tools -> Activate Secure Boot + CKS.' }
+        } elseif ($c.name -eq 'CKS 2026 policy') {
+          $c = [pscustomobject]@{ name = 'CKS 2026 policy'; state = 1; detail = 'Deferred (compatibility mode): CustomKernelSigners=1, CustomKernelSignerLockedEnabled=0. Boot the PSWloader USB stick -> Tools -> Activate Secure Boot + CKS (keeps all files and apps), or clean install with the latest PSWloader.' }
+        } elseif ($c.name -eq 'Wi-Fi driver') {
+          $c = [pscustomobject]@{ name = 'Wi-Fi driver'; state = 1; detail = 'MediaTek Wi-Fi is missing the PS5 MSI filter (ps5nvmsi / 1-MSI limit) - run Troubleshoot to restore.' }
+        }
+        $newChks += $c
+      }
+      $script:Info.Checks.checks = $newChks
+    }
+  }
+  Show-Info
+}
 
 if ($Preview) {
   if ($ReportJson) { $script:FixPreview = $Preview; Show-FixReport (Get-Content -LiteralPath $ReportJson -Raw | ConvertFrom-Json); exit 0 }
@@ -4194,20 +4550,30 @@ function Set-DashPriority([bool]$Active) {
     }
   } catch { }
 }
+$script:LiveTick = 0
 $script:LiveTimer = New-Object System.Windows.Threading.DispatcherTimer; $script:LiveTimer.Interval = [TimeSpan]::FromSeconds(1)
 $script:LiveTimer.Add_Tick({
-  if ($script:PswMoving -or -not (Test-DashActive)) { return }   # v1.9.6: zero perf-counter/DxgKrnl/WPF redraw overhead while hidden in tray or minimized
-  Update-Live
-})   # v1.7.2: no redraw while dragging (it stuttered)
-# v1.4: lightweight visual tip glide (8 FPS, ONLY when Overview is active & visible) - zero extra PerfCounter/WMI cost
+  if ($script:PswMoving) { return }   # v1.7.2: no redraw while dragging
+  $script:LiveTick++
+  if (Test-DashActive) {
+    Update-Live
+  } elseif (($script:LiveTick % 2) -eq 0) {
+    # Background sampling every 2s while hidden in tray or minimized so graph history stays continuous without WPF redraw cost
+    Update-Live -BackgroundOnly
+  }
+  if (($script:LiveTick % 60) -eq 0) { try { [System.GC]::Collect(1, [System.GCCollectionMode]::Optimized) } catch { } }
+})
+# v1.4: lightweight visual tip glide (5 FPS, ONLY when Overview is active & visible) - zero extra PerfCounter/WMI cost
 $script:AnimTimer = New-Object System.Windows.Threading.DispatcherTimer([System.Windows.Threading.DispatcherPriority]::Background)
-$script:AnimTimer.Interval = [TimeSpan]::FromMilliseconds(125)
+$script:AnimTimer.Interval = [TimeSpan]::FromMilliseconds(200)
 $script:AnimTimer.Add_Tick({
   if ($script:PswMoving -or -not (Test-DashActive) -or $u.PageOverview.Visibility -ne 'Visible' -or -not $script:Info) { return }
+  try { if ('PswFg' -as [type] -and -not [PswFg]::IsSelfForeground()) { return } } catch { }
   $now = Get-Date
   foreach ($tk in 'cpu','ram','gpu','temp') {
     $ta = $script:TipAnim[$tk]
     if (-not $ta) { continue }
+    if ([Math]::Abs($ta.Target - $ta.Prev) -lt 0.15) { continue }
     $el = ($now - $ta.At).TotalSeconds
     if ($el -le 0.01 -or $el -gt 1.25) { continue }
     $frac = [Math]::Min(1.0, $el)
@@ -4221,21 +4587,42 @@ $script:AnimTimer.Add_Tick({
 # timer puts each result on the pages when it is there
 $u.HealthSub.Text = (L 'Reading ...'); $u.StatusHead.Text = (L 'Reading ...'); $u.SideState.Text = (L 'Reading ...')
 $script:Bg = @{}; $script:LastChecksTicks = [int64]0; $script:DynPending = $false; $script:LastBgHealth = Get-Date
+$script:DynRunspace = $null
+function Get-DynRunspace {
+  if ($null -eq $script:DynRunspace -or $script:DynRunspace.RunspaceStateInfo.State -ne 'Opened') {
+    try { if ($script:DynRunspace) { $script:DynRunspace.Dispose() } } catch { }
+    $script:DynRunspace = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace()
+    $script:DynRunspace.Open()
+  }
+  $script:DynRunspace
+}
+function Dispose-Counters($pc) {
+  if (-not $pc) { return }
+  foreach ($k in @($pc.Keys)) {
+    $v = $pc[$k]
+    if ($v -is [System.IDisposable]) { try { $v.Dispose() } catch { } }
+    elseif ($v -is [System.Collections.IEnumerable] -and -not ($v -is [string])) {
+      foreach ($it in $v) { if ($it -is [System.IDisposable]) { try { $it.Dispose() } catch { } } }
+    }
+  }
+}
 function Start-Bg([string]$Name, [string]$Script, [object[]]$BgArgs = @()) {
   if ($script:Bg.ContainsKey($Name)) { return }
-  $ps = [powershell]::Create(); [void]$ps.AddScript($Script); foreach ($a in $BgArgs) { [void]$ps.AddArgument($a) }
+  $ps = [powershell]::Create()
+  if ($Name -eq 'dyn') { try { $ps.Runspace = (Get-DynRunspace) } catch { } }
+  [void]$ps.AddScript($Script); foreach ($a in $BgArgs) { [void]$ps.AddArgument($a) }
   $script:Bg[$Name] = @{ Ps = $ps; Handle = $ps.BeginInvoke() }
   if (-not $script:BgTimer.IsEnabled) { $script:BgTimer.Start() } }
 function Start-DynRefresh([switch]$ForceLive) {
   if (-not $script:Info -or $script:Bg.ContainsKey('dyn')) { return }
-  $script:DynCount++; $live = ($ForceLive -or (($script:DynCount % 6) -eq 1))   # v1.6: live checks every 6th refresh (30 s), the first one at once
+  $script:DynCount++; $live = ($ForceLive -or (($script:DynCount % 2) -eq 1))   # v1.6: live checks every 2nd refresh (30 s), the first one at once
   Start-Bg 'dyn' $DynScript @($ChecksFile, $script:LastChecksTicks, $live) }
 $script:DynCount = 0; $script:LiveChecks = @(); $script:LiveTime = $null
-$script:DynTimer = New-Object System.Windows.Threading.DispatcherTimer; $script:DynTimer.Interval = [TimeSpan]::FromSeconds(5)
+$script:DynTimer = New-Object System.Windows.Threading.DispatcherTimer; $script:DynTimer.Interval = [TimeSpan]::FromSeconds(15)
 $script:DynTimer.Add_Tick({
   if (-not $script:Info) { return }
   if (Test-DashActive) { Start-DynRefresh; return }
-  # v1.9.6: hidden in tray or minimized -> skip 5 s WMI polling so games never stutter; keep a gentle 5 min health check for notifications
+  # v1.9.6: hidden in tray or minimized -> skip WMI polling so games never stutter; keep a gentle 5 min health check for notifications
   if (((Get-Date) - $script:LastBgHealth).TotalSeconds -ge 300) {
     $script:LastBgHealth = Get-Date
     Start-DynRefresh -ForceLive
@@ -4256,7 +4643,11 @@ $script:BgTimer.Add_Tick({
       # a fresh check in the background when the last one is older than an hour
       if (-not $cf0 -or $cf0.LastWriteTime -lt (Get-Date).AddHours(-1)) { Start-Check }
       if (-not (Test-DashActive)) { Set-DashPriority $false }
-    } elseif ($n -eq 'counters') { $script:Pc = if ($res) { $res } else { New-Counters } }
+    } elseif ($n -eq 'counters') {
+      $oldPc = $script:Pc
+      $script:Pc = if ($res) { $res } else { New-Counters }
+      Dispose-Counters $oldPc
+    }
     elseif ($n -eq 'cores') { $script:Cores = [int]$res; if ($script:Info -and $script:Cores) { $script:Info.Cores = $script:Cores; if ($script:CpuSpec) { $script:CpuSpec.Tag.Text = "$($script:Info.Cpu), $($script:Cores) $(L 'cores'), $($script:Info.Threads) $(L 'threads')" } } }
     elseif ($n -eq 'dyn' -and $res -and $script:Info) {
       # v1.4: apply live hardware updates (Display/Monitor, Network, GPU, Storage, Health) without rebuilding the whole page
@@ -4268,15 +4659,21 @@ $script:BgTimer.Add_Tick({
       if ($res.Vram) { $script:Info.Vram = $res.Vram }
       if ($res.GpuDriver -or $res.Vram) {
         if ($res.GpuDriver) { $script:Info.GpuDriver = $res.GpuDriver }
-        if ($script:GpuDrvSpec) { $script:GpuDrvSpec.Tag.Text = ((@("$($script:Info.GpuDriver)", $(if ($script:Info.Vram) { LF '{0} video memory' @((Size $script:Info.Vram)) })) | Where-Object { $_ }) -join ', ') }
+        $gpuVerTxt = if ($script:Info.UmdVersion) { "$($script:Info.GpuDriver) $([char]0xB7) UMD $($script:Info.UmdVersion)" } else { "$($script:Info.GpuDriver)" }
+        if ($script:GpuDrvSpec) { $script:GpuDrvSpec.Tag.Text = ((@($gpuVerTxt, $(if ($script:Info.Vram) { "$(Size $script:Info.Vram) VRAM" })) | Where-Object { $_ }) -join " $([char]0xB7) "); $script:GpuDrvSpec.Tag.ToolTip = $script:GpuDrvSpec.Tag.Text }
       }
       if ($res.Net) {
         $netChanged = ($res.Net -ne $script:Info.Net)
         $script:Info.Net = $res.Net
         if ($netChanged) { Start-Bg 'counters' $CounterScript }
       }
-      if ($res.Disks) { $script:Info.Disks = $res.Disks; Fill-Disks $res.Disks }
-      if ($res.Checks) { $script:Info.Checks = $res.Checks; $script:LastChecksTicks = [int64]$res.ChecksTicks; Fill-Disks $script:Info.Disks }
+      $diskChanged = $false
+      if ($res.Disks) { $script:Info.Disks = $res.Disks; $diskChanged = $true }
+      if ($res.Checks) { $script:Info.Checks = $res.Checks; $script:LastChecksTicks = [int64]$res.ChecksTicks; $diskChanged = $true }
+      if ($diskChanged) {
+        $sig = Get-DiskSig $script:Info.Disks $script:Info.Checks
+        if ($sig -ne $script:LastDiskSig) { Fill-Disks $script:Info.Disks }
+      }
       if ($res.Live) { $tc = Get-LiveTempCheck; $script:LiveChecks = @(@($res.Live) + @($tc | Where-Object { $_ })); $script:LiveTime = Get-Date }
       if ($res.Checks -or $res.Live) { Fill-Health $script:Info }
     }
@@ -4374,11 +4771,11 @@ function Show-Dash([string]$PageName = '') {
   }
   [void]$w.Activate(); $w.Topmost = $true
   $w.Dispatcher.BeginInvoke([System.Windows.Threading.DispatcherPriority]::ApplicationIdle, [Action]{ $w.Topmost = $false }) | Out-Null
-  if ($script:Info) { try { Update-Live } catch { }; $script:DynPending = $false; Start-DynRefresh -ForceLive } }
+  if ($script:Info) { try { Update-Live } catch { }; foreach ($tk in 'cpu','gpu','ram','temp') { Redraw-Tile $tk }; $script:DynPending = $false; Start-DynRefresh -ForceLive } }
 $w.Add_StateChanged({
   $active = Test-DashActive
   Set-DashPriority $active
-  if ($active -and $script:Info) { try { Update-Live } catch { }; if ($script:DynPending) { $script:DynPending = $false; Start-DynRefresh -ForceLive } }
+  if ($active -and $script:Info) { try { Update-Live } catch { }; foreach ($tk in 'cpu','gpu','ram','temp') { Redraw-Tile $tk }; if ($script:DynPending) { $script:DynPending = $false; Start-DynRefresh -ForceLive } }
 })
 function Exit-Dash { $script:ReallyExit = $true; $w.Close() }
 if (-not $SelfTest) {
@@ -4417,6 +4814,8 @@ $w.Add_Closing({ param($s, $e)
 $w.Add_Closed({
   $script:LiveTimer.Stop(); $script:AnimTimer.Stop(); $script:DynTimer.Stop(); $script:BgTimer.Stop(); $script:ShowTimer.Stop()
   if ($script:Tray) { $script:Tray.Visible = $false; $script:Tray.Dispose() }
+  Dispose-Counters $script:Pc
+  try { if ($script:DynRunspace) { $script:DynRunspace.Close(); $script:DynRunspace.Dispose(); $script:DynRunspace = $null } } catch { }
   $w.Dispatcher.InvokeShutdown()
   try { $script:EvtTimer.Stop(); $script:UpdTimer.Stop() } catch { } })
 Set-PswDarkTitle $w

@@ -11,16 +11,17 @@ static uint64_t le_of_be(uint64_t id) { uint64_t r = 0; for (int i = 0; i < 8; i
 int main(void)
 {
     struct ps5_fc_curve c; ps5_fc_board_curve(&c, 0);
-    /* #94 / v1.36.11 Default (GameOS-like smooth curve): 10%@55, 10%@70, 16%@76, 24%@81, 34%@85, 46%@89, 64%@92, 100%@95 */
+    /* v1.36.19 Default (whisper-quiet GameOS-like curve with smoothed 88..94 C ramp):
+     * 10%@55, 10%@72, 14%@79, 20%@84, 28%@88, 38%@91, 55%@94, 100%@97 */
     CHECK(ps5_fc_interpolate(&c, 40000) == 26);
     CHECK(ps5_fc_interpolate(&c, 55000) == 26);
-    CHECK(ps5_fc_interpolate(&c, 70000) == 26);
-    CHECK(ps5_fc_interpolate(&c, 76000) == 41);
-    CHECK(ps5_fc_interpolate(&c, 81000) == 61);
-    CHECK(ps5_fc_interpolate(&c, 85000) == 87);
-    CHECK(ps5_fc_interpolate(&c, 89000) == 117);
-    CHECK(ps5_fc_interpolate(&c, 92000) == 163);
-    CHECK(ps5_fc_interpolate(&c, 95000) == 255);
+    CHECK(ps5_fc_interpolate(&c, 72000) == 26);
+    CHECK(ps5_fc_interpolate(&c, 79000) == 36);
+    CHECK(ps5_fc_interpolate(&c, 84000) == 51);
+    CHECK(ps5_fc_interpolate(&c, 88000) == 71);
+    CHECK(ps5_fc_interpolate(&c, 91000) == 97);
+    CHECK(ps5_fc_interpolate(&c, 94000) == 140);
+    CHECK(ps5_fc_interpolate(&c, 97000) == 255);
     CHECK(ps5_fc_interpolate(&c, 98000) == 255);
 
     /* Legacy presets 0/1/2 all normalize to the single GameOS-quiet Default curve */
@@ -28,7 +29,7 @@ int main(void)
     ps5_fc_preset_curve(&ce, PS5_FC_PRESET_EFFICIENCY, 0);
     ps5_fc_preset_curve(&co, PS5_FC_PRESET_OC, 0);
     CHECK(memcmp(&ce, &c, sizeof(c)) == 0 && memcmp(&co, &c, sizeof(c)) == 0);
-    CHECK(ps5_fc_interpolate(&ce, 70000) == 26 && ps5_fc_interpolate(&co, 85000) == 87);
+    CHECK(ps5_fc_interpolate(&ce, 72000) == 26 && ps5_fc_interpolate(&co, 88000) == 71);
 
     ps5_fc_board_curve(&c, 40);   /* board minimum from servo table raises low points */
     CHECK(c.pwm[0] == 40 && c.pwm[1] == 40);
@@ -41,8 +42,8 @@ int main(void)
     CHECK(ps5_fc_auto_pwm(&c, 47000, 47000, &run) == 26 && run);     /* still running above 45 C */
     CHECK(ps5_fc_auto_pwm(&c, 44999, 44999, &run) == 0 && !run);
 
-    /* v1.34.0 ultra-smooth slew: +4 up / -2 down per 500 ms */
-    CHECK(ps5_fc_slew(255, 100) == 104 && ps5_fc_slew(0, 100) == 98 && ps5_fc_slew(102, 100) == 102 && ps5_fc_slew(99, 100) == 99);
+    /* v1.36.18 silky slew: +3 up / -3(-5) down per 500 ms */
+    CHECK(ps5_fc_slew(255, 100) == 103 && ps5_fc_slew(0, 100) == 95 && ps5_fc_slew(85, 100) == 97 && ps5_fc_slew(102, 100) == 102 && ps5_fc_slew(99, 100) == 99);
     CHECK(ps5_fc_pwm_to_duty(255) == 1024 && ps5_fc_pwm_to_duty(26) == 104 && ps5_fc_pwm_to_duty(0) == 0);
     CHECK(ps5_fc_duty_to_pwm(1024) == 255 && ps5_fc_duty_to_pwm(103) == 26 && ps5_fc_duty_to_pwm(0) == 0);
 
@@ -51,37 +52,58 @@ int main(void)
     r[3] = 0x7d; r[2] = 0; CHECK(ps5_fc_decode_temp(r, &m) == -1);     /* 125 C invalid */
     r[3] = 0xff; CHECK(ps5_fc_decode_temp(r, &m) == -1);               /* negative */
 
-    /* Spin-down hold (10 s = 20 steps) prevents pumping on brief cooling dips */
+    /* Spin-down hold (6 s = 12 steps) prevents pumping on brief cooling dips */
     struct ps5_fc_state s; unsigned pwm;
     ps5_fc_init(&s, 0, 100);
     for (int i = 0; i < PS5_FC_FALL_HOLD_STEPS; i++) {
         CHECK(ps5_fc_step(&s, 72000, &pwm) == PS5_FC_MODE_MANUAL && pwm == 100);
         s.requested_pwm = pwm;
     }
-    CHECK(ps5_fc_step(&s, 72000, &pwm) == PS5_FC_MODE_MANUAL && pwm == 98);  /* glides down by -2 after 10 s hold */
+    CHECK(ps5_fc_step(&s, 72000, &pwm) == PS5_FC_MODE_MANUAL && pwm == 95);  /* glides down after 6 s hold */
 
-    /* Spin-up hold (4 s = 8 steps) below rise_now_mc (88 C) */
+    /* Spin-up hold (5 s = 10 steps) below rise_now_mc (93 C) */
     ps5_fc_init(&s, 0, 36);
     for (int i = 0; i < PS5_FC_RISE_HOLD_STEPS; i++) {
-        CHECK(ps5_fc_step(&s, 84000, &pwm) == PS5_FC_MODE_MANUAL && pwm == 36);
+        CHECK(ps5_fc_step(&s, 88000, &pwm) == PS5_FC_MODE_MANUAL && pwm == 36);
         s.requested_pwm = pwm;
     }
-    CHECK(ps5_fc_step(&s, 84000, &pwm) == PS5_FC_MODE_MANUAL && pwm == 40);  /* +4 smooth ramp */
+    CHECK(ps5_fc_step(&s, 88000, &pwm) == PS5_FC_MODE_MANUAL && pwm == 39);  /* +3 smooth ramp */
 
-    /* Sustained emergency: single 95 C spike does NOT slam to 100%; 4 consecutive ticks DO; clears below 88 C */
+    /* Sustained emergency: single 96 C spike does NOT slam to 100%; 4 consecutive ticks DO; clears below 89 C */
     ps5_fc_init(&s, 0, 120);
-    CHECK(ps5_fc_step(&s, 95000, &pwm) == PS5_FC_MODE_MANUAL && !s.emergency);
+    CHECK(ps5_fc_step(&s, 96000, &pwm) == PS5_FC_MODE_MANUAL && !s.emergency);
     s.requested_pwm = pwm;
-    CHECK(ps5_fc_step(&s, 95000, &pwm) == PS5_FC_MODE_MANUAL && !s.emergency);
+    CHECK(ps5_fc_step(&s, 96000, &pwm) == PS5_FC_MODE_MANUAL && !s.emergency);
     s.requested_pwm = pwm;
-    CHECK(ps5_fc_step(&s, 95000, &pwm) == PS5_FC_MODE_MANUAL && !s.emergency);
+    CHECK(ps5_fc_step(&s, 96000, &pwm) == PS5_FC_MODE_MANUAL && !s.emergency);
     s.requested_pwm = pwm;
-    CHECK(ps5_fc_step(&s, 95000, &pwm) == PS5_FC_MODE_MAXIMUM && pwm == 255 && s.emergency);
+    CHECK(ps5_fc_step(&s, 96000, &pwm) == PS5_FC_MODE_MAXIMUM && pwm == 255 && s.emergency);
     s.requested_pwm = 255;
-    /* Must stay in emergency until both filtered and raw < 88 C */
-    CHECK(ps5_fc_step(&s, 89000, &pwm) == PS5_FC_MODE_MAXIMUM && s.emergency);
+    /* Must stay in emergency until both filtered and raw < 89 C */
+    CHECK(ps5_fc_step(&s, 90000, &pwm) == PS5_FC_MODE_MAXIMUM && s.emergency);
     for (int i = 0; i < 16; i++) { (void)ps5_fc_step(&s, 84000, &pwm); s.requested_pwm = pwm; }
     CHECK(!s.emergency);
+
+    /* Game-start shader-compile spike simulation: 57 C idle -> 6s burst to 91.9 C -> back to 73.8 C */
+    {
+        struct ps5_fc_state sp; unsigned pw = 30, peak_pw = 0;
+        ps5_fc_init(&sp, 26, 30);
+        for (int i = 0; i < 10; i++) { (void)ps5_fc_step(&sp, 57000, &pw); sp.requested_pwm = pw; }
+        /* 6s shader compile spike (12 x 500 ms) peaking at 91.9 C */
+        const int burst[12] = { 67000, 75000, 84000, 88000, 90500, 91900, 91900, 91500, 89000, 86200, 80000, 73800 };
+        for (int i = 0; i < 12; i++) {
+            CHECK(ps5_fc_step(&sp, burst[i], &pw) == PS5_FC_MODE_MANUAL);
+            sp.requested_pwm = pw;
+            if (pw > peak_pw) peak_pw = pw;
+        }
+        /* Continue 10 s cool-down at 73 C */
+        for (int i = 0; i < 20; i++) {
+            (void)ps5_fc_step(&sp, 73000, &pw);
+            sp.requested_pwm = pw;
+            if (pw > peak_pw) peak_pw = pw;
+        }
+        CHECK(peak_pw <= 65); /* <= ~25% duty: NEVER revs to 60%! */
+    }
 
     /* Anti-oscillation simulation: 4 C gaming wobble (82 <-> 86 C every 5 s) must NOT pump! */
     for (unsigned pr = 0; pr <= 2; pr++) {
@@ -102,13 +124,13 @@ int main(void)
         CHECK((max_w - min_w) <= 12);
     }
 
-    /* Custom curve safety clamps (<= 95 C, last point 100%, monotonic, min_pwm respected) */
+    /* Custom curve safety clamps (<= 96 C, last point 100%, monotonic, min_pwm respected) */
     {
         struct ps5_fc_state q;
         ps5_fc_init(&q, 0, 26);
         uint8_t raw[PS5_FC_CUSTOM_BYTES] = { 55, 65, 70, 75, 80, 85, 90, 99,  5, 20, 15, 40, 50, 70, 85, 30 };
         ps5_fc_set_custom(&q, raw);
-        CHECK(q.preset == PS5_FC_PRESET_CUSTOM && q.curve.temp[7] == 95000 && q.curve.pwm[7] == 255);
+        CHECK(q.preset == PS5_FC_PRESET_CUSTOM && q.curve.temp[7] == 96000 && q.curve.pwm[7] == 255);
         CHECK(q.curve.pwm[0] == 26 && q.curve.pwm[2] == q.curve.pwm[1]);
     }
 

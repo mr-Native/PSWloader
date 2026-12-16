@@ -122,14 +122,11 @@ if exist "%PSWSVC%" (
   echo pswsvc usb2lpm exit !ERRORLEVEL! >> %LOG%
 )
 copy /y %LOG% "!HIST!" > nul 2>&1
-rem r6.2.24 / v1.4-beta-r4: switch UASP -> BOT (pswbot.sys = USBSTOR.SYS) and pin ALL xHCI controllers to
-rem 1 MSI on CPU 0 BEFORE filterwim / drvload / nvmeinit / xcopy so 1022:13DE never runs heavy I/O at 9 MSI!
+rem v1.4-PRE1.2: keep UASPStor idle power management off and stage pswbot.sys fallback binary (only activated if xHCI > 1 MSI)
+reg add HKLM\SYSTEM\CurrentControlSet\Services\UASPStor\Parameters /v EnableIdlePowerManagement /t REG_DWORD /d 0 /f >> %LOG% 2>&1
 if exist X:\Windows\System32\drivers\USBSTOR.SYS (
   copy /y X:\Windows\System32\drivers\USBSTOR.SYS X:\Windows\System32\drivers\pswbot.sys > nul 2>&1
-  if exist X:\Windows\System32\drivers\pswbot.sys (
-    reg add HKLM\SYSTEM\CurrentControlSet\Services\UASPStor /v ImagePath /t REG_EXPAND_SZ /d \SystemRoot\System32\drivers\pswbot.sys /f >> %LOG% 2>&1
-    echo winpe UASPStor -^> pswbot.sys ^(BOT^) exit !ERRORLEVEL! >> %LOG%
-  )
+  echo winpe pswbot.sys fallback copy exit !ERRORLEVEL! >> %LOG%
 )
 if exist "%PSWSVC%" (
   >> "%UI%" echo SSwitching USB storage to safe mode ...

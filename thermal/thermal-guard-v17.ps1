@@ -57,8 +57,16 @@ public static class Ps5ThermalGuardV17 {
 
 function Get-3DMarkProcesses {
     # v18.4: fast Win32 pre-filter avoids calling Get-CimInstance Win32_Process (WmiPrvSE) twice per second while idle/gaming
-    $cand = @([System.Diagnostics.Process]::GetProcesses() | Where-Object { $_.ProcessName -match '^(3DMark|TimeSpyDemo|javaw?|Futuremark)' })
-    if ($cand.Count -eq 0) { return @() }
+    $procs = [System.Diagnostics.Process]::GetProcesses()
+    $hasCand = $false
+    try {
+        foreach ($pr in $procs) {
+            if ($pr.ProcessName -match '^(3DMark|TimeSpyDemo|javaw?|Futuremark)') { $hasCand = $true; break }
+        }
+    } finally {
+        foreach ($pr in $procs) { try { $pr.Dispose() } catch { } }
+    }
+    if (-not $hasCand) { return @() }
     $items = @(Get-CimInstance Win32_Process -ErrorAction Stop)
     @($items | Where-Object {
         ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($script:AppRoot, [StringComparison]::OrdinalIgnoreCase)) -or

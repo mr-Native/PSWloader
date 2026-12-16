@@ -4,10 +4,10 @@
 # verify-release.sh, build-release.sh, and driver signing scripts.
 # Every build FAILS HARD if any version or artifact is older than or mismatched with this spec.
 
-SPEC_RELEASE_VERSION="v1.4-PRE1.1"
-SPEC_RELEASE_DATE="2026-12-14"
-SPEC_RELEASE_DATE_US="12/14/2026"
-SPEC_RELEASE_FWREV="r6.2.46"
+SPEC_RELEASE_VERSION="v1.4-PRE1.2"
+SPEC_RELEASE_DATE="2026-12-15"
+SPEC_RELEASE_DATE_US="12/15/2026"
+SPEC_RELEASE_FWREV="r6.2.49"
 SPEC_MIN_FIRMWARE="r6.0.0"
 SPEC_MIN_INSTALLED="v1.3"
 SPEC_ELF_REQUIRED="1"
@@ -29,18 +29,18 @@ SPEC_ELF_REQUIRED_VERSION="v1.4-PRE1"
 #  10) Unified 80 C GameOS-quiet EMC backup table across UEFI (r6.2.44), ps5pwr (1.36.12.0), and hard-freeze failsafe, plus simplified Default/Custom fan curve in ps5pwr & Dashboard
 #  11) bc250kmd 40.7.216.1307: combine patches 0007 (CLK4_CLK2_CURRENT_CNT==0 display timing fallback) + 0008 + 0009 into one binary for PS5 Pro Viola
 #  12) ps5pwr 1.36.13.0: defer PS5 Pro CPU bridge SMU calls until IOCTL_PS5PWR_GPU_FW reports viola_fw=1, wake unprimed RESP==0 via GET_VERSION (ps5_smu_wake_if_zero), and run s5_quiesce in IRP_MJ_SHUTDOWN before RLC stop (fixes warm-reentry ViolaWgpResult=-2 / CpuBridgeError=-7)
-SPEC_KMD_DRIVERVER="40.7.216.1309"
-SPEC_UMD_VERSION="40.7.216.117"
+SPEC_KMD_DRIVERVER="40.7.216.1316"
+SPEC_UMD_VERSION="40.7.216.118"
 SPEC_NAGI_UPSTREAM_REPO="D-Ogi/amdgpu-wddm"
-SPEC_NAGI_UPSTREAM_TAG="v0.7.216.117-tester.39v5"
-SPEC_NAGI_UPSTREAM_COMMIT="06ed42694ed640df2e4ab6edec6438e5b79edc15"
+SPEC_NAGI_UPSTREAM_TAG="v0.7.216.118-tester.39v6"
+SPEC_NAGI_UPSTREAM_COMMIT="3d9cfa4154186fea77f5365b26f8bbd8d445323a"
 SPEC_NAGI_PATCHES_DIR="/root/nagi-ps5-patches"
-SPEC_PS5PWR_DRIVERVER="1.36.17.0"
-SPEC_PS5NVMSI_VER="0.9.6.0"
+SPEC_PS5PWR_DRIVERVER="1.36.19.0"
+SPEC_PS5NVMSI_VER="0.9.7.0"
 SPEC_PS5M2FLT_VER="1.2.6.0"
 SPEC_PS5WIFI_VER="1.0.38.0"
 SPEC_PS5GBE_VER="1.0.14.0"
-SPEC_PS5BTX_VER="0.10.4.0"
+SPEC_PS5BTX_VER="0.10.6.0"
 
 # Expected installer & thermal minimums
 SPEC_PSWSETUP_VER="0.7.3"
@@ -64,6 +64,31 @@ PS5WIFI_VER="${PS5WIFI_VER:-$SPEC_PS5WIFI_VER}"
 PS5GBE_VER="${PS5GBE_VER:-$SPEC_PS5GBE_VER}"
 PS5BTX_VER="${PS5BTX_VER:-$SPEC_PS5BTX_VER}"
 PS5M2FLT_VER="${PS5M2FLT_VER:-$SPEC_PS5M2FLT_VER}"
+
+# Auto-bump reported AMD Software: Adrenalin Edition identity from release date + KMD build
+_PSW_AMD_META="$(python3 - "$RELEASE_DATE" "$KMD_DRIVERVER" <<'PYAMD'
+import datetime, sys
+rel_d, kmd = sys.argv[1], sys.argv[2]
+today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+eff = max(rel_d, today) if (len(rel_d) == 10 and rel_d[4] == "-") else today
+yy = eff[2:4]
+mm_int = int(eff[5:7])
+yymmdd = eff[2:4] + eff[5:7] + eff[8:10]
+try:
+    kmd_tail = int(kmd.split(".")[-1])
+except Exception:
+    kmd_tail = 1316
+build_num = 418500 + kmd_tail
+adrenalin = f"{yy}.{mm_int}.1"
+rel_str = f"{yy}.20.21.02-{yymmdd}a-{build_num}C-AMD-Software-Adrenalin-Edition"
+print(f"{adrenalin}|{rel_str}")
+PYAMD
+)"
+SPEC_AMD_ADRENALIN_VER="${_PSW_AMD_META%%|*}"
+SPEC_AMD_RELEASE_VER="${_PSW_AMD_META#*|}"
+AMD_ADRENALIN_VER="${AMD_ADRENALIN_VER:-$SPEC_AMD_ADRENALIN_VER}"
+AMD_RELEASE_VER="${AMD_RELEASE_VER:-$SPEC_AMD_RELEASE_VER}"
+export AMD_ADRENALIN_VER AMD_RELEASE_VER
 
 # Enforce that no build can silently run with an older version or unapproved beta tag
 psw_require_latest() {

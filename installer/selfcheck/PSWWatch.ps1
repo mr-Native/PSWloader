@@ -69,8 +69,10 @@ try {
     try { $sbOnW = ((Get-ItemProperty "$cs\Control\SecureBoot\State" -Name UEFISecureBootEnabled -ErrorAction Stop).UEFISecureBootEnabled -eq 1) } catch { }
   }
   $cksLockW = (Get-ItemProperty "$cs\Control\CI\Protected" -Name CustomKernelSignerLockedEnabled -ErrorAction SilentlyContinue).CustomKernelSignerLockedEnabled
+  $boot = (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime
+  $ciStart = $boot.AddMinutes(-2)
   try {
-    Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; Id = 3077, 3033; StartTime = (Get-Date).AddDays(-14) } -ErrorAction Stop |
+    Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; Id = 3077, 3033; StartTime = $ciStart } -ErrorAction Stop |
       ForEach-Object {
         if ($_.Message -match '(?i)\\drivers\\(ps5[a-z0-9]+)\.sys') {
           $n = $Matches[1].ToLower(); $f = Get-Item "$env:SystemRoot\System32\drivers\$n.sys" -ErrorAction SilentlyContinue
@@ -91,23 +93,84 @@ try {
     $sv = (Get-ItemProperty $k -Name Start -ErrorAction SilentlyContinue).Start
     if ($null -ne $sv -and $sv -ne 0) { Set-ItemProperty $k -Name Start -Value 0 -Type DWord; W "$(T (Get-Date)) boot guard: $svc Start $sv -> 0" }
   }
-  # 5. v1.3 (PSWloader v1.2): USB disks run Bulk-Only (BOT), not UAS. A USB SSD at 10 Gbit/s with UAS on the PS5
-  #    xHCI got UASPStor resets (129), BUGCODE_USB3_DRIVER (0x144) and 0x7B; the same disk as BOT was stable. Generic for every
-  #    UAS disk: the UASPStor service loads pswbot.sys, a copy of Windows' own USBSTOR.SYS (one image cannot serve two services).
-  #    Only registry and a file - it takes effect at the next start, a running disk is never switched.
+  # 5. v1.8 (PSWloader v1.4-PRE1.2): Native UASP gated on verified 1-MSI xHCI + auto-BOT fallback.
+  #    On PS5 Fat/Pro xHCI controllers (1022:13ED/13EE/13DD/13DE), UASPStor + USB3 streams crash with Event 129 / 0x144 ONLY
+  #    when secondary MSI-X interrupters or selective suspend / StorPort D3 are active. Once ALL multi-MSI xHCI controllers
+  #    are verified pinned to 1 MSI on CPU 0 with Selective Suspend off and no UASP 129/0x144 faults, native uaspstor.sys
+  #    delivers ~3x random QD32 IOPS safely. If 1-MSI is absent or Event 129 / 0x144 occurs, auto-fallback sets pswbot.sys.
+  $xhci1MsiOk = $true
+  try {
+    foreach ($xd in @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'PCI\*' -and (@($_.CompatibleID) -contains 'PCI\CC_0C0330' -or $_.InstanceId -match 'VEN_1022&DEV_13[DE][DE]') })) {
+      $xk = "$cs\Enum\$($xd.InstanceId)"
+      if ((Get-ItemProperty $xk -Name Service -ErrorAction SilentlyContinue).Service -ne 'USBXHCI' -and $xd.InstanceId -notmatch 'VEN_1022&DEV_13[DE][DE]') { continue }
+      $xmax = 0; try { $xmax = [int](Get-PnpDeviceProperty -InstanceId $xd.InstanceId -KeyName 'DEVPKEY_PciDevice_InterruptMessageMaximum' -ErrorAction Stop).Data } catch { }
+      if ($xmax -le 1 -and $xd.InstanceId -notmatch 'VEN_1022&DEV_13[DE][DE]') { continue }
+      $xmk = "$xk\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties"
+      $xap = "$xk\Device Parameters\Interrupt Management\Affinity Policy"
+      $xMsi = (Get-ItemProperty $xmk -Name MSISupported -ErrorAction SilentlyContinue).MSISupported
+      $xLimit = (Get-ItemProperty $xmk -Name MessageNumberLimit -ErrorAction SilentlyContinue).MessageNumberLimit
+      $xPol = (Get-ItemProperty $xap -Name DevicePolicy -ErrorAction SilentlyContinue).DevicePolicy
+      $xAff = @(@((Get-ItemProperty $xap -Name AssignmentSetOverride -ErrorAction SilentlyContinue).AssignmentSetOverride) | ForEach-Object { $_ })
+      if ($xMsi -ne 1 -or $xLimit -ne 1 -or $xPol -ne 4 -or $xAff.Count -lt 1 -or $xAff[0] -ne 1) {
+        $xhci1MsiOk = $false
+        if (-not (Test-Path $xmk)) { New-Item $xmk -Force | Out-Null }
+        if (-not (Test-Path $xap)) { New-Item $xap -Force | Out-Null }
+        Set-ItemProperty $xmk -Name MSISupported -Value 1 -Type DWord
+        Set-ItemProperty $xmk -Name MessageNumberLimit -Value 1 -Type DWord
+        Set-ItemProperty $xap -Name DevicePolicy -Value 4 -Type DWord
+        Set-ItemProperty $xap -Name AssignmentSetOverride -Value ([byte[]](1, 0, 0, 0, 0, 0, 0, 0)) -Type Binary
+        W "$(T (Get-Date)) boot guard: xHCI $($xd.InstanceId) pinned 1-MSI on CPU 0 (active next start)"
+      }
+    }
+  } catch { $xhci1MsiOk = $false }
+  $usbKey = "$cs\Services\USB"
+  if (-not (Test-Path $usbKey)) { New-Item $usbKey -Force | Out-Null }
+  $noSusp = (Get-ItemProperty $usbKey -Name DisableSelectiveSuspend -ErrorAction SilentlyContinue).DisableSelectiveSuspend
+  if ($noSusp -ne 1) {
+    Set-ItemProperty $usbKey -Name DisableSelectiveSuspend -Value 1 -Type DWord
+    $noSusp = 1
+    W "$(T (Get-Date)) boot guard: Services\USB DisableSelectiveSuspend -> 1"
+  }
+  $uaspStorP = "$cs\Services\UASPStor\Parameters"
+  if (Test-Path "$cs\Services\UASPStor") {
+    if (-not (Test-Path $uaspStorP)) { New-Item $uaspStorP -Force | Out-Null }
+    if ((Get-ItemProperty $uaspStorP -Name EnableIdlePowerManagement -ErrorAction SilentlyContinue).EnableIdlePowerManagement -ne 0) {
+      Set-ItemProperty $uaspStorP -Name EnableIdlePowerManagement -Value 0 -Type DWord
+    }
+  }
   $drv = "$env:SystemRoot\System32\drivers"
+  $pswKey = 'HKLM:\SOFTWARE\PSWloader'
+  if (-not (Test-Path $pswKey)) { New-Item $pswKey -Force | Out-Null }
   if ((Test-Path "$cs\Services\UASPStor") -and (Test-Path "$drv\USBSTOR.SYS")) {
     if (-not (Test-Path "$drv\pswbot.sys")) { Copy-Item "$drv\USBSTOR.SYS" "$drv\pswbot.sys" -Force; W "$(T (Get-Date)) boot guard: pswbot.sys = copy of USBSTOR.SYS" }
     $uip = [string](Get-ItemProperty "$cs\Services\UASPStor" -Name ImagePath -ErrorAction SilentlyContinue).ImagePath
-    if ((Test-Path "$drv\pswbot.sys") -and $uip -notmatch '(?i)\\pswbot\.sys$') {
+    $forceBot = (Get-ItemProperty $pswKey -Name UsbForceBot -ErrorAction SilentlyContinue).UsbForceBot
+    $uaspFallback = (Get-ItemProperty $pswKey -Name UsbUaspFallback -ErrorAction SilentlyContinue).UsbUaspFallback
+    if ($uip -match '(?i)\\uaspstor\.sys$' -and $uaspFallback -ne 1) {
+      try {
+        $uasp129 = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'UASPStor'; Id = 129; StartTime = $boot } -MaxEvents 4 -ErrorAction SilentlyContinue).Count
+        $usb144 = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WER-SystemErrorReporting'; Id = 1001; StartTime = $boot.AddHours(-12) } -MaxEvents 8 -ErrorAction SilentlyContinue |
+          Where-Object { $_.Message -match '0x00000144' }).Count
+        if ($uasp129 -ge 2 -or $usb144 -ge 1) {
+          Set-ItemProperty $pswKey -Name UsbUaspFallback -Value 1 -Type DWord
+          $uaspFallback = 1
+          W "$(T (Get-Date)) boot guard: UASP health fallback triggered (Event129=$uasp129, BSOD144=$usb144) -> switching to pswbot.sys"
+        }
+      } catch { }
+    }
+    $useNativeUasp = $xhci1MsiOk -and ($noSusp -eq 1) -and (Test-Path "$drv\uaspstor.sys") -and ($forceBot -ne 1) -and ($uaspFallback -ne 1)
+    if ($useNativeUasp -and $uip -notmatch '(?i)\\uaspstor\.sys$') {
+      Set-ItemProperty "$cs\Services\UASPStor" -Name ImagePath -Value '\SystemRoot\System32\drivers\uaspstor.sys' -Type ExpandString
+      W "$(T (Get-Date)) boot guard: 1-MSI xHCI verified -> native UASP active from next start (UASPStor image $uip -> uaspstor.sys)"
+    } elseif (-not $useNativeUasp -and (Test-Path "$drv\pswbot.sys") -and $uip -notmatch '(?i)\\pswbot\.sys$') {
       Set-ItemProperty "$cs\Services\UASPStor" -Name ImagePath -Value '\SystemRoot\System32\drivers\pswbot.sys' -Type ExpandString
-      W "$(T (Get-Date)) boot guard: UAS disks run BOT from the next start (UASPStor image $uip -> pswbot.sys)" }
+      W "$(T (Get-Date)) boot guard: UAS disks run BOT from the next start (UASPStor image $uip -> pswbot.sys)"
+    }
   }
   $bdf = [int](Get-ItemProperty "$cs\Control" -Name BootDriverFlags -ErrorAction SilentlyContinue).BootDriverFlags
   if (($bdf -band 0x14) -ne 0x14) { Set-ItemProperty "$cs\Control" -Name BootDriverFlags -Value ($bdf -bor 0x14) -Type DWord; W "$(T (Get-Date)) boot guard: BootDriverFlags $bdf -> $($bdf -bor 0x14)" }
   $st = $null
   if (Test-Path $StateFile) { $st = Get-Content $StateFile -Raw | ConvertFrom-Json }
-  $boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
   $bootKey = T $boot
   $now = Get-Date
   $rec = @{ System = 0; Application = 0 }
@@ -127,12 +190,24 @@ try {
       $nvmeN = 0
       foreach ($inst in Get-ChildItem "$cs\Enum\PCI\*\*" -ErrorAction SilentlyContinue) {   # any vendor (e.g. Samsung 144D:A80C)
         $ip = Get-ItemProperty $inst.PSPath -ErrorAction SilentlyContinue
-        if (-not $ip.Service -or ((@($ip.CompatibleIDs) + @($ip.HardwareID)) -join ' ') -notmatch '(?i)CC_010802') { continue }
-        $nvmeN++
-        if (@($ip.LowerFilters) -notcontains 'ps5nvmsi' -and -not $ciRefused) {   # v1.2: put in front, never drop another filter of the instance
-          Set-ItemProperty $inst.PSPath -Name LowerFilters -Value ([string[]](@('ps5nvmsi') + @($ip.LowerFilters | Where-Object { $_ }))) -Type MultiString
-          W "$(T (Get-Date)) boot guard: ps5nvmsi lower filter on $($inst.PSChildName)" }
+        if (-not $ip) { continue }
+        $idStr = ((@($ip.CompatibleIDs) + @($ip.HardwareID)) -join ' ')
+        $isNvme = ($ip.Service -and ($idStr -match '(?i)CC_010802'))
+        $isProxyWifi = (([string]$ip.Service -notin @('ps5gbe', 'ps5wifi')) -and
+                        (($idStr -match '(?i)PCI\\VEN_14C3&DEV_(7961|7921|7922|7925|0608|0616)') -or
+                         (([string]$ip.LocationInformation -match '\(64,\d+,\d+\)\s*$') -and ($idStr -match '(?i)CC_02'))))
+        if (-not $isNvme -and -not $isProxyWifi) { continue }
+        if ($isNvme) { $nvmeN++ }
+        $lf = @(@($ip.LowerFilters) | ForEach-Object { $_ } | ForEach-Object { "$_" -split '\s+' } | Where-Object { $_ })
+        $wantLf = @(@($lf | Where-Object { $_ -ine 'ps5nvmsi' } | Select-Object -Unique) + 'ps5nvmsi')
+        $needLf = if ($isNvme) { @($ip.LowerFilters) -notcontains 'ps5nvmsi' } else { ($lf -join '|') -ne ($wantLf -join '|') }
+        if ($needLf -and -not $ciRefused) {
+          $newLf = if ($isNvme) { [string[]](@('ps5nvmsi') + @($lf | Where-Object { $_ -ine 'ps5nvmsi' })) } else { [string[]]$wantLf }
+          Set-ItemProperty $inst.PSPath -Name LowerFilters -Value $newLf -Type MultiString
+          W "$(T (Get-Date)) boot guard: ps5nvmsi lower filter on $($inst.PSChildName)$(if ($isProxyWifi) { ' (proxy Wi-Fi)' })" }
         $mk = "$($inst.PSPath)\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties"
+        if ($isProxyWifi -and (Get-ItemProperty $mk -Name MSISupported -ErrorAction SilentlyContinue).MSISupported -ne 1) {
+          New-Item $mk -Force | Out-Null; Set-ItemProperty $mk -Name MSISupported -Value 1 -Type DWord; W "$(T (Get-Date)) boot guard: MSISupported 1 on $($inst.PSChildName)" }
         if ((Get-ItemProperty $mk -Name MessageNumberLimit -ErrorAction SilentlyContinue).MessageNumberLimit -ne 1) {
           New-Item $mk -Force | Out-Null; Set-ItemProperty $mk -Name MessageNumberLimit -Value 1 -Type DWord; W "$(T (Get-Date)) boot guard: MSI limit 1 on $($inst.PSChildName)" }
       }
@@ -147,6 +222,13 @@ try {
           W "$(T (Get-Date)) boot guard: ps5nvmsi removed from the SCSIAdapter class filters (NVMe instances $nvmeN, system disk bus $bootBus)" }
       }
     }
+  }
+  $usbCls = "$cs\Control\Class\{36fc9e60-c465-11cf-8056-444553540000}"
+  $uclf = @((Get-ItemProperty $usbCls -Name LowerFilters -ErrorAction SilentlyContinue).LowerFilters | Where-Object { $_ })
+  if (($uclf -contains 'ps5nvmsi') -and ($xhci1MsiOk -or $ciRefused)) {
+    $restUsb = @($uclf | Where-Object { $_ -ine 'ps5nvmsi' })
+    if ($restUsb.Count) { Set-ItemProperty $usbCls -Name LowerFilters -Value ([string[]]$restUsb) -Type MultiString } else { Remove-ItemProperty $usbCls -Name LowerFilters -ErrorAction SilentlyContinue }
+    W "$(T (Get-Date)) boot guard: ps5nvmsi removed from USB class LowerFilters (xhci1MsiOk=$xhci1MsiOk, ciRefused=$ciRefused)"
   }
   if ((Test-Path "$cs\Services\ps5m2flt") -and -not $ciRefused) {
     $dc = "$cs\Control\Class\{4d36e967-e325-11ce-bfc1-08002be10318}"
@@ -198,6 +280,19 @@ try {
           if ($hashes[$n] -ne $h) { Copy-Item $p (Join-Path $u "$tag-$n") -Force; $got += $n; $hashes[$n] = $h }
         }
         $fwlogs = $hashes
+        # #130: clean stale CKS deferred marker / pending policy on ESP once CKS is actively enforced
+        if ($sbOnW -and $cksLockW -eq 1) {
+          try {
+            $ciChk = CiTool.exe --list-policies -json 2>$null | ConvertFrom-Json
+            $cpChk = $ciChk.Policies | Where-Object { $_.PolicyID -eq 'c8424424-16cb-4e5f-a0d9-4b7ddf387bfe' -and $_.IsEnforced } | Select-Object -First 1
+            if ($cpChk) {
+              $defP = "${letter}:\PSWloader\cks-deferred.txt"
+              $pendP = "${letter}:\PSWloader\cks-pending\{C8424424-16CB-4E5F-A0D9-4B7DDF387BFE}.cip"
+              if (Test-Path $defP) { Remove-Item -LiteralPath $defP -Force -ErrorAction SilentlyContinue; W "     removed stale cks-deferred.txt on ESP (CKS active)" }
+              if (Test-Path $pendP) { Remove-Item -LiteralPath $pendP -Force -ErrorAction SilentlyContinue; W "     removed stale cks-pending policy on ESP (CKS active)" }
+            }
+          } catch { }
+        }
         if ($espTemp) { mountvol "${letter}:" /d 2>$null | Out-Null }
         W "     firmware logs of this start: $(if ($got) { $got -join ', ' } else { 'unchanged since the last start' })"
       }

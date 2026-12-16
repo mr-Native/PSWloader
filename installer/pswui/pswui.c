@@ -86,11 +86,11 @@ static RECT gRcCompactBtn, gRcStatusLink, gRcOverviewMon;
 static RECT gRcLangCards[LANG_COUNT], gRcLangContinue;
 static RECT gRcCompatCont, gRcCompatCancel;
 static RECT gRcHealthMon, gRcHealthZip, gRcHealthAct;
-static RECT gRcToolsVol, gRcToolsZip, gRcToolsLang[LANG_COUNT];
+static RECT gRcToolsVol, gRcToolsZip, gRcToolsCks, gRcToolsBot, gRcToolsLang[LANG_COUNT];
 static RECT gRcMonZip, gRcExpand;
 static int  gHasStatusLink = 0, gHasOverviewMon = 0;
 static int  gHasHealthMon = 0, gHasHealthZip = 0, gHasHealthAct = 0, gHasMonZip = 0;
-static int  gHasToolsVol = 0, gHasToolsZip = 0, gHasToolsLang = 0;
+static int  gHasToolsVol = 0, gHasToolsZip = 0, gHasToolsCks = 0, gHasToolsBot = 0, gHasToolsLang = 0;
 
 static int S(int v) { return MulDiv(v, gScale, 96); }
 
@@ -989,29 +989,31 @@ static void paint_tab_tools(HDC dc, int w, int h)
 
     text_xy(dc, fHead, C_TEXT, x, S(22), S(240), tr(STR_TAB_TOOLS));
 
-    /* Exact mirror of Desktop PageTools: ONE clean card with 2 essential rows (Support-ZIP + Sprache) */
-    RECT cT = { x, S(68), x + cw, S(264) };
+    /* Exact mirror of Desktop PageTools: ONE clean card with 4 essential rows (Support-ZIP, Secure Boot + CKS, USB BOT fallback, Sprache) */
+    RECT cT = { x, S(68), x + cw, S(452) };
     draw_round_rect(dc, cT, 10, C_CARD, C_EDGE);
 
-    int rowH = S(98), ry = cT.top;
+    int rowH = S(96), ry = cT.top;
     gHasToolsVol = (gVolCount > 0);
     gHasToolsZip = (gVolCount > 0 && !gZipBusy);
+    gHasToolsCks = (!gCksBusy);
+    gHasToolsBot = (!gBotBusy);
     gHasToolsLang = 1;
 
     /* Row 1: Support zip */
-    text_xy(dc, fBld, C_TEXT, x + S(20), ry + S(18), S(260), tr(STR_TOOLS_ZIP_TITLE));
-    RECT rzd = { x + S(20), ry + S(42), x + cw - S(290), ry + S(76) };
+    text_xy(dc, fBld, C_TEXT, x + S(20), ry + S(16), S(260), tr(STR_TOOLS_ZIP_TITLE));
+    RECT rzd = { x + S(20), ry + S(40), x + cw - S(290), ry + S(74) };
     text_box(dc, fSub, C_SUB, rzd, DT_LEFT | DT_WORDBREAK, tr(STR_TOOLS_ZIP_DESC));
-    if (gZipStatus[0]) text_xy(dc, fSub, gZipOk == 0 ? C_BAD : C_BODY, x + S(20), ry + S(74), cw - S(290), gZipStatus);
+    if (gZipStatus[0]) text_xy(dc, fSub, gZipOk == 0 ? C_BAD : C_BODY, x + S(20), ry + S(73), cw - S(290), gZipStatus);
 
     gRcToolsZip.right = x + cw - S(20); gRcToolsZip.left = gRcToolsZip.right - S(124);
-    gRcToolsZip.top = ry + S(31); gRcToolsZip.bottom = ry + S(65);
+    gRcToolsZip.top = ry + S(30); gRcToolsZip.bottom = ry + S(64);
     draw_round_rect(dc, gRcToolsZip, 10, gZipBusy ? C_BTN : (gHoverId == 601 ? C_BLUE_H : C_BLUE), C_BLUE);
     text_box(dc, fBtn, RGB(0xFF, 0xFF, 0xFF), gRcToolsZip, DT_CENTER | DT_VCENTER | DT_SINGLELINE,
              gZipBusy ? L"..." : tr(STR_ZIP_BTN_SHORT));
 
     gRcToolsVol.right = gRcToolsZip.left - S(10); gRcToolsVol.left = gRcToolsVol.right - S(128);
-    gRcToolsVol.top = ry + S(31); gRcToolsVol.bottom = ry + S(65);
+    gRcToolsVol.top = ry + S(30); gRcToolsVol.bottom = ry + S(64);
     wchar_t vl[48];
     lstrcpynW(vl, tr(STR_VAL_NO_DRIVE), 48);
     if (gVolCount > 0) {
@@ -1021,7 +1023,35 @@ static void paint_tab_tools(HDC dc, int w, int h)
     draw_round_rect(dc, gRcToolsVol, 10, gHoverId == 600 ? C_BTN_HOV : C_BTN, C_BTN_BDR);
     text_box(dc, fSub, C_TEXT, gRcToolsVol, DT_CENTER | DT_VCENTER | DT_SINGLELINE, vl);
 
-    /* Row 2: Language with exact 5 flag+code pill buttons matching dash_tools_de.png */
+    /* Row 2: Activate Secure Boot + CKS (offline for pre-CKS Windows installs) */
+    ry += rowH;
+    fill(dc, x + S(20), ry, cw - S(40), 1, C_DIV);
+    text_xy(dc, fBld, C_TEXT, x + S(20), ry + S(16), S(320), tr(STR_TOOLS_CKS_TITLE));
+    RECT rcd = { x + S(20), ry + S(40), x + cw - S(160), ry + S(74) };
+    text_box(dc, fSub, C_SUB, rcd, DT_LEFT | DT_WORDBREAK, tr(STR_TOOLS_CKS_DESC));
+    if (gCksStatus[0]) text_xy(dc, fSub, gCksOk == 0 ? C_BAD : (gCksOk == 1 ? C_OK : C_BODY), x + S(20), ry + S(73), cw - S(160), gCksStatus);
+
+    gRcToolsCks.right = x + cw - S(20); gRcToolsCks.left = gRcToolsCks.right - S(124);
+    gRcToolsCks.top = ry + S(30); gRcToolsCks.bottom = ry + S(64);
+    draw_round_rect(dc, gRcToolsCks, 10, gCksBusy ? C_BTN : (gHoverId == 602 ? C_BLUE_H : C_BLUE), C_BLUE);
+    text_box(dc, fBtn, RGB(0xFF, 0xFF, 0xFF), gRcToolsCks, DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+             gCksBusy ? L"..." : tr(STR_TOOLS_CKS_BTN));
+
+    /* Row 3: Offline USB compatibility mode (BOT fallback toggle for external USB OS drives) */
+    ry += rowH;
+    fill(dc, x + S(20), ry, cw - S(40), 1, C_DIV);
+    text_xy(dc, fBld, C_TEXT, x + S(20), ry + S(16), S(340), tr(STR_TOOLS_BOT_TITLE));
+    RECT rbd = { x + S(20), ry + S(40), x + cw - S(160), ry + S(74) };
+    text_box(dc, fSub, C_SUB, rbd, DT_LEFT | DT_WORDBREAK, tr(STR_TOOLS_BOT_DESC));
+    if (gBotStatus[0]) text_xy(dc, fSub, gBotOk == 0 ? C_BAD : (gBotOk == 1 ? C_OK : C_BODY), x + S(20), ry + S(73), cw - S(160), gBotStatus);
+
+    gRcToolsBot.right = x + cw - S(20); gRcToolsBot.left = gRcToolsBot.right - S(124);
+    gRcToolsBot.top = ry + S(30); gRcToolsBot.bottom = ry + S(64);
+    draw_round_rect(dc, gRcToolsBot, 10, gBotBusy ? C_BTN : (gHoverId == 603 ? C_BTN_HOV : C_BTN), C_BTN_BDR);
+    text_box(dc, fBtn, C_TEXT, gRcToolsBot, DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+             gBotBusy ? L"..." : tr(STR_TOOLS_BOT_BTN));
+
+    /* Row 4: Language with exact 5 flag+code pill buttons matching dash_tools_de.png */
     ry += rowH;
     fill(dc, x + S(20), ry, cw - S(40), 1, C_DIV);
     int pw = S(62), ph = S(32), pgap = S(5);
@@ -1079,7 +1109,7 @@ static void paint_compact(HDC dc, int w, int h)
 static void paint(HDC dc, int w, int h)
 {
     gHasStatusLink = gHasOverviewMon = gHasHealthMon = gHasHealthZip = gHasHealthAct = gHasMonZip = 0;
-    gHasToolsVol = gHasToolsZip = gHasToolsLang = 0;
+    gHasToolsVol = gHasToolsZip = gHasToolsCks = gHasToolsBot = gHasToolsLang = 0;
     if (gFull) {
         if (gLangScreen)        paint_lang_picker(dc, w, h);
         else if (gCompatScreen) paint_compat_warning(dc, w, h);
@@ -1292,6 +1322,8 @@ static int hit_test_id(int x, int y)
     if (gTab == TAB_TOOLS) {
         if (gHasToolsVol && pt_in(gRcToolsVol, x, y)) return 600;
         if (gHasToolsZip && pt_in(gRcToolsZip, x, y)) return 601;
+        if (gHasToolsCks && pt_in(gRcToolsCks, x, y)) return 602;
+        if (gHasToolsBot && pt_in(gRcToolsBot, x, y)) return 603;
         if (gHasToolsLang) for (int i = 0; i < LANG_COUNT; i++) if (pt_in(gRcToolsLang[i], x, y)) return 610 + i;
     }
     return 0;
@@ -1327,7 +1359,7 @@ static LRESULT CALLBACK proc(HWND hw, UINT msg, WPARAM wp, LPARAM lp)
             dirty = 1;
         }
         if (gMon.active) { monitor_poll(); if (gTab == TAB_MON || gCompact) dirty = 1; }
-        if (gZipBusy || gZipOk >= 0) dirty = 1;
+        if (gZipBusy || gZipOk >= 0 || gCksBusy || gCksOk >= 0 || gBotBusy || gBotOk >= 0) dirty = 1;
 
         if (gConsole == NULL && gTitle[0]) {
             for (HWND c = FindWindowW(L"ConsoleWindowClass", NULL); c; c = FindWindowExW(NULL, c, L"ConsoleWindowClass", NULL)) {
@@ -1365,6 +1397,10 @@ static LRESULT CALLBACK proc(HWND hw, UINT msg, WPARAM wp, LPARAM lp)
             gZipVolIdx = (gZipVolIdx + 1) % gVolCount; InvalidateRect(hw, NULL, FALSE);
         } else if (id == 501 || id == 503 || id == 601) {
             start_supportzip_async(); InvalidateRect(hw, NULL, FALSE);
+        } else if (id == 602) {
+            start_activatecks_async(); InvalidateRect(hw, NULL, FALSE);
+        } else if (id == 603) {
+            start_usbbot_async(); InvalidateRect(hw, NULL, FALSE);
         } else if (id == 502) {
             gTab = TAB_MON; InvalidateRect(hw, NULL, FALSE);
         } else if (id >= 610 && id < 610 + LANG_COUNT) {
@@ -1439,6 +1475,10 @@ static LRESULT CALLBACK proc(HWND hw, UINT msg, WPARAM wp, LPARAM lp)
                 gCompact = 1; fit(hw); InvalidateRect(hw, NULL, FALSE); focus_windows_setup(hw);
             } else if (wp == 'Z') {
                 start_supportzip_async(); InvalidateRect(hw, NULL, FALSE);
+            } else if (wp == 'C' && gTab == TAB_TOOLS) {
+                start_activatecks_async(); InvalidateRect(hw, NULL, FALSE);
+            } else if (wp == 'B' && gTab == TAB_TOOLS) {
+                start_usbbot_async(); InvalidateRect(hw, NULL, FALSE);
             } else if (wp == 'V' && gVolCount > 0) {
                 gZipVolIdx = (gZipVolIdx + 1) % gVolCount; InvalidateRect(hw, NULL, FALSE);
             } else if (wp == 'L') {

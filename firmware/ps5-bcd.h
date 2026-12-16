@@ -130,8 +130,16 @@ static inline int ps5_bcd_enable_element(uint8_t *h, size_t len, size_t cap, siz
     if (!el) return PS5_BCD_E_NODEF;
     uint32_t ex = ps5_bcd_subkey(h, len, el, nm);
     if (ex) {
-        const uint8_t *d = ps5_bcd_value(h, len, ex, "Element", &type, &size);
-        return (d && type == 3 && size >= 1 && d[0] == 1) ? 0 : PS5_BCD_E_VALUE;
+        uint8_t *d = (uint8_t *)ps5_bcd_value(h, len, ex, "Element", &type, &size);
+        if (!d || type != 3 || size < 1) return PS5_BCD_E_VALUE;
+        if (d[0] == 1) return 0;
+        if (d[0] != 0) return PS5_BCD_E_VALUE;
+        d[0] = 1;
+        uint32_t seq = ps5_bcd_u32(h + 4) + 1;
+        ps5_bcd_w32(h + 4, seq); ps5_bcd_w32(h + 8, seq);
+        ps5_bcd_w32(h + 0x1FC, ps5_bcd_csum(h));
+        if (out_len) *out_len = len;
+        return 1;
     }
     uint8_t *e = ps5_bcd_cell(h, len, el, 0x4C);
     uint32_t cnt = ps5_bcd_u32(e + 0x14), lo = ps5_bcd_u32(e + 0x1C), sec = ps5_bcd_u32(e + 0x2C);
@@ -190,6 +198,41 @@ static inline int ps5_bcd_enable_element(uint8_t *h, size_t len, size_t cap, siz
 static inline int ps5_bcd_enable_testsigning(uint8_t *h, size_t len, size_t cap, size_t *out_len)
 {
     return ps5_bcd_enable_element(h, len, cap, out_len, "16000049");
+}
+/* clear element 16000049 (testsigning) across all BCD Objects in place (0 -> 0 already off, 1 -> flipped in place, <0 -> error) */
+static inline int ps5_bcd_disable_testsigning(uint8_t *h, size_t len)
+{
+    if (len < 0x2000 || h[0] != 'r' || h[1] != 'e' || h[2] != 'g' || h[3] != 'f' || ps5_bcd_csum(h) != ps5_bcd_u32(h + 0x1FC)) return PS5_BCD_E_FORMAT;
+    if (ps5_bcd_u32(h + 4) != ps5_bcd_u32(h + 8)) return PS5_BCD_E_DIRTY;
+    uint32_t data = ps5_bcd_u32(h + 0x28);
+    if (data & 0xFFF || 0x1000u + (size_t)data > len) return PS5_BCD_E_FORMAT;
+    len = 0x1000u + data;
+    uint32_t objs = ps5_bcd_subkey(h, len, ps5_bcd_u32(h + 0x24), "Objects");
+    if (!objs) return 0;
+    uint8_t *ok = ps5_bcd_cell(h, len, objs, 0x4C);
+    if (!ok || ok[0] != 'n' || ok[1] != 'k' || ps5_bcd_u32(ok + 0x14) == 0) return 0;
+    uint32_t stack[64]; unsigned sn = 0; int changed = 0;
+    stack[sn++] = ps5_bcd_u32(ok + 0x1C);
+    while (sn) {
+        uint32_t lo = stack[--sn]; uint8_t *l = ps5_bcd_cell(h, len, lo, 4);
+        if (!l) return PS5_BCD_E_FORMAT;
+        unsigned cnt = ps5_bcd_u16(l + 2), step = (l[1] == 'f' || l[1] == 'h') ? 8 : 4;
+        if (!(l[0] == 'l' && (l[1] == 'f' || l[1] == 'h' || l[1] == 'i')) && !(l[0] == 'r' && l[1] == 'i')) return PS5_BCD_E_FORMAT;
+        if (!ps5_bcd_cell(h, len, lo, 4 + cnt * step)) return PS5_BCD_E_FORMAT;
+        for (unsigned i = 0; i < cnt; i++) {
+            uint32_t o = ps5_bcd_u32(l + 4 + i * step);
+            if (l[0] == 'r') { if (sn < 64) stack[sn++] = o; continue; }
+            uint32_t el = ps5_bcd_subkey(h, len, o, "Elements"), type = 0, size = 0;
+            uint32_t ts = el ? ps5_bcd_subkey(h, len, el, "16000049") : 0;
+            uint8_t *d = ts ? (uint8_t *)ps5_bcd_value(h, len, ts, "Element", &type, &size) : 0;
+            if (d && type == 3 && size >= 1 && d[0] != 0) { d[0] = 0; changed = 1; }
+        }
+    }
+    if (!changed) return 0;
+    uint32_t seq = ps5_bcd_u32(h + 4) + 1;
+    ps5_bcd_w32(h + 4, seq); ps5_bcd_w32(h + 8, seq);
+    ps5_bcd_w32(h + 0x1FC, ps5_bcd_csum(h));
+    return 1;
 }
 /* r5.25.4: {bootmgr} default -> the first other GUID of its displayorder (in place, same length). 1 changed, 0 nothing
  * to change, <0 error; old/new GUID strings (39 bytes) for the log */

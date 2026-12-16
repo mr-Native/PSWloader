@@ -17,12 +17,16 @@ TOOL = r'''
 #include <stdio.h>
 #include <stdlib.h>
 #include "ps5-bcd.h"
-int main(int c, char **v) { (void)c;
-  FILE *f = fopen(v[1], "rb"); if (!f) return 90; fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+int main(int c, char **v) {
+  int dis = (c >= 4 && v[1][0] == '-' && v[1][1] == '-' && v[1][2] == 'd');
+  const char *in_p = dis ? v[2] : v[1], *out_p = dis ? v[3] : v[2];
+  FILE *f = fopen(in_p, "rb"); if (!f) return 90; fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
   uint8_t *b = calloc(1, (size_t)n + 0x1000); if (fread(b, 1, (size_t)n, f) != (size_t)n) return 91; fclose(f);
-  size_t out = 0; int r = ps5_bcd_enable_testsigning(b, (size_t)n, (size_t)n + 0x1000, &out);
+  size_t out = (size_t)n;
+  int r = dis ? ps5_bcd_disable_testsigning(b, (size_t)n)
+              : ps5_bcd_enable_testsigning(b, (size_t)n, (size_t)n + 0x1000, &out);
   printf("%d\n", r);
-  if (r == 1) { f = fopen(v[2], "wb"); fwrite(b, 1, out, f); fclose(f); }
+  if (r == 1) { f = fopen(out_p, "wb"); fwrite(b, 1, out, f); fclose(f); }
   return 0;
 }
 '''
@@ -57,12 +61,42 @@ class BcdTestsigningTests(unittest.TestCase):
         (cls.tmp / 't.c').write_text(TOOL)
         subprocess.run(['gcc', '-Wall', '-Wextra', '-Werror', '-I', str(HERE), '-o', str(cls.tmp / 't'), str(cls.tmp / 't.c')], check=True)
 
-    def run_tool(self, src, dst):
-        return int(subprocess.run([str(self.tmp / 't'), str(src), str(dst)], capture_output=True, text=True, check=True).stdout)
+    def run_tool(self, src, dst, disable=False):
+        cmd = [str(self.tmp / 't')] + (['--disable', str(src), str(dst)] if disable else [str(src), str(dst)])
+        return int(subprocess.run(cmd, capture_output=True, text=True, check=True).stdout)
 
     def element(self, path):
         d = default_obj(path)
         return hx(path, f'cd \\Objects\\{d}\\Elements\\16000049', 'lsval').strip()
+
+    def test_disable_and_reenable_in_place(self):
+        for fix in FIX:
+            with self.subTest(fix=fix.name):
+                cur = self.tmp / ('en-' + fix.name)
+                shutil.copy(fix, cur)
+                if self.element(cur) != '"Element"=hex(3):01':
+                    en_out = self.tmp / ('en2-' + fix.name)
+                    self.assertEqual(self.run_tool(cur, en_out), 1)
+                    cur = en_out
+                self.assertEqual(self.element(cur), '"Element"=hex(3):01')
+                before = dump(cur)
+                dis = self.tmp / ('dis-' + fix.name)
+                self.assertEqual(self.run_tool(cur, dis, disable=True), 1)
+                self.assertEqual(dis.stat().st_size, cur.stat().st_size)
+                self.assertEqual(self.element(dis), '"Element"=hex(3):00')
+                objs = [s for s in hx(dis, 'cd \\Objects', 'ls').splitlines() if s]
+                for o in objs:
+                    val = hx(dis, f'cd \\Objects\\{o}\\Elements\\16000049', 'lsval').strip()
+                    self.assertIn(val, ('', '"Element"=hex(3):00'))
+                after = dump(dis)
+                self.assertEqual([k for k, v in before if (k, v) not in after and not k.endswith('\\Elements\\16000049')], [])
+                self.assertEqual([k for k, v in after if (k, v) not in before and not k.endswith('\\Elements\\16000049')], [])
+                self.assertEqual(self.run_tool(dis, self.tmp / 'dis2', disable=True), 0)
+                reen = self.tmp / ('reen-' + fix.name)
+                self.assertEqual(self.run_tool(dis, reen), 1)
+                self.assertEqual(reen.stat().st_size, dis.stat().st_size)
+                self.assertEqual(self.element(reen), '"Element"=hex(3):01')
+                self.assertEqual(self.run_tool(reen, self.tmp / 'reen2'), 0)
 
     def test_add_where_missing_and_idempotent(self):
         for fix in FIX:

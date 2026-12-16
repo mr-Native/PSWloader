@@ -146,6 +146,19 @@ typedef enum {
     STR_COMPAT_KEYS,
     STR_SHUTDOWN_HEAD,
     STR_SHUTDOWN_SUB,
+    STR_TOOLS_CKS_TITLE,
+    STR_TOOLS_CKS_DESC,
+    STR_TOOLS_CKS_BTN,
+    STR_TOOLS_CKS_RUNNING,
+    STR_TOOLS_CKS_OK,
+    STR_TOOLS_CKS_FAIL,
+    STR_TOOLS_BOT_TITLE,
+    STR_TOOLS_BOT_DESC,
+    STR_TOOLS_BOT_BTN,
+    STR_TOOLS_BOT_RUNNING,
+    STR_TOOLS_BOT_OK_BOT,
+    STR_TOOLS_BOT_OK_UASP,
+    STR_TOOLS_BOT_FAIL,
     STR_COUNT
 } PswStrId;
 
@@ -546,6 +559,97 @@ static const wchar_t * const kStr[STR_COUNT][LANG_COUNT] = {
         L"Cancelado. Prepara una ISO Pro/Enterprise/LTSC (abril 2026+) y reinicia desde GameOS.",
         L"Annul\x00E9" L". Pr\x00E9parez une ISO Pro/Enterprise/LTSC (avril 2026+) et red\x00E9marrez depuis GameOS.",
         L"\x5DF2\x53D6\x6D88\x3002\x8BF7\x51C6\x5907 2026 \x5E74 4 \x6708+ Windows 11 Pro/Enterprise/LTSC ISO \x5E76\x4ECE GameOS \x91CD\x542F\x3002"
+    },
+    [STR_TOOLS_CKS_TITLE] = {
+        L"Activate Secure Boot + CKS",
+        L"Secure Boot + CKS aktivieren",
+        L"Activar Secure Boot + CKS",
+        L"Activer Secure Boot + CKS",
+        L"\x542F\x7528 Secure Boot + CKS"
+    },
+    [STR_TOOLS_CKS_DESC] = {
+        L"Enable CKS on an existing Windows install (keeps all files & apps).",
+        L"Aktiviert CKS auf bestehendem Windows (Dateien & Apps bleiben).",
+        L"Activa CKS en un Windows existente (mantiene archivos y apps).",
+        L"Active CKS sur un Windows existant (fichiers et apps conserv\x00E9s).",
+        L"\x5728\x73B0\x6709 Windows \x4E0A\x542F\x7528 CKS\xFF08\x4FDD\x7559\x6587\x4EF6\x4E0E\x5E94\x7528\xFF09\x3002"
+    },
+    [STR_TOOLS_CKS_BTN] = {
+        L"Activate",
+        L"Aktivieren",
+        L"Activar",
+        L"Activer",
+        L"\x542F\x7528"
+    },
+    [STR_TOOLS_CKS_RUNNING] = {
+        L"Activating Secure Boot + CKS ...",
+        L"Aktiviere Secure Boot + CKS ...",
+        L"Activando Secure Boot + CKS ...",
+        L"Activation de Secure Boot + CKS ...",
+        L"\x6B63\x5728\x542F\x7528 Secure Boot + CKS ..."
+    },
+    [STR_TOOLS_CKS_OK] = {
+        L"Activated - restart without USB stick.",
+        L"Aktiviert - ohne USB-Stick neu starten.",
+        L"Activado - reinicia sin el USB.",
+        L"Activ\x00E9 - red\x00E9marrez sans la cl\x00E9 USB.",
+        L"\x5DF2\x542F\x7528 - \x62D4\x51FA U \x76D8\x5E76\x91CD\x542F\x3002"
+    },
+    [STR_TOOLS_CKS_FAIL] = {
+        L"Activation failed (exit %lu)",
+        L"Aktivierung fehlgeschlagen (Code %lu)",
+        L"Error al activar (c\x00F3" L"digo %lu)",
+        L"\x00C9" L"chec d'activation (code %lu)",
+        L"\x542F\x7528\x5931\x8D25\xFF08\x4EE3\x7801 %lu\xFF09"
+    },
+    [STR_TOOLS_BOT_TITLE] = {
+        L"USB compatibility mode (BOT)",
+        L"USB-Kompatibilit\x00E4tsmodus (BOT)",
+        L"Modo compatibilidad USB (BOT)",
+        L"Mode compatibilit\x00E9 USB (BOT)",
+        L"USB \x517C\x5BB9\x6A21\x5F0F (BOT)"
+    },
+    [STR_TOOLS_BOT_DESC] = {
+        L"Fallback for external USB drives that fail with UASP (0x7B / 0x144).",
+        L"Notfall-Umschaltung f\x00FCr externe USB-Laufwerke bei UASP-Fehlern (0x7B / 0x144).",
+        L"Modo seguro para discos USB externos con fallos UASP (0x7B / 0x144).",
+        L"Mode de secours pour disques USB externes en erreur UASP (0x7B / 0x144).",
+        L"\x5F53\x5916\x63A5 USB \x78C1\x76D8\x5728 UASP \x4E0B\x62A5\x9519 (0x7B / 0x144) \x65F6\x5207\x6362\x4E3A Bulk-Only\x3002"
+    },
+    [STR_TOOLS_BOT_BTN] = {
+        L"Switch mode",
+        L"Umschalten",
+        L"Cambiar",
+        L"Basculer",
+        L"\x5207\x6362\x6A21\x5F0F"
+    },
+    [STR_TOOLS_BOT_RUNNING] = {
+        L"Updating offline Windows USB mode ...",
+        L"USB-Modus im Offline-Windows wird aktualisiert ...",
+        L"Actualizando modo USB en Windows sin conexi\x00F3n ...",
+        L"Mise \x00E0 jour du mode USB Windows hors ligne ...",
+        L"\x6B63\x5728\x66F4\x65B0\x79BB\x7EBF Windows \x7684 USB \x6A21\x5F0F ..."
+    },
+    [STR_TOOLS_BOT_OK_BOT] = {
+        L"BOT compatibility mode enabled (%ls) \x2014 active on next boot.",
+        L"BOT-Kompatibilit\x00E4tsmodus aktiv (%ls) \x2014 gilt ab dem n\x00E4" L"chsten Start.",
+        L"Modo compatibilidad BOT activado (%ls) \x2014 activo en el pr\x00F3ximo inicio.",
+        L"Mode compatibilit\x00E9 BOT activ\x00E9 (%ls) \x2014 actif au prochain d\x00E9marrage.",
+        L"\x5DF2\x542F\x7528 BOT \x517C\x5BB9\x6A21\x5F0F (%ls)\xFF0C\x4E0B\x6B21\x542F\x52A8\x751F\x6548\x3002"
+    },
+    [STR_TOOLS_BOT_OK_UASP] = {
+        L"Native UASP mode restored (%ls) \x2014 active on next boot.",
+        L"Nativer UASP-Modus wiederhergestellt (%ls) \x2014 gilt ab dem n\x00E4" L"chsten Start.",
+        L"Modo UASP nativo restaurado (%ls) \x2014 activo en el pr\x00F3ximo inicio.",
+        L"Mode UASP natif r\x00E9tabli (%ls) \x2014 actif au prochain d\x00E9marrage.",
+        L"\x5DF2\x6062\x590D\x539F\x751F UASP \x6A21\x5F0F (%ls)\xFF0C\x4E0B\x6B21\x542F\x52A8\x751F\x6548\x3002"
+    },
+    [STR_TOOLS_BOT_FAIL] = {
+        L"Could not change USB mode (code %lu).",
+        L"USB-Modus konnte nicht ge\x00E4ndert werden (Code %lu).",
+        L"No se pudo cambiar el modo USB (c\x00F3" L"digo %lu).",
+        L"Impossible de modifier le mode USB (code %lu).",
+        L"\x65E0\x6CD5\x66F4\x6539 USB \x6A21\x5F0F\xFF08\x4EE3\x7801 %lu\xFF09\x3002"
     }
 };
 

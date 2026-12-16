@@ -1420,14 +1420,6 @@ STATIC EFI_STATUS Ps5PowerPresetSave(EFI_HANDLE Esp) {
 #include "ps5-pro-madt.h"
 STATIC BOOLEAN Ps5VolumeHasFile (EFI_HANDLE Handle, CHAR16 *Path);
 STATIC BOOLEAN Ps5HandleBehindUsb (EFI_HANDLE Handle);
-STATIC BOOLEAN Ps5IsProConsole (VOID)
-{
-  UINT32 Eax = 0;
-  AsmCpuid (1, &Eax, NULL, NULL, NULL);
-  UINT32 Fam = ((Eax >> 8) & 0xFU) + ((Eax >> 20) & 0xFFU);
-  UINT32 Model = ((Eax >> 4) & 0xFU) | (((Eax >> 16) & 0xFU) << 4);
-  return (BOOLEAN)(Fam == 0x17U && Model == 0x4DU);
-}
 STATIC BOOLEAN Ps5IsUsbInstallerVol (EFI_HANDLE Vol)
 {
   if (Vol == NULL || !Ps5HandleBehindUsb (Vol)) {
@@ -1441,12 +1433,13 @@ STATIC BOOLEAN Ps5IsUsbInstallerVol (EFI_HANDLE Vol)
   }
   return FALSE;
 }
-/* r6.2.41: PS5 Pro needs 1-CPU ACPI MADT clamp during BOTH WinPE (USB installer) AND Windows Setup Stage 2
- * (\PSWloader\installing.flag present without \PSWloader\stage2-done.flag), before psw-specialize pins 1022:13DE/13DD
- * permanently to 1 MSI on CPU 0. Once specialize writes stage2-done.flag, OOBE & Desktop boot with all 16 CPUs. */
+/* r6.2.48: ALL PS5 consoles (Fat/Slim + Pro) use 1-CPU ACPI MADT clamp during WinPE (USB installer) AND Windows Setup Stage 2
+ * (\PSWloader\installing.flag present without \PSWloader\stage2-done.flag), so usbxhci.sys runs 1-interrupter from millisecond 0
+ * and native UASP works cleanly in WinPE & Stage 2 before psw-specialize pins xHCI to 1 MSI on CPU 0.
+ * Once specialize writes stage2-done.flag, OOBE & Desktop boot with all 16 CPUs. */
 STATIC BOOLEAN Ps5ProNeeds1Cpu (EFI_HANDLE Vol)
 {
-  if (!Ps5IsProConsole () || Vol == NULL) {
+  if (Vol == NULL) {
     return FALSE;
   }
   if (Ps5IsUsbInstallerVol (Vol)) {
@@ -1516,9 +1509,6 @@ STATIC VOID Ps5ProWinPeMadtClamp (BOOLEAN Enable, CONST CHAR8 *Why)
   STATIC struct ps5_madt_saved Saved[4];
   STATIC CONST EFI_GUID Acpi20Guid = {0x8868e871,0xe4f1,0x11d3,{0xbc,0x22,0x00,0x80,0xc7,0x3c,0x88,0x81}};
   STATIC CONST EFI_GUID Acpi10Guid = {0xeb9d2d30,0x2d88,0x11d3,{0x9a,0x16,0x00,0x90,0x27,0x3f,0xc1,0x4d}};
-  if (!Ps5IsProConsole ()) {
-    return;
-  }
   if (!Enable) {
     if (Clamped) {
       for (UINTN I = 0; I < SavedN; I++) {
@@ -1721,8 +1711,7 @@ STATIC VOID EFIAPI Ps5BcdReadyToBoot(EFI_EVENT Event,VOID *Context)
           HasBcd=TRUE;
           if(mPs5Set.testsign!=1) Ps5BcdTestsign(H[I],"boot menu");
         }
-        if(Ps5IsProConsole() &&
-           Ps5VolumeHasFile(H[I],L"\\PSWloader\\installing.flag") &&
+        if(Ps5VolumeHasFile(H[I],L"\\PSWloader\\installing.flag") &&
            !Ps5VolumeHasFile(H[I],L"\\PSWloader\\stage2-done.flag")) {
           IsStage2=TRUE;
         }
@@ -2701,9 +2690,45 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
     }
     EFI_HANDLE Selected = (Internal && InternalHasMs) ? Internal : (Pinned ? Pinned : (Removable ? Removable : Internal));
     if (BootOrder==1 && Removable==NULL && Attempt<200) {  /* r5.15.1: bootorder=usb but no USB volume yet (hub devices bind
-                                                              * late): up to 20 s, ConnectAll every 2 s, before internal */
-      if (Attempt%20==0) {
+                                                              * late): up to 20 s, ConnectAll every 5 s, before internal */
+#ifdef PS5_NATIVE_SETUP
+      if (!DisplayStarted) {
+#ifdef PS5_NATIVE_DP_VIDEO
+        struct ps5_settings Early; Ps5PeekSettings(mPs5ConfigEsp, &Early);
+        mPs5RefreshMax = Early.refresh == 1;
+        mPs5Resolution = Early.resolution < PS5_SET_RES_COUNT ? Early.resolution : 0;
+#endif
+        DEBUG((DEBUG_ERROR,"PS5 boot order usb: starting display before USB search\n"));
+        ConsoleSnapshot();
+        Ps5RescueLogWrite("pre-display-usb-order", mPs5ConfigEsp, "Pre-display snapshot (bootorder=usb)");
+        Ps5StartDisplay(); DisplayStarted = TRUE; ps5_progress(PS5_PROG_DISPLAY);
+#ifdef PS5_NATIVE_DP_VIDEO
+        Ps5PublishDisplayInfo(mPs5ConfigEsp);
+#endif
+        Ps5ShowWaitStatus(L"Searching for USB boot drive", L"Suche nach USB-Boot-Laufwerk",
+                          L"Waiting for USB storage to connect", L"Warte auf Verbindung zum USB-Speicher",
+                          20, 20, TRUE);
+      }
+      if (UsbCycle && !CycleDone) {
+        CycleDone=TRUE; CycleAt=Attempt; CycleWantId=0;
+        DEBUG((DEBUG_ERROR,"PS5 boot order usb: no USB boot volume yet - running usbpowercycle before waiting\n"));
+        ConsoleSnapshot();
+        if (Ps5UsbWorkingDisks()==0 && !mPs5ForceCycle) {
+          DEBUG((DEBUG_ERROR,"PS5 boot order usb: binding USB disks before cycle check\n"));
+          EfiBootManagerConnectAll();
+        }
+        Ps5LogUsbDisks("before usb-order cycle");
+        Ps5LogUsbPorts("before usb-order cycle");
+        mRecoverSilent=TRUE; Ps5UsbRecover(TRUE,NULL); mRecoverSilent=FALSE;
+        ConsoleSnapshot();
+        EfiBootManagerConnectAll();
+        ConsoleSnapshot();
+        continue;
+      }
+#endif
+      if (Attempt%50==0) {
         DEBUG((DEBUG_ERROR,"PS5 boot order usb: wait %u s: fs=%u usb-bootx64=0 internal=%u\n",(UINT32)(Attempt/10),(UINT32)Count,(UINT32)(Internal!=NULL)));
+        ConsoleSnapshot();
         if (Attempt) EfiBootManagerConnectAll();
       }
       Selected=NULL;
@@ -3002,11 +3027,11 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
 #endif
       if (!DisplayStarted) Ps5RescueLogWrite("pre-display",Selected,"Pre-display hardware/PCIe/HDMI snapshot");
       if (!DisplayStarted) { Ps5StartDisplay(); DisplayStarted=TRUE; ps5_progress(PS5_PROG_DISPLAY);
-#ifdef PS5_NATIVE_DP_VIDEO
-        Ps5PublishDisplayInfo(mPs5ConfigEsp?mPs5ConfigEsp:Selected);   /* r5.27: for PSWDisplay in Windows */
-#endif
         Ps5RescueLogWrite("display-and-disks-ready",Selected,"Display initialized and boot medium selected");
       }
+#ifdef PS5_NATIVE_DP_VIDEO
+      Ps5PublishDisplayInfo(mPs5ConfigEsp?mPs5ConfigEsp:Selected);   /* r5.27: for PSWDisplay in Windows */
+#endif
       PS5_TS("display-end");
       /* r5.28.0 (INACCESSIBLE_BOOT_DEVICE 0x7B: after a Windows restart the
        * RTL9210B with the installed Windows was gone from the bus, the warm path power-cycled its port after 5 s, the disk
@@ -3086,6 +3111,7 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
       if(mPs5PreEbsFails>=2) SkipScreen=FALSE;
 #endif
       if(mPs5WarmDirectHit) DEBUG((DEBUG_ERROR,"PS5 warm re-entry: start screen %a (fastrestart=%u)\n",SkipScreen?"skipped":"shown",mPs5Set.fastrestart));
+      if(!SkipScreen && Ps5BootScreenIsWaiting()) Ps5BootScreenResetWait();
       EFI_STATUS SetupStatus=SkipScreen?EFI_SUCCESS:Ps5NativeSetupWindow(NULL);   /* r5.25.12: was always skipped after a restart (r5.25.4) */
       PS5_TS("setup-window-end");
       if(EFI_ERROR(SetupStatus)) {
@@ -3156,7 +3182,7 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
     }
     if (CycleHold) continue;   /* r5.25.2: waiting after usbpowercycle - no second power cycle, no "no medium" lines */
     UINTN Late=Attempt+1-PS5_BOOT_MEDIUM_QUIET_ATTEMPTS;       /* passes since the display came up */
-    if (!NoMediumMenuEntered && Late==100 && !(mPs5WarmDirect && mPs5WarmUsb)) {   /* r5.25.10: open the graphical UEFI menu even without any bootable medium; r5.25.23: not while a restart waits for its USB disk */
+    if (!NoMediumMenuEntered && Late==100 && !(mPs5WarmDirect && mPs5WarmUsb) && !(BootOrder==1 && (Internal!=NULL || Pinned!=NULL) && Attempt<200)) {   /* r5.25.10: open the graphical UEFI menu even without any bootable medium; r5.25.23: not while a restart waits for its USB disk; r6.2.49: not while bootorder=usb waits up to 20s before falling back to internal */
       NoMediumMenuEntered=TRUE;
       DEBUG((DEBUG_ERROR,"PS5 Windows boot: no bootx64.efi medium after 13 s - opening UEFI Boot Manager\n"));
       EfiBootManagerRefreshAllBootOption();

@@ -36,6 +36,11 @@
 #include <cfgmgr32.h>
 #include <winver.h>
 #include <stdio.h>
+#include <string.h>
+
+#ifndef PSW_RELEASE_VER
+#define PSW_RELEASE_VER "v1.3"
+#endif
 
 static const wchar_t kCipName[] = L"{C8424424-16CB-4E5F-A0D9-4B7DDF387BFE}.cip";
 
@@ -91,20 +96,26 @@ static int get_pe_version(const wchar_t *path, WORD *major, WORD *minor, WORD *b
     return ok;
 }
 
-static int read_offline_edition_id(const wchar_t *winRoot, char *edBuf, size_t edCap)
+static int read_offline_edition_id(const wchar_t *winRoot, char *edBuf, size_t edCap,
+                                   int maxAttempts, DWORD delayMs, LONG *lastErrOut)
 {
+    if (lastErrOut) *lastErrOut = ERROR_SUCCESS;
     wchar_t hivePath[MAX_PATH + 96];
     _snwprintf(hivePath, MAX_PATH + 96, L"%sWindows\\System32\\config\\SOFTWARE", winRoot);
-    if (GetFileAttributesW(hivePath) == INVALID_FILE_ATTRIBUTES) return 0;
+    if (GetFileAttributesW(hivePath) == INVALID_FILE_ATTRIBUTES) {
+        if (lastErrOut) *lastErrOut = (LONG)GetLastError();
+        return 0;
+    }
 
     static const wchar_t kSubKey[] = L"PSWCKS_OFFLINE_SW";
     LONG rc = ERROR_SHARING_VIOLATION;
-    for (int attempt = 0; attempt < 12; attempt++) {
+    for (int attempt = 0; attempt < maxAttempts; attempt++) {
         RegUnLoadKeyW(HKEY_LOCAL_MACHINE, kSubKey);
         rc = RegLoadKeyW(HKEY_LOCAL_MACHINE, kSubKey, hivePath);
         if (rc == ERROR_SUCCESS) break;
-        Sleep(150);
+        if (attempt + 1 < maxAttempts) Sleep(delayMs);
     }
+    if (lastErrOut) *lastErrOut = rc;
     if (rc != ERROR_SUCCESS) return 0;
 
     int ok = 0;
@@ -125,8 +136,60 @@ static int read_offline_edition_id(const wchar_t *winRoot, char *edBuf, size_t e
     return ok;
 }
 
+/* Lock-free Edition detection via read-only servicing package filenames (zero registry hive contention). */
+static int read_offline_edition_from_packages(const wchar_t *winRoot, char *edBuf, size_t edCap)
+{
+    wchar_t pattern[MAX_PATH + 128];
+    _snwprintf(pattern, MAX_PATH + 128, L"%sWindows\\servicing\\Packages\\Microsoft-Windows-*Edition~*.mum", winRoot);
+    WIN32_FIND_DATAW fd;
+    HANDLE hFind = FindFirstFileW(pattern, &fd);
+    if (hFind == INVALID_HANDLE_VALUE) return 0;
+
+    int hasCore = 0, hasEligible = 0;
+    char coreTok[64] = "", eligTok[64] = "";
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        char fn[MAX_PATH] = "";
+        WideCharToMultiByte(CP_ACP, 0, fd.cFileName, -1, fn, sizeof(fn) - 1, NULL, NULL);
+        if (_strnicmp(fn, "Microsoft-Windows-", 18) != 0) continue;
+        const char *start = fn + 18;
+        const char *end = NULL;
+        for (const char *p = start; *p; p++) {
+            if (_strnicmp(p, "Edition~", 8) == 0) { end = p; break; }
+        }
+        if (!end || end <= start) continue;
+        size_t tlen = (size_t)(end - start);
+        if (tlen >= sizeof(coreTok)) tlen = sizeof(coreTok) - 1;
+        char tok[64];
+        memcpy(tok, start, tlen);
+        tok[tlen] = 0;
+        if (_strnicmp(tok, "Core", 4) == 0) {
+            hasCore = 1;
+            if (!coreTok[0]) lstrcpynA(coreTok, tok, sizeof(coreTok));
+        } else if (_strnicmp(tok, "Professional", 12) == 0 ||
+                   _strnicmp(tok, "Enterprise", 10) == 0 ||
+                   _strnicmp(tok, "Education", 9) == 0 ||
+                   _strnicmp(tok, "IoTEnterprise", 13) == 0 ||
+                   _strnicmp(tok, "ServerRdsh", 10) == 0) {
+            hasEligible = 1;
+            if (!eligTok[0]) lstrcpynA(eligTok, tok, sizeof(eligTok));
+        }
+    } while (FindNextFileW(hFind, &fd));
+    FindClose(hFind);
+
+    if (hasCore && !hasEligible) {
+        lstrcpynA(edBuf, coreTok, (int)edCap);
+        return 1;
+    }
+    if (hasEligible && !hasCore) {
+        lstrcpynA(edBuf, eligTok, (int)edCap);
+        return 1;
+    }
+    return 0;
+}
+
 /* Returns: 1 = eligible for CKS 2026, 0 = ineligible (reason written to reasonBuf), -1 = target OS not readable yet */
-static int check_windows_cks_eligible(const wchar_t *winRoot, char *reasonBuf, size_t reasonCap)
+static int check_windows_cks_eligible(const wchar_t *winRoot, char *reasonBuf, size_t reasonCap, int preferPackages)
 {
     reasonBuf[0] = 0;
     if (!winRoot || !winRoot[0]) return -1;
@@ -159,7 +222,15 @@ static int check_windows_cks_eligible(const wchar_t *winRoot, char *reasonBuf, s
     }
 
     char edition[128] = "";
-    int gotEd = read_offline_edition_id(winRoot, edition, sizeof(edition));
+    LONG regErr = ERROR_SUCCESS;
+    int gotEd = 0;
+    if (preferPackages) {
+        gotEd = read_offline_edition_from_packages(winRoot, edition, sizeof(edition));
+        if (!gotEd) gotEd = read_offline_edition_id(winRoot, edition, sizeof(edition), 3, 50, &regErr);
+    } else {
+        gotEd = read_offline_edition_id(winRoot, edition, sizeof(edition), 12, 150, &regErr);
+        if (!gotEd) gotEd = read_offline_edition_from_packages(winRoot, edition, sizeof(edition));
+    }
     if (!gotEd) {
         wchar_t osCip[MAX_PATH + 96];
         WIN32_FILE_ATTRIBUTE_DATA fad;
@@ -174,8 +245,8 @@ static int check_windows_cks_eligible(const wchar_t *winRoot, char *reasonBuf, s
             return 1;
         }
         _snprintf(reasonBuf, reasonCap,
-                  "SOFTWARE hive unreadable/locked - deferring CKS decision (build 10.0.%u.%u)",
-                  (unsigned)build, (unsigned)maxUbr);
+                  "SOFTWARE hive unreadable/locked (rc=%ld) - deferring CKS decision (build 10.0.%u.%u)",
+                  (long)regErr, (unsigned)build, (unsigned)maxUbr);
         return -1;
     }
     if (_strnicmp(edition, "Core", 4) == 0) {
@@ -353,7 +424,7 @@ static void ensure_dir_tree(const wchar_t *path)
 }
 
 static int deploy_to_esp(const wchar_t *espVol, const wchar_t *winRoot,
-                         const BYTE *cipBuf, DWORD cipLen, const wchar_t *logPath, int probeHive)
+                         const BYTE *cipBuf, DWORD cipLen, const wchar_t *logPath, int probeHive, int preferPackages)
 {
     wchar_t dCi2[MAX_PATH + 96], fCip[MAX_PATH + 128];
     wchar_t dPsw[MAX_PATH + 96], dPend[MAX_PATH + 96], fPend[MAX_PATH + 128];
@@ -372,7 +443,7 @@ static int deploy_to_esp(const wchar_t *espVol, const wchar_t *winRoot,
     _snwprintf(fTry,  MAX_PATH + 96,  L"%sPSWloader\\stage2-cks-try.flag", espVol);
 
     char reason[256] = "target OS not probed yet";
-    int elig = probeHive ? check_windows_cks_eligible(winRoot, reason, sizeof(reason)) : -1;
+    int elig = probeHive ? check_windows_cks_eligible(winRoot, reason, sizeof(reason), preferPackages) : -1;
 
     int didWork = 0;
     int okCip = 1, okVer = 1, okFlg = 1;
@@ -412,9 +483,10 @@ static int deploy_to_esp(const wchar_t *espVol, const wchar_t *winRoot,
         }
     }
 
-    if (!file_exists_size(fVer, 4)) {
+    DWORD verLen = (DWORD)strlen(PSW_RELEASE_VER);
+    if (!file_exists_size(fVer, verLen)) {
         CreateDirectoryW(dPsw, NULL);
-        okVer = write_file_flush(fVer, "v1.3", 4);
+        okVer = write_file_flush(fVer, PSW_RELEASE_VER, verLen);
         didWork = 1;
     }
     if (!file_exists_size(fFlg, 1)) {
@@ -478,14 +550,455 @@ static int parse_args(const wchar_t *cmd, wchar_t argv[][MAX_PATH], int maxArgs)
     return argc;
 }
 
+static void emit_activate_msg(const wchar_t *logPath, const char *line)
+{
+    HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (hOut && hOut != INVALID_HANDLE_VALUE) {
+        DWORD wr = 0;
+        WriteFile(hOut, line, (DWORD)lstrlenA(line), &wr, NULL);
+        WriteFile(hOut, "\r\n", 2, &wr, NULL);
+    }
+    if (logPath && logPath[0]) {
+        log_line(logPath, "[pswcks --activate] ");
+        log_line(logPath, line);
+        log_line(logPath, "\r\n");
+    }
+}
+
+static int run_cmd_capture(const wchar_t *cmdLine, char *outBuf, size_t outCap, DWORD *exitCode)
+{
+    if (outBuf && outCap > 0) outBuf[0] = 0;
+    if (exitCode) *exitCode = (DWORD)-1;
+
+    SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
+    HANDLE rp = NULL, wp = NULL;
+    if (!CreatePipe(&rp, &wp, &sa, 0)) return 0;
+    SetHandleInformation(rp, HANDLE_FLAG_INHERIT, 0);
+
+    wchar_t cmdMut[MAX_PATH * 2 + 128];
+    lstrcpynW(cmdMut, cmdLine, (int)(sizeof(cmdMut) / sizeof(cmdMut[0])));
+
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&si, sizeof(si));
+    ZeroMemory(&pi, sizeof(pi));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.hStdOutput = wp;
+    si.hStdError = wp;
+    si.wShowWindow = SW_HIDE;
+
+    BOOL started = CreateProcessW(NULL, cmdMut, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
+    CloseHandle(wp);
+    if (!started) {
+        CloseHandle(rp);
+        return 0;
+    }
+
+    size_t got = 0;
+    DWORD rd = 0;
+    while (outBuf && got + 1 < outCap &&
+           ReadFile(rp, outBuf + got, (DWORD)(outCap - 1 - got), &rd, NULL) && rd > 0) {
+        got += rd;
+    }
+    if (outBuf && outCap > 0) outBuf[got] = 0;
+    CloseHandle(rp);
+
+    WaitForSingleObject(pi.hProcess, 15000);
+    DWORD rc = (DWORD)-1;
+    GetExitCodeProcess(pi.hProcess, &rc);
+    if (exitCode) *exitCode = rc;
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return 1;
+}
+
+static int set_offline_system_cks_locked(const wchar_t *winRoot)
+{
+    wchar_t hivePath[MAX_PATH + 96];
+    _snwprintf(hivePath, MAX_PATH + 96, L"%sWindows\\System32\\config\\SYSTEM", winRoot);
+    if (GetFileAttributesW(hivePath) == INVALID_FILE_ATTRIBUTES) return 0;
+
+    static const wchar_t kSubKey[] = L"PSWCKS_ACT_SYS";
+    LONG rc = ERROR_SHARING_VIOLATION;
+    for (int attempt = 0; attempt < 15; attempt++) {
+        RegUnLoadKeyW(HKEY_LOCAL_MACHINE, kSubKey);
+        rc = RegLoadKeyW(HKEY_LOCAL_MACHINE, kSubKey, hivePath);
+        if (rc == ERROR_SUCCESS) break;
+        Sleep(200);
+    }
+    if (rc != ERROR_SUCCESS) return 0;
+
+    DWORD curCs = 1;
+    HKEY hkSel = NULL;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"PSWCKS_ACT_SYS\\Select", 0, KEY_READ, &hkSel) == ERROR_SUCCESS) {
+        DWORD type = 0, val = 0, cb = sizeof(val);
+        if (RegQueryValueExW(hkSel, L"Current", NULL, &type, (LPBYTE)&val, &cb) == ERROR_SUCCESS &&
+            type == REG_DWORD && val >= 1 && val <= 999) {
+            curCs = val;
+        }
+        RegCloseKey(hkSel);
+    }
+
+    DWORD targets[3] = { curCs, 1, 2 };
+    int primaryOk = 0;
+    DWORD one = 1;
+    for (int i = 0; i < 3; i++) {
+        DWORD cs = targets[i];
+        int seen = 0;
+        for (int j = 0; j < i; j++) if (targets[j] == cs) { seen = 1; break; }
+        if (seen) continue;
+
+        wchar_t csKey[96], protKey[160];
+        _snwprintf(csKey, 96, L"PSWCKS_ACT_SYS\\ControlSet%03lu", (unsigned long)cs);
+        HKEY hkCs = NULL;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, csKey, 0, KEY_READ, &hkCs) != ERROR_SUCCESS) {
+            continue;
+        }
+        RegCloseKey(hkCs);
+
+        _snwprintf(protKey, 160, L"PSWCKS_ACT_SYS\\ControlSet%03lu\\Control\\CI\\Protected", (unsigned long)cs);
+        HKEY hkProt = NULL;
+        if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, protKey, 0, NULL, 0, KEY_SET_VALUE | KEY_READ, NULL, &hkProt, NULL) == ERROR_SUCCESS) {
+            LONG wr = RegSetValueExW(hkProt, L"CustomKernelSignerLockedEnabled", 0, REG_DWORD, (const BYTE *)&one, sizeof(one));
+            RegFlushKey(hkProt);
+            RegCloseKey(hkProt);
+            if (wr == ERROR_SUCCESS && cs == curCs) primaryOk = 1;
+        }
+    }
+
+    HKEY hkRoot = NULL;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, kSubKey, 0, KEY_READ, &hkRoot) == ERROR_SUCCESS) {
+        RegFlushKey(hkRoot);
+        RegCloseKey(hkRoot);
+    }
+    RegUnLoadKeyW(HKEY_LOCAL_MACHINE, kSubKey);
+    return primaryOk;
+}
+
+static void find_stick_root(wchar_t *outStick, size_t cap)
+{
+    outStick[0] = 0;
+    for (wchar_t d = L'C'; d <= L'Z'; d++) {
+        if (d == L'X') continue;
+        wchar_t pCip[64], pDrv[64];
+        _snwprintf(pCip, 64, L"%lc:\\PSW\\cks\\%s", d, kCipName);
+        _snwprintf(pDrv, 64, L"%lc:\\PSW\\psw-drivers.cmd", d);
+        if (GetFileAttributesW(pCip) != INVALID_FILE_ATTRIBUTES ||
+            GetFileAttributesW(pDrv) != INVALID_FILE_ATTRIBUTES) {
+            _snwprintf(outStick, cap, L"%lc:", d);
+            break;
+        }
+    }
+}
+
+static int find_offline_windows_root(wchar_t *outWin, size_t cap)
+{
+    outWin[0] = 0;
+    for (wchar_t d = L'C'; d <= L'Z'; d++) {
+        if (d == L'X') continue;
+        wchar_t pSys[64], pSw[64], pKrn[64];
+        _snwprintf(pSys, 64, L"%lc:\\Windows\\System32\\config\\SYSTEM", d);
+        _snwprintf(pSw,  64, L"%lc:\\Windows\\System32\\config\\SOFTWARE", d);
+        _snwprintf(pKrn, 64, L"%lc:\\Windows\\System32\\ntoskrnl.exe", d);
+        if (GetFileAttributesW(pSys) != INVALID_FILE_ATTRIBUTES &&
+            GetFileAttributesW(pSw)  != INVALID_FILE_ATTRIBUTES &&
+            GetFileAttributesW(pKrn) != INVALID_FILE_ATTRIBUTES) {
+            _snwprintf(outWin, cap, L"%lc:\\", d);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int find_target_esp_volume(const wchar_t *winRoot, wchar_t *outEsp, size_t cap)
+{
+    outEsp[0] = 0;
+    DWORD winDisk = (DWORD)-1;
+    int hasWinDisk = get_volume_disk_number(winRoot, &winDisk);
+
+    wchar_t fallbackEsp[MAX_PATH] = L"";
+    wchar_t vol[MAX_PATH];
+    HANDLE hv = FindFirstVolumeW(vol, MAX_PATH);
+    if (hv == INVALID_HANDLE_VALUE) return 0;
+
+    int found = 0;
+    do {
+        size_t vl = lstrlenW(vol);
+        if (vl == 0 || vl > MAX_PATH - 96) continue;
+        wchar_t pBcd[MAX_PATH + 96], pWim[MAX_PATH + 96], pDrv[MAX_PATH + 96];
+        _snwprintf(pBcd, MAX_PATH + 96, L"%sEFI\\Microsoft\\Boot\\BCD", vol);
+        _snwprintf(pWim, MAX_PATH + 96, L"%ssources\\boot.wim", vol);
+        _snwprintf(pDrv, MAX_PATH + 96, L"%sPSW\\psw-drivers.cmd", vol);
+        if (GetFileAttributesW(pBcd) == INVALID_FILE_ATTRIBUTES) continue;
+        if (GetFileAttributesW(pWim) != INVALID_FILE_ATTRIBUTES) continue;
+        if (GetFileAttributesW(pDrv) != INVALID_FILE_ATTRIBUTES) continue;
+
+        DWORD d = (DWORD)-1;
+        if (hasWinDisk && get_volume_disk_number(vol, &d) && d == winDisk) {
+            lstrcpynW(outEsp, vol, (int)cap);
+            found = 1;
+            break;
+        }
+        if (!fallbackEsp[0]) lstrcpynW(fallbackEsp, vol, MAX_PATH);
+    } while (FindNextVolumeW(hv, vol, MAX_PATH));
+    FindVolumeClose(hv);
+
+    if (!found && fallbackEsp[0]) {
+        lstrcpynW(outEsp, fallbackEsp, (int)cap);
+        found = 1;
+    }
+    return found;
+}
+
+static int run_activate_cks(int argc, wchar_t args[][MAX_PATH])
+{
+    wchar_t srcRoot[MAX_PATH] = L"";
+    if (argc >= 2 && args[1][0]) {
+        lstrcpynW(srcRoot, args[1], MAX_PATH);
+        size_t sl = lstrlenW(srcRoot);
+        while (sl > 0 && srcRoot[sl - 1] == L'\\') srcRoot[--sl] = 0;
+    }
+    if (!srcRoot[0]) find_stick_root(srcRoot, MAX_PATH);
+
+    wchar_t logPath[MAX_PATH] = L"";
+    if (GetFileAttributesW(L"X:\\PSW") != INVALID_FILE_ATTRIBUTES) {
+        lstrcpynW(logPath, L"X:\\PSW\\pswcks.log", MAX_PATH);
+    } else if (srcRoot[0]) {
+        _snwprintf(logPath, MAX_PATH, L"%s\\PSWLOGS\\pswcks-activate.log", srcRoot);
+    }
+
+    wchar_t winRoot[MAX_PATH] = L"";
+    if (argc >= 3 && args[2][0]) normalize_root_slash(args[2], winRoot, MAX_PATH);
+    else if (!find_offline_windows_root(winRoot, MAX_PATH)) {
+        emit_activate_msg(logPath, "ERR:No offline Windows installation found");
+        return 10;
+    }
+
+    /* Step 0: Check OS eligibility before altering anything */
+    char reason[256] = "";
+    int elig = check_windows_cks_eligible(winRoot, reason, sizeof(reason), 0);
+    if (elig != 1) {
+        char err[320];
+        _snprintf(err, sizeof(err), "ERR:%s", reason[0] ? reason : "Installed Windows is not CKS-eligible");
+        emit_activate_msg(logPath, err);
+        return 11;
+    }
+
+    /* Step 0b: Locate ESP (auto-detect on target disk or explicit arg) */
+    wchar_t espRoot[MAX_PATH] = L"";
+    if (argc >= 4 && args[3][0]) normalize_root_slash(args[3], espRoot, MAX_PATH);
+    else if (!find_target_esp_volume(winRoot, espRoot, MAX_PATH)) {
+        emit_activate_msg(logPath, "ERR:Target EFI System Partition (BCD) not found");
+        return 12;
+    }
+
+    /* Step 0c: Locate .cip policy */
+    wchar_t cipCand[3][MAX_PATH + 128];
+    int nCand = 0;
+    _snwprintf(cipCand[nCand++], MAX_PATH + 128, L"%sPSWloader\\cks-pending\\%s", espRoot, kCipName);
+    if (srcRoot[0]) {
+        _snwprintf(cipCand[nCand++], MAX_PATH + 128, L"%s\\PSW\\cks\\%s", srcRoot, kCipName);
+        _snwprintf(cipCand[nCand++], MAX_PATH + 128, L"%s\\sources\\$OEM$\\$1\\PSWSetup\\payload\\cks\\%s", srcRoot, kCipName);
+    }
+
+    BYTE *cipBuf = NULL;
+    DWORD cipLen = 0;
+    for (int i = 0; i < nCand; i++) {
+        HANDLE hf = CreateFileW(cipCand[i], GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        if (hf == INVALID_HANDLE_VALUE) continue;
+        DWORD sz = GetFileSize(hf, NULL);
+        if (sz != INVALID_FILE_SIZE && sz >= 512 && sz <= 1024 * 1024) {
+            cipBuf = (BYTE *)HeapAlloc(GetProcessHeap(), 0, sz);
+            DWORD rd = 0;
+            if (cipBuf && ReadFile(hf, cipBuf, sz, &rd, NULL) && rd == sz) {
+                cipLen = sz;
+                CloseHandle(hf);
+                break;
+            }
+            if (cipBuf) { HeapFree(GetProcessHeap(), 0, cipBuf); cipBuf = NULL; }
+        }
+        CloseHandle(hf);
+    }
+    if (!cipBuf || cipLen == 0) {
+        emit_activate_msg(logPath, "ERR:PS5-CKS policy file not found");
+        return 2;
+    }
+
+    /* Step 1 FIRST (atomic prerequisite): copy .cip onto ESP\EFI\Microsoft\Boot\CiPolicies\Active\ */
+    wchar_t dCi[MAX_PATH + 96], fCi[MAX_PATH + 128], fMac[MAX_PATH + 128];
+    wchar_t fDef[MAX_PATH + 96], fPend[MAX_PATH + 128];
+    _snwprintf(dCi,  MAX_PATH + 96,  L"%sEFI\\Microsoft\\Boot\\CiPolicies\\Active", espRoot);
+    _snwprintf(fCi,  MAX_PATH + 128, L"%sEFI\\Microsoft\\Boot\\CiPolicies\\Active\\%s", espRoot, kCipName);
+    _snwprintf(fMac, MAX_PATH + 128, L"%sEFI\\Microsoft\\Boot\\CiPolicies\\Active\\._%s", espRoot, kCipName);
+    _snwprintf(fDef, MAX_PATH + 96,  L"%sPSWloader\\cks-deferred.txt", espRoot);
+    _snwprintf(fPend,MAX_PATH + 128, L"%sPSWloader\\cks-pending\\%s", espRoot, kCipName);
+
+    ensure_dir_tree(dCi);
+    int okCip = write_file_flush(fCi, cipBuf, cipLen);
+    HeapFree(GetProcessHeap(), 0, cipBuf);
+    if (!okCip || !file_exists_size(fCi, cipLen)) {
+        emit_activate_msg(logPath, "ERR:Failed to write CKS policy to ESP (SYSTEM/BCD untouched)");
+        return 13;
+    }
+    if (GetFileAttributesW(fMac)  != INVALID_FILE_ATTRIBUTES) DeleteFileW(fMac);
+    if (GetFileAttributesW(fDef)  != INVALID_FILE_ATTRIBUTES) DeleteFileW(fDef);
+    if (GetFileAttributesW(fPend) != INVALID_FILE_ATTRIBUTES) DeleteFileW(fPend);
+
+    /* Step 2: Set CustomKernelSignerLockedEnabled = 1 in offline SYSTEM hive */
+    if (!set_offline_system_cks_locked(winRoot)) {
+        emit_activate_msg(logPath, "ERR:Failed to write CustomKernelSignerLockedEnabled to offline SYSTEM hive");
+        return 14;
+    }
+
+    /* Step 3: Disable testsigning on {default} and WinRE recovery entry in target BCD */
+    wchar_t espDrive[8] = L"";
+    wchar_t tempMount[8] = L"";
+    if (((espRoot[0] >= L'A' && espRoot[0] <= L'Z') || (espRoot[0] >= L'a' && espRoot[0] <= L'z')) &&
+        espRoot[1] == L':' && espRoot[2] == L'\\') {
+        _snwprintf(espDrive, 8, L"%lc:\\", espRoot[0]);
+    } else {
+        DWORD mask = GetLogicalDrives();
+        for (wchar_t d = L'T'; d <= L'Z'; d++) {
+            if (d == L'X') continue;
+            if ((mask & (1u << (d - L'A'))) == 0) {
+                wchar_t mp[8];
+                _snwprintf(mp, 8, L"%lc:\\", d);
+                if (SetVolumeMountPointW(mp, espRoot)) {
+                    lstrcpynW(espDrive, mp, 8);
+                    lstrcpynW(tempMount, mp, 8);
+                    break;
+                }
+            }
+        }
+    }
+    if (!espDrive[0]) {
+        emit_activate_msg(logPath, "ERR:Could not mount target ESP to update BCD");
+        return 15;
+    }
+
+    wchar_t bcdCmd[MAX_PATH + 128];
+    char bcdOut[2048] = "";
+    DWORD bcdRc = (DWORD)-1;
+    _snwprintf(bcdCmd, MAX_PATH + 128,
+               L"bcdedit.exe /store \"%sEFI\\Microsoft\\Boot\\BCD\" /set {default} testsigning off", espDrive);
+    int ran = run_cmd_capture(bcdCmd, bcdOut, sizeof(bcdOut), &bcdRc);
+    if (!ran || bcdRc != 0) {
+        if (tempMount[0]) DeleteVolumeMountPointW(tempMount);
+        emit_activate_msg(logPath, "ERR:bcdedit failed to set testsigning off");
+        return 15;
+    }
+
+    /* Best-effort: disable testsigning on WinRE loader (recoverysequence GUID) as well */
+    _snwprintf(bcdCmd, MAX_PATH + 128,
+               L"bcdedit.exe /store \"%sEFI\\Microsoft\\Boot\\BCD\" /enum {default}", espDrive);
+    if (run_cmd_capture(bcdCmd, bcdOut, sizeof(bcdOut), &bcdRc) && bcdRc == 0) {
+        const char *rs = strstr(bcdOut, "recoverysequence");
+        if (rs) {
+            const char *ob = strchr(rs, '{');
+            const char *cb = ob ? strchr(ob, '}') : NULL;
+            if (ob && cb && (size_t)(cb - ob + 1) < 64) {
+                char gA[64];
+                size_t gl = (size_t)(cb - ob + 1);
+                memcpy(gA, ob, gl);
+                gA[gl] = 0;
+                wchar_t gW[64];
+                MultiByteToWideChar(CP_ACP, 0, gA, -1, gW, 64);
+                _snwprintf(bcdCmd, MAX_PATH + 128,
+                           L"bcdedit.exe /store \"%sEFI\\Microsoft\\Boot\\BCD\" /set %s testsigning off",
+                           espDrive, gW);
+                run_cmd_capture(bcdCmd, NULL, 0, NULL);
+            }
+        }
+    }
+
+    if (tempMount[0]) DeleteVolumeMountPointW(tempMount);
+    emit_activate_msg(logPath, "OK:Secure Boot + CKS activated - restart without USB stick");
+    return 0;
+}
+
+static const BYTE *g_watchCipBuf = NULL;
+static DWORD g_watchCipLen = 0;
+static const wchar_t *g_watchLogPath = NULL;
+static volatile LONG g_stopWatch = 0;
+
+static int scan_volumes_once(const BYTE *cipBuf, DWORD cipLen, const wchar_t *logPath)
+{
+    int anyPending = 0;
+    wchar_t vol[MAX_PATH];
+    HANDLE hv = FindFirstVolumeW(vol, MAX_PATH);
+    if (hv != INVALID_HANDLE_VALUE) {
+        do {
+            size_t vl = lstrlenW(vol);
+            if (vl == 0 || vl > MAX_PATH - 96) continue;
+
+            wchar_t pBoot[MAX_PATH + 96], pWim[MAX_PATH + 96];
+            _snwprintf(pBoot, MAX_PATH + 96, L"%sEFI\\Microsoft\\Boot\\bootmgfw.efi", vol);
+            _snwprintf(pWim,  MAX_PATH + 96, L"%ssources\\boot.wim", vol);
+
+            /* Target ESP: has bootmgfw.efi and is NOT the Windows Setup USB stick */
+            if (GetFileAttributesW(pBoot) != INVALID_FILE_ATTRIBUTES &&
+                GetFileAttributesW(pWim)  == INVALID_FILE_ATTRIBUTES) {
+                int skip = 0;
+                for (int k = 0; k < g_oldN; k++)
+                    if (!lstrcmpiW(g_oldVol[k], vol)) { skip = (bcd_time(vol) == g_oldBcd[k]); break; }
+                if (skip) continue;   /* v1.1: an existing Windows that this Setup has not touched */
+
+                int doneIdx = -1;
+                for (int k = 0; k < g_doneN; k++)
+                    if (!lstrcmpiW(g_doneVol[k], vol)) { doneIdx = k; break; }
+                if (doneIdx >= 0 && g_doneElig[doneIdx] >= 0) continue;   /* already evaluated & synced */
+
+                wchar_t winRoot[MAX_PATH] = L"";
+                int probeHive = find_windows_root_on_same_disk(vol, winRoot, MAX_PATH) ? 1 : 0;
+                int elig = deploy_to_esp(vol, winRoot, cipBuf, cipLen, logPath, probeHive, 1);
+                if (elig < 0) anyPending = 1;
+                if (doneIdx >= 0) {
+                    g_doneElig[doneIdx] = elig;
+                } else if (g_doneN < PSW_MAX_OLD) {
+                    lstrcpynW(g_doneVol[g_doneN], vol, MAX_PATH);
+                    g_doneElig[g_doneN] = elig;
+                    g_doneN++;
+                }
+            }
+        } while (FindNextVolumeW(hv, vol, MAX_PATH));
+        FindVolumeClose(hv);
+    }
+    return anyPending;
+}
+
+static LRESULT CALLBACK pswcks_watch_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (msg == WM_QUERYENDSESSION) {
+        if (g_watchCipBuf && g_watchCipLen > 0) {
+            (void)scan_volumes_once(g_watchCipBuf, g_watchCipLen, g_watchLogPath);
+            log_line(g_watchLogPath, "[pswcks] WM_QUERYENDSESSION flush complete\r\n");
+        }
+        return TRUE;
+    }
+    if (msg == WM_ENDSESSION) {
+        if (wp && g_watchCipBuf && g_watchCipLen > 0) {
+            (void)scan_volumes_once(g_watchCipBuf, g_watchCipLen, g_watchLogPath);
+            log_line(g_watchLogPath, "[pswcks] WM_ENDSESSION flush complete\r\n");
+        }
+        InterlockedExchange(&g_stopWatch, 1);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nShow)
 {
-    (void)hInst; (void)hPrev; (void)nShow;
+    (void)hPrev; (void)nShow;
     enable_hive_privileges();
 
     wchar_t args[4][MAX_PATH];
     int argc = parse_args(lpCmdLine ? lpCmdLine : L"", args, 4);
     if (argc < 1) return 1;
+
+    if (lstrcmpiW(args[0], L"--activate") == 0) {
+        return run_activate_cks(argc, args);
+    }
 
     int deployMode = (argc >= 4 && lstrcmpiW(args[0], L"--deploy") == 0);
     wchar_t srcRoot[MAX_PATH] = L"";
@@ -538,7 +1051,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nSho
         wchar_t winRoot[MAX_PATH], espRoot[MAX_PATH];
         normalize_root_slash(args[2], winRoot, MAX_PATH);
         normalize_root_slash(args[3], espRoot, MAX_PATH);
-        (void)deploy_to_esp(espRoot, winRoot, cipBuf, cipLen, logPath, 1);
+        (void)deploy_to_esp(espRoot, winRoot, cipBuf, cipLen, logPath, 1, 0);
         return 0;
     }
 
@@ -546,7 +1059,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nSho
     hide_empty_usb_disks(logPath);
 
     char msg[512];
-    _snprintf(msg, sizeof(msg), "[pswcks] v1.3 started (cip=%lu bytes), watching volumes every 3000ms\r\n", (unsigned long)cipLen);
+    _snprintf(msg, sizeof(msg), "[pswcks] %s started (cip=%lu bytes), watching volumes (250/500ms + shutdown flush)\r\n",
+              PSW_RELEASE_VER, (unsigned long)cipLen);
     log_line(logPath, msg);
 
     /* v1.1: Windows installations that exist before Windows Setup writes anything - their ESP is only touched when
@@ -573,55 +1087,35 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nSho
         }
     }
 
-    for (;;) {
-        int anyPending = 0;
-        wchar_t vol[MAX_PATH];
-        HANDLE hv = FindFirstVolumeW(vol, MAX_PATH);
-        if (hv != INVALID_HANDLE_VALUE) {
-            do {
-                size_t vl = lstrlenW(vol);
-                if (vl == 0 || vl > MAX_PATH - 96) continue;
+    g_watchCipBuf = cipBuf;
+    g_watchCipLen = cipLen;
+    g_watchLogPath = logPath;
+    SetProcessShutdownParameters(0x3FF, SHUTDOWN_NORETRY);
+    WNDCLASSW wc;
+    ZeroMemory(&wc, sizeof(wc));
+    wc.lpfnWndProc = pswcks_watch_wndproc;
+    wc.hInstance = hInst;
+    wc.lpszClassName = L"PSWCKS_WATCH_WND";
+    RegisterClassW(&wc);
+    HWND hWnd = CreateWindowExW(0, L"PSWCKS_WATCH_WND", L"", 0, 0, 0, 0, 0, NULL, NULL, hInst, NULL);
 
-                wchar_t pBoot[MAX_PATH + 96], pWim[MAX_PATH + 96];
-                _snwprintf(pBoot, MAX_PATH + 96, L"%sEFI\\Microsoft\\Boot\\bootmgfw.efi", vol);
-                _snwprintf(pWim,  MAX_PATH + 96, L"%ssources\\boot.wim", vol);
-
-                /* Target ESP: has bootmgfw.efi and is NOT the Windows Setup USB stick */
-                if (GetFileAttributesW(pBoot) != INVALID_FILE_ATTRIBUTES &&
-                    GetFileAttributesW(pWim)  == INVALID_FILE_ATTRIBUTES) {
-                    int skip = 0;
-                    for (int k = 0; k < g_oldN; k++)
-                        if (!lstrcmpiW(g_oldVol[k], vol)) { skip = (bcd_time(vol) == g_oldBcd[k]); break; }
-                    if (skip) continue;   /* v1.1: an existing Windows that this Setup has not touched */
-
-                    int doneIdx = -1;
-                    for (int k = 0; k < g_doneN; k++)
-                        if (!lstrcmpiW(g_doneVol[k], vol)) { doneIdx = k; break; }
-                    if (doneIdx >= 0 && g_doneElig[doneIdx] >= 0) continue;   /* r6.2.25: already evaluated & synced */
-
-                    wchar_t winRoot[MAX_PATH] = L"";
-                    int probeHive = 0;
-                    if (find_windows_root_on_same_disk(vol, winRoot, MAX_PATH)) {
-                        /* Only open SOFTWARE hive via RegLoadKeyW once Setup has finished copying $OEM$ scripts
-                         * (prevents exclusive hive lock contention during WIMApplyImage file copy). */
-                        wchar_t pSpec[MAX_PATH + 96];
-                        _snwprintf(pSpec, MAX_PATH + 96, L"%sWindows\\Setup\\Scripts\\psw-specialize.cmd", winRoot);
-                        if (GetFileAttributesW(pSpec) != INVALID_FILE_ATTRIBUTES) probeHive = 1;
-                    }
-                    int elig = deploy_to_esp(vol, winRoot, cipBuf, cipLen, logPath, probeHive);
-                    if (elig < 0) anyPending = 1;
-                    if (doneIdx >= 0) {
-                        g_doneElig[doneIdx] = elig;
-                    } else if (g_doneN < PSW_MAX_OLD) {
-                        lstrcpynW(g_doneVol[g_doneN], vol, MAX_PATH);
-                        g_doneElig[g_doneN] = elig;
-                        g_doneN++;
-                    }
+    while (!InterlockedCompareExchange(&g_stopWatch, 0, 0)) {
+        int anyPending = scan_volumes_once(cipBuf, cipLen, logPath);
+        DWORD waitMs = anyPending ? 250 : 500;
+        if (hWnd) {
+            DWORD wr = MsgWaitForMultipleObjects(0, NULL, FALSE, waitMs, QS_ALLINPUT);
+            if (wr == WAIT_OBJECT_0) {
+                MSG m;
+                while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
+                    if (m.message == WM_QUIT) { InterlockedExchange(&g_stopWatch, 1); break; }
+                    TranslateMessage(&m);
+                    DispatchMessageW(&m);
                 }
-            } while (FindNextVolumeW(hv, vol, MAX_PATH));
-            FindVolumeClose(hv);
+            }
+        } else {
+            Sleep(waitMs);
         }
-        Sleep(anyPending ? 1500 : 3000);   /* poll every 1.5s while awaiting locked SOFTWARE hive before 79% reboot */
     }
+    if (hWnd) DestroyWindow(hWnd);
     return 0;
 }

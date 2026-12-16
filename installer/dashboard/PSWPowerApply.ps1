@@ -128,7 +128,7 @@ if ($null -ne $req.vramMb -or $null -ne $req.vramGb) {
 }
 
 # 0c. Global game settings + driver/stability tuning (v1.3.4: Control App parity, strictly whitelisted)
-if ($null -ne $req.gfxSettings -or $null -ne $req.driverTuning -or [bool]$req.gfxOnly) {
+if ($null -ne $req.gfxSettings -or $null -ne $req.driverTuning -or $req.PSObject.Properties['overlayCollector'] -or [bool]$req.gfxOnly) {
   $stDir = 'C:\ProgramData\PSWloader\dashboard'
   if (-not (Test-Path -LiteralPath $stDir)) { New-Item -ItemType Directory -Force -Path $stDir | Out-Null }
   $stFile = Join-Path $stDir 'gfx-status.json'
@@ -238,6 +238,23 @@ if ($null -ne $req.gfxSettings -or $null -ne $req.driverTuning -or [bool]$req.gf
         $restartNeeded = $true
       }
     }
+
+    if ($req.PSObject.Properties['overlayCollector']) {
+      $on = [bool]$req.overlayCollector
+      $ovExe = "$env:ProgramFiles\PSWloader\PSWOverlay.exe"
+      $gfxLegacyPath = 'HKLM:\SOFTWARE\amdgpu-wddm\Graphics'
+      if ($on) {
+        if (Test-Path -LiteralPath $gfxLegacyPath) { Remove-ItemProperty -Path $gfxLegacyPath -Name 'PerformanceOverlay' -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $ovExe) {
+          Start-ScheduledTask -TaskName 'PSWloader Overlay Collector' -ErrorAction SilentlyContinue
+        }
+      } else {
+        if (Test-Path -LiteralPath $ovExe) {
+          try { & $ovExe --stop-collector 2>$null | Out-Null } catch { }
+        }
+        Stop-ScheduledTask -TaskName 'PSWloader Overlay Collector' -ErrorAction SilentlyContinue
+      }
+    }
   } catch {
     $ok = $false; $reason = $_.Exception.Message
   }
@@ -257,6 +274,46 @@ if ($null -ne $req.displayState -and [string]$req.displayState -in 'normal', 'ke
     & powershell.exe @dArgs | Out-Null
   }
   if ($req.displayOnly) { exit 0 }
+}
+
+# 0e. USB Compatibility Mode (BOT fallback for external USB enclosures, v1.4-PRE1.2)
+if ($req.PSObject.Properties['usbForceBot']) {
+  $stDir = 'C:\ProgramData\PSWloader\dashboard'
+  if (-not (Test-Path -LiteralPath $stDir)) { New-Item -ItemType Directory -Force -Path $stDir | Out-Null }
+  $stFile = Join-Path $stDir 'usbbot-status.json'
+  $on = [bool]$req.usbForceBot
+  $ok = $true; $reason = 'ok'
+  try {
+    $pswKey = 'HKLM:\SOFTWARE\PSWloader'
+    if (-not (Test-Path -LiteralPath $pswKey)) { New-Item -Path $pswKey -Force | Out-Null }
+    New-ItemProperty -Path $pswKey -Name 'UsbForceBot' -PropertyType DWord -Value $(if ($on) { 1 } else { 0 }) -Force | Out-Null
+    $csUasp = 'HKLM:\SYSTEM\CurrentControlSet\Services\UASPStor'
+    $csUsb  = 'HKLM:\SYSTEM\CurrentControlSet\Services\USB'
+    $drv    = "$env:SystemRoot\System32\drivers"
+    if ($on) {
+      if ((Test-Path -LiteralPath "$drv\USBSTOR.SYS") -and -not (Test-Path -LiteralPath "$drv\pswbot.sys")) {
+        Copy-Item "$drv\USBSTOR.SYS" "$drv\pswbot.sys" -Force
+      }
+      if (Test-Path -LiteralPath $csUasp) {
+        New-ItemProperty -Path $csUasp -Name 'ImagePath' -PropertyType ExpandString -Value '\SystemRoot\System32\drivers\pswbot.sys' -Force | Out-Null
+      }
+    } else {
+      Remove-ItemProperty -Path $pswKey -Name 'UsbUaspFallback' -ErrorAction SilentlyContinue
+      if (-not (Test-Path -LiteralPath $csUsb)) { New-Item -Path $csUsb -Force | Out-Null }
+      New-ItemProperty -Path $csUsb -Name 'DisableSelectiveSuspend' -PropertyType DWord -Value 1 -Force | Out-Null
+      if (Test-Path -LiteralPath $csUasp) {
+        if (-not (Test-Path -LiteralPath "$csUasp\Parameters")) { New-Item -Path "$csUasp\Parameters" -Force | Out-Null }
+        New-ItemProperty -Path "$csUasp\Parameters" -Name 'EnableIdlePowerManagement' -PropertyType DWord -Value 0 -Force | Out-Null
+        if (Test-Path -LiteralPath "$drv\uaspstor.sys") {
+          New-ItemProperty -Path $csUasp -Name 'ImagePath' -PropertyType ExpandString -Value '\SystemRoot\System32\drivers\uaspstor.sys' -Force | Out-Null
+        }
+      }
+    }
+  } catch {
+    $ok = $false; $reason = $_.Exception.Message
+  }
+  Set-Content -LiteralPath $stFile -Value (@{ ok = $ok; usbForceBot = $on; restartNeeded = $true; reason = $reason; appliedAt = (Get-Date).ToString('o') } | ConvertTo-Json -Compress) -Encoding UTF8
+  if ($req.usbBotOnly) { exit $(if ($ok) { 0 } else { 1 }) }
 }
 # v1.5: Efficiency runs the 36 base units - a stored CuMode 40 goes back to 24 (from the next start), whoever asks for Efficiency
 if ([string]$req.powerPreset -eq 'efficiency' -and (Get-GpuCuMode) -eq 40) { Set-GpuCuMode 24 }

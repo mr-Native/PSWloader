@@ -570,7 +570,22 @@ if (Test-Path $DriversDir) {
             $mSvc = if ($infLower -eq 'mtkwecx.inf') { 'mtkwecx' } else { 'mtkwlex' }
             $deferredDevs = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.Service -eq $mSvc })
         }
-        $deferLive = ($pwrDevs.Count -gt 0 -or $pwrUnbound.Count -gt 0 -or $gpuDevs.Count -gt 0 -or $deferredDevs.Count -gt 0 -or $hasLocalCat -or ($ps5SafeMap.ContainsKey($infLower) -and ($infLower -eq 'ps5m2flt.inf' -or $infLower -eq 'ps5nvmsi.inf') -and (Test-Path "HKLM:\SYSTEM\CurrentControlSet\Services\$($ps5SafeMap[$infLower][0])")))
+        # Delete stale locally-signed oem*.inf BEFORE adding the CKS-signed package so Windows PnP does not deduplicate against an identical .inf/.sys and keep the local catalog (#130)
+        if ($hasLocalCat) {
+            $canUninst = $infLower -in @('ps5gbe.inf', 'ps5wifi.inf', 'ps5btx.inf', 'mtkwl6ex.inf', 'mtkwecx.inf')
+            foreach ($oldOem in $localSignedOems[$infLower]) {
+                $delArgs = if ($canUninst) { "/delete-driver $oldOem /uninstall /force" } else { "/delete-driver $oldOem /force" }
+                try {
+                    $dp = Start-Process -FilePath "$env:SystemRoot\System32\pnputil.exe" -ArgumentList $delArgs -NoNewWindow -PassThru
+                    $null = $dp.Handle
+                    if ($dp.WaitForExit(60000)) { $dp.WaitForExit() } else { try { $dp.Kill() } catch { } }
+                    LogOk "  Removed stale local-signed package $oldOem before installing $infLower (exit $($dp.ExitCode))"
+                } catch {
+                    LogWarn "  Could not delete stale package $oldOem : $_"
+                }
+            }
+        }
+        $deferLive = ($pwrDevs.Count -gt 0 -or $pwrUnbound.Count -gt 0 -or $gpuDevs.Count -gt 0 -or $deferredDevs.Count -gt 0 -or ($hasLocalCat -and $infLower -in @('ps5pwr.inf','ps5gpu.inf','ps5m2flt.inf','ps5nvmsi.inf','ps5cmos.inf')) -or ($ps5SafeMap.ContainsKey($infLower) -and ($infLower -eq 'ps5m2flt.inf' -or $infLower -eq 'ps5nvmsi.inf') -and (Test-Path "HKLM:\SYSTEM\CurrentControlSet\Services\$($ps5SafeMap[$infLower][0])")))
         $pnpArgs = if ($deferLive) { "/add-driver `"$($inf.FullName)`"" } else { "/add-driver `"$($inf.FullName)`" /install" }
         $p = Start-Process -FilePath "$env:SystemRoot\System32\pnputil.exe" `
             -ArgumentList $pnpArgs `
@@ -584,25 +599,12 @@ if (Test-Path $DriversDir) {
             LogInfo "  Driver $rel`: pnputil did not finish in 90 s - the update goes on, Windows completes the driver at the next start"
             continue
         }
+        $p.WaitForExit()
         $out = ''
         if (Test-Path "$env:TEMP\pswupd-pnp-out.txt") { $out = (Get-Content "$env:TEMP\pswupd-pnp-out.txt" -Raw -ErrorAction SilentlyContinue).Trim() }
         if ($out) {
             foreach ($ol in ($out -split "`r?`n")) {
                 if ($ol.Trim()) { LogInfo "    pnputil: $($ol.Trim())" }
-            }
-        }
-        # Delete stale locally-signed oem*.inf packages once the CKS-signed package is staged (#113)
-        if ($hasLocalCat -and ($p.ExitCode -eq 0 -or $p.ExitCode -eq 3010 -or $p.ExitCode -eq 259)) {
-            $newOem = ''
-            if ($out -match '(?i)\b(oem\d+\.inf)\b') { $newOem = $Matches[1].ToLower() }
-            foreach ($oldOem in $localSignedOems[$infLower]) {
-                if ($newOem -and $oldOem -eq $newOem) { continue }
-                try {
-                    $dp = Start-Process -FilePath "$env:SystemRoot\System32\pnputil.exe" -ArgumentList "/delete-driver $oldOem /force" -NoNewWindow -Wait -PassThru
-                    LogOk "  Removed stale local-signed package $oldOem (replaced by $infLower, exit $($dp.ExitCode))"
-                } catch {
-                    LogWarn "  Could not delete stale package $oldOem : $_"
-                }
             }
         }
         if (($p.ExitCode -eq 0 -or $p.ExitCode -eq 3010 -or $p.ExitCode -eq 259) -and ($pwrDevs.Count -or $pwrUnbound.Count)) {
@@ -767,7 +769,7 @@ try {
                     Copy-Item -LiteralPath $cipSrc -Destination $pendCip -Force
                     LogInfo "CKS 2026 kept in ESP\PSWloader\cks-pending (compat mode): $why"
                 }
-                Set-Content -LiteralPath $defTxt -Value "Deferred ($why) - compatibility mode active; run Windows Push-Button Reset (Keep my files) or clean install for full Secure Boot + CKS." -Encoding ASCII
+                Set-Content -LiteralPath $defTxt -Value "Deferred ($why) - compatibility mode active; boot PSWloader USB -> Tools -> Activate Secure Boot + CKS (keeps files & apps) or clean install." -Encoding ASCII
             }
         }
     } finally {
@@ -1024,6 +1026,54 @@ namespace PswMftReg {
             if (-not (Test-Path 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers')) { New-Item -Path 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers' -Force | Out-Null }
             (Get-Item 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers').Property | Where-Object { $_ -match '(?i)(ps5gpu|bc250kmd)\.inf' -and $_ -ne $vk32 } | ForEach-Object { Remove-ItemProperty -Path 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers' -Name $_ -Force -ErrorAction SilentlyContinue }
             New-ItemProperty -Path 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers' -Name $vk32 -Value 0 -PropertyType DWord -Force | Out-Null
+        }
+        # Ensure latest AMD Software: Adrenalin identity is exposed across Class, Video, and HKLM\SOFTWARE\AMD\CN
+        $amdVer = ''; $amdRelVer = ''
+        try {
+            $vjU = Get-Content $VersionJsonPath -Raw -ErrorAction Stop | ConvertFrom-Json
+            if ($vjU.amdAdrenalinVersion) { $amdVer = [string]$vjU.amdAdrenalinVersion }
+            if ($vjU.amdReleaseVersion) { $amdRelVer = [string]$vjU.amdReleaseVersion }
+        } catch { }
+        if (-not $amdVer -and $vk64) {
+            $infP = Join-Path (Split-Path (Split-Path $vk64 -Parent) -Parent) 'ps5gpu.inf'
+            if (Test-Path $infP) {
+                $infTxt = Get-Content $infP -Raw -ErrorAction SilentlyContinue
+                if ($infTxt -match '(?m)^RadeonSoftwareVersion\s*=\s*"([^"]+)"') { $amdVer = $Matches[1] }
+                if ($infTxt -match '(?m)^AmdReleaseVersion\s*=\s*"([^"]+)"') { $amdRelVer = $Matches[1] }
+            }
+        }
+        if ($amdVer) {
+            $amdEd = 'AMD Software: Adrenalin Edition'
+            $kmdVerStr = [string](Get-ItemProperty "$gpuClsBase\0000" -Name DriverVersion -ErrorAction SilentlyContinue).DriverVersion
+            Get-ChildItem $gpuClsBase -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^\d{4}$' } | ForEach-Object {
+                $cp = Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue
+                if ($cp -and ([string]$cp.MatchingDeviceId -match 'VEN_1002' -or [string]$cp.DriverDesc -match 'Oberon|Viola|BC-250|amdgpu-wddm')) {
+                    if ($cp.DriverVersion) { $kmdVerStr = [string]$cp.DriverVersion }
+                    New-ItemProperty -Path $_.PSPath -Name 'RadeonSoftwareVersion' -Value $amdVer -PropertyType String -Force | Out-Null
+                    New-ItemProperty -Path $_.PSPath -Name 'Catalyst_Version' -Value $amdVer -PropertyType String -Force | Out-Null
+                    New-ItemProperty -Path $_.PSPath -Name 'RadeonSoftwareEdition' -Value $amdEd -PropertyType String -Force | Out-Null
+                    if ($amdRelVer) { New-ItemProperty -Path $_.PSPath -Name 'ReleaseVersion' -Value $amdRelVer -PropertyType String -Force | Out-Null }
+                }
+            }
+            Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Video' -ErrorAction SilentlyContinue | ForEach-Object {
+                $vp = Join-Path $_.PSPath '0000'
+                if (Test-Path $vp) {
+                    $vpp = Get-ItemProperty $vp -ErrorAction SilentlyContinue
+                    if ($vpp -and ([string]$vpp.MatchingDeviceId -match 'VEN_1002' -or [string]$vpp.DriverDesc -match 'Oberon|Viola|BC-250|amdgpu-wddm')) {
+                        New-ItemProperty -Path $vp -Name 'RadeonSoftwareVersion' -Value $amdVer -PropertyType String -Force | Out-Null
+                        New-ItemProperty -Path $vp -Name 'Catalyst_Version' -Value $amdVer -PropertyType String -Force | Out-Null
+                        New-ItemProperty -Path $vp -Name 'RadeonSoftwareEdition' -Value $amdEd -PropertyType String -Force | Out-Null
+                        if ($amdRelVer) { New-ItemProperty -Path $vp -Name 'ReleaseVersion' -Value $amdRelVer -PropertyType String -Force | Out-Null }
+                    }
+                }
+            }
+            foreach ($cnKey in @('HKLM:\SOFTWARE\AMD\CN', 'HKLM:\SOFTWARE\WOW6432Node\AMD\CN')) {
+                if (-not (Test-Path $cnKey)) { New-Item -Path $cnKey -Force | Out-Null }
+                New-ItemProperty -Path $cnKey -Name 'RadeonSoftwareVersion' -Value $amdVer -PropertyType String -Force | Out-Null
+                if ($amdRelVer) { New-ItemProperty -Path $cnKey -Name 'ReleaseVersion' -Value $amdRelVer -PropertyType String -Force | Out-Null }
+                if ($kmdVerStr) { New-ItemProperty -Path $cnKey -Name 'DriverVersion' -Value $kmdVerStr -PropertyType String -Force | Out-Null }
+            }
+            LogOk "GPU: AMD Adrenalin identity set ($amdVer / $amdRelVer)"
         }
     } catch { }
     if (-not (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\USB')) { New-Item -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\USB' -Force | Out-Null }

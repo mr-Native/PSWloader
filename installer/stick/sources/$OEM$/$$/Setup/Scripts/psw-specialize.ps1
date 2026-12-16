@@ -200,25 +200,33 @@ foreach ($s in '48e6b7a6-50f5-4782-a5d4-53bb8f07e226', 'd4e98f31-5ffe-4ce1-be31-
 & powercfg /setactive SCHEME_CURRENT 2>&1 | Out-Null
 L "usb power saving off: exit $LASTEXITCODE"
 
-# 4b. (v1.8) USB 3 host controllers (class 0C/03/30, service USBXHCI) with more than one MSI message: ONE message on
-#     CPU 0, like PS5 Linux (interrupter 0 only) - on the PS5 Pro (13DD/13DE, 9 messages) USB disks on a controller
-#     can stall ~20 s. Active from the next start (OOBE); PSWSetup component UsbMsi keeps it (Updater too).
+# 4b. (v1.8 / v1.4-PRE1.2) USB 3 host controllers (class 0C/03/30, service USBXHCI, all PS5 1022:13ED/13EE/13DD/13DE):
+#     ONE MSI message on CPU 0, like PS5 Linux (interrupter 0 only) -> enables clean native UASP on Fat/Slim & Pro.
 try {
   $nx = 0
-  foreach ($d in @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'PCI\*' -and @($_.CompatibleID) -contains 'PCI\CC_0C0330' })) {
+  foreach ($d in @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'PCI\*' -and (@($_.CompatibleID) -contains 'PCI\CC_0C0330' -or $_.InstanceId -match 'VEN_1022&DEV_13[DE][DE]') })) {
     $ek = "HKLM:\SYSTEM\CurrentControlSet\Enum\$($d.InstanceId)"
-    if ((Get-ItemProperty -LiteralPath $ek -Name Service -ErrorAction SilentlyContinue).Service -ne 'USBXHCI') { continue }
+    if ((Get-ItemProperty -LiteralPath $ek -Name Service -ErrorAction SilentlyContinue).Service -ne 'USBXHCI' -and $d.InstanceId -notmatch 'VEN_1022&DEV_13[DE][DE]') { continue }
     $max = 0; try { $max = [int](Get-PnpDeviceProperty -InstanceId $d.InstanceId -KeyName 'DEVPKEY_PciDevice_InterruptMessageMaximum' -ErrorAction Stop).Data } catch { }
-    if ($max -le 1) { L "usb msi: $($d.InstanceId) has $max MSI message(s) - left as it is"; continue }
+    if ($max -le 1 -and $d.InstanceId -notmatch 'VEN_1022&DEV_13[DE][DE]') { L "usb msi: $($d.InstanceId) has $max MSI message(s) - left as it is"; continue }
     $mk = "$ek\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties"
     $ap = "$ek\Device Parameters\Interrupt Management\Affinity Policy"
     foreach ($k in $mk, $ap) { if (-not (Test-Path -LiteralPath $k)) { New-Item -Path $k -Force | Out-Null } }
+    New-ItemProperty -LiteralPath $mk -Name 'MSISupported' -Value 1 -PropertyType DWord -Force | Out-Null
     New-ItemProperty -LiteralPath $mk -Name 'MessageNumberLimit' -Value 1 -PropertyType DWord -Force | Out-Null
     New-ItemProperty -LiteralPath $ap -Name 'DevicePolicy' -Value 4 -PropertyType DWord -Force | Out-Null
     New-ItemProperty -LiteralPath $ap -Name 'AssignmentSetOverride' -Value ([byte[]](1, 0, 0, 0, 0, 0, 0, 0)) -PropertyType Binary -Force | Out-Null
     L "usb msi: $($d.InstanceId) ($max MSI messages) -> one message on CPU 0"; $nx++
   }
   L "usb msi: $nx USB 3 host controller(s) set"
+  $usbSvc = 'HKLM:\SYSTEM\CurrentControlSet\Services\USB'
+  if (-not (Test-Path -LiteralPath $usbSvc)) { New-Item -Path $usbSvc -Force | Out-Null }
+  New-ItemProperty -LiteralPath $usbSvc -Name 'DisableSelectiveSuspend' -Value 1 -PropertyType DWord -Force | Out-Null
+  if (Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\UASPStor') {
+    $uaspP = 'HKLM:\SYSTEM\CurrentControlSet\Services\UASPStor\Parameters'
+    if (-not (Test-Path -LiteralPath $uaspP)) { New-Item -Path $uaspP -Force | Out-Null }
+    New-ItemProperty -LiteralPath $uaspP -Name 'EnableIdlePowerManagement' -Value 0 -PropertyType DWord -Force | Out-Null
+  }
   $usbClass = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{36fc9e60-c465-11cf-8056-444553540000}'
   $ulf = @((Get-ItemProperty -Path $usbClass -Name 'LowerFilters' -ErrorAction SilentlyContinue).LowerFilters | ForEach-Object { $_ } | Where-Object { $_ -and $_.Trim() -ine 'ps5nvmsi' })
   if ($ulf.Count -gt 0) {

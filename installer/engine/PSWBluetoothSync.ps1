@@ -167,6 +167,37 @@ function Test-ValidKey([byte[]]$key) {
   return ($orAll -ne 0) -and ($nonFf -ne 0)
 }
 
+function Test-BtDeviceWindowsPaired {
+  param(
+    [Parameter(Mandatory)][string]$MacHex,
+    [string]$DevicesRoot = 'HKLM:\SYSTEM\CurrentControlSet\Services\BTHPORT\Parameters\Devices',
+    [string]$BthEnumRoot = 'HKLM:\SYSTEM\CurrentControlSet\Enum\BTHENUM'
+  )
+  $devPath = Join-Path $DevicesRoot $MacHex
+  $servicesPath = Join-Path $devPath 'Services'
+  if (Test-Path -LiteralPath $servicesPath) {
+    $svcKids = @(Get-ChildItem -LiteralPath $servicesPath -ErrorAction SilentlyContinue)
+    if ($svcKids.Count -gt 0) { return $true }
+  }
+  if (Test-Path -LiteralPath $devPath) {
+    try {
+      $props = Get-ItemProperty -LiteralPath $devPath -ErrorAction SilentlyContinue
+      if ($props -and $null -ne $props.CachedServices -and @($props.CachedServices).Count -gt 0) {
+        return $true
+      }
+    } catch { }
+  }
+  if (Test-Path -LiteralPath $BthEnumRoot) {
+    foreach ($lvl1 in @(Get-ChildItem -LiteralPath $BthEnumRoot -ErrorAction SilentlyContinue)) {
+      if ($lvl1.PSChildName -imatch $MacHex) { return $true }
+      foreach ($lvl2 in @(Get-ChildItem -LiteralPath $lvl1.PSPath -ErrorAction SilentlyContinue)) {
+        if ($lvl2.PSChildName -imatch $MacHex) { return $true }
+      }
+    }
+  }
+  return $false
+}
+
 function Parse-HandoffBlob([byte[]]$blob) {
   if (-not $blob -or $blob.Length -lt 24) { throw 'handoff blob too small' }
   $magic = [BitConverter]::ToUInt64($blob, 0)
@@ -291,9 +322,11 @@ try {
 
   $keysPath = "HKLM:\SYSTEM\CurrentControlSet\Services\BTHPORT\Parameters\Keys\$adapterMac"
   $devsRoot = 'HKLM:\SYSTEM\CurrentControlSet\Services\BTHPORT\Parameters\Devices'
+  $bthEnumRoot = 'HKLM:\SYSTEM\CurrentControlSet\Enum\BTHENUM'
   $seen = @{}
   $validCount = 0
   $updatedCount = 0
+  $cleanedCount = 0
   $skipped = $bundle.Skipped
 
   if (-not $DryRun -and -not (Test-Path -LiteralPath $keysPath)) {
@@ -315,6 +348,39 @@ try {
     if (Test-Path -LiteralPath $keysPath) {
       $existing = (Get-ItemProperty -LiteralPath $keysPath -Name $peer -ErrorAction SilentlyContinue).$peer
     }
+    $devPath = Join-Path $devsRoot $peer
+
+    # Only import/rotate link keys for devices that have already completed Windows pairing
+    # (have BTHPORT\Devices\<peer>\Services, CachedServices, or a BTHENUM PnP child devnode).
+    # Pre-seeding keys/stubs for never-paired devices breaks first-time Windows pairing (15s L2CAP timeout).
+    if (-not (Test-BtDeviceWindowsPaired -MacHex $peer -DevicesRoot $devsRoot -BthEnumRoot $bthEnumRoot)) {
+      $hadStub = ($null -ne $existing) -or (Test-Path -LiteralPath $devPath)
+      if ($DryRun) {
+        if ($hadStub) {
+          Write-BtLog ("bt-sync [dry-run]: would clean orphaned stub for unpaired peer={0} name='{1}'" -f $peer, $d.Name)
+        } else {
+          Write-BtLog ("bt-sync [dry-run]: would skip unpaired peer={0} name='{1}' (pair in Windows first)" -f $peer, $d.Name)
+        }
+      } else {
+        if ($hadStub) {
+          if ($null -ne $existing) {
+            Remove-ItemProperty -LiteralPath $keysPath -Name $peer -Force -ErrorAction SilentlyContinue
+          }
+          Remove-ItemProperty -LiteralPath $keysPath -Name ("BeforePswSync_$peer") -Force -ErrorAction SilentlyContinue
+          if (Test-Path -LiteralPath $devPath) {
+            Remove-Item -LiteralPath $devPath -Recurse -Force -ErrorAction SilentlyContinue
+          }
+          $cleanedCount++
+          Write-BtLog ("bt-sync: cleaned orphaned unpaired stub for peer={0} name='{1}'" -f $peer, $d.Name)
+        } else {
+          Write-BtLog ("bt-sync: skipped unpaired peer={0} name='{1}' (pair in Windows first)" -f $peer, $d.Name)
+        }
+      }
+      $skipped++
+      [Array]::Clear($d.Key, 0, $d.Key.Length)
+      continue
+    }
+
     $sameKey = ($existing -is [byte[]]) -and ($existing.Length -eq 16)
     if ($sameKey) {
       for ($k = 0; $k -lt 16; $k++) { if ($existing[$k] -ne $d.Key[$k]) { $sameKey = $false; break } }
@@ -322,34 +388,25 @@ try {
 
     if (-not $sameKey) {
       if ($DryRun) {
-        Write-BtLog ("bt-sync [dry-run]: would import peer={0} name='{1}' class=0x{2:x6}" -f $peer, $d.Name, $d.Class)
+        Write-BtLog ("bt-sync [dry-run]: would rotate link key for paired peer={0} name='{1}' class=0x{2:x6}" -f $peer, $d.Name, $d.Class)
       } else {
         if ($existing -is [byte[]] -and $existing.Length -eq 16) {
           New-ItemProperty -LiteralPath $keysPath -Name ("BeforePswSync_$peer") -Value $existing -PropertyType Binary -Force | Out-Null
         }
         New-ItemProperty -LiteralPath $keysPath -Name $peer -Value $d.Key -PropertyType Binary -Force | Out-Null
-
-        # Seed device metadata only if no Windows device record exists yet
-        $devPath = Join-Path $devsRoot $peer
-        if (-not (Test-Path -LiteralPath $devPath)) {
-          New-Item -Path $devPath -Force | Out-Null
-          $nameBytes = [Text.Encoding]::ASCII.GetBytes($d.Name + [char]0)
-          New-ItemProperty -LiteralPath $devPath -Name 'Name' -Value $nameBytes -PropertyType Binary -Force | Out-Null
-          New-ItemProperty -LiteralPath $devPath -Name 'COD'  -Value ([uint32]$d.Class) -PropertyType DWord -Force | Out-Null
-        }
-        Write-BtLog ("bt-sync: imported peer={0} name='{1}' class=0x{2:x6}" -f $peer, $d.Name, $d.Class)
+        Write-BtLog ("bt-sync: updated link key for paired peer={0} name='{1}' class=0x{2:x6}" -f $peer, $d.Name, $d.Class)
       }
       $updatedCount++
     }
     [Array]::Clear($d.Key, 0, $d.Key.Length)
   }
 
-  if (-not $DryRun -and $updatedCount -gt 0) {
+  if (-not $DryRun -and ($updatedCount -gt 0 -or $cleanedCount -gt 0)) {
     try {
       $svc = Get-Service -Name 'bthserv' -ErrorAction SilentlyContinue
       if ($svc -and $svc.Status -eq 'Running') {
         Restart-Service -Name 'bthserv' -Force -ErrorAction SilentlyContinue
-        Write-BtLog 'bt-sync: restarted bthserv to load imported link keys'
+        Write-BtLog 'bt-sync: restarted bthserv to apply link key changes'
       }
     } catch { }
   }

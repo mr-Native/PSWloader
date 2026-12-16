@@ -2,7 +2,7 @@
   "_meta": {
     "language": "简体中文",
     "code": "zh-CN",
-    "version": "v1.4-PRE1.1"
+    "version": "v1.4-PRE1.2"
   },
   "Overview": "概览",
   "Power & Fan": "电源与风扇",
@@ -416,7 +416,12 @@
   "The HDMI audio codec was not found on the GPU audio controller.": "在 GPU 音频控制器上未找到 HDMI 音频编解码器。",
   "No report from the graphics driver about the PS5 Pro GPU firmware yet (graphics driver 0.7.216.1233 and ps5pwr 1.27 report it).": "显卡驱动程序尚未报告 PS5 Pro GPU 固件状态。",
   "USB disks use UAS, which can crash the PS5 USB stack.": "USB 磁盘正在使用 UAS 模式，可能导致 PS5 USB 堆栈崩溃。",
+  "USB disks use UAS without verified 1-MSI xHCI pinning (or hit UASP resets), which can crash the PS5 USB stack": "USB 磁盘在未验证 1-MSI xHCI 绑定的情况下使用了 UAS 模式，可能导致 PS5 USB 堆栈崩溃。",
+  "USB disks use UAS without 1-MSI xHCI pinning, which can crash the PS5 USB stack.": "USB 磁盘在未绑定 1-MSI xHCI 的情况下使用了 UAS 模式，可能导致 PS5 USB 堆栈崩溃。",
   "Bulk-Only is set and takes effect after the next restart.": "已设置为 Bulk-Only 模式，将在下次重启后生效。",
+  "USB disk mode change takes effect after the next restart.": "USB 磁盘模式更改将在下次重启后生效。",
+  "USB disks run Native UASP (1-MSI verified).": "USB 磁盘正以原生 UASP 模式运行（已验证 1-MSI）。",
+  "USB disks run Bulk-Only (the stable fallback mode).": "USB 磁盘正以 Bulk-Only 稳定回退模式运行。",
   "The background check is not active.": "后台检查未启用。",
   "Starts after the restart.": "将在重启后启动。",
   "Windows stopped with an error once in the last 7 days (the reports are in the zip).": "Windows 在过去 7 天内因错误异常停止过 1 次（报告位于支持压缩包中）。",
@@ -755,5 +760,15 @@
   "Transparency & window animations": "透明效果与窗口动画",
   "Enable acrylic transparency, taskbar animations, and window minimize/maximize animations.": "启用透明效果、任务栏动画和窗口缩放动画。",
   "Windows tweaks": "Windows 常用调整",
-  "Explorer, context menu, taskbar and appearance options": "资源管理器、右键菜单、任务栏与外观选项"
+  "Explorer, context menu, taskbar and appearance options": "资源管理器、右键菜单、任务栏与外观选项",
+  "PERFORMANCE OVERLAY": "性能浮层",
+  "Shows live FPS (AVG, MIN, MAX, 1% Low), auto-scaling graphs, and GPU/CPU/VRAM stats in the top-right corner of games.": "在游戏右上角显示实时 FPS（AVG、MIN、MAX、1% Low）、自适应曲线及 GPU/CPU/VRAM 状态。",
+  "Active in games": "游戏中启用",
+  "{0} partitions": "{0} 个分区",
+  "USB compatibility mode (BOT)": "USB 兼容模式 (BOT)",
+  "Use Bulk-Only fallback instead of Native UASP for incompatible USB enclosures (requires restart).": "为不兼容的 USB 硬盘盒禁用原生 UASP 并改用 Bulk-Only 模式（需要重启）。",
+  "Restart required to apply.": "需要重启以应用更改。",
+  "The PSWloader Power task is missing - use Health > Troubleshoot or run the updater once.": "缺少 PSWloader Power 任务 — 请使用“健康”>“故障排除”或运行一次更新程序。",
+  "USB disks run Bulk-Only (manual compatibility mode).": "USB 磁盘正以 Bulk-Only 模式运行（手动兼容模式）。",
+  "USB disks run Bulk-Only (automatic fallback after a UASP error).": "USB 磁盘正以 Bulk-Only 模式运行（UASP 报错后的自动回退）。"
 }

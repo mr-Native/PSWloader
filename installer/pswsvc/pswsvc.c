@@ -888,9 +888,34 @@ static int usb2lpm(wchar_t letter)
     return w ? 7 : 1;
 }
 
-/* r6.2.25: switch a 10 Gbps UASP installer stick/SSD itself from UASPStor -> USBSTOR (BOT) while WinPE runs from RAM (X:).
- * Non-UAS sticks exit immediately without touching the port. For UAS installer SSDs (e.g. USB 3.2 Gen 2 NVMe enclosures on
- * PS5 Pro), switches to USBSTOR + port-cycles and guarantees the stick volume returns on its exact original drive letter. */
+/* v1.4-PRE1.2: keep UASPStor idle power management off and USB selective suspend disabled in WinPE. */
+static void ensure_winpe_uasp_params(void)
+{
+    HKEY hk = NULL; DWORD v1 = 1, v0 = 0;
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\USB", 0, NULL, 0, KEY_SET_VALUE, NULL, &hk, NULL) == ERROR_SUCCESS) {
+        RegSetValueExW(hk, L"DisableSelectiveSuspend", 0, REG_DWORD, (const BYTE *)&v1, sizeof v1);
+        RegCloseKey(hk);
+    }
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\UASPStor\\Parameters", 0, NULL, 0, KEY_SET_VALUE, NULL, &hk, NULL) == ERROR_SUCCESS) {
+        RegSetValueExW(hk, L"EnableIdlePowerManagement", 0, REG_DWORD, (const BYTE *)&v0, sizeof v0);
+        RegCloseKey(hk);
+    }
+}
+
+/* Emergency BOT fallback (pswbot.sys = copy of USBSTOR.SYS) used only when xHCI runs with >1 MSI (old firmware). */
+static void ensure_winpe_uasp_fallback_bot(void)
+{
+    CopyFileW(L"X:\\Windows\\System32\\drivers\\USBSTOR.SYS", L"X:\\Windows\\System32\\drivers\\pswbot.sys", TRUE);
+    HKEY hk = NULL;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\UASPStor", 0, KEY_SET_VALUE, &hk) == ERROR_SUCCESS) {
+        static const wchar_t img[] = L"\\SystemRoot\\System32\\drivers\\pswbot.sys";
+        RegSetValueExW(hk, L"ImagePath", 0, REG_EXPAND_SZ, (const BYTE *)img, (DWORD)((wcslen(img) + 1) * sizeof(wchar_t)));
+        RegCloseKey(hk);
+    }
+}
+
+/* r6.2.25 / v1.4-PRE1.2: keep native UASP when the parent xHCI already runs at 1 MSI (1-CPU WinPE MADT clamp).
+ * Only if the parent xHCI still has >1 MSI (e.g. older firmware), fall back to USBSTOR (BOT) + port cycle/deferral. */
 static int switchstick(wchar_t letter)
 {
     letter = towupper(letter);
@@ -933,19 +958,28 @@ static int switchstick(wchar_t letter)
     SetupDiDestroyDeviceInfoList(set);
 
     if (!stick_disk || !is_uas) {
+        ensure_winpe_uasp_params();
         wprintf(L"pswsvc switchstick: disk %ld (%lc:) not on UASPStor (already BOT/non-UAS)\n", stick, letter); fflush(stdout);
+        return 0;
+    }
+
+    ensure_winpe_uasp_params();
+    int xmsi = udev ? usb_parent_xhci_msi(udev) : -1;
+    if (xmsi >= 0 && xmsi <= 1) {
+        wprintf(L"pswsvc switchstick: disk %ld (%lc:, %ls) on UASPStor with %d-MSI xHCI -> keeping native UASP\n",
+                stick, letter, uid[0] ? uid : L"USB", xmsi); fflush(stdout);
         return 0;
     }
 
     wchar_t orig_guid[128] = L"";
     GetVolumeNameForVolumeMountPointW(root, orig_guid, 128);
-    wprintf(L"pswsvc switchstick: disk %ld (%lc:, %ls) is on UASPStor (UAS) -> switching installer drive to USBSTOR (BOT)\n",
-            stick, letter, uid[0] ? uid : L"USB"); fflush(stdout);
+    wprintf(L"pswsvc switchstick: disk %ld (%lc:, %ls) is on UASPStor (xHCI msi=%d) -> switching installer drive to USBSTOR (BOT)\n",
+            stick, letter, uid[0] ? uid : L"USB", xmsi); fflush(stdout);
     flush_volume_letter(letter);
 
+    ensure_winpe_uasp_fallback_bot();
     int b = switch_uas_to_bot(stick_disk);
     if (b == 1) Sleep(1000);
-    int xmsi = udev ? usb_parent_xhci_msi(udev) : -1;
     if (b == 1 && xmsi > 1) {
         wprintf(L"pswsvc switchstick:   parent xHCI has %d MSI - deferring port reset to xhcimsi (avoiding 9-MSI port-cycle stall)\n", xmsi); fflush(stdout);
     } else if (udev) {
@@ -984,12 +1018,18 @@ static int usbcycle(long stick)
         (void)set_noidle(dev.DevInst);   /* v1.6 / r6.2.25: device + parent USB hubs */
         DEVINST udev = 0; wchar_t uid[512] = L"";
         int has_uid = (find_usb_devnode(dev.DevInst, &udev, uid, 512) == 0);
+        int xmsi = has_uid ? usb_parent_xhci_msi(udev) : -1;
+        if (xmsi >= 0 && xmsi <= 1) {
+            ensure_winpe_uasp_params();
+            wprintf(L"pswsvc usbcycle:   parent xHCI has %d MSI -> keeping native UASP\n", xmsi); fflush(stdout);
+            continue;
+        }
+        ensure_winpe_uasp_fallback_bot();
         int b = switch_uas_to_bot(dev.DevInst);
         /* r6.2.25: ALWAYS port-cycle after switching UAS -> USBSTOR too so the USB 3 bridge resets out of
          * UAS AltSetting 1 (xHCI streams) and renegotiates the USB 3 link with U1/U2 LPM OFF. On a >1 MSI
-         * PS5 Pro xHCI, defer the port reset to xhcimsi (which resets all ports when pinning 9->1 MSI). */
+         * PS5 xHCI, defer the port reset to xhcimsi (which resets all ports when pinning >1->1 MSI). */
         if (b == 1) Sleep(1000);
-        int xmsi = has_uid ? usb_parent_xhci_msi(udev) : -1;
         int r = 0;
         if (b == 1 && xmsi > 1) {
             wprintf(L"pswsvc usbcycle:   parent xHCI has %d MSI - deferring port reset to xhcimsi (avoiding 9-MSI port-cycle stall)\n", xmsi); fflush(stdout);
@@ -1060,10 +1100,17 @@ static int usbwatch(long stick)
                 if (nseen < 64) lstrcpynW(seen[nseen++], id, 512);
                 if (round == 0) continue;   /* there at the start: usbcycle handled it */
                 if (num == stick || is_noidle_set(dev.DevInst)) continue;   /* r6.2.23: never double-cycle a disk usbcycle already handled */
-                wprintf(L"pswsvc usbwatch: new USB disk %ld %ls size %llu - idle power-down off, BOT/port cycle\n", num, id, len); fflush(stdout);
+                wprintf(L"pswsvc usbwatch: new USB disk %ld %ls size %llu - idle power-down off\n", num, id, len); fflush(stdout);
                 (void)set_noidle(dev.DevInst);
                 DEVINST udev = 0; wchar_t uid[512] = L"";
                 int has_uid = (find_usb_devnode(dev.DevInst, &udev, uid, 512) == 0);
+                int xmsi = has_uid ? usb_parent_xhci_msi(udev) : -1;
+                if (xmsi >= 0 && xmsi <= 1) {
+                    ensure_winpe_uasp_params();
+                    wprintf(L"pswsvc usbwatch:   parent xHCI has %d MSI -> keeping native UASP\n", xmsi); fflush(stdout);
+                    continue;
+                }
+                ensure_winpe_uasp_fallback_bot();
                 int b = switch_uas_to_bot(dev.DevInst);
                 if (b == 1) { wprintf(L"pswsvc usbwatch:   switched UAS -> USBSTOR (BOT)\n"); fflush(stdout); Sleep(1000); }
                 int r = has_uid ? cycle_usb_port_dev(udev) : cycle_usb_port(dev.DevInst);
@@ -1318,6 +1365,30 @@ static void reg_prepend_multisz(HKEY k, const wchar_t *name, const wchar_t *item
     }
     out[opos++] = 0;
     RegSetValueExW(k, name, 0, REG_MULTI_SZ, (const BYTE *)out, opos * sizeof(wchar_t));
+}
+
+static void reg_remove_multisz(HKEY k, const wchar_t *name, const wchar_t *item)
+{
+    wchar_t cur[2048]; DWORD cb = sizeof cur, type = 0;
+    ZeroMemory(cur, sizeof cur);
+    if (RegQueryValueExW(k, name, NULL, &type, (BYTE *)cur, &cb) != ERROR_SUCCESS || type != REG_MULTI_SZ) return;
+    if (!multi_sz_has_i(cur, cb / sizeof(wchar_t), item)) return;
+    wchar_t out[2048]; DWORD opos = 0;
+    DWORD cpos = 0, cchars = cb / sizeof(wchar_t);
+    while (cpos < cchars && cur[cpos]) {
+        size_t sl = wcslen(cur + cpos);
+        if (_wcsicmp(cur + cpos, item) != 0 && opos + sl + 2 < 2048) {
+            memcpy(out + opos, cur + cpos, (sl + 1) * sizeof(wchar_t));
+            opos += (DWORD)(sl + 1);
+        }
+        cpos += (DWORD)(sl + 1);
+    }
+    if (opos == 0) {
+        RegDeleteValueW(k, name);
+    } else {
+        out[opos++] = 0;
+        RegSetValueExW(k, name, 0, REG_MULTI_SZ, (const BYTE *)out, opos * sizeof(wchar_t));
+    }
 }
 
 /* v2.1: check if custom PSWloader drivers can load (testsigning ON for v1.2, OR UEFI Secure Boot ON for v1.3 CKS) */
@@ -1676,21 +1747,31 @@ static int inject_offline_nvme(wchar_t drive, wchar_t stick_drive, const wchar_t
             RegCloseKey(hk);
         }
 
-        /* 3b. v1.13 (PSWloader v1.2): USB disks run Bulk-Only from the first start - UASPStor loads pswbot.sys, a copy
-         * of the target's own USBSTOR.SYS (a USB SSD at 10 Gbit/s with UAS: UASPStor resets, BUGCODE_USB3_DRIVER, 0x7B; as BOT stable).
-         * Generic for every UAS disk; PSWWatch keeps it in the installed Windows. */
+        /* 3b. v1.4-PRE1.2: keep pswbot.sys (USBSTOR.SYS copy) on disk as emergency fallback ONLY, while keeping
+         * UASPStor\ImagePath = uaspstor.sys (native UASP) with EnableIdlePowerManagement=0 and DisableSelectiveSuspend=1
+         * on ALL targets (paired with 1-CPU MADT + ps5nvmsi 0.9.7+ ClampOnly in Stage 2). */
         {
             wchar_t us[MAX_PATH], pb[MAX_PATH];
             swprintf(us, MAX_PATH, L"%lc:\\Windows\\System32\\drivers\\USBSTOR.SYS", drive);
             swprintf(pb, MAX_PATH, L"%lc:\\Windows\\System32\\drivers\\pswbot.sys", drive);
             BOOL cb = CopyFileW(us, pb, FALSE);
             swprintf(sub, 512, L"%ls\\Services\\UASPStor", cs);
-            if (cb && RegOpenKeyExW(root, sub, 0, KEY_ALL_ACCESS, &hk) == ERROR_SUCCESS) {
-                reg_set_str(hk, L"ImagePath", REG_EXPAND_SZ, L"\\SystemRoot\\System32\\drivers\\pswbot.sys");
+            if (RegOpenKeyExW(root, sub, 0, KEY_ALL_ACCESS, &hk) == ERROR_SUCCESS) {
+                reg_set_str(hk, L"ImagePath", REG_EXPAND_SZ, L"\\SystemRoot\\System32\\drivers\\uaspstor.sys");
                 RegDeleteKeyW(hk, L"StartOverride");
                 RegCloseKey(hk);
             }
-            if (logf) { fwprintf(logf, L"nvmewatch: %lc:\\ USB disks as BOT (pswbot.sys copy %d)\n", drive, (int)cb); fflush(logf); }
+            swprintf(sub, 512, L"%ls\\Services\\UASPStor\\Parameters", cs);
+            if (RegCreateKeyExW(root, sub, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &hk, NULL) == ERROR_SUCCESS) {
+                reg_set_dw(hk, L"EnableIdlePowerManagement", 0U);
+                RegCloseKey(hk);
+            }
+            swprintf(sub, 512, L"%ls\\Services\\USB", cs);
+            if (RegCreateKeyExW(root, sub, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &hk, NULL) == ERROR_SUCCESS) {
+                reg_set_dw(hk, L"DisableSelectiveSuspend", 1U);
+                RegCloseKey(hk);
+            }
+            if (logf) { fwprintf(logf, L"nvmewatch: %lc:\\ native UASP enabled (EnableIdlePowerManagement=0, DisableSelectiveSuspend=1, pswbot fallback copy %d)\n", drive, (int)cb); fflush(logf); }
         }
 
         /* 3c. v2.5 (PSWloader v1.3.4, 79% first-reboot 0x7B fix): because pswdisk.sys spoofs USB target drives as SATA
@@ -1715,12 +1796,6 @@ static int inject_offline_nvme(wchar_t drive, wchar_t stick_drive, const wchar_t
                 }
             }
             if (logf) { fwprintf(logf, L"nvmewatch: %lc:\\ USB boot-critical flags set (bus=%d, BootDriverFlags=0x14, %d/5 USB services boot-start)\n", drive, (int)bus, usb_ok); fflush(logf); }
-            swprintf(sub, 512, L"%ls\\Services\\USB", cs);
-            if (RegCreateKeyExW(root, sub, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &hk, NULL) == ERROR_SUCCESS) {
-                reg_set_dw(hk, L"DisableSelectiveSuspend", 1U);
-                RegCloseKey(hk);
-                if (logf) { fwprintf(logf, L"nvmewatch: %lc:\\ Services\\USB DisableSelectiveSuspend=1\n", drive); fflush(logf); }
-            }
         }
 
         /* 4. DiskDrive class UpperFilters = ps5m2flt before PartMgr */
@@ -1742,18 +1817,15 @@ static int inject_offline_nvme(wchar_t drive, wchar_t stick_drive, const wchar_t
             RegCloseKey(hk);
         }
 
-        /* 4b2. v1.4-beta-r3: On PS5 Pro, attach ps5nvmsi temporarily to USB class LowerFilters so 1022:13DE/13DD
+        /* 4b2. v1.4-PRE1.2: Attach ps5nvmsi temporarily to USB class LowerFilters on ALL PS5 consoles so 1022:13DE/13DD/13ED/13EE
          * are clamped to 1 MSI on CPU 0 ALREADY during Stage 2 ("Getting devices ready") before psw-specialize runs.
-         * ps5nvmsi 0.9.4+ attaches ONLY to 1022:13DE/13DD as ClampOnly (no ARI/SFC); psw-specialize strips this class filter. */
+         * ps5nvmsi 0.9.7+ attaches ONLY to PS5 xHCI IDs as ClampOnly (no ARI/SFC); psw-specialize strips this class filter. */
         {
-            wchar_t pro_gpu[128] = L"";
-            if (is_ps5_pro_hw(pro_gpu, 128)) {
-                swprintf(sub, 512, L"%ls\\Control\\Class\\{36fc9e60-c465-11cf-8056-444553540000}", cs);
-                if (RegCreateKeyExW(root, sub, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &hk, NULL) == ERROR_SUCCESS) {
-                    reg_prepend_multisz(hk, L"LowerFilters", L"ps5nvmsi");
-                    RegCloseKey(hk);
-                    if (logf) { fwprintf(logf, L"nvmewatch: %lc:\\ PS5 Pro detected -> USB class LowerFilters += ps5nvmsi (Stage 2 1-MSI CPU0 clamp)\n", drive); fflush(logf); }
-                }
+            swprintf(sub, 512, L"%ls\\Control\\Class\\{36fc9e60-c465-11cf-8056-444553540000}", cs);
+            if (RegCreateKeyExW(root, sub, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &hk, NULL) == ERROR_SUCCESS) {
+                reg_prepend_multisz(hk, L"LowerFilters", L"ps5nvmsi");
+                RegCloseKey(hk);
+                if (logf) { fwprintf(logf, L"nvmewatch: %lc:\\ PS5 xHCI -> USB class LowerFilters += ps5nvmsi (Stage 2 1-MSI CPU0 clamp)\n", drive); fflush(logf); }
             }
         }
 
@@ -1863,6 +1935,198 @@ static int inject_offline_nvme(wchar_t drive, wchar_t stick_drive, const wchar_t
         if (logf) { fwprintf(logf, L"nvmewatch: %lc:\\ persisted language + WinPE telemetry to ProgramData\\PSWloader\\install\n", drive); fflush(logf); }
     }
     return (c1 && c2 && urc == ERROR_SUCCESS) ? 1 : 0;
+}
+
+/* v1.4-PRE1.2: offline emergency USB BOT / Native UASP toggle for WinPE Tools (`pswsvc usbbot <toggle|on|off|status> [drive]`).
+ * Scans C:..Z: (excluding X: and the PSWloader USB stick) for \Windows\System32\config\SYSTEM + USBSTOR.SYS. */
+static int usbbot_offline(const wchar_t *mode, wchar_t opt_drive)
+{
+    int is_status = (mode && !_wcsicmp(mode, L"status"));
+    int force_on  = (mode && !_wcsicmp(mode, L"on"));
+    int force_off = (mode && !_wcsicmp(mode, L"off"));
+    if (!mode || (!is_status && !force_on && !force_off && _wcsicmp(mode, L"toggle"))) {
+        printf("ERR:Usage: pswsvc usbbot <toggle|on|off|status> [drive]\n");
+        fflush(stdout);
+        return 87;
+    }
+
+    wchar_t target = 0;
+    DWORD mask = GetLogicalDrives();
+    for (wchar_t d = L'C'; d <= L'Z'; d++) {
+        if (opt_drive && towupper(opt_drive) != d) continue;
+        if (d == L'X' || !(mask & (1u << (d - L'A')))) continue;
+        wchar_t rt[4] = { d, L':', L'\\', 0 };
+        UINT dt = GetDriveTypeW(rt);
+        if (dt != DRIVE_FIXED && dt != DRIVE_REMOVABLE) continue;
+        wchar_t pWim[MAX_PATH], pDrv[MAX_PATH], pSys[MAX_PATH], pUsb[MAX_PATH];
+        swprintf(pWim, MAX_PATH, L"%lc:\\sources\\boot.wim", d);
+        swprintf(pDrv, MAX_PATH, L"%lc:\\PSW\\psw-drivers.cmd", d);
+        swprintf(pSys, MAX_PATH, L"%lc:\\Windows\\System32\\config\\SYSTEM", d);
+        swprintf(pUsb, MAX_PATH, L"%lc:\\Windows\\System32\\drivers\\USBSTOR.SYS", d);
+        if (GetFileAttributesW(pWim) != INVALID_FILE_ATTRIBUTES) continue;
+        if (GetFileAttributesW(pDrv) != INVALID_FILE_ATTRIBUTES) continue;
+        if (GetFileAttributesW(pSys) != INVALID_FILE_ATTRIBUTES &&
+            GetFileAttributesW(pUsb) != INVALID_FILE_ATTRIBUTES) {
+            target = d;
+            break;
+        }
+    }
+    if (!target) {
+        if (is_status) printf("NONE\n");
+        else printf("ERR:No offline Windows installation found\n");
+        fflush(stdout);
+        return is_status ? 0 : 1;
+    }
+
+    enable_reg_privs();
+    RegUnLoadKeyW(HKEY_LOCAL_MACHINE, L"PSW_OFFLINE_SYS");
+    RegUnLoadKeyW(HKEY_LOCAL_MACHINE, L"PSW_OFFLINE_SW");
+
+    wchar_t sysHive[MAX_PATH], swHive[MAX_PATH];
+    swprintf(sysHive, MAX_PATH, L"%lc:\\Windows\\System32\\config\\SYSTEM", target);
+    swprintf(swHive,  MAX_PATH, L"%lc:\\Windows\\System32\\config\\SOFTWARE", target);
+    LONG rcSys = RegLoadKeyW(HKEY_LOCAL_MACHINE, L"PSW_OFFLINE_SYS", sysHive);
+    if (rcSys != ERROR_SUCCESS) {
+        printf("ERR:Could not load %c:\\\\ SYSTEM hive (%ld)\n", (char)target, rcSys);
+        fflush(stdout);
+        return 1;
+    }
+    LONG rcSw = RegLoadKeyW(HKEY_LOCAL_MACHINE, L"PSW_OFFLINE_SW", swHive);
+    if (rcSw != ERROR_SUCCESS) {
+        RegUnLoadKeyW(HKEY_LOCAL_MACHINE, L"PSW_OFFLINE_SYS");
+        printf("ERR:Could not load %c:\\\\ SOFTWARE hive (%ld)\n", (char)target, rcSw);
+        fflush(stdout);
+        return 1;
+    }
+
+    int exit_rc = 1;
+    int currently_bot = 0;
+    int want_bot = 0;
+    HKEY sysRoot = NULL, swRoot = NULL;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"PSW_OFFLINE_SYS", 0, KEY_ALL_ACCESS, &sysRoot) == ERROR_SUCCESS &&
+        RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"PSW_OFFLINE_SW",  0, KEY_ALL_ACCESS, &swRoot)  == ERROR_SUCCESS) {
+        DWORD csnum = 1, cb = sizeof csnum;
+        HKEY sel = NULL;
+        if (RegOpenKeyExW(sysRoot, L"Select", 0, KEY_READ, &sel) == ERROR_SUCCESS) {
+            RegQueryValueExW(sel, L"Default", NULL, NULL, (BYTE *)&csnum, &cb);
+            RegCloseKey(sel);
+        }
+        wchar_t cs[64], sub[512];
+        swprintf(cs, 64, L"ControlSet%03lu", (unsigned long)(csnum ? csnum : 1));
+
+        /* Read current UASPStor ImagePath and SOFTWARE\PSWloader\UsbForceBot */
+        HKEY hk = NULL;
+        wchar_t uip[512] = L"";
+        swprintf(sub, 512, L"%ls\\Services\\UASPStor", cs);
+        if (RegOpenKeyExW(sysRoot, sub, 0, KEY_ALL_ACCESS, &hk) == ERROR_SUCCESS) {
+            DWORD tp = 0, ucb = sizeof uip - sizeof(wchar_t);
+            RegQueryValueExW(hk, L"ImagePath", NULL, &tp, (BYTE *)uip, &ucb);
+            RegCloseKey(hk);
+        }
+        _wcslwr(uip);
+        if (wcsstr(uip, L"pswbot.sys")) currently_bot = 1;
+
+        DWORD fb = 0;
+        if (RegOpenKeyExW(swRoot, L"PSWloader", 0, KEY_ALL_ACCESS, &hk) == ERROR_SUCCESS) {
+            DWORD tp = 0, fcb = sizeof fb;
+            if (RegQueryValueExW(hk, L"UsbForceBot", NULL, &tp, (BYTE *)&fb, &fcb) == ERROR_SUCCESS &&
+                tp == REG_DWORD && fb == 1) {
+                currently_bot = 1;
+            }
+            RegCloseKey(hk);
+        }
+
+        if (is_status) {
+            printf("%s:%c:\n", currently_bot ? "BOT" : "UASP", (char)target);
+            fflush(stdout);
+            exit_rc = 0;
+        } else {
+            want_bot = force_on ? 1 : (force_off ? 0 : !currently_bot);
+            if (want_bot) {
+                wchar_t us[MAX_PATH], pb[MAX_PATH];
+                swprintf(us, MAX_PATH, L"%lc:\\Windows\\System32\\drivers\\USBSTOR.SYS", target);
+                swprintf(pb, MAX_PATH, L"%lc:\\Windows\\System32\\drivers\\pswbot.sys", target);
+                if (GetFileAttributesW(pb) == INVALID_FILE_ATTRIBUTES) CopyFileW(us, pb, FALSE);
+                swprintf(sub, 512, L"%ls\\Services\\UASPStor", cs);
+                if (RegOpenKeyExW(sysRoot, sub, 0, KEY_ALL_ACCESS, &hk) == ERROR_SUCCESS) {
+                    reg_set_str(hk, L"ImagePath", REG_EXPAND_SZ, L"\\SystemRoot\\System32\\drivers\\pswbot.sys");
+                    RegDeleteKeyW(hk, L"StartOverride");
+                    RegCloseKey(hk);
+                }
+                if (RegCreateKeyExW(swRoot, L"PSWloader", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &hk, NULL) == ERROR_SUCCESS) {
+                    reg_set_dw(hk, L"UsbForceBot", 1U);
+                    RegCloseKey(hk);
+                }
+            } else {
+                swprintf(sub, 512, L"%ls\\Services\\UASPStor", cs);
+                if (RegOpenKeyExW(sysRoot, sub, 0, KEY_ALL_ACCESS, &hk) == ERROR_SUCCESS) {
+                    reg_set_str(hk, L"ImagePath", REG_EXPAND_SZ, L"\\SystemRoot\\System32\\drivers\\uaspstor.sys");
+                    RegDeleteKeyW(hk, L"StartOverride");
+                    RegCloseKey(hk);
+                }
+                if (RegCreateKeyExW(swRoot, L"PSWloader", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &hk, NULL) == ERROR_SUCCESS) {
+                    reg_set_dw(hk, L"UsbForceBot", 0U);
+                    RegDeleteValueW(hk, L"UsbUaspFallback");
+                    RegCloseKey(hk);
+                }
+                swprintf(sub, 512, L"%ls\\Services\\USB", cs);
+                if (RegCreateKeyExW(sysRoot, sub, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &hk, NULL) == ERROR_SUCCESS) {
+                    reg_set_dw(hk, L"DisableSelectiveSuspend", 1U);
+                    RegCloseKey(hk);
+                }
+                swprintf(sub, 512, L"%ls\\Services\\UASPStor\\Parameters", cs);
+                if (RegCreateKeyExW(sysRoot, sub, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &hk, NULL) == ERROR_SUCCESS) {
+                    reg_set_dw(hk, L"EnableIdlePowerManagement", 0U);
+                    RegCloseKey(hk);
+                }
+            }
+
+            /* Strip ps5nvmsi from USB class LowerFilters ONLY if Enum\PCI already contains a PS5 xHCI devnode */
+            int has_xhci_enum = 0;
+            swprintf(sub, 512, L"%ls\\Enum\\PCI", cs);
+            if (RegOpenKeyExW(sysRoot, sub, 0, KEY_READ, &hk) == ERROR_SUCCESS) {
+                wchar_t ename[256]; DWORD idx = 0;
+                for (;;) {
+                    DWORD elen = 256;
+                    ZeroMemory(ename, sizeof ename);
+                    if (RegEnumKeyExW(hk, idx++, ename, &elen, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
+                    _wcsupr(ename);
+                    if (wcsstr(ename, L"VEN_1022&DEV_13") &&
+                        (wcsstr(ename, L"DEV_13ED") || wcsstr(ename, L"DEV_13EE") ||
+                         wcsstr(ename, L"DEV_13DD") || wcsstr(ename, L"DEV_13DE"))) {
+                        has_xhci_enum = 1;
+                        break;
+                    }
+                }
+                RegCloseKey(hk);
+            }
+            if (has_xhci_enum) {
+                swprintf(sub, 512, L"%ls\\Control\\Class\\{36fc9e60-c465-11cf-8056-444553540000}", cs);
+                if (RegOpenKeyExW(sysRoot, sub, 0, KEY_ALL_ACCESS, &hk) == ERROR_SUCCESS) {
+                    reg_remove_multisz(hk, L"LowerFilters", L"ps5nvmsi");
+                    RegCloseKey(hk);
+                }
+            }
+
+            RegFlushKey(sysRoot);
+            RegFlushKey(swRoot);
+            exit_rc = 0;
+        }
+    }
+    if (sysRoot) RegCloseKey(sysRoot);
+    if (swRoot)  RegCloseKey(swRoot);
+    RegUnLoadKeyW(HKEY_LOCAL_MACHINE, L"PSW_OFFLINE_SYS");
+    RegUnLoadKeyW(HKEY_LOCAL_MACHINE, L"PSW_OFFLINE_SW");
+    if (!is_status) {
+        if (exit_rc == 0) {
+            flush_volume_letter(target);
+            printf("OK:%s:%c:\n", want_bot ? "BOT" : "UASP", (char)target);
+        } else {
+            printf("ERR:Failed to update %c:\\\\ registry hives\n", (char)target);
+        }
+        fflush(stdout);
+    }
+    return exit_rc;
 }
 
 static void get_pswlogs_rundir(wchar_t stick, wchar_t *out, size_t cap)
@@ -3352,6 +3616,7 @@ int wmain(int argc, wchar_t **argv)
     if (argc == 3 && !_wcsicmp(argv[1], L"usb2lpm")) return usb2lpm(argv[2][0]);   /* v1.15 */
     if (argc == 3 && !_wcsicmp(argv[1], L"filterwim")) return filterwim(argv[2][0]);   /* v1.16 */
     if (argc == 3 && !_wcsicmp(argv[1], L"checkcks")) return checkcks(argv[2][0]);   /* v1.4-PRE1-rev1 */
+    if ((argc == 3 || argc == 4) && !_wcsicmp(argv[1], L"usbbot")) return usbbot_offline(argv[2], argc == 4 ? argv[3][0] : 0);   /* v1.4-PRE1.2 */
     if (argc == 2 && !_wcsicmp(argv[1], L"shutdown")) return do_shutdown();   /* v1.4-PRE1-rev1 */
     if (argc == 3 && !_wcsicmp(argv[1], L"addcert")) return addcert(argv[2]);   /* v2.0 */
     if (argc == 4 && !_wcsicmp(argv[1], L"nvmeinit")) return nvmeinit(argv[2], argv[3]);   /* v2.0 */
