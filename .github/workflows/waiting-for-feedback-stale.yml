@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '0 */2 * * *'
   workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/waiting-for-feedback-stale.yml'
 
 permissions:
   issues: write
