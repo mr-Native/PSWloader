@@ -1,0 +1,123 @@
+name: Waiting for feedback reminder and auto-close
+
+on:
+  schedule:
+    - cron: '0 */2 * * *'
+  workflow_dispatch:
+
+permissions:
+  issues: write
+
+jobs:
+  stale-waiting-for-feedback:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Remind after 48h and close after 24h on waiting for feedback
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const labelName = 'waiting for feedback';
+            const header =
+              "**Note:** This message was prepared with the assistance of an AI tool and has been manually reviewed and approved for accuracy by the project author before being sent.\n\n" +
+              "We use AI-assisted tools to help process issues more efficiently, maintain a clear overview, and ensure that requests are handled in a timely and structured manner.\n\n";
+            const reminderMarker = 'this issue will be closed automatically in 24 hours due to inactivity';
+            const reminderBody =
+              header +
+              "Hello, we are still waiting for your feedback on this issue. Please share an update or fresh logs if you still need help. If there is no reply, this issue will be closed automatically in 24 hours due to inactivity. You can always open a new issue later if the problem comes up again.";
+            const closeBody =
+              header +
+              "Closing this issue automatically due to inactivity because no further feedback was received after the reminder. If the problem still occurs on the latest PSWloader release, please open a new issue with fresh logs.";
+
+            const now = Date.now();
+            const h48 = 48 * 3600 * 1000;
+            const h24 = 24 * 3600 * 1000;
+
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
+              owner,
+              repo,
+              state: 'open',
+              labels: labelName,
+              per_page: 100,
+            });
+
+            for (const issue of issues) {
+              if (issue.pull_request) continue;
+              const issue_number = issue.number;
+
+              const events = await github.paginate(github.rest.issues.listEvents, {
+                owner,
+                repo,
+                issue_number,
+                per_page: 100,
+              });
+              let labeledAt = 0;
+              for (const ev of events) {
+                if (ev.event === 'labeled' && ev.label && (ev.label.name || '').toLowerCase() === labelName) {
+                  const t = Date.parse(ev.created_at);
+                  if (t > labeledAt) labeledAt = t;
+                }
+              }
+              if (!labeledAt) labeledAt = Date.parse(issue.updated_at);
+
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                owner,
+                repo,
+                issue_number,
+                per_page: 100,
+              });
+
+              const hasUserReplyAfterLabel = comments.some(c => {
+                const t = Date.parse(c.created_at);
+                const user = c.user || {};
+                return t > labeledAt && user.type !== 'Bot' && user.login !== owner;
+              });
+              if (hasUserReplyAfterLabel) {
+                console.log('#' + issue_number + ': user replied after label, skipping');
+                continue;
+              }
+
+              let reminderAt = 0;
+              for (const c of comments) {
+                const t = Date.parse(c.created_at);
+                const user = c.user || {};
+                if (t > labeledAt && user.type === 'Bot' && (c.body || '').includes(reminderMarker)) {
+                  if (t > reminderAt) reminderAt = t;
+                }
+              }
+
+              if (!reminderAt) {
+                const elapsedH = ((now - labeledAt) / 3600000).toFixed(1);
+                if (now - labeledAt >= h48) {
+                  await github.rest.issues.createComment({ owner, repo, issue_number, body: reminderBody });
+                  console.log('#' + issue_number + ': posted 48h reminder (' + elapsedH + 'h since labeled)');
+                } else {
+                  console.log('#' + issue_number + ': waiting for 48h mark (' + elapsedH + 'h elapsed)');
+                }
+              } else {
+                const sinceReminderH = ((now - reminderAt) / 3600000).toFixed(1);
+                const hasUserReplyAfterReminder = comments.some(c => {
+                  const t = Date.parse(c.created_at);
+                  const user = c.user || {};
+                  return t > reminderAt && user.type !== 'Bot' && user.login !== owner;
+                });
+                if (!hasUserReplyAfterReminder && (now - reminderAt >= h24)) {
+                  await github.rest.issues.createComment({ owner, repo, issue_number, body: closeBody });
+                  try {
+                    await github.rest.issues.removeLabel({ owner, repo, issue_number, name: labelName });
+                  } catch (e) {
+                    if (e.status !== 404) throw e;
+                  }
+                  await github.rest.issues.update({
+                    owner,
+                    repo,
+                    issue_number,
+                    state: 'closed',
+                    state_reason: 'not_planned',
+                  });
+                  console.log('#' + issue_number + ': closed due to inactivity (' + sinceReminderH + 'h after reminder)');
+                } else {
+                  console.log('#' + issue_number + ': waiting for 24h grace (' + sinceReminderH + 'h after reminder)');
+                }
+              }
+            }
