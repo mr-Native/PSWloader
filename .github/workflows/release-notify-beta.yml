@@ -1,4 +1,4 @@
-name: Moderate and notify issues for v1.4-PRE1.2
+name: Moderate and notify issues for v1.4-PRE1.3
 
 on:
   workflow_dispatch:
@@ -12,197 +12,43 @@ permissions:
   issues: write
 
 jobs:
-  moderate-v14-pre1-2:
+  moderate-v14-pre1-3:
     runs-on: ubuntu-latest
     steps:
-      - name: Moderate open issues and link PSWloader v1.4-PRE1.2
+      - name: Moderate open issues and link PSWloader v1.4-PRE1.3
         uses: actions/github-script@v7
         with:
           script: |
             const { owner, repo } = context.repo;
             const header = "**Note:** This message was prepared with the assistance of an AI tool and has been manually reviewed and approved for accuracy by the project author before being sent.\n\nWe use AI-assisted tools to help process issues more efficiently, maintain a clear overview, and ensure that requests are handled in a timely and structured manner.\n\n";
-            const marker = "v1.4-PRE1.2";
+            const marker = "v1.4-PRE1.3";
             const actions = [
               {
-                "num": 94,
-                "labels": [
-                  "bug"
-                ],
-                "state": "closed",
-                "state_reason": "completed",
-                "text": "Closing this issue for now as no further feedback was received after our last update. We have also released PSWloader v1.4-PRE1.2 with further stability, display, and USB fixes: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.2\n\nIf you still run into this on the latest build, please feel free to open a new issue with fresh logs."
-              },
-              {
-                "num": 111,
-                "labels": [
-                  "bug"
-                ],
-                "state": "closed",
-                "state_reason": "completed",
-                "text": "Closing this issue for now as no further feedback was received after our last update. We have also released PSWloader v1.4-PRE1.2 with further stability, display, and USB fixes: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.2\n\nIf you still run into this on the latest build, please feel free to open a new issue with fresh logs."
-              },
-              {
-                "num": 112,
-                "labels": [
-                  "bug"
-                ],
-                "state": "closed",
-                "state_reason": "completed",
-                "text": "Closing this issue for now as no further feedback was received after our last update. We have also released PSWloader v1.4-PRE1.2 with further stability, display, and USB fixes: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.2\n\nIf you still run into this on the latest build, please feel free to open a new issue with fresh logs."
-              },
-              {
-                "num": 113,
-                "labels": [
-                  "bug"
-                ],
-                "state": "closed",
-                "state_reason": "completed",
-                "text": "Closing this issue for now as no further feedback was received after our last update. We have also released PSWloader v1.4-PRE1.2 with further stability, display, and USB fixes: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.2\n\nIf you still run into this on the latest build, please feel free to open a new issue with fresh logs."
-              },
-              {
-                "num": 114,
-                "labels": [
-                  "bug"
-                ],
-                "state": "closed",
-                "state_reason": "completed",
-                "text": "Closing this issue for now as no further feedback was received after our last update. We have also released PSWloader v1.4-PRE1.2 with further stability, display, and USB fixes: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.2\n\nIf you still run into this on the latest build, please feel free to open a new issue with fresh logs."
-              },
-              {
-                "num": 120,
-                "labels": [
-                  "bug"
-                ],
-                "state": "closed",
-                "state_reason": "completed",
-                "text": "Closing this issue for now as no further feedback was received after our last update. We have also released PSWloader v1.4-PRE1.2 with further stability, display, and USB fixes: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.2\n\nIf you still run into this on the latest build, please feel free to open a new issue with fresh logs."
-              },
-              {
-                "num": 121,
-                "labels": [
-                  "bug"
-                ],
-                "state": "closed",
-                "state_reason": "completed",
-                "text": "Closing this issue for now as no further feedback was received after our last update. We have also released PSWloader v1.4-PRE1.2 with further stability, display, and USB fixes: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.2\n\nIf you still run into this on the latest build, please feel free to open a new issue with fresh logs."
-              },
-              {
-                "num": 122,
-                "labels": [
-                  "bug"
-                ],
-                "state": "closed",
-                "state_reason": "completed",
-                "text": "Closing this issue for now as no further feedback was received after our last update. We have also released PSWloader v1.4-PRE1.2 with further stability, display, and USB fixes: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.2\n\nIf you still run into this on the latest build, please feel free to open a new issue with fresh logs."
-              },
-              {
-                "num": 125,
-                "labels": [
-                  "bug"
-                ],
-                "state": "closed",
-                "state_reason": "completed",
-                "text": "Closing this issue for now as no further feedback was received after our last update. We have also released PSWloader v1.4-PRE1.2 with further stability, display, and USB fixes: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.2\n\nIf you still run into this on the latest build, please feel free to open a new issue with fresh logs."
-              },
-              {
-                "num": 128,
-                "labels": [
-                  "bug"
-                ],
-                "state": "closed",
-                "state_reason": "completed",
-                "text": "Closing this issue for now as no further feedback was received after our last update. We have also released PSWloader v1.4-PRE1.2 with further stability, display, and USB fixes: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.2\n\nIf you still run into this on the latest build, please feel free to open a new issue with fresh logs."
-              },
-              {
-                "num": 115,
-                "labels": [
-                  "enhancement",
-                  "question"
-                ],
-                "state": "closed",
-                "state_reason": "completed",
-                "text": "Closing this issue for now as no further feedback was received after our last update. We have also released PSWloader v1.4-PRE1.2 with further stability, display, and USB fixes: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.2\n\nIf you still run into this on the latest build, please feel free to open a new issue with fresh logs."
-              },
-              {
-                "num": 129,
-                "labels": [
-                  "bug"
-                ],
-                "state": "closed",
-                "state_reason": "completed",
-                "text": "Glad to hear the latest build resolved this for you. Closing this issue as completed. We have also just published PSWloader v1.4-PRE1.2 with further display, DirectX, and USB improvements: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.2"
-              },
-              {
-                "num": 70,
+                "num": 138,
                 "labels": [
                   "bug",
                   "waiting for feedback"
                 ],
                 "state": "open",
-                "text": "Glad to hear SteamVR and ALVR work cleanly now. PSWloader v1.4-PRE1.2 adds further graphics, memory budget, and stability improvements: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.2\n\nFor streaming visual quality, please check your ALVR or Steam Link bitrate, encoder, and resolution settings, and let us know if any PSWloader side issue remains."
+                "text": "Thank you for the detailed offline analysis. PSWloader v1.4-PRE1.3 rebases the graphics stack onto NAGi 39v7 (40.7.216.1318 / 40.7.216.119) with hardened display clock stepping, fixes ps5pwr (1.36.20.0) HDMI bridge locking, and fixes a kernel page fault crash in ps5btx (0.10.7.0): https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.3\n\nPlease test updating to v1.4-PRE1.3. If the console still powers off at the Windows boot logo, please also test removing `preset=oc` from `PS5UEFI.CFG` (or toggling the BOT fallback in WinPE Tools if your USB enclosure is sensitive) and attach `PS5UEFI.LOG` / `pswloader.txt`."
               },
               {
-                "num": 99,
+                "num": 137,
                 "labels": [
                   "bug",
                   "waiting for feedback"
                 ],
                 "state": "open",
-                "text": "PSWloader v1.4-PRE1.2 fixes split-pipe display corruption in exclusive fullscreen and borderless 4K modes along with Counter-Strike 2 VRAM and stutter improvements: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.2\n\nPlease update to v1.4-PRE1.2 (replacing PSWloader.elf on your PS5 is recommended as well) and let us know how 4K fullscreen and Counter-Strike 2 behave now."
+                "text": "You are installing with an older release (v1.3.31). Please retry using the latest PSWloader v1.4-PRE1.3 (`Install-Files.zip` and the matching `PSWloader.elf`), which includes major USB, UASP, and installer fixes: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.3\n\nIf installation still stops around 19%, please zip and attach the `PSWLOGS` folder from the install USB drive so we can inspect the exact error."
               },
               {
-                "num": 123,
+                "num": 135,
                 "labels": [
-                  "question",
-                  "waiting for feedback"
+                  "bug"
                 ],
-                "state": "open",
-                "text": "Here are direct answers to your M.2 recovery questions:\n\n- Sector layout: PSWloader exposes the real physical NVMe sectors directly to Windows without any logical sector remapping.\n- What the v1.3.31 filter protected: It preserved the PS5 GPT partition layout on the shared M.2 SSD, though an unclean Windows shutdown or update could still leave shared disk metadata in an inconsistent state.\n- Why GameOS refuses to boot: Sony stores GameOS extended storage using proprietary encrypted partitions rather than a standard PC filesystem, so Windows cannot overwrite GameOS partition files directly in normal operation, while comparing raw sectors against a freshly formatted M.2 drive can reveal GPT or header differences.\n- Recovery options: There is currently no known public utility that can rebuild a damaged encrypted GameOS M.2 filesystem.\n\nFor future use, PSWloader v1.4-PRE1.2 keeps the hardened M.2 protection filter, disabled hibernation and fast startup, and cleaner restart handling: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.2"
-              },
-              {
-                "num": 126,
-                "labels": [
-                  "bug",
-                  "waiting for feedback"
-                ],
-                "state": "open",
-                "text": "PSWloader v1.4-PRE1.2 includes updated UEFI firmware, native USB UASP support, and Windows restart hardening: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.2\n\nPlease update both Windows and PSWloader.elf on your PS5, and if the restart freeze still occurs, please share the PSWLOGS folder from your install drive so we can inspect what happened."
-              },
-              {
-                "num": 130,
-                "labels": [
-                  "bug",
-                  "waiting for feedback"
-                ],
-                "state": "open",
-                "text": "Thank you for the detailed testing and traces. Everything you reported is addressed in PSWloader v1.4-PRE1.2: offline Secure Boot and CKS activation in WinPE Dashboard Tools, MediaTek Wi-Fi MSI filter detection and repair, the catalog replace fix, split-pipe DX11 4K corruption fixes, and Bluetooth pairing link-key improvements: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.2\n\nPlease update (replacing PSWloader.elf is recommended as well) and let us know if everything works cleanly now."
-              },
-              {
-                "num": 131,
-                "labels": [
-                  "bug",
-                  "waiting for feedback"
-                ],
-                "state": "open",
-                "text": "PSWloader v1.4-PRE1.2 includes split-pipe display mirror and mode format fixes targeting half-screen sync issues: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.2\n\nPlease update to v1.4-PRE1.2 and let us know if your monitor syncs properly now."
-              },
-              {
-                "num": 132,
-                "labels": [
-                  "bug",
-                  "waiting for feedback"
-                ],
-                "state": "open",
-                "text": "Both issues should be resolved in PSWloader v1.4-PRE1.2, which keeps PS5 Pro GPU compute units active across restarts and adds Viola high-bandwidth display mode support for 4K at 120 Hz: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.2\n\nPlease update to this release (replacing PSWloader.elf is recommended as well) and let us know how it behaves on your PS5 Pro."
-              },
-              {
-                "num": 133,
-                "labels": [
-                  "enhancement",
-                  "waiting for feedback"
-                ],
-                "state": "open",
-                "text": "Thank you for the suggestion. PSWloader v1.4-PRE1.2 brings improved VRAM and RAM memory management, smoother GPU utilization, and a built-in Performance Overlay: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.2\n\nNative driver-level frame generation is not planned at the moment. Please let us know if you run into any specific performance or stability issue on v1.4-PRE1.2."
+                "state": "closed",
+                "state_reason": "completed",
+                "text": "Thank you for confirming that the TPM Storage Root Key now persists cleanly across cold boots without any reset events. Closing this issue as completed (feel free to reopen if a warm restart ever shows otherwise). PSWloader v1.4-PRE1.3 is also out now: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.3"
               },
               {
                 "num": 134,
@@ -211,33 +57,38 @@ jobs:
                   "waiting for feedback"
                 ],
                 "state": "open",
-                "text": "Thank you for the detailed game logs and Support ZIP. PSWloader v1.4-PRE1.2 updates the DirectX 12 and user-mode graphics stack with generic VRS Tier 2 support, improved shared resource handling, and reworked VRAM and shared memory budget management: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.2\n\nPlease retest Subliminal on v1.4-PRE1.2 and share a fresh Support ZIP if the crash still occurs."
+                "text": "Thank you for isolating the crash to `VK_EXT_mesh_shader` and providing the driver traces. This is fixed in PSWloader v1.4-PRE1.3, which updates the entire graphics stack to NAGi 39v7 (40.7.216.1318 / 40.7.216.119), enables the RADV DirectMesh preset across all PS5 and PS5 Pro PCI IDs, and also fixes the `ps5btx` 0x50 BSOD (0.10.7.0): https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.3\n\nPlease remove the `VKD3D_DISABLE_EXTENSIONS` workaround, update to v1.4-PRE1.3, and let us know if your UE5 DX12 SM6 games now launch cleanly."
               },
               {
-                "num": 135,
+                "num": 132,
                 "labels": [
                   "bug",
                   "waiting for feedback"
                 ],
                 "state": "open",
-                "text": "Thank you for the clear timeline and privacy report. Both the TPM Storage Root Key resetting across restarts and the Support ZIP anonymization gaps (TPM OwnerAuth, DigitalProductId, account SIDs, and local LAN IP addresses) are fixed in PSWloader v1.4-PRE1.2: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.2\n\nBrief early-boot TPM events 15 and 27 before the user-mode TPM service starts are expected by design, while the TPM state and SRK now persist cleanly across reboots. Please update to v1.4-PRE1.2 and confirm how it looks on your system."
+                "text": "Glad to hear all 60 compute units are now stable on your PS5 Pro. The 4K at 120 Hz system crash and 4x tiled corruption are specifically addressed in PSWloader v1.4-PRE1.3 via hardened display clock stepping, fixed HDMI FRL pixel DTO modulo handling, hang-detector pause across FRL retraining, and per-ICC HDMI bridge locking in `ps5pwr` 1.36.20.0: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.3\n\nPlease update to v1.4-PRE1.3 and let us know how 3840x2160 at 120 Hz behaves now."
               },
               {
-                "num": 136,
+                "num": 99,
                 "labels": [
                   "bug",
                   "waiting for feedback"
                 ],
                 "state": "open",
-                "text": "Your log shows older local firmware files (pswloader-kernel.bin and pswloader-upl.bin) being loaded from the PSW folder on your USB drive. Please remove those extra files from that folder, update to PSWloader.elf from PSWloader v1.4-PRE1.2, and make sure PS5 Rest Mode settings keep power and internet active: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.2\n\nPlease let us know if the console boots into UEFI after waking or share a fresh pswloader.txt log."
+                "text": "Glad to hear Counter-Strike 2 and exclusive fullscreen are fixed for you. PSWloader v1.4-PRE1.3 is now available with the updated NAGi 39v7 graphics stack: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.3\n\nPlease test Project Zomboid on v1.4-PRE1.3 and share a fresh Support ZIP if changing resolution from its in-game dropdown still does not apply."
+              },
+              {
+                "num": 70,
+                "labels": [
+                  "bug",
+                  "enhancement"
+                ],
+                "state": "closed",
+                "state_reason": "completed",
+                "text": "Glad to hear SteamVR and ALVR work reliably now with normal latency. Native VCN hardware video encoding is a known missing feature rather than a SteamVR/ALVR bug and remains a separate future goal, so we are closing this issue as resolved. PSWloader v1.4-PRE1.3 is also available here: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.3"
               }
             ];
             for (const a of actions) {
-              const { data: issue } = await github.rest.issues.get({
-                owner,
-                repo,
-                issue_number: a.num,
-              });
               const { data: comments } = await github.rest.issues.listComments({
                 owner,
                 repo,
