@@ -228,6 +228,7 @@ static ULONGLONG RingPush(RING *r, ULONG d0, ULONG d1, ULONG d2, ULONG d3)
 }
 static int EvPeek(TRB *out)   /* next event if any (consumes it) */
 {
+    if (!gXhci || !gRunning || !gEv.v) return 0;
     TRB *e = &gEv.v[gEv.idx];
     if ((e->d[3] & 1) != gEv.cyc) return 0;
     *out = *e;
@@ -253,6 +254,7 @@ static int WaitEvent(ULONG type, ULONG dci, ULONG ms, TRB *out)
 }
 static int Command(ULONG d0, ULONG d1, ULONG d2, ULONG d3, TRB *out)
 {
+    if (!gXhci || !gRunning || !gCmd.v || !gEv.v) return -1;
     RingPush(&gCmd, d0, d1, d2, d3); KeMemoryBarrier(); XW(gDb, 0);
     TRB e; if (WaitEvent(33, 0, 500, &e)) { LogF("command %u: no completion", (d3 >> 10) & 0x3F); return -1; }
     if (out) *out = e;
@@ -273,6 +275,7 @@ static void ResetEp0(void)
 /* control transfer on EP0 with data in gBuf (IN) or src (OUT) */
 static int Control(UCHAR rt, UCHAR rq, USHORT val, USHORT idx, USHORT len, int in, const UCHAR *src, ULONG *got)
 {
+    if (gStop || !gXhci || !gRunning || !gSlot || !gEp0.v || !gBuf || !gEv.v || len > PAGE_SIZE) return -1;
     ULONG trt = len ? (in ? 3 : 2) : 0;
     if (got) *got = len;
     if (len && !in && src) RtlCopyMemory(gBuf, src, len);
@@ -603,6 +606,7 @@ static void MtkBtInit(int allowReset)
             if (!PhyInit() && !XhciStart() && !DeviceUp() && gVid == 0x0E8D) {
                 MtkBtInit(0);
             } else {
+                FreeRings();
                 LogF("mtk: 7925 re-init after connv3 subsys reset failed");
             }
         }
@@ -645,7 +649,7 @@ static ULONG AclSlotCount(void) { ULONG st = AclSlotStride(); ULONG n = PAGE_SIZ
 static void ArmEvent(void)
 {
     int armed = 0;
-    if (!gRunning || !gSlot || !gEvBuf || !gMpsInt) return;
+    if (!gXhci || !gRunning || !gSlot || !gEvBuf || !gIntIn.v || !gMpsInt || !gDciInt) return;
     ULONG xferLen = (gMpsInt <= RX_SLOT_STRIDE) ? gMpsInt : RX_SLOT_STRIDE;
     for (ULONG s = 0; s < RX_SLOTS; s++) {
         if (gEvArmedMask & (1UL << s)) continue;
@@ -659,7 +663,7 @@ static void ArmEvent(void)
 static void ArmAcl(void)
 {
     int armed = 0;
-    if (!gRunning || !gSlot || !gAclBuf || !gMpsBin) return;
+    if (!gXhci || !gRunning || !gSlot || !gAclBuf || !gBulkIn.v || !gMpsBin || !gDciBin) return;
     ULONG count = AclSlotCount(), stride = AclSlotStride();
     ULONG xferLen = (gMpsBin <= stride) ? gMpsBin : stride;
     for (ULONG s = 0; s < count; s++) {
@@ -676,6 +680,7 @@ static void Dispatch(TRB *e)
     ULONG t = (e->d[3] >> 10) & 0x3F, dci = (e->d[3] >> 16) & 0x1F, cc = e->d[2] >> 24;
     if (t != 32) return;                                 /* port status etc. */
     if (dci == gDciInt) {
+        if (!gEvBuf) return;
         ULONGLONG ptr = (ULONGLONG)e->d[0] | ((ULONGLONG)e->d[1] << 32);
         ULONG s = FindRxSlot(gEvTrbPa, gEvArmedMask, RX_SLOTS, ptr);
         const UCHAR *slotBuf = (s < RX_SLOTS) ? (gEvBuf + (ULONGLONG)s * RX_SLOT_STRIDE) : gEvBuf;
@@ -702,6 +707,7 @@ static void Dispatch(TRB *e)
             }
         } else { gNErr++; gEvAsmLen = 0; if (!gStop) ArmEvent(); }
     } else if (dci == gDciBin) {
+        if (!gAclBuf) return;
         ULONGLONG ptr = (ULONGLONG)e->d[0] | ((ULONGLONG)e->d[1] << 32);
         ULONG count = AclSlotCount(), stride = AclSlotStride();
         ULONG s = FindRxSlot(gAclTrbPa, gAclArmedMask, count, ptr);
@@ -726,23 +732,44 @@ static void Dispatch(TRB *e)
 static void FreeRings(void)
 {
     Halt();
-    for (ULONG i = 0; i < gNPages; i++) MmFreeContiguousMemorySpecifyCache(gPages[i], PAGE_SIZE, MmNonCached);
+    for (ULONG i = 0; i < gNPages; i++) {
+        if (gPages[i]) {
+            MmFreeContiguousMemorySpecifyCache(gPages[i], PAGE_SIZE, MmNonCached);
+            gPages[i] = NULL;
+        }
+    }
     gNPages = 0;
     gEvArmedMask = gAclArmedMask = 0;
-    gEvBuf = gAclBuf = NULL; gEvPa = gAclPa = 0;
+    gEvBuf = gAclBuf = gOutBuf = gBuf = gOutCtx = gInCtx = NULL;
+    gDcbaa = NULL;
+    gEvPa = gAclPa = gOutBufPa = gBufPa = gOutPa = gInPa = gDcbaaPa = gErstPa = 0;
+    RtlZeroMemory(&gCmd, sizeof gCmd);
+    RtlZeroMemory(&gEv, sizeof gEv);
+    RtlZeroMemory(&gEp0, sizeof gEp0);
+    RtlZeroMemory(&gIntIn, sizeof gIntIn);
+    RtlZeroMemory(&gBulkIn, sizeof gBulkIn);
+    RtlZeroMemory(&gBulkOut, sizeof gBulkOut);
     gEvAsmLen = gAclAsmLen = 0;
+    gDciInt = gDciBin = gDciBout = 0;
     gSlot = gPort = 0;
+    gRunning = FALSE;
 }
 static int RecoverController(const char *why)
 {
-    if (gStop) return -1;
+    if (gStop || !gXhci) return -1;
     LogF("recover: %s - reinitializing Salina xHCI", why);
     FreeRings();
     if (PhyInit() || XhciStart() || DeviceUp()) {
+        FreeRings();
         LogF("recover: failed");
         return -1;
     }
     if (gVid == 0x0E8D) MtkBtInit(1);
+    if (!gRunning || !gSlot || !gOutBuf || !gBulkOut.v || !gEp0.v || !gBuf) {
+        FreeRings();
+        LogF("recover: incomplete state after bt init");
+        return -1;
+    }
     ps5_iw620_bt_clear_key(&gIwQuirks);
     ClearPendingLkReply();
     ArmEvent(); ArmAcl();
@@ -753,7 +780,7 @@ static int RecoverController(const char *why)
 static void FlushPendingLkReply(void)
 {
     UCHAR cmd[PS5_IW620_LK_REPLY_CMD_LEN];
-    if (!gLkReplyPending || gStop) return;
+    if (!gLkReplyPending || gStop || !gXhci || !gRunning || !gSlot || !gEp0.v || !gBuf) return;
     RtlCopyMemory(cmd, gLkReplyCmd, sizeof(cmd));
     ClearPendingLkReply();
     LogF("iw620: repeated link key request for %02x:%02x:%02x:%02x:%02x:%02x -> replying directly",
@@ -773,11 +800,13 @@ static NTSTATUS DoWrite(WDFREQUEST r)
     ULONG inLen = s->Parameters.DeviceIoControl.InputBufferLength;
     if (!w || inLen < FIELD_OFFSET(BTHX_HCI_READ_WRITE_CONTEXT, Data) || w->DataLen > inLen - FIELD_OFFSET(BTHX_HCI_READ_WRITE_CONTEXT, Data) || w->DataLen > 4000)
         return STATUS_INVALID_PARAMETER;
-    LogHex("out", w->Type, w->Data, w->DataLen);
     if (irp->UserBuffer && s->Parameters.DeviceIoControl.OutputBufferLength >= sizeof(ULONG)) *(ULONG *)irp->UserBuffer = 0;
+    if (gStop) return STATUS_CANCELLED;
+    if (!gXhci || !gRunning || !gSlot || !gEv.v) return STATUS_DEVICE_NOT_READY;
+    LogHex("out", w->Type, w->Data, w->DataLen);
     if (w->Type == HciPacketCommand) {
+        if (!gEp0.v || !gBuf) return STATUS_DEVICE_NOT_READY;
         gNCmd++;
-        if (gStop) return STATUS_CANCELLED;
         if (Control(0x20, 0, 0, 0, (USHORT)w->DataLen, 0, w->Data, NULL)) {
             if (gStop) return STATUS_CANCELLED;
             if (Control(0x20, 0, 0, 0, (USHORT)w->DataLen, 0, w->Data, NULL) &&
@@ -789,6 +818,7 @@ static NTSTATUS DoWrite(WDFREQUEST r)
         return STATUS_SUCCESS;
     }
     if (w->Type == HciPacketAclData) {
+        if (!gOutBuf || !gBulkOut.v || !gDciBout) return STATUS_DEVICE_NOT_READY;
         gNAclOut++;
         RtlCopyMemory(gOutBuf, w->Data, w->DataLen);
         ULONGLONG trb = RingPush(&gBulkOut, (ULONG)gOutBufPa, (ULONG)(gOutBufPa >> 32), w->DataLen, (1 << 10) | (1 << 5));
@@ -801,13 +831,27 @@ static NTSTATUS DoWrite(WDFREQUEST r)
     }
     return STATUS_NOT_SUPPORTED;
 }
+static void DrainWriteQueue(NTSTATUS st)
+{
+    WDFREQUEST r;
+    if (!gWriteQ) return;
+    while (NT_SUCCESS(WdfIoQueueRetrieveNextRequest(gWriteQ, &r)))
+        WdfRequestCompleteWithInformation(r, st, 0);
+}
 static VOID PollThread(PVOID ctx)
 {
     UNREFERENCED_PARAMETER(ctx);
     LARGE_INTEGER ms1; ms1.QuadPart = -10000; ULONG tick = 0, recFail = 0, lastDrop = 0, lastErr = 0;
     ExSetTimerResolution(10000, TRUE);
     while (!gStop) {
-        if (!gLog && tick % 1000 == 0) { LogOpen(); if (gLog) LogF("==== ps5btx v0.10.6 log opened late (boot start: C: was not ready)"); }
+        if (!gLog && tick % 1000 == 0) { LogOpen(); if (gLog) LogF("==== ps5btx v0.10.7 log opened late (boot start: C: was not ready)"); }
+        if (!gXhci) { DrainWriteQueue(STATUS_DEVICE_NOT_READY); break; }
+        if (!gRunning || !gSlot || !gOutBuf || !gBulkOut.v) {
+            DrainWriteQueue(STATUS_DEVICE_NOT_READY);
+            LogF("poll: controller/rings not active (run=%u slot=%u)", (unsigned)gRunning, gSlot);
+            if (recFail < 3 && RecoverController("controller down") == 0) { recFail++; continue; }
+            LogF("poll: recovery exhausted - stopping"); break;
+        }
         WDFREQUEST r;
         while (NT_SUCCESS(WdfIoQueueRetrieveNextRequest(gWriteQ, &r))) {   /* v0.4: Information = sizeof(ULONG) (bytes written in the output) */
             NTSTATUS ws = DoWrite(r); WdfRequestCompleteWithInformation(r, ws, NT_SUCCESS(ws) ? sizeof(ULONG) : 0); }
@@ -819,6 +863,7 @@ static VOID PollThread(PVOID ctx)
         if ((st & ((1 << 2) | (1 << 12))) || st == 0xFFFFFFFF || (gPort && (psc & 3) != 3)) {
             LogF("poll: controller/port fault (usbsts=%08x portsc=%08x)", st, psc);
             if (recFail < 3 && RecoverController("poll fault") == 0) { recFail++; continue; }
+            DrainWriteQueue(STATUS_DEVICE_NOT_READY);
             LogF("poll: recovery exhausted - stopping"); break;
         }
         recFail = 0;
@@ -836,6 +881,7 @@ static VOID PollThread(PVOID ctx)
         }
         KeWaitForSingleObject(&gWake, Executive, KernelMode, FALSE, &ms1);
     }
+    DrainWriteQueue(gStop ? STATUS_CANCELLED : STATUS_DEVICE_NOT_READY);
     ExSetTimerResolution(0, FALSE);
     PsTerminateSystemThread(STATUS_SUCCESS);
 }
@@ -869,7 +915,7 @@ static VOID PdoIoctl(WDFQUEUE q, WDFREQUEST r, size_t outLen, size_t inLen, ULON
         LogF("bthx: capabilities queried");
         WdfRequestCompleteWithInformation(r, STATUS_SUCCESS, sizeof *c); return; }
     case IOCTL_BTHX_WRITE_HCI:
-        if (!NT_SUCCESS(WdfRequestForwardToIoQueue(r, gWriteQ))) WdfRequestComplete(r, STATUS_DEVICE_NOT_READY);
+        if (gStop || !gXhci || !NT_SUCCESS(WdfRequestForwardToIoQueue(r, gWriteQ))) WdfRequestComplete(r, STATUS_DEVICE_NOT_READY);
         else KeSetEvent(&gWake, 0, FALSE);
         return;
     case IOCTL_BTHX_READ_HCI: {   /* v0.4: input ULONG = packet type wanted (2 ACL, 4 event), output = context */
@@ -930,7 +976,7 @@ static void FreeAll(void)
 static NTSTATUS PrepareHw(WDFDEVICE dev, WDFCMRESLIST raw, WDFCMRESLIST tr)
 {
     UNREFERENCED_PARAMETER(raw);
-    LogOpen(); LogF("==== ps5btx v0.10.6 start");
+    LogOpen(); LogF("==== ps5btx v0.10.7 start");
     for (ULONG i = 0; i < WdfCmResourceListGetCount(tr); i++) {
         PCM_PARTIAL_RESOURCE_DESCRIPTOR d = WdfCmResourceListGetDescriptor(tr, i);
         if (d->Type == CmResourceTypeMemory && !gXhci && d->u.Memory.Length >= 0x130000) {
@@ -952,6 +998,9 @@ static NTSTATUS PrepareHw(WDFDEVICE dev, WDFCMRESLIST raw, WDFCMRESLIST tr)
     if (!gChip) { FreeAll(); return STATUS_DEVICE_CONFIGURATION_ERROR; }
     if (PhyInit() || XhciStart() || DeviceUp()) { LogF("start failed"); FreeAll(); return STATUS_DEVICE_NOT_READY; }
     if (gVid == 0x0E8D) MtkBtInit(1);
+    if (!gRunning || !gSlot || !gOutBuf || !gBulkOut.v || !gEp0.v || !gBuf) {
+        LogF("start: controller/rings incomplete after bt init"); FreeAll(); return STATUS_DEVICE_NOT_READY;
+    }
     {
         ULONG leFix = RegReadDword(L"Iw620LeFix", 1u);
         ULONG lkFix = RegReadDword(L"Iw620LinkKeyFix", 1u);
@@ -989,6 +1038,9 @@ static NTSTATUS D0Entry(WDFDEVICE dev, WDF_POWER_DEVICE_STATE prev)
     LogF("d0entry: resuming from D%d", (int)(prev - WdfPowerDeviceD0));
     if (PhyInit() || XhciStart() || DeviceUp()) { LogF("d0entry: failed"); return STATUS_DEVICE_NOT_READY; }
     if (gVid == 0x0E8D) MtkBtInit(1);
+    if (!gRunning || !gSlot || !gOutBuf || !gBulkOut.v || !gEp0.v || !gBuf) {
+        LogF("d0entry: controller/rings incomplete after bt init"); FreeRings(); return STATUS_DEVICE_NOT_READY;
+    }
     gStop = 0; HANDLE h; OBJECT_ATTRIBUTES oa; InitializeObjectAttributes(&oa, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
     NTSTATUS st = PsCreateSystemThread(&h, THREAD_ALL_ACCESS, &oa, NULL, NULL, PollThread, NULL);
     if (NT_SUCCESS(st)) { ObReferenceObjectByHandle(h, THREAD_ALL_ACCESS, *PsThreadType, KernelMode, (PVOID *)&gThread, NULL); ZwClose(h); }

@@ -513,14 +513,26 @@ if (Test-Path $DriversDir) {
                 }
                 if (-not $gpuChanged) {
                     try {
-                        $drvRepo = Get-ChildItem "$env:SystemRoot\System32\DriverStore\FileRepository\ps5gpu.inf_amd64_*" -Directory -ErrorAction SilentlyContinue |
-                            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+                        $drvRepo = $null
+                        foreach ($ck in @(Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\000*' -ErrorAction SilentlyContinue)) {
+                            $umdVal = ((Get-ItemProperty -LiteralPath $ck.PSPath -Name UserModeDriverName -ErrorAction SilentlyContinue).UserModeDriverName -join ';')
+                            if ($umdVal -match '(ps5gpu\.inf_amd64_[0-9a-f]+)') {
+                                $cand = Join-Path "$env:SystemRoot\System32\DriverStore\FileRepository" $Matches[1]
+                                if (Test-Path -LiteralPath $cand) { $drvRepo = Get-Item -LiteralPath $cand; break }
+                            }
+                        }
+                        if (-not $drvRepo) {
+                            $drvRepo = Get-ChildItem "$env:SystemRoot\System32\DriverStore\FileRepository\ps5gpu.inf_amd64_*" -Directory -ErrorAction SilentlyContinue |
+                                Sort-Object LastWriteTime -Descending | Select-Object -First 1
+                        }
                         if (-not $drvRepo) {
                             $gpuChanged = $true
                         } else {
-                            foreach ($uRel in @('desktop\bc250d3d_router.dll', 'd3d11\amdgpu_wddm_d3d11.dll', 'd3d11\amdgpu_wddm_d3d1132.dll', 'd3d12\amdgpu_wddm_d3d12.dll')) {
-                                $sU = Join-Path $inf.DirectoryName $uRel; $dU = Join-Path $drvRepo.FullName $uRel
-                                if ((Test-Path -LiteralPath $sU) -and (-not (Test-Path -LiteralPath $dU) -or (Get-FileHash -LiteralPath $sU).Hash -ne (Get-FileHash -LiteralPath $dU).Hash)) {
+                            $pkgBaseLen = $inf.DirectoryName.TrimEnd('\').Length + 1
+                            foreach ($sFile in @(Get-ChildItem -LiteralPath $inf.DirectoryName -Recurse -File -Filter '*.dll' -ErrorAction SilentlyContinue)) {
+                                $uRel = $sFile.FullName.Substring($pkgBaseLen)
+                                $dU = Join-Path $drvRepo.FullName $uRel
+                                if (-not (Test-Path -LiteralPath $dU) -or (Get-FileHash -LiteralPath $sFile.FullName).Hash -ne (Get-FileHash -LiteralPath $dU).Hash) {
                                     $gpuChanged = $true; break
                                 }
                             }
@@ -629,6 +641,21 @@ if (Test-Path $DriversDir) {
                 if (-not $pwrDevs.Count) { $script:DriversInstalled++ }
             }
         } elseif (($p.ExitCode -eq 0 -or $p.ExitCode -eq 3010 -or $p.ExitCode -eq 259) -and $gpuDevs.Count) {
+            $pubOem = if ($out -match '\b(oem\d+\.inf)\b') { $Matches[1].ToLower() } else { '' }
+            if ($pubOem) {
+                foreach ($oldInf in @(Get-ChildItem "$env:SystemRoot\INF\oem*.inf" -ErrorAction SilentlyContinue)) {
+                    if ($oldInf.Name.ToLower() -eq $pubOem) { continue }
+                    try {
+                        $infTxt = Get-Content -LiteralPath $oldInf.FullName -Raw -ErrorAction SilentlyContinue
+                        if ($infTxt -match 'bc250kmd') {
+                            $dp = Start-Process -FilePath "$env:SystemRoot\System32\pnputil.exe" -ArgumentList "/delete-driver $($oldInf.Name) /force" -NoNewWindow -PassThru
+                            $null = $dp.Handle
+                            if ($dp.WaitForExit(30000)) { $dp.WaitForExit() } else { try { $dp.Kill() } catch { } }
+                            LogOk "  Removed superseded GPU package $($oldInf.Name) before binding $pubOem (exit $($dp.ExitCode))"
+                        }
+                    } catch { }
+                }
+            }
             foreach ($d in $gpuDevs) {
                 if (Set-ReinstallAtBoot $d.InstanceId) { LogOk "  $($d.InstanceId): GPU driver put in at the next start (no display restart now)" }
                 else { LogWarn "  $($d.InstanceId): could not set the reinstall flag - the GPU stays on the old driver" }

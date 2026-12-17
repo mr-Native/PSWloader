@@ -258,6 +258,7 @@
 #include <stdarg.h>
 #include "../../firmware/icc-power.h"
 #include "../../firmware/ps5-hdmi-mode-var.h"
+#include "../../firmware/flava3-frl.h"
 #include "ps5pwr-hotplug.h"
 #include "ps5pwr-sensors.h"
 #include "smu-mbox.h"
@@ -314,7 +315,7 @@ typedef struct { PS5PWR_GFXCLK_OUT b; ULONG query_mhz, freq_mhz; } PS5PWR_GFXCLK
 typedef struct { ULONG size, major, minor, patch, caps; } PS5PWR_VERSION_OUT;
 #define PS5PWR_VER_MAJOR 1u
 #define PS5PWR_VER_MINOR 36u
-#define PS5PWR_VER_PATCH 19u
+#define PS5PWR_VER_PATCH 20u
 #define PS5PWR_CAPS (0x10000000u | 0x8000000u | 0x4000000u | 0x2000000u | 0x1000000u | 0x800000u | 0x400000u | 0x200000u | 0x100000u | 0x08u | 0x10u | 0x20u | 0x40u | 0x80u | 0x100u | 0x200u | 0x400u | 0x800u | 0x1000u | 0x2000u | 0x4000u | 0x8000u | 0x10000u | 0x20000u | 0x40000u | 0x80000u)   /* v1.36.0: 0x1000000 per-core MP1 CPU P-states 0x0B/0x0C, 0x2000000 read-only PS5 hardware RTC, 0x4000000 VERDE HDR EDID strip, 0x8000000 PS5 hardware buzzer IOCTL, 0x10000000 VERDE hotplug storm guard */   /* v1.35.0: 0x800000 FLAVA3 native FRL 4K100/120 + high-refresh TMDS */   /* v1.27.0: 0x80000 GPU_FW (Viola WGPs / SMU block) */   /* v1.24.0: 0x40000 own LED mix (Led\Mix) */   /* v1.23.0: 0x20000 LED colour + brightness */   /* v1.22.0: 0x10000 CPU clock bridge */   /* v1.21.0: 0x8000 CpbDis cleared at start */   /* v1.18.0: 0x4000 hotplug FLAVA3+VERDE, on by default */   /* v1.17.0: 0x2000 PS5 Linux fan curve in the driver */   /* v1.16.0: 0x1000 warm restart left to the firmware */   /* v1.15.0: 0x400 op 21 boost window ceiling, 0x800 BAPM op 3 GFX CAC scale */   /* v1.14.0: 0x200 OC ops 7..20 */   /* v1.13: 0x100 hotplug pick + program */
 #define IOCTL_PS5PWR_RTC_READ     CTL_CODE(0x8002, 0x913, METHOD_BUFFERED, FILE_READ_ACCESS)  /* v1.36.0: read-only PS5 hardware RTC = 0x8002644c */
 #define IOCTL_PS5PWR_CORE_PSTATE  CTL_CODE(0x8002, 0x914, METHOD_BUFFERED, FILE_READ_ACCESS)  /* v1.36.0: live per-core MP1 P-state query = 0x80026450 */
@@ -2271,6 +2272,18 @@ static void s5_quiesce(PEXT e)
     KeSetEvent(&e->hp_wake, IO_NO_INCREMENT, FALSE);
     if (e->hp_thread && KeWaitForSingleObject(e->hp_thread, Executive, KernelMode, FALSE, &to) == STATUS_SUCCESS) {
         ObDereferenceObject(e->hp_thread); e->hp_thread = NULL;
+    }
+    /* v1.36.20 (GitHub #132): if FLAVA3 is running HDMI 2.1 FRL (4K100/4K120), cleanly stop FRL + clear SCDC 0x31=0
+     * before warm restart/shutdown so UEFI GOP never boots onto a sink/bridge stuck in YCbCr 4:2:2 FRL mode. */
+    if (e->mbox && e->hp.frl_active && e->hp.cfg.converter == PS5_HP_CONVERTER_FLAVA3) {
+        struct ps5_icc_io io;
+        icc_acquire(e);
+        icc_prepare(e);
+        icc_io(e, &io, 4000); io.relax = icc_relax_yield;
+        int cr = ps5_flava3_frl_cleanup(&e->hp.cfg, &io, &g_hp_packet, ps5_hp_note, &e->hp);
+        e->hp.frl_active = 0;
+        icc_release(e);
+        ps5_hp_log(e, "hotplug: S5 FLAVA3 FRL cleanup result %d", cr);
     }
     if (InterlockedExchange(&g_br_open, 0)) { (void)br_send(0, 0, 0); g_br_cur_p3 = g_br_cur_p2 = 0; }
     br_cores_reset_p0();

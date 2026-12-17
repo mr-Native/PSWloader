@@ -399,9 +399,9 @@ int ps5_hp_replay(struct ps5_hp *hp, const struct ps5_icc_io *io, struct ps5_hdm
         hp->c.replays++; hp->last_stage = 0;
         ps5_hp_log(hp->log_ctx, "hotplug: replay %u (attempt %u/%u, FLAVA3 FRL %ux%u %u kHz)",
                    hp->c.replays, hp->attempt + 1, PS5_HP_MAX_ATTEMPTS, hp->gen_t.h, hp->gen_t.v, hp->gen_t.clock_khz);
-        if (gate && gate(ctx, 0, 0, 0)) return PS5_HP_ABORT_STOP;
-        result = ps5_flava3_frl_program(&hp->cfg, io, packet, &hp->gen_t, ps5_hp_note, hp, hp->sleep_ms, hp->sleep_ctx, &step);
-        if (gate) gate(ctx, 0, 0, 1);
+        result = ps5_flava3_frl_program_gated(&hp->cfg, io, packet, &hp->gen_t, ps5_hp_note, hp,
+                                              hp->sleep_ms, hp->sleep_ctx, gate, ctx, &step);
+        if (result == -125) result = PS5_HP_ABORT_STOP;
         hp->frl_active = (result == 0);
         if (result) hp->last_stage = step;
         return result;
@@ -581,9 +581,9 @@ int ps5_hp_program_timing(struct ps5_hp *hp, const struct ps5_icc_io *io, struct
         hp->pending = 0;
         ps5_hp_log(hp->log_ctx, "hotplug: program FLAVA3 FRL for %ux%u %u kHz (VIC %u, sel %u)",
                    t->h, t->v, t->clock_khz, ps5_cea_vic_of(t), ps5_hdmi_frl_selector(t));
-        if (gate && gate(ctx, 0, 0, 0)) return PS5_HP_ABORT_STOP;
-        result = ps5_flava3_frl_program(&hp->cfg, io, packet, t, ps5_hp_note, hp, hp->sleep_ms, hp->sleep_ctx, &step);
-        if (gate) gate(ctx, 0, 0, 1);
+        result = ps5_flava3_frl_program_gated(&hp->cfg, io, packet, t, ps5_hp_note, hp,
+                                              hp->sleep_ms, hp->sleep_ctx, gate, ctx, &step);
+        if (result == -125) result = PS5_HP_ABORT_STOP;
         stages[0] = step; results[0] = result; *n = 1;
         if (!result) {
             hp->frl_active = 1; hp->generic = 1; hp->gen_t = *t; zero(&hp->gen_x, sizeof(hp->gen_x));
@@ -591,11 +591,6 @@ int ps5_hp_program_timing(struct ps5_hp *hp, const struct ps5_icc_io *io, struct
             hp->source = PS5_HP_SRC_PROGRAM;
             ps5_hp_log(hp->log_ctx, "hotplug: FLAVA3 FRL %ux%u %u kHz active", t->h, t->v, t->clock_khz);
         } else {
-            if (step >= 12u && (!gate || !gate(ctx, 0, 7, 0))) {
-                (void)ps5_flava3_frl_cleanup(&hp->cfg, io, packet, ps5_hp_note, hp);
-                if (gate) gate(ctx, 0, 7, 1);
-                ps5_hp_log(hp->log_ctx, "hotplug: FLAVA3 FRL cleanup after step %u failure", step);
-            }
             hp->frl_active = 0; hp->last_stage = step;
             ps5_hp_log(hp->log_ctx, "hotplug: FLAVA3 FRL failed at step %u (%d)", step, result);
         }

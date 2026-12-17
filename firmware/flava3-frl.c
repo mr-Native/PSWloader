@@ -231,27 +231,42 @@ static int upload_sdr_drm(const struct ps5_icc_io *io, struct ps5_hdmi_commands 
     return ps5_hdmi_commands_submit(io, pkt, note, note_ctx);
 }
 
-int ps5_flava3_frl_cleanup(const struct ps5_hdmi_config *c, const struct ps5_icc_io *io,
-                           struct ps5_hdmi_commands *pkt, ps5_icc_notification note, void *note_ctx) {
+int ps5_flava3_frl_cleanup_gated(const struct ps5_hdmi_config *c, const struct ps5_icc_io *io,
+                                 struct ps5_hdmi_commands *pkt, ps5_icc_notification note, void *note_ctx,
+                                 ps5_frl_gate gate, void *gate_ctx) {
     (void)c;
     if (!io || !pkt) return -1;
-    int first = ps5_icc_query_events(io, 2, 0x1f, 0, 0, 0, 0, 0, note, note_ctx);
-    int r = submit_raw(io, pkt, msg_disable_encode, sizeof(msg_disable_encode), note, note_ctx);
+    unsigned tx = 0;
+    int first = 0, r = 0;
+#define GATED_TX(st, expr) do { \
+    if (gate && gate(gate_ctx, tx, (st), 0)) { r = -125; } \
+    else { r = (expr); if (gate) gate(gate_ctx, tx, (st), 1); tx++; } \
+} while (0)
+    GATED_TX(7, ps5_icc_query_events(io, 2, 0x1f, 0, 0, 0, 0, 0, note, note_ctx));
+    first = r;
+    GATED_TX(7, submit_raw(io, pkt, msg_disable_encode, sizeof(msg_disable_encode), note, note_ctx));
     if (!first) first = r;
     if (!r) {
         if (!ps5_flava3_frl_scdc_write_stopped_pkt(0x31, 0x00, pkt)) {
-            r = ps5_hdmi_commands_submit(io, pkt, note, note_ctx);
+            GATED_TX(7, ps5_hdmi_commands_submit(io, pkt, note, note_ctx));
             if (!first) first = r;
         }
     }
+#undef GATED_TX
     return first;
 }
 
-int ps5_flava3_frl_program(const struct ps5_hdmi_config *c, const struct ps5_icc_io *io,
-                           struct ps5_hdmi_commands *pkt, const struct ps5_timing *t,
-                           ps5_icc_notification note, void *note_ctx,
-                           ps5_frl_sleep_ms sleep_fn, void *sleep_ctx,
-                           unsigned *last_step) {
+int ps5_flava3_frl_cleanup(const struct ps5_hdmi_config *c, const struct ps5_icc_io *io,
+                           struct ps5_hdmi_commands *pkt, ps5_icc_notification note, void *note_ctx) {
+    return ps5_flava3_frl_cleanup_gated(c, io, pkt, note, note_ctx, 0, 0);
+}
+
+int ps5_flava3_frl_program_gated(const struct ps5_hdmi_config *c, const struct ps5_icc_io *io,
+                                 struct ps5_hdmi_commands *pkt, const struct ps5_timing *t,
+                                 ps5_icc_notification note, void *note_ctx,
+                                 ps5_frl_sleep_ms sleep_fn, void *sleep_ctx,
+                                 ps5_frl_gate gate, void *gate_ctx,
+                                 unsigned *last_step) {
     if (last_step) *last_step = 0;
     if (!c || !io || !pkt || !t || c->converter != 2) return -1;
     uint8_t vic = ps5_cea_vic_of(t);
@@ -259,40 +274,48 @@ int ps5_flava3_frl_program(const struct ps5_hdmi_config *c, const struct ps5_icc
     if (!vic || !sel) return -1;
 
     int r = 0;
-    unsigned step = 0;
-#define STEP(expr) do { step++; r = (expr); if (r) goto fail; } while (0)
+    unsigned step = 0, tx = 0;
+#define STEP_TX(expr) do { \
+    step++; \
+    if (gate && gate(gate_ctx, tx, step, 0)) { r = -125; goto fail; } \
+    r = (expr); \
+    if (gate) gate(gate_ctx, tx, step, 1); \
+    tx++; \
+    if (r) goto fail; \
+} while (0)
 
-    STEP(submit_raw(io, pkt, msg_audio_mute, sizeof(msg_audio_mute), note, note_ctx));          /* 1 */
-    STEP(submit_raw(io, pkt, msg_hdcp_mode_3, sizeof(msg_hdcp_mode_3), note, note_ctx));        /* 2 */
-    STEP(ps5_icc_query_events(io, 2, 0x1f, 0, 0, 0, 0, 0, note, note_ctx));                     /* 3 */
-    STEP(submit_raw(io, pkt, msg_disable_encode, sizeof(msg_disable_encode), note, note_ctx));  /* 4 */
-    STEP(ps5_flava3_prepare_stage(c, 0, pkt) ? -1 : ps5_hdmi_commands_submit(io, pkt, note, note_ctx)); /* 5: ISR */
-    STEP(ps5_flava3_prepare_stage(c, 1, pkt) ? -1 : ps5_hdmi_commands_submit(io, pkt, note, note_ctx)); /* 6: DP */
-    STEP(submit_raw(io, pkt, msg_vsync, sizeof(msg_vsync), note, note_ctx));                    /* 7 */
-    STEP(submit_raw(io, pkt, msg_audio_mute, sizeof(msg_audio_mute), note, note_ctx));          /* 8 */
-    STEP(submit_raw(io, pkt, msg_scdc_read_prep, sizeof(msg_scdc_read_prep), note, note_ctx));  /* 9 */
+    STEP_TX(submit_raw(io, pkt, msg_audio_mute, sizeof(msg_audio_mute), note, note_ctx));          /* 1 */
+    STEP_TX(submit_raw(io, pkt, msg_hdcp_mode_3, sizeof(msg_hdcp_mode_3), note, note_ctx));        /* 2 */
+    STEP_TX(ps5_icc_query_events(io, 2, 0x1f, 0, 0, 0, 0, 0, note, note_ctx));                     /* 3 */
+    STEP_TX(submit_raw(io, pkt, msg_disable_encode, sizeof(msg_disable_encode), note, note_ctx));  /* 4 */
+    STEP_TX(ps5_flava3_prepare_stage(c, 0, pkt) ? -1 : ps5_hdmi_commands_submit(io, pkt, note, note_ctx)); /* 5: ISR */
+    STEP_TX(ps5_flava3_prepare_stage(c, 1, pkt) ? -1 : ps5_hdmi_commands_submit(io, pkt, note, note_ctx)); /* 6: DP */
+    STEP_TX(submit_raw(io, pkt, msg_vsync, sizeof(msg_vsync), note, note_ctx));                    /* 7 */
+    STEP_TX(submit_raw(io, pkt, msg_audio_mute, sizeof(msg_audio_mute), note, note_ctx));          /* 8 */
+    STEP_TX(submit_raw(io, pkt, msg_scdc_read_prep, sizeof(msg_scdc_read_prep), note, note_ctx));  /* 9 */
     {
         uint8_t tmds_cfg = 0;
-        STEP(ps5_hdmi_register_read(io, 0x7c00, 1, &tmds_cfg, note, note_ctx));                 /* 10 */
+        STEP_TX(ps5_hdmi_register_read(io, 0x7c00, 1, &tmds_cfg, note, note_ctx));                 /* 10 */
         if (tmds_cfg) {
-            STEP(ps5_flava3_frl_scdc_write_stopped_pkt(0x20, 0x00, pkt) ? -1 :
-                 ps5_hdmi_commands_submit(io, pkt, note, note_ctx));                            /* 11 */
+            STEP_TX(ps5_flava3_frl_scdc_write_stopped_pkt(0x20, 0x00, pkt) ? -1 :
+                    ps5_hdmi_commands_submit(io, pkt, note, note_ctx));                            /* 11 */
         }
     }
-    STEP(submit_raw(io, pkt, msg_pre, sizeof(msg_pre), note, note_ctx));                        /* 12 */
-    STEP(submit_raw(io, pkt, msg_link_training, sizeof(msg_link_training), note, note_ctx));    /* 13 */
-    STEP(ps5_flava3_frl_basic_video_pkt(c, vic, sel, pkt) ? -1 :
-         ps5_hdmi_commands_submit(io, pkt, note, note_ctx));                                    /* 14 */
-    STEP(submit_raw(io, pkt, msg_phy_1st, sizeof(msg_phy_1st), note, note_ctx));                /* 15 */
-    STEP(submit_raw(io, pkt, msg_phy_2nd, sizeof(msg_phy_2nd), note, note_ctx));                /* 16 */
-    STEP(upload_sdr_drm(io, pkt, note, note_ctx));                                              /* 17 */
-    STEP(submit_raw(io, pkt, msg_spd, sizeof(msg_spd), note, note_ctx));                        /* 18 */
-    STEP(ps5_flava3_frl_video_sequence_pkt(vic, pkt) ? -1 :
-         ps5_hdmi_commands_submit(io, pkt, note, note_ctx));                                    /* 19 */
-    STEP(submit_raw(io, pkt, msg_mask_7203, sizeof(msg_mask_7203), note, note_ctx));            /* 20 */
-    STEP(submit_raw(io, pkt, msg_frl_start, sizeof(msg_frl_start), note, note_ctx));            /* 21 */
-    STEP(submit_raw(io, pkt, msg_spd, sizeof(msg_spd), note, note_ctx));                        /* 22 */
+    STEP_TX(submit_raw(io, pkt, msg_pre, sizeof(msg_pre), note, note_ctx));                        /* 12 */
+    STEP_TX(submit_raw(io, pkt, msg_link_training, sizeof(msg_link_training), note, note_ctx));    /* 13 */
+    STEP_TX(ps5_flava3_frl_basic_video_pkt(c, vic, sel, pkt) ? -1 :
+            ps5_hdmi_commands_submit(io, pkt, note, note_ctx));                                    /* 14 */
+    STEP_TX(submit_raw(io, pkt, msg_phy_1st, sizeof(msg_phy_1st), note, note_ctx));                /* 15 */
+    STEP_TX(submit_raw(io, pkt, msg_phy_2nd, sizeof(msg_phy_2nd), note, note_ctx));                /* 16 */
+    STEP_TX(upload_sdr_drm(io, pkt, note, note_ctx));                                              /* 17 */
+    STEP_TX(submit_raw(io, pkt, msg_spd, sizeof(msg_spd), note, note_ctx));                        /* 18 */
+    STEP_TX(ps5_flava3_frl_video_sequence_pkt(vic, pkt) ? -1 :
+            ps5_hdmi_commands_submit(io, pkt, note, note_ctx));                                    /* 19 */
+    STEP_TX(submit_raw(io, pkt, msg_mask_7203, sizeof(msg_mask_7203), note, note_ctx));            /* 20 */
+    STEP_TX(submit_raw(io, pkt, msg_frl_start, sizeof(msg_frl_start), note, note_ctx));            /* 21 */
+    STEP_TX(submit_raw(io, pkt, msg_spd, sizeof(msg_spd), note, note_ctx));                        /* 22 */
 
+    /* Release-friendly settle: icc_lock is NOT held during the 1000 ms post-start wait or 0x7019 polls. */
     if (sleep_fn) sleep_fn(sleep_ctx, 1000);
     /* Wait up to 3000 ms for 0x7019 bit 6 (FRL trained & active) */
     {
@@ -300,7 +323,10 @@ int ps5_flava3_frl_program(const struct ps5_hdmi_config *c, const struct ps5_icc
         int up = 0;
         step++; /* 23 */
         for (unsigned w = 0; w <= 3000; w += 100) {
+            if (gate && gate(gate_ctx, tx, step, 0)) { r = -125; goto fail; }
             r = ps5_hdmi_register_read(io, 0x7019, 1, &link, note, note_ctx);
+            if (gate) gate(gate_ctx, tx, step, 1);
+            tx++;
             if (r) goto fail;
             if (link & 0x40) { up = 1; break; }
             if (w < 3000 && sleep_fn) sleep_fn(sleep_ctx, 100);
@@ -308,25 +334,35 @@ int ps5_flava3_frl_program(const struct ps5_hdmi_config *c, const struct ps5_icc
         if (!up) { r = -110; goto fail; }
     }
     /* Video unmute (stage 11: 0x705f = 0) */
-    STEP(ps5_flava3_video_stage(c, 11, pkt) ? -1 : ps5_hdmi_commands_submit(io, pkt, note, note_ctx)); /* 24 */
+    STEP_TX(ps5_flava3_video_stage(c, 11, pkt) ? -1 : ps5_hdmi_commands_submit(io, pkt, note, note_ctx)); /* 24 */
     /* Verify FRL link active and video unmuted */
     {
         uint8_t link = 0, mute = 0;
         step++; /* 25 */
+        if (gate && gate(gate_ctx, tx, step, 0)) { r = -125; goto fail; }
         r = ps5_hdmi_register_read(io, 0x7019, 1, &link, note, note_ctx);
-        if (r) goto fail;
-        r = ps5_hdmi_register_read(io, 0x705f, 1, &mute, note, note_ctx);
+        if (!r) r = ps5_hdmi_register_read(io, 0x705f, 1, &mute, note, note_ctx);
+        if (gate) gate(gate_ctx, tx, step, 1);
+        tx++;
         if (r) goto fail;
         if (!(link & 0x40) || (mute & 0x80)) { r = -5; goto fail; }
     }
     /* Audio config + audio unmute (stages 12 & 13) */
-    STEP(ps5_flava3_video_stage(c, 12, pkt) ? -1 : ps5_hdmi_commands_submit(io, pkt, note, note_ctx)); /* 26 */
-    STEP(ps5_flava3_video_stage(c, 13, pkt) ? -1 : ps5_hdmi_commands_submit(io, pkt, note, note_ctx)); /* 27 */
+    STEP_TX(ps5_flava3_video_stage(c, 12, pkt) ? -1 : ps5_hdmi_commands_submit(io, pkt, note, note_ctx)); /* 26 */
+    STEP_TX(ps5_flava3_video_stage(c, 13, pkt) ? -1 : ps5_hdmi_commands_submit(io, pkt, note, note_ctx)); /* 27 */
     return 0;
 
 fail:
     if (last_step) *last_step = step;
-    (void)ps5_flava3_frl_cleanup(c, io, pkt, note, note_ctx);
+    if (r != -125) (void)ps5_flava3_frl_cleanup_gated(c, io, pkt, note, note_ctx, gate, gate_ctx);
     return r;
-#undef STEP
+#undef STEP_TX
+}
+
+int ps5_flava3_frl_program(const struct ps5_hdmi_config *c, const struct ps5_icc_io *io,
+                           struct ps5_hdmi_commands *pkt, const struct ps5_timing *t,
+                           ps5_icc_notification note, void *note_ctx,
+                           ps5_frl_sleep_ms sleep_fn, void *sleep_ctx,
+                           unsigned *last_step) {
+    return ps5_flava3_frl_program_gated(c, io, pkt, t, note, note_ctx, sleep_fn, sleep_ctx, 0, 0, last_step);
 }
