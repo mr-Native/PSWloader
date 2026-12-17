@@ -486,11 +486,14 @@ function Fix-Filter([string]$Key) {   # m2filter / usbbot: PSWloader Watch sets 
                 Where-Object { @((Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Enum\$($_.InstanceId)" -Name LowerFilters -ErrorAction SilentlyContinue).LowerFilters) -notcontains 'ps5nvmsi' }).Count -eq 0 }
     $what = 'filter set on the SSD'
   } else {
-    $cause = 'USB disks use UAS without verified 1-MSI xHCI pinning (or hit UASP resets), which can crash the PS5 USB stack'
+    $cause = 'USB disks use Native UASP without explicit opt-in or without verified 1-MSI xHCI pinning (or hit UASP resets)'
     $test = {
+      $nuF = (Get-ItemProperty 'HKLM:\SOFTWARE\PSWloader' -Name UsbNativeUasp -ErrorAction SilentlyContinue).UsbNativeUasp
+      $fbF = (Get-ItemProperty 'HKLM:\SOFTWARE\PSWloader' -Name UsbForceBot -ErrorAction SilentlyContinue).UsbForceBot
+      $ufF = (Get-ItemProperty 'HKLM:\SOFTWARE\PSWloader' -Name UsbUaspFallback -ErrorAction SilentlyContinue).UsbUaspFallback
       $uipF = [string](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\UASPStor' -Name ImagePath -ErrorAction SilentlyContinue).ImagePath
       if ($uipF -match '(?i)\\pswbot\.sys$') { return $true }
-      if ($uipF -match '(?i)\\uaspstor\.sys$') {
+      if ($uipF -match '(?i)\\uaspstor\.sys$' -and $nuF -eq 1 -and $fbF -ne 1 -and $ufF -ne 1) {
         $all1MsiF = (@(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'PCI\*' -and @($_.CompatibleID) -contains 'PCI\CC_0C0330' } |
           Where-Object { (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Enum\$($_.InstanceId)" -Name Service -ErrorAction SilentlyContinue).Service -eq 'USBXHCI' } |
           Where-Object { $m = 0; try { $m = [int](Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName 'DEVPKEY_PciDevice_InterruptMessageMaximum' -ErrorAction Stop).Data } catch { }; $m -gt 1 } |
@@ -499,7 +502,7 @@ function Fix-Filter([string]$Key) {   # m2filter / usbbot: PSWloader Watch sets 
       }
       $false
     }
-    $what = 'USB xHCI 1-MSI / disk mode updated'
+    $what = 'USB xHCI 1-MSI / safe BOT mode updated'
   }
   $w = Invoke-Watch
   if (& $test) { return New-FixResult $cause "PSWloader Watch ran - $what" 'restart' $NextRestart }
@@ -664,6 +667,70 @@ function Fix-ServiceCrashes($c) {
   } catch {
     return New-FixResult ([string]$c.detail) "could not save the clear timestamp ($($_.Exception.Message))" 'failed' $NextZip
   }
+}
+
+function Fix-CpuClamp {
+  $stp = Get-ItemProperty 'HKLM:\SYSTEM\Setup' -ErrorAction SilentlyContinue
+  if (-not $stp -or [int]$stp.SystemSetupInProgress -ne 0 -or [int]$stp.OOBEInProgress -ne 0) {
+    return New-FixResult 'Windows Setup is still marked in progress' 'nothing changed' 'manual' $NextZip
+  }
+  $removed = New-Object System.Collections.Generic.List[string]
+  $esps = @(Get-Partition -ErrorAction SilentlyContinue | Where-Object { [string]$_.GptType -eq '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' -or $_.IsSystem })
+  $mounted = @()
+  try {
+    foreach ($p in $esps) {
+      $root = $null; $temp = $false
+      if ($p.DriveLetter -and $p.DriveLetter -ne [char]0 -and (Test-Path -LiteralPath "$($p.DriveLetter):\")) { $root = "$($p.DriveLetter):" }
+      else {
+        foreach ($c in [char[]]'SRQPONMLKJIHGT') {
+          if (Test-Path -LiteralPath "${c}:\") { continue }
+          try { Add-PartitionAccessPath -DiskNumber $p.DiskNumber -PartitionNumber $p.PartitionNumber -AccessPath "${c}:\" -ErrorAction Stop; Start-Sleep -Milliseconds 150 } catch { break }
+          if (Test-Path -LiteralPath "${c}:\") { $root = "${c}:"; $temp = $true }
+          break
+        }
+      }
+      if (-not $root) { continue }
+      if ($temp) { $mounted += @{ Disk = $p.DiskNumber; Part = $p.PartitionNumber; Root = $root } }
+      foreach ($sf in @('installing.flag', 'stage2-done.flag', 'stage2-cks-try.flag', 'stage2-1cpu-tries.txt')) {
+        $sfp = "$root\PSWloader\$sf"
+        if (Test-Path -LiteralPath $sfp) {
+          Remove-Item -LiteralPath $sfp -Force -ErrorAction SilentlyContinue
+          if (-not (Test-Path -LiteralPath $sfp)) { $removed.Add("$sf (disk $($p.DiskNumber) part $($p.PartitionNumber))") }
+        }
+      }
+    }
+    if (-not $esps.Count) {
+      foreach ($c in [char[]]'SRQPO') {
+        if (-not (Test-Path -LiteralPath "${c}:\")) {
+          & mountvol.exe "${c}:" /S 2>&1 | Out-Null
+          if (Test-Path -LiteralPath "${c}:\") {
+            foreach ($sf in @('installing.flag', 'stage2-done.flag', 'stage2-cks-try.flag', 'stage2-1cpu-tries.txt')) {
+              $sfp = "${c}:\PSWloader\$sf"
+              if (Test-Path -LiteralPath $sfp) {
+                Remove-Item -LiteralPath $sfp -Force -ErrorAction SilentlyContinue
+                if (-not (Test-Path -LiteralPath $sfp)) { $removed.Add("$sf (mountvol)") }
+              }
+            }
+            & mountvol.exe "${c}:" /D 2>&1 | Out-Null
+          }
+          break
+        }
+      }
+    }
+  } finally {
+    foreach ($m in $mounted) {
+      try { Remove-PartitionAccessPath -DiskNumber $m.Disk -PartitionNumber $m.Part -AccessPath "$($m.Root)\" -ErrorAction SilentlyContinue } catch { }
+    }
+  }
+  $cpus = [Environment]::ProcessorCount
+  $cause = "stale Stage-2 installation flag on the EFI partition clamped Windows to $cpus of 16 CPU cores"
+  if ($removed.Count) {
+    return New-FixResult $cause ("removed " + ($removed -join ', ')) 'restart' $NextRestart
+  }
+  if ($cpus -lt 8) {
+    return New-FixResult $cause 'no Stage-2 flags found on EFI partitions, but Windows still sees fewer than 8 CPUs' 'restart' $NextRestart
+  }
+  New-FixResult 'all CPU cores are already active' 'nothing changed' 'fixed' ''
 }
 
 function Fix-BootPart {
@@ -1261,6 +1328,7 @@ function Invoke-Fix($c) {
     'hdmiaudio' { return Fix-HdmiAudio }
     'freespace' { return Fix-FreeSpace }
     'hardware' { return Fix-Hardware }
+    'cpuclamp' { return Fix-CpuClamp }
     'crashes' { return Fix-Crashes $c }
     'servicecrashes' { return Fix-ServiceCrashes $c }
     'bootpart' { return Fix-BootPart }
@@ -1272,7 +1340,7 @@ function Invoke-Fix($c) {
   New-FixResult "no automatic repair for '$($c.fix)'" 'nothing changed' 'manual' $NextUpdater }
 
 # ---------------------------------------------------------------- run
-$Order = @{ bootpart = 0; hardware = 1; cks = 2; signeddrivers = 3; testsigning = 4; driver = 5; device = 6; netmsi = 7; displaymode = 8; m2filter = 9; usbbot = 10; watchtask = 11; task = 12; service = 13; network = 14; freespace = 15; hdmiaudio = 16; pcvr = 17; crashes = 18; servicecrashes = 19 }
+$Order = @{ bootpart = 0; cpuclamp = 1; hardware = 2; cks = 3; signeddrivers = 4; testsigning = 5; driver = 6; device = 7; netmsi = 8; displaymode = 9; m2filter = 10; usbbot = 11; watchtask = 12; task = 13; service = 14; network = 15; freespace = 16; hdmiaudio = 17; pcvr = 18; crashes = 19; servicecrashes = 20 }
 try {
   L '--- troubleshooting started'
   P 5 'Reading the last check'

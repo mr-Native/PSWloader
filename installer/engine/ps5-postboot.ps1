@@ -19,6 +19,65 @@
 $ErrorActionPreference = 'Stop'
 $log = 'C:\ps5-work\ps5-postboot.log'; New-Item -ItemType Directory -Force C:\ps5-work | Out-Null
 function L($m) { Add-Content $log ('{0:o} {1}' -f (Get-Date), $m) }
+# v1.4-PRE1.4 (#140): clear stale Stage-2 flags on ESP immediately on normal desktop boot BEFORE any slow PnP/CIM work
+# (so a stale installing.flag from WinPE can never survive a 1-CPU boot timeout).
+try {
+  $stp = Get-ItemProperty 'HKLM:\SYSTEM\Setup' -ErrorAction SilentlyContinue
+  if ($stp -and [int]$stp.SystemSetupInProgress -eq 0 -and [int]$stp.OOBEInProgress -eq 0) {
+    $sysDisk = try { (Get-Partition -DriveLetter $env:SystemDrive[0] -ErrorAction Stop).DiskNumber } catch { -1 }
+    $esps = @(Get-Partition -ErrorAction SilentlyContinue | Where-Object { [string]$_.GptType -eq '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' -or $_.IsSystem })
+    $mounted = @()
+    try {
+      foreach ($p in $esps) {
+        $root = $null; $temp = $false
+        if ($p.DriveLetter -and $p.DriveLetter -ne [char]0 -and (Test-Path -LiteralPath "$($p.DriveLetter):\")) { $root = "$($p.DriveLetter):" }
+        else {
+          foreach ($c in [char[]]'SRQPONMLKJIHGT') {
+            if (Test-Path -LiteralPath "${c}:\") { continue }
+            try { Add-PartitionAccessPath -DiskNumber $p.DiskNumber -PartitionNumber $p.PartitionNumber -AccessPath "${c}:\" -ErrorAction Stop; Start-Sleep -Milliseconds 150 } catch { break }
+            if (Test-Path -LiteralPath "${c}:\") { $root = "${c}:"; $temp = $true }
+            break
+          }
+        }
+        if (-not $root) { continue }
+        if ($temp) { $mounted += @{ Disk = $p.DiskNumber; Part = $p.PartitionNumber; Root = $root } }
+        $mine = (Test-Path -LiteralPath "$root\PS5UEFI.CFG") -or (Test-Path -LiteralPath "$root\PSWloader") -or
+                (($p.DiskNumber -eq $sysDisk) -and (Test-Path -LiteralPath "$root\EFI\Microsoft\Boot\bootmgfw.efi"))
+        if (-not $mine) { continue }
+        foreach ($sf in @('installing.flag', 'stage2-done.flag', 'stage2-cks-try.flag', 'stage2-1cpu-tries.txt')) {
+          $sfp = "$root\PSWloader\$sf"
+          if (Test-Path -LiteralPath $sfp) {
+            Remove-Item -LiteralPath $sfp -Force -ErrorAction SilentlyContinue
+            L "stage2-cleanup: removed stale \PSWloader\$sf on disk $($p.DiskNumber) part $($p.PartitionNumber)"
+          }
+        }
+      }
+      if (-not $esps.Count) {
+        $mvChar = $null
+        foreach ($c in [char[]]'SRQPO') {
+          if (-not (Test-Path -LiteralPath "${c}:\")) {
+            & mountvol.exe "${c}:" /S 2>&1 | Out-Null
+            if (Test-Path -LiteralPath "${c}:\") { $mvChar = "${c}:"; break }
+          }
+        }
+        if ($mvChar) {
+          foreach ($sf in @('installing.flag', 'stage2-done.flag', 'stage2-cks-try.flag', 'stage2-1cpu-tries.txt')) {
+            $sfp = "$mvChar\PSWloader\$sf"
+            if (Test-Path -LiteralPath $sfp) {
+              Remove-Item -LiteralPath $sfp -Force -ErrorAction SilentlyContinue
+              L "stage2-cleanup: removed stale \PSWloader\$sf via mountvol $mvChar"
+            }
+          }
+          & mountvol.exe $mvChar /D 2>&1 | Out-Null
+        }
+      }
+    } finally {
+      foreach ($m in $mounted) {
+        try { Remove-PartitionAccessPath -DiskNumber $m.Disk -PartitionNumber $m.Part -AccessPath "$($m.Root)\" -ErrorAction SilentlyContinue } catch { }
+      }
+    }
+  }
+} catch { L "stage2-cleanup: $($_.Exception.Message)" }
 try {   # 5. v1.0.3: USB hubs and input devices stay powered
   $uk = 'HKLM:\SYSTEM\CurrentControlSet\Services\USB'
   if (-not (Test-Path $uk)) { New-Item $uk -Force | Out-Null }
@@ -54,8 +113,33 @@ try {
   })
   $desk = @(Get-Process explorer -ErrorAction SilentlyContinue).Count -gt 0
   $old = (Get-ItemProperty $d -ErrorAction SilentlyContinue).UnconfirmedStarts
+  # v1.4-PRE1.4 (#99): keep user's 40 CU opt-in across GPU driver updates (new StateV2 generation starts without CuMode)
+  # unless the driver fell back via CuModeClosedReason or the user is in Efficiency preset.
+  try {
+    $cuP0 = Get-ItemProperty $d -ErrorAction SilentlyContinue
+    $pswK = 'HKLM:\SOFTWARE\PSWloader'
+    if ($cuP0 -and $null -ne $cuP0.CuModeClosedReason) {
+      if (Test-Path $pswK) { New-ItemProperty -Path $pswK -Name 'CuUnlock' -PropertyType DWord -Value 0 -Force | Out-Null }
+    } elseif ($cuP0 -and $cuP0.CuMode -eq 40) {
+      if (-not (Test-Path $pswK)) { New-Item -Path $pswK -Force | Out-Null }
+      if ((Get-ItemProperty -Path $pswK -Name 'CuUnlock' -ErrorAction SilentlyContinue).CuUnlock -ne 1) {
+        New-ItemProperty -Path $pswK -Name 'CuUnlock' -PropertyType DWord -Value 1 -Force | Out-Null
+      }
+    } elseif ($cuP0 -and $null -eq $cuP0.CuMode) {
+      $cuOpt = (Get-ItemProperty -Path $pswK -Name 'CuUnlock' -ErrorAction SilentlyContinue).CuUnlock
+      if ($cuOpt -eq 1) {
+        $pwrPr = ''
+        try { $pwrPr = [string](Get-Content 'C:\ProgramData\PSWloader\dashboard\power-state.json' -Raw -ErrorAction Stop | ConvertFrom-Json).powerPreset } catch { }
+        if ($pwrPr -ne 'efficiency') {
+          New-ItemProperty -Path $d -Name 'CuMode' -PropertyType DWord -Value 40 -Force | Out-Null
+          L "cumode: restored 40 CU opt-in on new StateV2 generation $a (active at next start)"
+        }
+      }
+    }
+  } catch { }
   if ($gpu.Count -and $gpu[0].Status -eq 'OK') {
     New-ItemProperty $d -Name UnconfirmedStarts -PropertyType DWord -Value 0 -Force | Out-Null
+    New-ItemProperty $d -Name BootGuardAutoRetry -PropertyType DWord -Value 0 -Force | Out-Null
     try {
       $srRes = [string](Get-ItemProperty "$d\StartRecord" -Name Result -ErrorAction SilentlyContinue).Result
       $cuP = Get-ItemProperty $d -ErrorAction SilentlyContinue
@@ -67,24 +151,32 @@ try {
       }
     } catch { }
   }
-  elseif ($desk -and -not $gpu.Count) { New-ItemProperty $d -Name UnconfirmedStarts -PropertyType DWord -Value 0 -Force | Out-Null }
-  # v1.3.31 (GitHub #58): if bc250kmd was stopped by BootLoopGuard (Code 43 / CM_PROB_FAILED_POST_START after quick reboots
-  # or driver updates before boot-confirm ran), clear UnconfirmedStarts=0 and restart the GPU ONCE per boot (even when desktop=True;
-  # kernel-volatile guard prevents loops).
-  if ($gpu.Count -and $gpu[0].Status -ne 'OK') {
+  elseif ($desk -and -not $gpu.Count) {
+    New-ItemProperty $d -Name UnconfirmedStarts -PropertyType DWord -Value 0 -Force | Out-Null
+    New-ItemProperty $d -Name BootGuardAutoRetry -PropertyType DWord -Value 0 -Force | Out-Null
+  }
+  # v1.3.31 (GitHub #58) / v1.4-PRE1.4: if bc250kmd was stopped by BootLoopGuard (Code 43 after quick reboots
+  # or driver updates before boot-confirm ran), allow at most ONE persistent auto-retry ONLY once on desktop ($desk).
+  # Never clear UnconfirmedStarts / restart the GPU on the login screen ($desk=$false), and never retry repeatedly
+  # across crashes (prevents infinite crash/reboot loops while keeping Microsoft Basic Display Adapter usable).
+  if ($desk -and $gpu.Count -and $gpu[0].Status -ne 'OK') {
     $srStep = [string](Get-ItemProperty "$d\StartRecord" -Name Step -ErrorAction SilentlyContinue).Step
     if ($srStep -eq 'BootLoopGuard' -or $old -ge 2) {
+      $bgRetries = [int]((Get-ItemProperty $d -Name BootGuardAutoRetry -ErrorAction SilentlyContinue).BootGuardAutoRetry)
       $vPath = 'SOFTWARE\PSWloader\VolatileBootGuardRecovery'
       $already = $false
       try { $rk = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($vPath); if ($rk) { $already = $true; $rk.Close() } } catch { }
-      if (-not $already) {
+      if ($bgRetries -lt 1 -and -not $already) {
         try {
           $bk = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey('SOFTWARE\PSWloader')
           if ($bk) { $vk = $bk.CreateSubKey('VolatileBootGuardRecovery', $true, [Microsoft.Win32.RegistryOptions]::Volatile); if ($vk) { $vk.Close() }; $bk.Close() }
+          New-ItemProperty $d -Name BootGuardAutoRetry -PropertyType DWord -Value ($bgRetries + 1) -Force | Out-Null
           New-ItemProperty $d -Name UnconfirmedStarts -PropertyType DWord -Value 0 -Force | Out-Null
           & pnputil.exe /restart-device "$($gpu[0].InstanceId)" 2>&1 | Out-Null
-          L "gpu-bootguard: cleared BootLoopGuard (unconfirmed $old->0, step=$srStep, desktop=$desk) and restarted $($gpu[0].InstanceId) (exit $LASTEXITCODE)"
+          L "gpu-bootguard: cleared BootLoopGuard (unconfirmed $old->0, retry=$($bgRetries + 1), step=$srStep, desktop=$desk) and restarted $($gpu[0].InstanceId) (exit $LASTEXITCODE)"
         } catch { L "gpu-bootguard: ERROR $($_.Exception.Message)" }
+      } else {
+        L "gpu-bootguard: keeping Basic Display Adapter (BootGuardAutoRetry=$bgRetries exhausted, step=$srStep) - run PSWloader Troubleshooting or update driver"
       }
     }
   }

@@ -314,8 +314,10 @@ try {
     $pswEsp = Join-Path $espRoot 'PSWloader'
     New-Item -ItemType Directory -Force -Path $pswEsp | Out-Null
     Set-Content -LiteralPath (Join-Path $pswEsp 'stage2-done.flag') -Value '1' -Encoding ASCII -NoNewline
-    $tryFlg = Join-Path $pswEsp 'stage2-cks-try.flag'
-    if (Test-Path -LiteralPath $tryFlg) { Remove-Item -LiteralPath $tryFlg -Force -ErrorAction SilentlyContinue }
+    foreach ($sf in @('stage2-cks-try.flag', 'stage2-1cpu-tries.txt')) {
+      $sfp = Join-Path $pswEsp $sf
+      if (Test-Path -LiteralPath $sfp) { Remove-Item -LiteralPath $sfp -Force -ErrorAction SilentlyContinue }
+    }
     L "stage2-done.flag written on ESP ($espRoot) -> next boot (OOBE/Desktop) runs with all CPUs"
   } else {
     L "stage2-done.flag skipped: booted ESP path not found"

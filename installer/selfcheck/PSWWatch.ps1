@@ -144,6 +144,7 @@ try {
   if ((Test-Path "$cs\Services\UASPStor") -and (Test-Path "$drv\USBSTOR.SYS")) {
     if (-not (Test-Path "$drv\pswbot.sys")) { Copy-Item "$drv\USBSTOR.SYS" "$drv\pswbot.sys" -Force; W "$(T (Get-Date)) boot guard: pswbot.sys = copy of USBSTOR.SYS" }
     $uip = [string](Get-ItemProperty "$cs\Services\UASPStor" -Name ImagePath -ErrorAction SilentlyContinue).ImagePath
+    $nativeUasp = (Get-ItemProperty $pswKey -Name UsbNativeUasp -ErrorAction SilentlyContinue).UsbNativeUasp
     $forceBot = (Get-ItemProperty $pswKey -Name UsbForceBot -ErrorAction SilentlyContinue).UsbForceBot
     $uaspFallback = (Get-ItemProperty $pswKey -Name UsbUaspFallback -ErrorAction SilentlyContinue).UsbUaspFallback
     if ($uip -match '(?i)\\uaspstor\.sys$' -and $uaspFallback -ne 1) {
@@ -153,18 +154,21 @@ try {
           Where-Object { $_.Message -match '0x00000144' }).Count
         if ($uasp129 -ge 2 -or $usb144 -ge 1) {
           Set-ItemProperty $pswKey -Name UsbUaspFallback -Value 1 -Type DWord
+          Set-ItemProperty $pswKey -Name UsbNativeUasp -Value 0 -Type DWord
+          $nativeUasp = 0
           $uaspFallback = 1
-          W "$(T (Get-Date)) boot guard: UASP health fallback triggered (Event129=$uasp129, BSOD144=$usb144) -> switching to pswbot.sys"
+          W "$(T (Get-Date)) boot guard: UASP health fallback triggered (Event129=$uasp129, BSOD144=$usb144) -> switching back to safe pswbot.sys"
         }
       } catch { }
     }
-    $useNativeUasp = $xhci1MsiOk -and ($noSusp -eq 1) -and (Test-Path "$drv\uaspstor.sys") -and ($forceBot -ne 1) -and ($uaspFallback -ne 1)
+    # v1.4-PRE1.4: safe BOT (pswbot.sys) is default; Native UASP only when explicitly opted in via UsbNativeUasp=1
+    $useNativeUasp = ($nativeUasp -eq 1) -and $xhci1MsiOk -and ($noSusp -eq 1) -and (Test-Path "$drv\uaspstor.sys") -and ($forceBot -ne 1) -and ($uaspFallback -ne 1)
     if ($useNativeUasp -and $uip -notmatch '(?i)\\uaspstor\.sys$') {
       Set-ItemProperty "$cs\Services\UASPStor" -Name ImagePath -Value '\SystemRoot\System32\drivers\uaspstor.sys' -Type ExpandString
-      W "$(T (Get-Date)) boot guard: 1-MSI xHCI verified -> native UASP active from next start (UASPStor image $uip -> uaspstor.sys)"
+      W "$(T (Get-Date)) boot guard: experimental Native UASP opted in (UsbNativeUasp=1, 1-MSI verified) -> uaspstor.sys from next start (was $uip)"
     } elseif (-not $useNativeUasp -and (Test-Path "$drv\pswbot.sys") -and $uip -notmatch '(?i)\\pswbot\.sys$') {
       Set-ItemProperty "$cs\Services\UASPStor" -Name ImagePath -Value '\SystemRoot\System32\drivers\pswbot.sys' -Type ExpandString
-      W "$(T (Get-Date)) boot guard: UAS disks run BOT from the next start (UASPStor image $uip -> pswbot.sys)"
+      W "$(T (Get-Date)) boot guard: enforcing safe Bulk-Only Transport (pswbot.sys) from next start (was $uip)"
     }
   }
   $bdf = [int](Get-ItemProperty "$cs\Control" -Name BootDriverFlags -ErrorAction SilentlyContinue).BootDriverFlags
@@ -293,6 +297,19 @@ try {
             }
           } catch { }
         }
+        # #140: remove stale Stage-2 flags on ESP once Windows Setup & OOBE are complete (prevents 1-CPU clamp loop)
+        try {
+          $stpW = Get-ItemProperty 'HKLM:\SYSTEM\Setup' -ErrorAction SilentlyContinue
+          if ($stpW -and [int]$stpW.SystemSetupInProgress -eq 0 -and [int]$stpW.OOBEInProgress -eq 0) {
+            foreach ($sfW in @('installing.flag', 'stage2-done.flag', 'stage2-cks-try.flag', 'stage2-1cpu-tries.txt')) {
+              $sfpW = "${letter}:\PSWloader\$sfW"
+              if (Test-Path -LiteralPath $sfpW) {
+                Remove-Item -LiteralPath $sfpW -Force -ErrorAction SilentlyContinue
+                W "     removed stale \PSWloader\$sfW on ESP (Setup complete)"
+              }
+            }
+          }
+        } catch { }
         if ($espTemp) { mountvol "${letter}:" /d 2>$null | Out-Null }
         W "     firmware logs of this start: $(if ($got) { $got -join ', ' } else { 'unchanged since the last start' })"
       }

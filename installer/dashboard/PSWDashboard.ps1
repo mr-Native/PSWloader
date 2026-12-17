@@ -2223,19 +2223,20 @@ function Fill-Tools {
   [void]$lg.Children.Add($lsp); [void]$lg.Children.Add($flags); $langRow.Child = $lg
   [void]$u.ToolsHelp.Children.Add($langRow)
 
-  # v1.4-PRE1.2: Safe USB Compatibility Mode (BOT) toggle for external USB enclosures
+  # v1.4-PRE1.4: Experimental Native USB UASP opt-in toggle (Safe BOT is default for external USB SSD stability)
   $botRow = New-Object System.Windows.Controls.Border; $botRow.Padding = '18,12'; $botRow.BorderBrush = (Br '#2A2A2A'); $botRow.BorderThickness = '0,0,0,1'
   $botDp = New-Object System.Windows.Controls.DockPanel
   $botCb = New-Object System.Windows.Controls.CheckBox; $botCb.Style = $root.Resources['Switch']; $botCb.VerticalAlignment = 'Center'; $botCb.Margin = '16,0,0,0'
   [System.Windows.Controls.DockPanel]::SetDock($botCb, 'Right')
   $botSp = New-Object System.Windows.Controls.StackPanel; $botSp.VerticalAlignment = 'Center'
-  [void]$botSp.Children.Add((T 'USB compatibility mode (BOT)' 14 '#F2F2F0' 'Segoe UI Semibold'))
-  [void]$botSp.Children.Add((T 'Use Bulk-Only fallback instead of Native UASP for incompatible USB enclosures (requires restart).' 12.5 '#9A9A95'))
+  [void]$botSp.Children.Add((T 'Native USB UASP mode (experimental)' 14 '#F2F2F0' 'Segoe UI Semibold'))
+  [void]$botSp.Children.Add((T 'Default is safe Bulk-Only (BOT). Only enable this to test faster speeds; some USB bridges may crash or corrupt data under load (requires restart).' 12.5 '#9A9A95'))
   $botSt = T '' 12 '#8FB8EC'; $botSt.Margin = '0,4,0,0'; $botSt.Visibility = 'Collapsed'
   [void]$botSp.Children.Add($botSt)
+  $nuVal = (Get-ItemProperty 'HKLM:\SOFTWARE\PSWloader' -Name UsbNativeUasp -ErrorAction SilentlyContinue).UsbNativeUasp
   $fbVal = (Get-ItemProperty 'HKLM:\SOFTWARE\PSWloader' -Name UsbForceBot -ErrorAction SilentlyContinue).UsbForceBot
   $ufVal = (Get-ItemProperty 'HKLM:\SOFTWARE\PSWloader' -Name UsbUaspFallback -ErrorAction SilentlyContinue).UsbUaspFallback
-  $botCb.IsChecked = [bool]($fbVal -eq 1 -or $ufVal -eq 1)
+  $botCb.IsChecked = [bool]($nuVal -eq 1 -and $fbVal -ne 1 -and $ufVal -ne 1)
   $botCb.Tag = $botSt
   $botCb.Add_Click({
     param($s, $e)
@@ -2245,7 +2246,7 @@ function Fill-Tools {
     try {
       $reqDir = "$Data\power-req"; $reqFile = "$reqDir\request.json"
       if (-not (Test-Path -LiteralPath $reqDir)) { New-Item -ItemType Directory -Force $reqDir | Out-Null }
-      ([ordered]@{ usbForceBot = $val; usbBotOnly = $true } | ConvertTo-Json -Compress) | Set-Content -LiteralPath $reqFile -Encoding UTF8
+      ([ordered]@{ usbNativeUasp = $val; usbBotOnly = $true } | ConvertTo-Json -Compress) | Set-Content -LiteralPath $reqFile -Encoding UTF8
       if (-not (Start-UserTask 'PSWloader Power')) {
         $s.IsChecked = -not $val
         $stTxt.Foreground = (Br '#E55353')
@@ -2257,7 +2258,7 @@ function Fill-Tools {
       $deadline = (Get-Date).AddSeconds(5)
       do {
         Start-Sleep -Milliseconds 150
-        $curDw = (Get-ItemProperty 'HKLM:\SOFTWARE\PSWloader' -Name UsbForceBot -ErrorAction SilentlyContinue).UsbForceBot
+        $curDw = (Get-ItemProperty 'HKLM:\SOFTWARE\PSWloader' -Name UsbNativeUasp -ErrorAction SilentlyContinue).UsbNativeUasp
       } while ($curDw -ne $wantDw -and (Get-Date) -lt $deadline)
       $stTxt.Foreground = (Br '#8FB8EC')
       $stTxt.Text = (L 'Restart required to apply.')

@@ -150,9 +150,11 @@ class Ps5ProMadtTests(unittest.TestCase):
     def test_stage2_madt_clamp_wiring_in_boot_source(self):
         src = (HERE / "Ps5BootWindows.c").read_text(encoding="utf-8")
         self.assertIn("Ps5ProNeeds1Cpu (EFI_HANDLE Vol)", src)
+        self.assertIn("Ps5Stage2ClampAllowed (EFI_HANDLE Vol)", src)
         self.assertNotIn("Ps5IsProConsole", src)
         self.assertIn('L"\\\\PSWloader\\\\installing.flag"', src)
         self.assertIn('L"\\\\PSWloader\\\\stage2-done.flag"', src)
+        self.assertIn('L"\\\\PSWloader\\\\stage2-1cpu-tries.txt"', src)
         self.assertIn('Ps5ProWinPeMadtClamp(Ps5ProNeeds1Cpu(Selected),"launch")', src)
 
 

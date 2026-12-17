@@ -30,6 +30,11 @@ if ($null -ne $req.ledColor -and $ledColors.ContainsKey([string]$req.ledColor) -
 # 0b. All 40 GPU compute units (v1.4): the GPU driver reads CuMode at its next start (40 = all units, 24 = as shipped).
 # v1.6: from its settings store (active StateV2 generation\Data); Parameters only counts before its first start.
 function Set-GpuCuMode([int]$Mode) {
+  $pswKey = 'HKLM:\SOFTWARE\PSWloader'
+  try {
+    if (-not (Test-Path $pswKey)) { New-Item -Path $pswKey -Force | Out-Null }
+    New-ItemProperty -Path $pswKey -Name 'CuUnlock' -PropertyType DWord -Value $(if ($Mode -eq 40) { 1 } else { 0 }) -Force | Out-Null
+  } catch { }
   $sv2 = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2'
   $act = [string](Get-ItemProperty -Path $sv2 -Name Active -ErrorAction SilentlyContinue).Active
   if ($act -and (Test-Path "$sv2\Generations\$act\Data")) {
@@ -276,16 +281,18 @@ if ($null -ne $req.displayState -and [string]$req.displayState -in 'normal', 'ke
   if ($req.displayOnly) { exit 0 }
 }
 
-# 0e. USB Compatibility Mode (BOT fallback for external USB enclosures, v1.4-PRE1.2)
-if ($req.PSObject.Properties['usbForceBot']) {
+# 0e. USB Mode (Safe Bulk-Only BOT default, experimental Native UASP opt-in, v1.4-PRE1.4)
+if ($req.PSObject.Properties['usbNativeUasp'] -or $req.PSObject.Properties['usbForceBot']) {
   $stDir = 'C:\ProgramData\PSWloader\dashboard'
   if (-not (Test-Path -LiteralPath $stDir)) { New-Item -ItemType Directory -Force -Path $stDir | Out-Null }
   $stFile = Join-Path $stDir 'usbbot-status.json'
-  $on = [bool]$req.usbForceBot
+  $wantUasp = if ($req.PSObject.Properties['usbNativeUasp']) { [bool]$req.usbNativeUasp } else { -not [bool]$req.usbForceBot }
+  $on = -not $wantUasp
   $ok = $true; $reason = 'ok'
   try {
     $pswKey = 'HKLM:\SOFTWARE\PSWloader'
     if (-not (Test-Path -LiteralPath $pswKey)) { New-Item -Path $pswKey -Force | Out-Null }
+    New-ItemProperty -Path $pswKey -Name 'UsbNativeUasp' -PropertyType DWord -Value $(if ($wantUasp) { 1 } else { 0 }) -Force | Out-Null
     New-ItemProperty -Path $pswKey -Name 'UsbForceBot' -PropertyType DWord -Value $(if ($on) { 1 } else { 0 }) -Force | Out-Null
     $csUasp = 'HKLM:\SYSTEM\CurrentControlSet\Services\UASPStor'
     $csUsb  = 'HKLM:\SYSTEM\CurrentControlSet\Services\USB'
@@ -296,7 +303,9 @@ if ($req.PSObject.Properties['usbForceBot']) {
       }
       if (Test-Path -LiteralPath $csUasp) {
         New-ItemProperty -Path $csUasp -Name 'ImagePath' -PropertyType ExpandString -Value '\SystemRoot\System32\drivers\pswbot.sys' -Force | Out-Null
+        Remove-Item -LiteralPath "$csUasp\StartOverride" -Recurse -Force -ErrorAction SilentlyContinue
       }
+      $reason = 'BOT safe default'
     } else {
       Remove-ItemProperty -Path $pswKey -Name 'UsbUaspFallback' -ErrorAction SilentlyContinue
       if (-not (Test-Path -LiteralPath $csUsb)) { New-Item -Path $csUsb -Force | Out-Null }
@@ -306,13 +315,15 @@ if ($req.PSObject.Properties['usbForceBot']) {
         New-ItemProperty -Path "$csUasp\Parameters" -Name 'EnableIdlePowerManagement' -PropertyType DWord -Value 0 -Force | Out-Null
         if (Test-Path -LiteralPath "$drv\uaspstor.sys") {
           New-ItemProperty -Path $csUasp -Name 'ImagePath' -PropertyType ExpandString -Value '\SystemRoot\System32\drivers\uaspstor.sys' -Force | Out-Null
+          Remove-Item -LiteralPath "$csUasp\StartOverride" -Recurse -Force -ErrorAction SilentlyContinue
         }
       }
+      $reason = 'Native UASP opt-in'
     }
   } catch {
     $ok = $false; $reason = $_.Exception.Message
   }
-  Set-Content -LiteralPath $stFile -Value (@{ ok = $ok; usbForceBot = $on; restartNeeded = $true; reason = $reason; appliedAt = (Get-Date).ToString('o') } | ConvertTo-Json -Compress) -Encoding UTF8
+  Set-Content -LiteralPath $stFile -Value (@{ ok = $ok; usbNativeUasp = $wantUasp; usbForceBot = $on; restartNeeded = $true; reason = $reason; appliedAt = (Get-Date).ToString('o') } | ConvertTo-Json -Compress) -Encoding UTF8
   if ($req.usbBotOnly) { exit $(if ($ok) { 0 } else { 1 }) }
 }
 # v1.5: Efficiency runs the 36 base units - a stored CuMode 40 goes back to 24 (from the next start), whoever asks for Efficiency

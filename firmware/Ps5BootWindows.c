@@ -1436,7 +1436,59 @@ STATIC BOOLEAN Ps5IsUsbInstallerVol (EFI_HANDLE Vol)
 /* r6.2.48: ALL PS5 consoles (Fat/Slim + Pro) use 1-CPU ACPI MADT clamp during WinPE (USB installer) AND Windows Setup Stage 2
  * (\PSWloader\installing.flag present without \PSWloader\stage2-done.flag), so usbxhci.sys runs 1-interrupter from millisecond 0
  * and native UASP works cleanly in WinPE & Stage 2 before psw-specialize pins xHCI to 1 MSI on CPU 0.
- * Once specialize writes stage2-done.flag, OOBE & Desktop boot with all 16 CPUs. */
+ * Once specialize writes stage2-done.flag, OOBE & Desktop boot with all 16 CPUs.
+ * r6.2.50 (#140): hard 3-boot cap via \PSWloader\stage2-1cpu-tries.txt so a stale installing.flag can never trap Windows on 1 CPU forever. */
+STATIC BOOLEAN Ps5Stage2ClampAllowed (EFI_HANDLE Vol)
+{
+  STATIC BOOLEAN Evaluated = FALSE;
+  STATIC BOOLEAN CachedAllowed = FALSE;
+  if (Vol == NULL ||
+      !Ps5VolumeHasFile (Vol, L"\\PSWloader\\installing.flag") ||
+      Ps5VolumeHasFile (Vol, L"\\PSWloader\\stage2-done.flag")) {
+    return FALSE;
+  }
+  if (Evaluated) {
+    return CachedAllowed;
+  }
+  Evaluated = TRUE;
+  EFI_FILE_PROTOCOL *Root = Ps5PresetRoot (Vol);
+  if (Root == NULL) {
+    CachedAllowed = TRUE;
+    return TRUE;
+  }
+  CHAR8 Buf[16];
+  UINT32 Tries = 0;
+  UINTN N = Ps5SetReadFile (Root, L"\\PSWloader\\stage2-1cpu-tries.txt", Buf, sizeof (Buf));
+  if (N > 0 && Buf[0] >= '0' && Buf[0] <= '9') {
+    Tries = (UINT32)(Buf[0] - '0');
+  }
+  if (Tries >= 3U) {
+    DEBUG ((DEBUG_ERROR, "PS5 Stage-2 1-CPU clamp: limit (3) reached without stage2-done.flag -> booting all 16 CPUs\n"));
+    Root->Close (Root);
+    CachedAllowed = FALSE;
+    return FALSE;
+  }
+  CHAR8 Out[2] = { (CHAR8)('0' + Tries + 1U), '\n' };
+  Ps5SetDelete (Root, L"\\PSWloader\\stage2-1cpu-tries.txt");
+  EFI_FILE_PROTOCOL *F = NULL;
+  if (!EFI_ERROR (Root->Open (Root, &F, L"\\PSWloader\\stage2-1cpu-tries.txt",
+                              EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE, 0))) {
+    UINTN W = sizeof (Out);
+    (VOID)F->Write (F, &W, Out);
+    (VOID)F->Flush (F);
+    F->Close (F);
+  }
+  Root->Flush (Root);
+  Root->Close (Root);
+  {
+    EFI_BLOCK_IO_PROTOCOL *Bio = NULL;
+    if (!EFI_ERROR (gBS->HandleProtocol (Vol, &gEfiBlockIoProtocolGuid, (VOID **)&Bio)) && Bio != NULL && Bio->FlushBlocks != NULL) {
+      Bio->FlushBlocks (Bio);
+    }
+  }
+  CachedAllowed = TRUE;
+  return TRUE;
+}
 STATIC BOOLEAN Ps5ProNeeds1Cpu (EFI_HANDLE Vol)
 {
   if (Vol == NULL) {
@@ -1445,11 +1497,7 @@ STATIC BOOLEAN Ps5ProNeeds1Cpu (EFI_HANDLE Vol)
   if (Ps5IsUsbInstallerVol (Vol)) {
     return TRUE;
   }
-  if (Ps5VolumeHasFile (Vol, L"\\PSWloader\\installing.flag") &&
-      !Ps5VolumeHasFile (Vol, L"\\PSWloader\\stage2-done.flag")) {
-    return TRUE;
-  }
-  return FALSE;
+  return Ps5Stage2ClampAllowed (Vol);
 }
 STATIC VOID Ps5CollectMadtFromRsdp (UINT8 *Rsdp, VOID **Madts, UINTN *MadtN, UINTN MaxMadts)
 {
@@ -1711,8 +1759,7 @@ STATIC VOID EFIAPI Ps5BcdReadyToBoot(EFI_EVENT Event,VOID *Context)
           HasBcd=TRUE;
           if(mPs5Set.testsign!=1) Ps5BcdTestsign(H[I],"boot menu");
         }
-        if(Ps5VolumeHasFile(H[I],L"\\PSWloader\\installing.flag") &&
-           !Ps5VolumeHasFile(H[I],L"\\PSWloader\\stage2-done.flag")) {
+        if(Ps5Stage2ClampAllowed(H[I])) {
           IsStage2=TRUE;
         }
       }

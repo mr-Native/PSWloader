@@ -603,18 +603,18 @@ static const wchar_t * const kStr[STR_COUNT][LANG_COUNT] = {
         L"\x542F\x7528\x5931\x8D25\xFF08\x4EE3\x7801 %lu\xFF09"
     },
     [STR_TOOLS_BOT_TITLE] = {
-        L"USB compatibility mode (BOT)",
-        L"USB-Kompatibilit\x00E4tsmodus (BOT)",
-        L"Modo compatibilidad USB (BOT)",
-        L"Mode compatibilit\x00E9 USB (BOT)",
-        L"USB \x517C\x5BB9\x6A21\x5F0F (BOT)"
+        L"Safe USB BOT mode (default)",
+        L"Sicherer USB-BOT-Modus (Standard)",
+        L"Modo seguro USB BOT (predeterminado)",
+        L"Mode s\x00E9" L"curis\x00E9 USB BOT (par d\x00E9" L"faut)",
+        L"\x5B89\x5168 USB BOT \x6A21\x5F0F\xFF08\x9ED8\x8BA4\xFF09"
     },
     [STR_TOOLS_BOT_DESC] = {
-        L"Fallback for external USB drives that fail with UASP (0x7B / 0x144).",
-        L"Notfall-Umschaltung f\x00FCr externe USB-Laufwerke bei UASP-Fehlern (0x7B / 0x144).",
-        L"Modo seguro para discos USB externos con fallos UASP (0x7B / 0x144).",
-        L"Mode de secours pour disques USB externes en erreur UASP (0x7B / 0x144).",
-        L"\x5F53\x5916\x63A5 USB \x78C1\x76D8\x5728 UASP \x4E0B\x62A5\x9519 (0x7B / 0x144) \x65F6\x5207\x6362\x4E3A Bulk-Only\x3002"
+        L"Default Bulk-Only mode for safe USB SSD stability. Experimental UASP toggle.",
+        L"Standardm\x00E4\x00DFiger Bulk-Only-Modus f\x00FCr USB-SSDs. Experimenteller UASP-Schalter.",
+        L"Modo Bulk-Only predeterminado para SSD USB. Selector UASP experimental.",
+        L"Mode Bulk-Only par d\x00E9" L"faut pour la stabilit\x00E9 des SSD USB. Option UASP exp\x00E9rimentale.",
+        L"\x9ED8\x8BA4 Bulk-Only \x6A21\x5F0F\x4EE5\x4FDD\x969C USB SSD \x7A33\x5B9A\x6027\x3002\x53EF\x5207\x6362\x5B9E\x9A8C\x6027 UASP\x3002"
     },
     [STR_TOOLS_BOT_BTN] = {
         L"Switch mode",
@@ -631,18 +631,18 @@ static const wchar_t * const kStr[STR_COUNT][LANG_COUNT] = {
         L"\x6B63\x5728\x66F4\x65B0\x79BB\x7EBF Windows \x7684 USB \x6A21\x5F0F ..."
     },
     [STR_TOOLS_BOT_OK_BOT] = {
-        L"BOT compatibility mode enabled (%ls) \x2014 active on next boot.",
-        L"BOT-Kompatibilit\x00E4tsmodus aktiv (%ls) \x2014 gilt ab dem n\x00E4" L"chsten Start.",
-        L"Modo compatibilidad BOT activado (%ls) \x2014 activo en el pr\x00F3ximo inicio.",
-        L"Mode compatibilit\x00E9 BOT activ\x00E9 (%ls) \x2014 actif au prochain d\x00E9marrage.",
-        L"\x5DF2\x542F\x7528 BOT \x517C\x5BB9\x6A21\x5F0F (%ls)\xFF0C\x4E0B\x6B21\x542F\x52A8\x751F\x6548\x3002"
+        L"Safe BOT mode enabled (%ls) \x2014 active on next boot.",
+        L"Sicherer BOT-Modus aktiv (%ls) \x2014 gilt ab dem n\x00E4" L"chsten Start.",
+        L"Modo seguro BOT activado (%ls) \x2014 activo en el pr\x00F3ximo inicio.",
+        L"Mode s\x00E9" L"curis\x00E9 BOT activ\x00E9 (%ls) \x2014 actif au prochain d\x00E9marrage.",
+        L"\x5DF2\x542F\x7528\x5B89\x5168 BOT \x6A21\x5F0F (%ls)\xFF0C\x4E0B\x6B21\x542F\x52A8\x751F\x6548\x3002"
     },
     [STR_TOOLS_BOT_OK_UASP] = {
-        L"Native UASP mode restored (%ls) \x2014 active on next boot.",
-        L"Nativer UASP-Modus wiederhergestellt (%ls) \x2014 gilt ab dem n\x00E4" L"chsten Start.",
-        L"Modo UASP nativo restaurado (%ls) \x2014 activo en el pr\x00F3ximo inicio.",
-        L"Mode UASP natif r\x00E9tabli (%ls) \x2014 actif au prochain d\x00E9marrage.",
-        L"\x5DF2\x6062\x590D\x539F\x751F UASP \x6A21\x5F0F (%ls)\xFF0C\x4E0B\x6B21\x542F\x52A8\x751F\x6548\x3002"
+        L"Experimental Native UASP enabled (%ls) \x2014 active on next boot.",
+        L"Experimentelles natives UASP aktiv (%ls) \x2014 gilt ab dem n\x00E4" L"chsten Start.",
+        L"Modo UASP nativo experimental activado (%ls) \x2014 activo en el pr\x00F3ximo inicio.",
+        L"Mode UASP natif exp\x00E9rimental activ\x00E9 (%ls) \x2014 actif au prochain d\x00E9marrage.",
+        L"\x5DF2\x542F\x7528\x5B9E\x9A8C\x6027\x539F\x751F UASP \x6A21\x5F0F (%ls)\xFF0C\x4E0B\x6B21\x542F\x52A8\x751F\x6548\x3002"
     },
     [STR_TOOLS_BOT_FAIL] = {
         L"Could not change USB mode (code %lu).",

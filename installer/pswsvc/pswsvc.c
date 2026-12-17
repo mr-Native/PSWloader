@@ -965,11 +965,7 @@ static int switchstick(wchar_t letter)
 
     ensure_winpe_uasp_params();
     int xmsi = udev ? usb_parent_xhci_msi(udev) : -1;
-    if (xmsi >= 0 && xmsi <= 1) {
-        wprintf(L"pswsvc switchstick: disk %ld (%lc:, %ls) on UASPStor with %d-MSI xHCI -> keeping native UASP\n",
-                stick, letter, uid[0] ? uid : L"USB", xmsi); fflush(stdout);
-        return 0;
-    }
+    /* v1.4-PRE1.4: always switch WinPE UAS sticks to safe BOT (pswbot.sys) regardless of xHCI MSI count. */
 
     wchar_t orig_guid[128] = L"";
     GetVolumeNameForVolumeMountPointW(root, orig_guid, 128);
@@ -1019,11 +1015,7 @@ static int usbcycle(long stick)
         DEVINST udev = 0; wchar_t uid[512] = L"";
         int has_uid = (find_usb_devnode(dev.DevInst, &udev, uid, 512) == 0);
         int xmsi = has_uid ? usb_parent_xhci_msi(udev) : -1;
-        if (xmsi >= 0 && xmsi <= 1) {
-            ensure_winpe_uasp_params();
-            wprintf(L"pswsvc usbcycle:   parent xHCI has %d MSI -> keeping native UASP\n", xmsi); fflush(stdout);
-            continue;
-        }
+        /* v1.4-PRE1.4: always switch WinPE UAS disks to safe BOT (pswbot.sys). */
         ensure_winpe_uasp_fallback_bot();
         int b = switch_uas_to_bot(dev.DevInst);
         /* r6.2.25: ALWAYS port-cycle after switching UAS -> USBSTOR too so the USB 3 bridge resets out of
@@ -1747,17 +1739,17 @@ static int inject_offline_nvme(wchar_t drive, wchar_t stick_drive, const wchar_t
             RegCloseKey(hk);
         }
 
-        /* 3b. v1.4-PRE1.2: keep pswbot.sys (USBSTOR.SYS copy) on disk as emergency fallback ONLY, while keeping
-         * UASPStor\ImagePath = uaspstor.sys (native UASP) with EnableIdlePowerManagement=0 and DisableSelectiveSuspend=1
-         * on ALL targets (paired with 1-CPU MADT + ps5nvmsi 0.9.7+ ClampOnly in Stage 2). */
+        /* 3b. v1.4-PRE1.4: restore Bulk-Only Transport (pswbot.sys = USBSTOR.SYS copy) as the safe generic
+         * target default with EnableIdlePowerManagement=0 and DisableSelectiveSuspend=1. Native UASP
+         * (uaspstor.sys) is now an explicit opt-in via SOFTWARE\PSWloader\UsbNativeUasp = 1. */
         {
             wchar_t us[MAX_PATH], pb[MAX_PATH];
             swprintf(us, MAX_PATH, L"%lc:\\Windows\\System32\\drivers\\USBSTOR.SYS", drive);
             swprintf(pb, MAX_PATH, L"%lc:\\Windows\\System32\\drivers\\pswbot.sys", drive);
             BOOL cb = CopyFileW(us, pb, FALSE);
             swprintf(sub, 512, L"%ls\\Services\\UASPStor", cs);
-            if (RegOpenKeyExW(root, sub, 0, KEY_ALL_ACCESS, &hk) == ERROR_SUCCESS) {
-                reg_set_str(hk, L"ImagePath", REG_EXPAND_SZ, L"\\SystemRoot\\System32\\drivers\\uaspstor.sys");
+            if (cb && RegOpenKeyExW(root, sub, 0, KEY_ALL_ACCESS, &hk) == ERROR_SUCCESS) {
+                reg_set_str(hk, L"ImagePath", REG_EXPAND_SZ, L"\\SystemRoot\\System32\\drivers\\pswbot.sys");
                 RegDeleteKeyW(hk, L"StartOverride");
                 RegCloseKey(hk);
             }
@@ -1771,7 +1763,7 @@ static int inject_offline_nvme(wchar_t drive, wchar_t stick_drive, const wchar_t
                 reg_set_dw(hk, L"DisableSelectiveSuspend", 1U);
                 RegCloseKey(hk);
             }
-            if (logf) { fwprintf(logf, L"nvmewatch: %lc:\\ native UASP enabled (EnableIdlePowerManagement=0, DisableSelectiveSuspend=1, pswbot fallback copy %d)\n", drive, (int)cb); fflush(logf); }
+            if (logf) { fwprintf(logf, L"nvmewatch: %lc:\\ safe USB BOT (pswbot.sys) set (EnableIdlePowerManagement=0, DisableSelectiveSuspend=1, copy %d)\n", drive, (int)cb); fflush(logf); }
         }
 
         /* 3c. v2.5 (PSWloader v1.3.4, 79% first-reboot 0x7B fix): because pswdisk.sys spoofs USB target drives as SATA
@@ -2026,15 +2018,24 @@ static int usbbot_offline(const wchar_t *mode, wchar_t opt_drive)
         _wcslwr(uip);
         if (wcsstr(uip, L"pswbot.sys")) currently_bot = 1;
 
-        DWORD fb = 0;
+        DWORD fb = 0, nu = 0;
         if (RegOpenKeyExW(swRoot, L"PSWloader", 0, KEY_ALL_ACCESS, &hk) == ERROR_SUCCESS) {
             DWORD tp = 0, fcb = sizeof fb;
             if (RegQueryValueExW(hk, L"UsbForceBot", NULL, &tp, (BYTE *)&fb, &fcb) == ERROR_SUCCESS &&
                 tp == REG_DWORD && fb == 1) {
                 currently_bot = 1;
             }
+            tp = 0; fcb = sizeof nu;
+            if (RegQueryValueExW(hk, L"UsbNativeUasp", NULL, &tp, (BYTE *)&nu, &fcb) == ERROR_SUCCESS &&
+                tp == REG_DWORD && nu == 1) {
+                /* Native UASP explicitly opted in */
+            } else {
+                nu = 0;
+            }
             RegCloseKey(hk);
         }
+        /* v1.4-PRE1.4: safe BOT is active unless ImagePath is uaspstor.sys AND UsbNativeUasp=1 */
+        if (nu == 0) currently_bot = 1;
 
         if (is_status) {
             printf("%s:%c:\n", currently_bot ? "BOT" : "UASP", (char)target);
@@ -2055,6 +2056,7 @@ static int usbbot_offline(const wchar_t *mode, wchar_t opt_drive)
                 }
                 if (RegCreateKeyExW(swRoot, L"PSWloader", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &hk, NULL) == ERROR_SUCCESS) {
                     reg_set_dw(hk, L"UsbForceBot", 1U);
+                    reg_set_dw(hk, L"UsbNativeUasp", 0U);
                     RegCloseKey(hk);
                 }
             } else {
@@ -2066,6 +2068,7 @@ static int usbbot_offline(const wchar_t *mode, wchar_t opt_drive)
                 }
                 if (RegCreateKeyExW(swRoot, L"PSWloader", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &hk, NULL) == ERROR_SUCCESS) {
                     reg_set_dw(hk, L"UsbForceBot", 0U);
+                    reg_set_dw(hk, L"UsbNativeUasp", 1U);
                     RegDeleteValueW(hk, L"UsbUaspFallback");
                     RegCloseKey(hk);
                 }

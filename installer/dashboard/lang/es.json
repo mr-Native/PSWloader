@@ -2,7 +2,7 @@
   "_meta": {
     "language": "Español",
     "code": "es",
-    "version": "v1.4-PRE1.3"
+    "version": "v1.4-PRE1.4"
   },
   "Overview": "Resumen",
   "Power & Fan": "Energía y ventilador",
@@ -770,5 +770,11 @@
   "Restart required to apply.": "Se requiere reiniciar para aplicar el cambio.",
   "The PSWloader Power task is missing - use Health > Troubleshoot or run the updater once.": "Falta la tarea PSWloader Power: usa Estado > Solucionar problemas o ejecuta el actualizador una vez.",
   "USB disks run Bulk-Only (manual compatibility mode).": "Los discos USB usan Bulk-Only (modo de compatibilidad manual).",
+  "USB disks run Bulk-Only (safe default mode).": "Los discos USB usan Bulk-Only (modo seguro predeterminado).",
+  "USB disks run Native UASP (experimental opt-in, 1-MSI verified).": "Los discos USB usan UASP nativo (opción experimental, 1-MSI verificado).",
+  "USB disks use Native UASP without explicit opt-in or 1-MSI xHCI pinning, which can crash or corrupt data.": "Los discos USB usan UASP nativo sin activación explícita o fijación 1-MSI xHCI, lo que puede provocar fallos o corrupción de datos.",
+  "Native USB UASP mode (experimental)": "Modo UASP USB nativo (experimental)",
+  "Default is safe Bulk-Only (BOT). Only enable this to test faster speeds; some USB bridges may crash or corrupt data under load (requires restart).": "El modo seguro Bulk-Only (BOT) es el predeterminado. Actívalo solo para probar mayor velocidad; algunos puentes USB pueden fallar o corromper datos bajo carga (requiere reinicio).",
+  "CPU cores": "Núcleos de CPU",
   "USB disks run Bulk-Only (automatic fallback after a UASP error).": "Los discos USB usan Bulk-Only (modo alternativo automático tras un error UASP)."
 }

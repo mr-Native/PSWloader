@@ -657,11 +657,22 @@ $Comp.UsbMsi = @{ Default = $true; Phase = 2
     $inst = @(Get-XhciInstanceKeys)
     $usbClass = "$CS\Control\Class\{36fc9e60-c465-11cf-8056-444553540000}"
     $ulf = @(@(Get-RegValue $usbClass 'LowerFilters') | ForEach-Object { $_ } | Where-Object { $_ })
+    $drvDir = "$env:SystemRoot\System32\drivers"
+    $nativeUasp = Get-RegValue 'HKLM:\SOFTWARE\PSWloader' 'UsbNativeUasp'
+    $forceBot = Get-RegValue 'HKLM:\SOFTWARE\PSWloader' 'UsbForceBot'
+    $uaspFallback = Get-RegValue 'HKLM:\SOFTWARE\PSWloader' 'UsbUaspFallback'
+    $wantUasp = ($nativeUasp -eq 1) -and ($forceBot -ne 1) -and ($uaspFallback -ne 1) -and (Test-Path "$drvDir\uaspstor.sys")
+    $uip = [string](Get-RegValue "$CS\Services\UASPStor" 'ImagePath')
+    $usbModeOk = if (-not (Test-Path "$CS\Services\UASPStor")) { $true }
+                 elseif ($wantUasp) { $uip -match '(?i)\\uaspstor\.sys$' }
+                 elseif (Test-Path "$drvDir\pswbot.sys") { $uip -match '(?i)\\pswbot\.sys$' }
+                 else { $true }
     [ordered]@{ MsiLimit1 = (@($inst | Where-Object { $mk = "$_\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties"
                     (Get-RegValue $mk 'MSISupported') -ne 1 -or (Get-RegValue $mk 'MessageNumberLimit') -ne 1 }).Count -eq 0)
                 Cpu0 = (@($inst | Where-Object { $ap = "$_\Device Parameters\Interrupt Management\Affinity Policy"; $m = @(@(Get-RegValue $ap 'AssignmentSetOverride') | ForEach-Object { $_ })   # flat: Get-RegValue returns the byte array as ONE object
                     (Get-RegValue $ap 'DevicePolicy') -ne 4 -or $m.Count -lt 1 -or $m[0] -ne 1 }).Count -eq 0)
-                NoUsbClassFilter = -not ($ulf -icontains 'ps5nvmsi') } }
+                NoUsbClassFilter = -not ($ulf -icontains 'ps5nvmsi')
+                UsbModeOk = $usbModeOk } }
   Install = {
     $inst = @(Get-XhciInstanceKeys)
     $all1MsiAlready = $true
@@ -680,10 +691,16 @@ $Comp.UsbMsi = @{ Default = $true; Phase = 2
     if (Test-Path "$CS\Services\UASPStor") {
       Set-RegValue UsbMsi "$CS\Services\UASPStor\Parameters" 'EnableIdlePowerManagement' 0 DWord | Out-Null
       $drvDir = "$env:SystemRoot\System32\drivers"
+      if (Test-Path "$drvDir\USBSTOR.SYS") {
+        Copy-Item -LiteralPath "$drvDir\USBSTOR.SYS" -Destination "$drvDir\pswbot.sys" -Force -ErrorAction SilentlyContinue
+      }
+      $nativeUasp = Get-RegValue 'HKLM:\SOFTWARE\PSWloader' 'UsbNativeUasp'
       $forceBot = Get-RegValue 'HKLM:\SOFTWARE\PSWloader' 'UsbForceBot'
       $uaspFallback = Get-RegValue 'HKLM:\SOFTWARE\PSWloader' 'UsbUaspFallback'
-      if ($all1MsiAlready -and (Test-Path "$drvDir\uaspstor.sys") -and ($forceBot -ne 1) -and ($uaspFallback -ne 1)) {
+      if ($all1MsiAlready -and ($nativeUasp -eq 1) -and (Test-Path "$drvDir\uaspstor.sys") -and ($forceBot -ne 1) -and ($uaspFallback -ne 1)) {
         if (Set-RegValue UsbMsi "$CS\Services\UASPStor" 'ImagePath' '\SystemRoot\System32\drivers\uaspstor.sys' ExpandString) { $script:RebootNeeded = $true }
+      } elseif (Test-Path "$drvDir\pswbot.sys") {
+        if (Set-RegValue UsbMsi "$CS\Services\UASPStor" 'ImagePath' '\SystemRoot\System32\drivers\pswbot.sys' ExpandString) { $script:RebootNeeded = $true }
       }
     }
     $usbClass = "$CS\Control\Class\{36fc9e60-c465-11cf-8056-444553540000}"
@@ -1146,7 +1163,7 @@ $Comp.Tasks = @{ Default = $true; Phase = 2   # one boot-confirm task instead of
     $t1 = New-ScheduledTaskTrigger -AtLogOn; $t1.Delay = 'PT20S'; $t2 = New-ScheduledTaskTrigger -AtStartup; $t2.Delay = 'PT30S'
     Remove-LegacyTask 'PS5-BootConfirm'
     Register-Task Tasks 'PSW-BootConfirm' (New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\ps5-work\ps5-postboot.ps1') @($t1, $t2) `
-      (New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries)
+      (New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries)
   }
 }
 $Comp.VCRedist = @{ Default = $true; Phase = 2   # v0.5.0: Microsoft Visual C++ 2015-2022 Redistributable x64 + x86, offline (payload\vcredist)
@@ -1516,17 +1533,28 @@ function Invoke-AsSystem {
   $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Mode', $Mode, '-LogPath', "`"$LogPath`"", '-Root', "`"$Root`"")
   if ($Components.Count) { $argList += @('-Components', ($Components -join ',')) }
   if ($Include.Count) { $argList += @('-Include', ($Include -join ',')) }
-  if ($Force) { $argList += '-Force' }; if ($Quiet) { $argList += '-Quiet' }
+  if ($Force) { $argList += '-Force' }; if ($Quiet) { $argList += '-Quiet' }; if ($NoRestart) { $argList += '-NoRestart' }
   $name = 'PSWSetup-Run'
   $a = New-ScheduledTaskAction -Execute "$PSHOME\powershell.exe" -Argument ($argList -join ' ')
   $p = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
   Register-ScheduledTask -TaskName $name -Action $a -Principal $p -Settings (New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries) -Force | Out-Null
-  $pos = if (Test-Path $LogPath) { (Get-Item $LogPath).Length } else { 0 }
+  $pos = if (Test-Path $LogPath) { (Get-Item $LogPath -ErrorAction SilentlyContinue).Length } else { 0 }
   Start-ScheduledTask -TaskName $name; Start-Sleep -Seconds 2
-  do { Start-Sleep -Milliseconds 700
-       if (Test-Path $LogPath) { $fs = [IO.File]::Open($LogPath, 'Open', 'Read', 'ReadWrite'); $fs.Position = $pos; $sr = New-Object IO.StreamReader($fs)
-         $txt = $sr.ReadToEnd(); $pos = $fs.Position; $sr.Close(); if ($txt) { Write-Host -NoNewline $txt } }
-       $state = (Get-ScheduledTask -TaskName $name).State } while ($state -eq 'Running' -or $state -eq 'Queued')
+  do {
+    Start-Sleep -Milliseconds 700
+    if (Test-Path $LogPath) {
+      $fs = $null; $sr = $null
+      try {
+        $fs = [IO.File]::Open($LogPath, 'Open', 'Read', 'ReadWrite')
+        $fs.Position = $pos; $sr = New-Object IO.StreamReader($fs)
+        $txt = $sr.ReadToEnd(); $pos = $fs.Position
+        if ($txt) { Write-Host -NoNewline $txt }
+      } catch { } finally {
+        if ($sr) { $sr.Close() } elseif ($fs) { $fs.Close() }
+      }
+    }
+    $state = (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue).State
+  } while ($state -eq 'Running' -or $state -eq 'Queued')
   $rc = (Get-ScheduledTaskInfo -TaskName $name).LastTaskResult
   Unregister-ScheduledTask -TaskName $name -Confirm:$false
   exit $rc

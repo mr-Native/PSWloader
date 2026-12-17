@@ -2,7 +2,7 @@
   "_meta": {
     "language": "Deutsch",
     "code": "de",
-    "version": "v1.4-PRE1.3"
+    "version": "v1.4-PRE1.4"
   },
   "Overview": "Übersicht",
   "Power & Fan": "Leistung & Lüfter",
@@ -770,5 +770,11 @@
   "Restart required to apply.": "Neustart erforderlich, um die Änderung zu übernehmen.",
   "The PSWloader Power task is missing - use Health > Troubleshoot or run the updater once.": "Die Aufgabe PSWloader Power fehlt – nutze Status > Problembehandlung oder führe den Updater einmal aus.",
   "USB disks run Bulk-Only (manual compatibility mode).": "USB-Laufwerke nutzen Bulk-Only (manueller Kompatibilitätsmodus).",
+  "USB disks run Bulk-Only (safe default mode).": "USB-Laufwerke laufen im sicheren Bulk-Only-Standardmodus.",
+  "USB disks run Native UASP (experimental opt-in, 1-MSI verified).": "USB-Laufwerke nutzen natives UASP (experimentelles Opt-in, 1-MSI verifiziert).",
+  "USB disks use Native UASP without explicit opt-in or 1-MSI xHCI pinning, which can crash or corrupt data.": "USB-Laufwerke nutzen natives UASP ohne Opt-in oder 1-MSI-xHCI-Bindung, was zu Abstürzen oder Datenfehlern führen kann.",
+  "Native USB UASP mode (experimental)": "Nativer USB-UASP-Modus (experimentell)",
+  "Default is safe Bulk-Only (BOT). Only enable this to test faster speeds; some USB bridges may crash or corrupt data under load (requires restart).": "Standard ist sicheres Bulk-Only (BOT). Nur zum Testen höherer Geschwindigkeit aktivieren – manche USB-Controller können unter Last abstürzen oder Daten beschädigen (Neustart erforderlich).",
+  "CPU cores": "CPU-Kerne",
   "USB disks run Bulk-Only (automatic fallback after a UASP error).": "USB-Laufwerke nutzen Bulk-Only (automatisches Fallback nach einem UASP-Fehler)."
 }

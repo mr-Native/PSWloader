@@ -2,7 +2,7 @@
   "_meta": {
     "language": "简体中文",
     "code": "zh-CN",
-    "version": "v1.4-PRE1.3"
+    "version": "v1.4-PRE1.4"
   },
   "Overview": "概览",
   "Power & Fan": "电源与风扇",
@@ -770,5 +770,11 @@
   "Restart required to apply.": "需要重启以应用更改。",
   "The PSWloader Power task is missing - use Health > Troubleshoot or run the updater once.": "缺少 PSWloader Power 任务 — 请使用“健康”>“故障排除”或运行一次更新程序。",
   "USB disks run Bulk-Only (manual compatibility mode).": "USB 磁盘正以 Bulk-Only 模式运行（手动兼容模式）。",
+  "USB disks run Bulk-Only (safe default mode).": "USB 磁盘正以安全的 Bulk-Only 默认模式运行。",
+  "USB disks run Native UASP (experimental opt-in, 1-MSI verified).": "USB 磁盘正以原生 UASP 模式运行（实验性启用，已验证 1-MSI）。",
+  "USB disks use Native UASP without explicit opt-in or 1-MSI xHCI pinning, which can crash or corrupt data.": "USB 磁盘在未显式启用或未验证 1-MSI xHCI 绑定的情况下使用原生 UASP，可能导致崩溃或数据损坏。",
+  "Native USB UASP mode (experimental)": "原生 USB UASP 模式（实验性）",
+  "Default is safe Bulk-Only (BOT). Only enable this to test faster speeds; some USB bridges may crash or corrupt data under load (requires restart).": "默认为安全的 Bulk-Only (BOT) 模式。仅在测试更高速度时启用；部分 USB 桥接芯片在高负载下可能崩溃或损坏数据（需要重启）。",
+  "CPU cores": "CPU 核心",
   "USB disks run Bulk-Only (automatic fallback after a UASP error).": "USB 磁盘正以 Bulk-Only 模式运行（UASP 报错后的自动回退）。"
 }

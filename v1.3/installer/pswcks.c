@@ -423,13 +423,47 @@ static void ensure_dir_tree(const wchar_t *path)
     CreateDirectoryW(tmp, NULL);
 }
 
+static int is_windows_setup_completed(const wchar_t *winRoot)
+{
+    if (!winRoot || !winRoot[0]) return 0;
+    wchar_t hivePath[MAX_PATH + 96];
+    _snwprintf(hivePath, MAX_PATH + 96, L"%sWindows\\System32\\config\\SYSTEM", winRoot);
+    if (GetFileAttributesW(hivePath) == INVALID_FILE_ATTRIBUTES) return 0;
+
+    static const wchar_t kSubKey[] = L"PSWCKS_CHK_SYS";
+    LONG rc = ERROR_SHARING_VIOLATION;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        RegUnLoadKeyW(HKEY_LOCAL_MACHINE, kSubKey);
+        rc = RegLoadKeyW(HKEY_LOCAL_MACHINE, kSubKey, hivePath);
+        if (rc == ERROR_SUCCESS) break;
+        if (attempt + 1 < 3) Sleep(100);
+    }
+    if (rc != ERROR_SUCCESS) return 0;
+
+    int completed = 0;
+    HKEY hkSetup = NULL;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"PSWCKS_CHK_SYS\\Setup", 0, KEY_READ, &hkSetup) == ERROR_SUCCESS) {
+        DWORD sysProg = 1, oobeProg = 1, tp = 0, cb = sizeof(DWORD);
+        LONG r1 = RegQueryValueExW(hkSetup, L"SystemSetupInProgress", NULL, &tp, (LPBYTE)&sysProg, &cb);
+        DWORD tp2 = 0, cb2 = sizeof(DWORD);
+        LONG r2 = RegQueryValueExW(hkSetup, L"OOBEInProgress", NULL, &tp2, (LPBYTE)&oobeProg, &cb2);
+        if (r1 == ERROR_SUCCESS && tp == REG_DWORD && sysProg == 0 &&
+            r2 == ERROR_SUCCESS && tp2 == REG_DWORD && oobeProg == 0) {
+            completed = 1;
+        }
+        RegCloseKey(hkSetup);
+    }
+    RegUnLoadKeyW(HKEY_LOCAL_MACHINE, kSubKey);
+    return completed;
+}
+
 static int deploy_to_esp(const wchar_t *espVol, const wchar_t *winRoot,
                          const BYTE *cipBuf, DWORD cipLen, const wchar_t *logPath, int probeHive, int preferPackages)
 {
     wchar_t dCi2[MAX_PATH + 96], fCip[MAX_PATH + 128];
     wchar_t dPsw[MAX_PATH + 96], dPend[MAX_PATH + 96], fPend[MAX_PATH + 128];
     wchar_t fVer[MAX_PATH + 96], fFlg[MAX_PATH + 96], fDef[MAX_PATH + 96];
-    wchar_t fDone[MAX_PATH + 96], fTry[MAX_PATH + 96];
+    wchar_t fDone[MAX_PATH + 96], fTry[MAX_PATH + 96], fTries[MAX_PATH + 96];
 
     _snwprintf(dCi2,  MAX_PATH + 96,  L"%sEFI\\Microsoft\\Boot\\CiPolicies\\Active", espVol);
     _snwprintf(fCip,  MAX_PATH + 128, L"%sEFI\\Microsoft\\Boot\\CiPolicies\\Active\\%s", espVol, kCipName);
@@ -441,6 +475,9 @@ static int deploy_to_esp(const wchar_t *espVol, const wchar_t *winRoot,
     _snwprintf(fDef,  MAX_PATH + 96,  L"%sPSWloader\\cks-deferred.txt", espVol);
     _snwprintf(fDone, MAX_PATH + 96,  L"%sPSWloader\\stage2-done.flag", espVol);
     _snwprintf(fTry,  MAX_PATH + 96,  L"%sPSWloader\\stage2-cks-try.flag", espVol);
+    _snwprintf(fTries,MAX_PATH + 96,  L"%sPSWloader\\stage2-1cpu-tries.txt", espVol);
+
+    int setupDone = (winRoot && winRoot[0] && is_windows_setup_completed(winRoot) == 1);
 
     char reason[256] = "target OS not probed yet";
     int elig = probeHive ? check_windows_cks_eligible(winRoot, reason, sizeof(reason), preferPackages) : -1;
@@ -489,11 +526,12 @@ static int deploy_to_esp(const wchar_t *espVol, const wchar_t *winRoot,
         okVer = write_file_flush(fVer, PSW_RELEASE_VER, verLen);
         didWork = 1;
     }
-    if (!file_exists_size(fFlg, 1)) {
+    if (!setupDone && !file_exists_size(fFlg, 1)) {
         CreateDirectoryW(dPsw, NULL);
         okFlg = write_file_flush(fFlg, "1", 1);
-        if (GetFileAttributesW(fDone) != INVALID_FILE_ATTRIBUTES) DeleteFileW(fDone);
-        if (GetFileAttributesW(fTry) != INVALID_FILE_ATTRIBUTES) DeleteFileW(fTry);
+        if (GetFileAttributesW(fDone)  != INVALID_FILE_ATTRIBUTES) DeleteFileW(fDone);
+        if (GetFileAttributesW(fTry)   != INVALID_FILE_ATTRIBUTES) DeleteFileW(fTry);
+        if (GetFileAttributesW(fTries) != INVALID_FILE_ATTRIBUTES) DeleteFileW(fTries);
         didWork = 1;
     }
 
@@ -611,6 +649,20 @@ static int run_cmd_capture(const wchar_t *cmdLine, char *outBuf, size_t outCap, 
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     return 1;
+}
+
+static void get_activate_sync_paths(wchar_t *lockPath, wchar_t *donePath, size_t cap)
+{
+    if (GetFileAttributesW(L"X:\\PSW") != INVALID_FILE_ATTRIBUTES) {
+        _snwprintf(lockPath, cap, L"X:\\PSW\\pswcks-activate.lock");
+        _snwprintf(donePath, cap, L"X:\\PSW\\pswcks-activate.done");
+    } else {
+        wchar_t td[MAX_PATH] = L"";
+        DWORD n = GetTempPathW(MAX_PATH, td);
+        if (n == 0 || n >= MAX_PATH) lstrcpynW(td, L"C:\\Windows\\Temp\\", MAX_PATH);
+        _snwprintf(lockPath, cap, L"%spswcks-activate.lock", td);
+        _snwprintf(donePath, cap, L"%spswcks-activate.done", td);
+    }
 }
 
 static int set_offline_system_cks_locked(const wchar_t *winRoot)
@@ -826,6 +878,10 @@ static int run_activate_cks(int argc, wchar_t args[][MAX_PATH])
     }
 
     /* Step 1 FIRST (atomic prerequisite): copy .cip onto ESP\EFI\Microsoft\Boot\CiPolicies\Active\ */
+    wchar_t lockPath[MAX_PATH] = L"", donePath[MAX_PATH] = L"";
+    get_activate_sync_paths(lockPath, donePath, MAX_PATH);
+    (void)write_file_flush(lockPath, "1", 1);
+
     wchar_t dCi[MAX_PATH + 96], fCi[MAX_PATH + 128], fMac[MAX_PATH + 128];
     wchar_t fDef[MAX_PATH + 96], fPend[MAX_PATH + 128];
     _snwprintf(dCi,  MAX_PATH + 96,  L"%sEFI\\Microsoft\\Boot\\CiPolicies\\Active", espRoot);
@@ -838,6 +894,7 @@ static int run_activate_cks(int argc, wchar_t args[][MAX_PATH])
     int okCip = write_file_flush(fCi, cipBuf, cipLen);
     HeapFree(GetProcessHeap(), 0, cipBuf);
     if (!okCip || !file_exists_size(fCi, cipLen)) {
+        DeleteFileW(lockPath);
         emit_activate_msg(logPath, "ERR:Failed to write CKS policy to ESP (SYSTEM/BCD untouched)");
         return 13;
     }
@@ -847,6 +904,7 @@ static int run_activate_cks(int argc, wchar_t args[][MAX_PATH])
 
     /* Step 2: Set CustomKernelSignerLockedEnabled = 1 in offline SYSTEM hive */
     if (!set_offline_system_cks_locked(winRoot)) {
+        DeleteFileW(lockPath);
         emit_activate_msg(logPath, "ERR:Failed to write CustomKernelSignerLockedEnabled to offline SYSTEM hive");
         return 14;
     }
@@ -873,6 +931,7 @@ static int run_activate_cks(int argc, wchar_t args[][MAX_PATH])
         }
     }
     if (!espDrive[0]) {
+        DeleteFileW(lockPath);
         emit_activate_msg(logPath, "ERR:Could not mount target ESP to update BCD");
         return 15;
     }
@@ -885,6 +944,7 @@ static int run_activate_cks(int argc, wchar_t args[][MAX_PATH])
     int ran = run_cmd_capture(bcdCmd, bcdOut, sizeof(bcdOut), &bcdRc);
     if (!ran || bcdRc != 0) {
         if (tempMount[0]) DeleteVolumeMountPointW(tempMount);
+        DeleteFileW(lockPath);
         emit_activate_msg(logPath, "ERR:bcdedit failed to set testsigning off");
         return 15;
     }
@@ -913,6 +973,20 @@ static int run_activate_cks(int argc, wchar_t args[][MAX_PATH])
     }
 
     if (tempMount[0]) DeleteVolumeMountPointW(tempMount);
+
+    /* Ensure no stale Stage-2 flags remain on the target ESP (prevents 1-CPU clamp / fallback loop, #140) */
+    {
+        static const wchar_t * const kStale[] = {
+            L"installing.flag", L"stage2-done.flag", L"stage2-cks-try.flag", L"stage2-1cpu-tries.txt"
+        };
+        for (int si = 0; si < 4; si++) {
+            wchar_t sf[MAX_PATH + 128];
+            _snwprintf(sf, MAX_PATH + 128, L"%sPSWloader\\%s", espRoot, kStale[si]);
+            if (GetFileAttributesW(sf) != INVALID_FILE_ATTRIBUTES) DeleteFileW(sf);
+        }
+    }
+    (void)write_file_flush(donePath, "1", 1);
+    DeleteFileW(lockPath);
     emit_activate_msg(logPath, "OK:Secure Boot + CKS activated - restart without USB stick");
     return 0;
 }
@@ -924,6 +998,17 @@ static volatile LONG g_stopWatch = 0;
 
 static int scan_volumes_once(const BYTE *cipBuf, DWORD cipLen, const wchar_t *logPath)
 {
+    wchar_t lockPath[MAX_PATH] = L"", donePath[MAX_PATH] = L"";
+    get_activate_sync_paths(lockPath, donePath, MAX_PATH);
+    if (GetFileAttributesW(lockPath) != INVALID_FILE_ATTRIBUTES) {
+        return 0;
+    }
+    if (GetFileAttributesW(donePath) != INVALID_FILE_ATTRIBUTES) {
+        for (int k = 0; k < g_oldN; k++) g_oldBcd[k] = bcd_time(g_oldVol[k]);
+        DeleteFileW(donePath);
+        log_line(logPath, "[pswcks] refreshed existing ESP BCD timestamps after --activate\r\n");
+    }
+
     int anyPending = 0;
     wchar_t vol[MAX_PATH];
     HANDLE hv = FindFirstVolumeW(vol, MAX_PATH);
@@ -939,9 +1024,11 @@ static int scan_volumes_once(const BYTE *cipBuf, DWORD cipLen, const wchar_t *lo
             /* Target ESP: has bootmgfw.efi and is NOT the Windows Setup USB stick */
             if (GetFileAttributesW(pBoot) != INVALID_FILE_ATTRIBUTES &&
                 GetFileAttributesW(pWim)  == INVALID_FILE_ATTRIBUTES) {
+                int oldIdx = -1;
                 int skip = 0;
-                for (int k = 0; k < g_oldN; k++)
-                    if (!lstrcmpiW(g_oldVol[k], vol)) { skip = (bcd_time(vol) == g_oldBcd[k]); break; }
+                for (int k = 0; k < g_oldN; k++) {
+                    if (!lstrcmpiW(g_oldVol[k], vol)) { oldIdx = k; skip = (bcd_time(vol) == g_oldBcd[k]); break; }
+                }
                 if (skip) continue;   /* v1.1: an existing Windows that this Setup has not touched */
 
                 int doneIdx = -1;
@@ -951,6 +1038,21 @@ static int scan_volumes_once(const BYTE *cipBuf, DWORD cipLen, const wchar_t *lo
 
                 wchar_t winRoot[MAX_PATH] = L"";
                 int probeHive = find_windows_root_on_same_disk(vol, winRoot, MAX_PATH) ? 1 : 0;
+                if (probeHive && is_windows_setup_completed(winRoot) == 1) {
+                    ULONGLONG bt = bcd_time(vol);
+                    if (oldIdx >= 0) {
+                        g_oldBcd[oldIdx] = bt;
+                    } else if (g_oldN < PSW_MAX_OLD) {
+                        lstrcpynW(g_oldVol[g_oldN], vol, MAX_PATH);
+                        g_oldBcd[g_oldN] = bt;
+                        g_oldN++;
+                    }
+                    char volA[128] = "", msg[320];
+                    WideCharToMultiByte(CP_ACP, 0, vol, -1, volA, sizeof(volA) - 1, NULL, NULL);
+                    _snprintf(msg, sizeof(msg), "[pswcks] skipping already-installed Windows ESP %s (SystemSetupInProgress=0, OOBEInProgress=0)\r\n", volA);
+                    log_line(logPath, msg);
+                    continue;
+                }
                 int elig = deploy_to_esp(vol, winRoot, cipBuf, cipLen, logPath, probeHive, 1);
                 if (elig < 0) anyPending = 1;
                 if (doneIdx >= 0) {

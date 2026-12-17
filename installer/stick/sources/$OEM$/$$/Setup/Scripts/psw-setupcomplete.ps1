@@ -38,8 +38,9 @@ try {
     }
     if (Test-Path -LiteralPath 'S:\PSWloader\installing.flag') {
         Set-Content -LiteralPath 'S:\PSWloader\stage2-done.flag' -Value '1' -Encoding ASCII -NoNewline -ErrorAction SilentlyContinue
-        if (Test-Path -LiteralPath 'S:\PSWloader\stage2-cks-try.flag') {
-            Remove-Item -LiteralPath 'S:\PSWloader\stage2-cks-try.flag' -Force -ErrorAction SilentlyContinue
+        foreach ($sf in @('stage2-cks-try.flag', 'stage2-1cpu-tries.txt')) {
+            $sfp = "S:\PSWloader\$sf"
+            if (Test-Path -LiteralPath $sfp) { Remove-Item -LiteralPath $sfp -Force -ErrorAction SilentlyContinue }
         }
         L 'stage2-done.flag verified on ESP (all CPUs enabled on next reboot)'
     }

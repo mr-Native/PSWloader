@@ -910,12 +910,35 @@ try {
             New-ItemProperty -Path $kmdDef -Name 'EnableSharedResidency' -Value 1 -PropertyType DWord -Force | Out-Null
         }
         LogOk "Memory: 6 GB default VRAM + shared GPU memory residency verified (EnableSharedResidency=1)"
-        # v1.3.31 (GitHub #58): clear bc250kmd UnconfirmedStarts after driver update so the immediate post-update restart never trips BootLoopGuard (Code 43)
+        # v1.3.31 (GitHub #58) / v1.4-PRE1.4: clear bc250kmd UnconfirmedStarts & BootGuardAutoRetry after driver update,
+        # persist/restore 40 CU user opt-in (CuUnlock) across StateV2 generation resets (#99),
+        # and re-enable bc250kmd if disabled for safe-boot recovery (Start=4 -> 3).
         $sv2 = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2'
         $actGen = (Get-ItemProperty $sv2 -Name Active -ErrorAction SilentlyContinue).Active
+        $pswKeyCu = 'HKLM:\SOFTWARE\PSWloader'
+        if (-not (Test-Path $pswKeyCu)) { New-Item -Path $pswKeyCu -Force | Out-Null }
+        $pwrPreset = ''
+        try { $pwrPreset = [string](Get-Content 'C:\ProgramData\PSWloader\dashboard\power-state.json' -Raw -ErrorAction Stop | ConvertFrom-Json).powerPreset } catch { }
         if ($actGen -and (Test-Path "$sv2\Generations\$actGen\Data")) {
-            New-ItemProperty -Path "$sv2\Generations\$actGen\Data" -Name 'UnconfirmedStarts' -Value 0 -PropertyType DWord -Force | Out-Null
-            LogOk "GPU: reset BootLoopGuard UnconfirmedStarts=0 for post-update restart"
+            $genDataPath = "$sv2\Generations\$actGen\Data"
+            $genProps = Get-ItemProperty -Path $genDataPath -ErrorAction SilentlyContinue
+            New-ItemProperty -Path $genDataPath -Name 'UnconfirmedStarts' -Value 0 -PropertyType DWord -Force | Out-Null
+            New-ItemProperty -Path $genDataPath -Name 'BootGuardAutoRetry' -Value 0 -PropertyType DWord -Force | Out-Null
+            if ($null -ne $genProps.CuModeClosedReason) {
+                New-ItemProperty -Path $pswKeyCu -Name 'CuUnlock' -Value 0 -PropertyType DWord -Force | Out-Null
+            } elseif ($genProps.CuMode -eq 40 -and $pwrPreset -ne 'efficiency') {
+                New-ItemProperty -Path $pswKeyCu -Name 'CuUnlock' -Value 1 -PropertyType DWord -Force | Out-Null
+                LogOk "GPU: preserved 40 CU user opt-in (CuUnlock=1) for post-update StateV2 migration"
+            } elseif ((Get-ItemProperty -Path $pswKeyCu -Name 'CuUnlock' -ErrorAction SilentlyContinue).CuUnlock -eq 1 -and $null -eq $genProps.CuMode -and $pwrPreset -ne 'efficiency') {
+                New-ItemProperty -Path $genDataPath -Name 'CuMode' -Value 40 -PropertyType DWord -Force | Out-Null
+                LogOk "GPU: restored 40 CU opt-in (CuMode=40) into active StateV2 generation"
+            }
+            LogOk "GPU: reset BootLoopGuard UnconfirmedStarts=0 & BootGuardAutoRetry=0 for post-update restart"
+        }
+        $kmdSvc = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd'
+        if ((Get-ItemProperty $kmdSvc -Name Start -ErrorAction SilentlyContinue).Start -eq 4) {
+            Set-ItemProperty -Path $kmdSvc -Name 'Start' -Value 3 -Type DWord -Force
+            LogOk "GPU: re-enabled bc250kmd service (Start 4 -> 3) for post-update restart"
         }
     } catch { }
     # v1.3.3: generic NVMe/USB-aware pagefile for 6 GiB VRAM + 8.67 GiB RAM unified-memory headroom (also fixes USB Windows-To-Go 0 MB pagefile OOMs)
@@ -1105,6 +1128,29 @@ namespace PswMftReg {
     } catch { }
     if (-not (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\USB')) { New-Item -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\USB' -Force | Out-Null }
     New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\USB' -Name 'DisableSelectiveSuspend' -Value 1 -PropertyType DWord -Force | Out-Null
+    try {
+        $drvDir = "$env:SystemRoot\System32\drivers"
+        $pswKey = 'HKLM:\SOFTWARE\PSWloader'
+        if (-not (Test-Path $pswKey)) { New-Item -Path $pswKey -Force | Out-Null }
+        if ((Test-Path "$drvDir\USBSTOR.SYS") -and (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\UASPStor')) {
+            Copy-Item -LiteralPath "$drvDir\USBSTOR.SYS" -Destination "$drvDir\pswbot.sys" -Force -ErrorAction SilentlyContinue
+            if (-not (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\UASPStor\Parameters')) {
+                New-Item -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\UASPStor\Parameters' -Force | Out-Null
+            }
+            New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\UASPStor\Parameters' -Name 'EnableIdlePowerManagement' -Value 0 -PropertyType DWord -Force -ErrorAction SilentlyContinue | Out-Null
+            $nu = (Get-ItemProperty -Path $pswKey -Name 'UsbNativeUasp' -ErrorAction SilentlyContinue).UsbNativeUasp
+            $fb = (Get-ItemProperty -Path $pswKey -Name 'UsbForceBot' -ErrorAction SilentlyContinue).UsbForceBot
+            $uf = (Get-ItemProperty -Path $pswKey -Name 'UsbUaspFallback' -ErrorAction SilentlyContinue).UsbUaspFallback
+            if ($nu -eq 1 -and $fb -ne 1 -and $uf -ne 1 -and (Test-Path "$drvDir\uaspstor.sys")) {
+                New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\UASPStor' -Name 'ImagePath' -Value '\SystemRoot\System32\drivers\uaspstor.sys' -PropertyType ExpandString -Force | Out-Null
+                LogOk "USB storage: Experimental Native UASP preserved (UsbNativeUasp=1)"
+            } elseif (Test-Path "$drvDir\pswbot.sys") {
+                New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\UASPStor' -Name 'ImagePath' -Value '\SystemRoot\System32\drivers\pswbot.sys' -PropertyType ExpandString -Force | Out-Null
+                Remove-Item -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\UASPStor\StartOverride' -Recurse -Force -ErrorAction SilentlyContinue
+                LogOk "USB storage: Bulk-Only Transport (pswbot.sys) set as safe default (opt-in Native UASP in Dashboard > Tools)"
+            }
+        }
+    } catch { LogWarn "USB storage default configuration failed: $_" }
     try {
         powercfg /setacvalueindex scheme_current 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 0 2>$null | Out-Null
         powercfg /setdcvalueindex scheme_current 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 0 2>$null | Out-Null
@@ -1350,6 +1396,14 @@ if (Test-Path $PbSrc) {
         Copy-Item -Path $PbSrc -Destination 'C:\ps5-work\ps5-postboot.ps1' -Force
         $BtSrc = Join-Path $ToolsSrc 'PSWBluetoothSync.ps1'
         if (Test-Path $BtSrc) { Copy-Item -Path $BtSrc -Destination 'C:\ps5-work\PSWBluetoothSync.ps1' -Force }
+        try {
+            $t1 = New-ScheduledTaskTrigger -AtLogOn; $t1.Delay = 'PT20S'
+            $t2 = New-ScheduledTaskTrigger -AtStartup; $t2.Delay = 'PT30S'
+            $ba = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\ps5-work\ps5-postboot.ps1'
+            $bp = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+            $bs = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+            Register-ScheduledTask -TaskName 'PSW-BootConfirm' -Action $ba -Trigger @($t1, $t2) -Principal $bp -Settings $bs -Force -ErrorAction Stop | Out-Null
+        } catch { }
         LogOk 'Boot confirmation & Bluetooth sync scripts updated'
     } catch { LogWarn "Could not update the boot confirmation script: $_" }
 }
@@ -1521,7 +1575,7 @@ if (Test-Path $uplSrc) {
                 if ($TargetVersion -and $TargetVersion -ne 'unknown') {
                     Set-Content -LiteralPath "$espVerDir\version.txt" -Value $TargetVersion -Encoding ASCII -NoNewline
                 }
-                foreach ($staleFlag in @('installing.flag', 'stage2-cks-try.flag', 'stage2-done.flag')) {
+                foreach ($staleFlag in @('installing.flag', 'stage2-cks-try.flag', 'stage2-done.flag', 'stage2-1cpu-tries.txt')) {
                     $sfPath = Join-Path $espVerDir $staleFlag
                     if (Test-Path -LiteralPath $sfPath) {
                         Remove-Item -LiteralPath $sfPath -Force -ErrorAction SilentlyContinue

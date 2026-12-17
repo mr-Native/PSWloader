@@ -358,6 +358,9 @@ Step 'pswloader check' {
   }
   $bn = if ($script:Console.board -eq 'unknown board') { "board not in the PS5 Linux list$(if ($script:Console.boardId) { " (id $($script:Console.boardId), GDDR6 $($script:Console.gddr6))" })" } else { "board $($script:Console.board)" }
   Chk 0 'Console' "$($script:Console.model)$(if ($script:Console.chassis) { ", chassis $($script:Console.chassis)" }), $bn$(if ($script:Console.gpu) { ", GPU $($script:Console.gpu)" })."
+  if ([Environment]::ProcessorCount -lt 8) {
+    Chk 2 'CPU cores' "Only $([Environment]::ProcessorCount) of 16 CPU cores active (stale Stage-2 flag on EFI partition - run Troubleshoot and restart)." 'cpuclamp'
+  }
   # v1.17.0 (PSWloader v1.3.3): PSWloader-only restart pending check (never triggered by Windows Updates or PendingFileRenameOperations,
   # and immune to RTC/NTP clock jumps across reboots). Checks ONLY:
   #   (1) volatile registry key HKLM:\SOFTWARE\PSWloader\PendingRestart (auto-cleared by the Windows kernel on every reboot), or
@@ -580,14 +583,14 @@ Step 'pswloader check' {
   } catch { $xhci1MsiOk = $false }
   $uipIsBot = $uip -match '(?i)\\pswbot\.sys$'; $uipIsUasp = $uip -match '(?i)\\uaspstor\.sys$'
   $uldIsBot = $uld -match '(?i)\\pswbot\.sys$'; $uldIsUasp = $uld -match '(?i)\\uaspstor\.sys$'
-  if ($uipIsUasp -and -not $xhci1MsiOk) { Chk 1 'USB disk mode' 'USB disks use UAS without 1-MSI xHCI pinning, which can crash the PS5 USB stack.' 'usbbot' }
+  $pswUsb = Get-ItemProperty 'HKLM:\SOFTWARE\PSWloader' -ErrorAction SilentlyContinue
+  $nuOk = ($pswUsb -and $pswUsb.UsbNativeUasp -eq 1 -and $pswUsb.UsbForceBot -ne 1 -and $pswUsb.UsbUaspFallback -ne 1)
+  if ($uipIsUasp -and (-not $nuOk -or -not $xhci1MsiOk)) { Chk 1 'USB disk mode' 'USB disks use Native UASP without explicit opt-in or 1-MSI xHCI pinning, which can crash or corrupt data.' 'usbbot' }
   elseif ($uaspDrv.State -eq 'Running' -and (($uipIsBot -and -not $uldIsBot) -or ($uipIsUasp -and -not $uldIsUasp))) { Chk 1 'USB disk mode' 'USB disk mode change takes effect after the next restart.' }
-  elseif ($uipIsUasp -and $xhci1MsiOk) { Chk 0 'USB disk mode' 'USB disks run Native UASP (1-MSI verified).' }
+  elseif ($uipIsUasp -and $nuOk -and $xhci1MsiOk) { Chk 0 'USB disk mode' 'USB disks run Native UASP (experimental opt-in, 1-MSI verified).' }
   elseif ($uip) {
-    $pswUsb = Get-ItemProperty 'HKLM:\SOFTWARE\PSWloader' -ErrorAction SilentlyContinue
-    if ($pswUsb -and $pswUsb.UsbForceBot -eq 1) { Chk 0 'USB disk mode' 'USB disks run Bulk-Only (manual compatibility mode).' }
-    elseif ($pswUsb -and $pswUsb.UsbUaspFallback -eq 1) { Chk 0 'USB disk mode' 'USB disks run Bulk-Only (automatic fallback after a UASP error).' }
-    else { Chk 0 'USB disk mode' 'USB disks run Bulk-Only (the stable fallback mode).' }
+    if ($pswUsb -and $pswUsb.UsbUaspFallback -eq 1) { Chk 0 'USB disk mode' 'USB disks run Bulk-Only (automatic fallback after a UASP error).' }
+    else { Chk 0 'USB disk mode' 'USB disks run Bulk-Only (safe default mode).' }
   }
   # v1.16.0 / v1.18.0 (PSWloader v1.3.4-r9): generic PCVR / VR readiness check (Vulkan ICD x64/WoW64, ADL, COM+MF H.264 MFT, USB suspend off, OpenXR runtime, clean DWM MPO)
   try {
@@ -730,6 +733,22 @@ Step 'pswloader check' {
       }
       $busyBefore = ($qWait.Queue -ge 2 -or $qWait.BytesPerSec -ge 20MB)
       $anyActivity = ($qWait.Queue -ge 1 -or $qWait.BytesPerSec -ge 5MB)
+      if ($busyBefore -and $bus -eq 'USB') {
+        $prev = $prevDrives[$dl]
+        if ($prev -and $prev.verified) {
+          if ($null -ne $prev.readMBs) { $rec.readMBs = [int]$prev.readMBs }
+          if ($null -ne $prev.writeMBs) { $rec.writeMBs = [int]$prev.writeMBs }
+          if ($null -ne $prev.readSec) { $rec.readSec = [double]$prev.readSec }
+          if ($null -ne $prev.writeSec) { $rec.writeSec = [double]$prev.writeSec }
+          if ($null -ne $prev.testedMB) { $rec.testedMB = [int]$prev.testedMB }
+          $rec.verified = [bool]$prev.verified
+        }
+        $rec.contended = $true
+        $rec.result = 'skipped: drive busy'
+        L "drive $dl (USB) busy before test (q=$($qWait.Queue) bps=$([math]::Round($qWait.BytesPerSec / 1MB, 1)) MB/s) -> skipped USB write benchmark"
+        Chk 0 "Drive $dl" "$desc - drive is busy right now, write test skipped."
+        $drv.Add($rec); continue
+      }
       $pdDir = "$env:ProgramData\PSWloader"
       $useExcl = ($dl -eq $env:SystemDrive) -and (Test-Path -LiteralPath $pdDir)
       $seed = [int64](Get-Random -Minimum 1 -Maximum 2147483647)   # v1.15.1: was inside the comment above - the test ran with seed 0
