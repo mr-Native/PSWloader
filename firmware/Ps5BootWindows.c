@@ -947,6 +947,11 @@ STATIC VOID Ps5WarmReadRecord(VOID)
     return;
   }
   if(Flags&1) {
+    UINT64 Ind=0; UINTN IndSz=sizeof(Ind); UINT32 IndAttr=0;
+    if(!EFI_ERROR(gRT->GetVariable(L"OsIndications",&gEfiGlobalVariableGuid,&IndAttr,&IndSz,&Ind)) && (Ind&1ULL)) {
+      Ind&=~1ULL;
+      (void)gRT->SetVariable(L"OsIndications",&gEfiGlobalVariableGuid,IndAttr,IndSz,&Ind);
+    }
     Pe[0]=0;Pe[1]=0;mPs5PreEbsFails=0;
 #ifdef PS5_NATIVE_SETUP
     mPs5ForceSetup=TRUE;

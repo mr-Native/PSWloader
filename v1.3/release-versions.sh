@@ -4,15 +4,15 @@
 # verify-release.sh, build-release.sh, and driver signing scripts.
 # Every build FAILS HARD if any version or artifact is older than or mismatched with this spec.
 
-SPEC_RELEASE_VERSION="v1.4-PRE1.4"
-SPEC_RELEASE_DATE="2026-12-17"
-SPEC_RELEASE_DATE_US="12/17/2026"
-SPEC_RELEASE_FWREV="r6.2.50"
+SPEC_RELEASE_VERSION="v1.4-PRE1.5"
+SPEC_RELEASE_DATE="2026-12-19"
+SPEC_RELEASE_DATE_US="12/19/2026"
+SPEC_RELEASE_FWREV="r6.2.51"
 SPEC_MIN_FIRMWARE="r6.0.0"
 SPEC_MIN_INSTALLED="v1.3"
 SPEC_ELF_REQUIRED="1"
-SPEC_ELF_REQUIRED_REV="r6.2.45"
-SPEC_ELF_REQUIRED_VERSION="v1.4-PRE1"
+SPEC_ELF_REQUIRED_REV="r6.2.51"
+SPEC_ELF_REQUIRED_VERSION="v1.4-PRE1.5"
 
 # Required driver & user-mode versions (builds FAIL if older or mismatched)
 # v1.4-beta-r7: fixes 7 live-PS5-Pro-verified root causes over r6:
@@ -41,7 +41,7 @@ SPEC_PS5NVMSI_VER="0.9.7.0"
 SPEC_PS5M2FLT_VER="1.2.6.0"
 SPEC_PS5WIFI_VER="1.0.38.0"
 SPEC_PS5GBE_VER="1.0.14.0"
-SPEC_PS5BTX_VER="0.10.7.0"
+SPEC_PS5BTX_VER="0.10.8.0"
 
 # Expected installer & thermal minimums
 SPEC_PSWSETUP_VER="0.7.3"

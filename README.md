@@ -42,7 +42,7 @@ PSWloader is tested and built on a PS5 Fat with system software 13.60.
 - **Installer drive:** USB drive (16 GB or more) for the official Windows 11 ISO — at least a **USB 3.0 flash drive** is recommended. Slower USB 2.0 drives can work technically, but may cause very long installation times or setup timeouts.
 - **Windows 11 Pro, Enterprise (including LTSC 2024) or Education.** Windows 11 Home cannot use PSWloader's own driver signature (Custom
   Kernel Signers is not available on Home).
-- **Target drive:** A **second** drive for Windows — an **internal M.2 SSD** or an external **USB SSD** is strongly recommended. Other USB drives (such as flash drives or HDDs) can work technically, but may lead to very slow installation, poor performance, or stability issues.
+- **Target drive:** A **second** drive for Windows — an **internal M.2 SSD** or an external **USB SSD** is strongly recommended. Other USB drives (such as flash drives or HDDs) can work technically, but may lead to very slow installation, poor performance, or stability issues. **Note:** An internal M.2 SSD cannot hold PS5 GameOS M.2 Extended Storage games and Windows at the same time — move any games on that M.2 SSD back to Console Storage (or another USB drive) in GameOS before installing Windows onto it.
 - Windows To Go is **not** supported
 - HDMI display and USB keyboard
 
@@ -59,7 +59,7 @@ Download the files from the [latest release](../../releases/latest).
 3. Install **PSWloader** directly from the Payload Manager catalog (**Loaders → PSWloader**, synced automatically from the latest stable release) — or copy `PSWloader.elf` manually into your Payload Manager folder (required for pre-releases/betas).
 4. Plug in the Windows USB installer drive and your target drive, then start **PSWloader.elf**. When the orange light stays on, wake the console.
 5. On the PSWloader screen press `DEL` and pick the Windows USB installer drive. On an NTFS drive the console restarts once by itself.
-6. Install Windows as usual. If Setup asks about an upgrade, choose **No**. On the internal M.2 SSD, ignore the two tiny reserved partitions (~33 MB and ~17 MB) - they belong to PlayStation (GameOS) and must stay untouched; only delete any other existing partitions and install into the unallocated space.
+6. Install Windows as usual. If Setup asks about an upgrade, choose **No**. On the internal M.2 SSD, ignore the two tiny reserved partitions (~33 MB and ~17 MB) - they belong to PlayStation (GameOS) and must stay untouched; only delete any other existing partitions and install into the unallocated space. **Warning:** If the M.2 SSD was used as PS5 **M.2 Extended Storage**, its games will be erased — move them off in GameOS first.
 7. Setup restarts come back through PSWloader by themselves and Setup continues automatically (you can unplug the USB installer drive after the first restart). If a restart ever ends in GameOS, start **PSWloader.elf** again.
 8. Before the first sign-in Windows shows **"Just a moment..."** while all PS5 drivers and tools install automatically. This usually takes 5-15 minutes; do not switch the console off. On the first sign-in, confirm the restart prompt to activate all drivers.
 9. Press `ESC` on the PSWloader screen to open the UEFI menu: under *Boot → Boot order*, move the installed Windows drive to the top if needed. Optionally turn on **Fast boot** (shorter start screen).
@@ -67,8 +67,8 @@ Download the files from the [latest release](../../releases/latest).
 **Please read carefully (Kernel Anti-Cheat Games):**
 PSWloader runs Windows the way it is meant to run: with Secure Boot, TPM 2.0 (a software TPM in the firmware) and its own signed drivers (Custom Kernel Signers, CKS) - no test mode. Most anti-cheat systems, such as Easy Anti-Cheat, BattlEye or Vanguard, still refuse these drivers because they only trust drivers signed through Microsoft's developer program, which costs a few hundred euros every year. If you would like to see anti-cheat games on PSWloader one day, you can help cover this via [Buy Me a Coffee](https://buymeacoffee.com/mrnative). Please keep in mind: this is the hurdle we know about today - once it is cleared, we can look at whatever technical hurdles come next, so there is no guarantee that it will work.
 
-PSWloader does not write to the console's flash or to GameOS data. On the internal SSD Windows only sees the area
-behind GameOS, and writes into the GameOS area are blocked. Back up anything important before installing anyway.
+PSWloader does not write to the console's flash or to internal Console Storage / savegames. On the internal M.2 SSD Windows only sees the area
+behind GameOS, and writes into the GameOS area are blocked. However, installing Windows onto an M.2 SSD **cannot** share it with GameOS M.2 Extended Storage games — move those games off in GameOS first, and back up anything important before installing anyway.
 
 ## Troubleshooting
 

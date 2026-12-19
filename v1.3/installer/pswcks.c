@@ -426,35 +426,42 @@ static void ensure_dir_tree(const wchar_t *path)
 static int is_windows_setup_completed(const wchar_t *winRoot)
 {
     if (!winRoot || !winRoot[0]) return 0;
-    wchar_t hivePath[MAX_PATH + 96];
-    _snwprintf(hivePath, MAX_PATH + 96, L"%sWindows\\System32\\config\\SYSTEM", winRoot);
-    if (GetFileAttributesW(hivePath) == INVALID_FILE_ATTRIBUTES) return 0;
+    wchar_t statePath[MAX_PATH + 96];
+    _snwprintf(statePath, MAX_PATH + 96, L"%sWindows\\Setup\\State\\State.ini", winRoot);
+    HANDLE h = CreateFileW(statePath, GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
 
-    static const wchar_t kSubKey[] = L"PSWCKS_CHK_SYS";
-    LONG rc = ERROR_SHARING_VIOLATION;
-    for (int attempt = 0; attempt < 3; attempt++) {
-        RegUnLoadKeyW(HKEY_LOCAL_MACHINE, kSubKey);
-        rc = RegLoadKeyW(HKEY_LOCAL_MACHINE, kSubKey, hivePath);
-        if (rc == ERROR_SUCCESS) break;
-        if (attempt + 1 < 3) Sleep(100);
-    }
-    if (rc != ERROR_SUCCESS) return 0;
+    BYTE buf[1024];
+    DWORD rd = 0;
+    BOOL ok = ReadFile(h, buf, sizeof(buf) - 2, &rd, NULL);
+    CloseHandle(h);
+    if (!ok || rd == 0) return 0;
+    buf[rd] = 0;
+    buf[rd + 1] = 0;
 
-    int completed = 0;
-    HKEY hkSetup = NULL;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"PSWCKS_CHK_SYS\\Setup", 0, KEY_READ, &hkSetup) == ERROR_SUCCESS) {
-        DWORD sysProg = 1, oobeProg = 1, tp = 0, cb = sizeof(DWORD);
-        LONG r1 = RegQueryValueExW(hkSetup, L"SystemSetupInProgress", NULL, &tp, (LPBYTE)&sysProg, &cb);
-        DWORD tp2 = 0, cb2 = sizeof(DWORD);
-        LONG r2 = RegQueryValueExW(hkSetup, L"OOBEInProgress", NULL, &tp2, (LPBYTE)&oobeProg, &cb2);
-        if (r1 == ERROR_SUCCESS && tp == REG_DWORD && sysProg == 0 &&
-            r2 == ERROR_SUCCESS && tp2 == REG_DWORD && oobeProg == 0) {
-            completed = 1;
+    /* Handle both UTF-16LE (BOM or NUL-interleaved) and ASCII/UTF-8 State.ini lock-free. */
+    if ((rd >= 2 && buf[0] == 0xFF && buf[1] == 0xFE) || (rd >= 4 && buf[1] == 0 && buf[3] == 0)) {
+        const wchar_t *ws = (const wchar_t *)buf;
+        if (rd >= 2 && buf[0] == 0xFF && buf[1] == 0xFE) ws++;
+        wchar_t lower[512];
+        size_t i = 0;
+        for (; ws[i] && i < 511; i++) {
+            lower[i] = (ws[i] >= L'A' && ws[i] <= L'Z') ? (wchar_t)(ws[i] + (L'a' - L'A')) : ws[i];
         }
-        RegCloseKey(hkSetup);
+        lower[i] = 0;
+        return wcsstr(lower, L"image_state_complete") != NULL ? 1 : 0;
     }
-    RegUnLoadKeyW(HKEY_LOCAL_MACHINE, kSubKey);
-    return completed;
+
+    char lower[1024];
+    DWORD i = 0;
+    for (; i < rd && i < 1023; i++) {
+        char c = (char)buf[i];
+        lower[i] = (c >= 'A' && c <= 'Z') ? (char)(c + ('a' - 'A')) : c;
+    }
+    lower[i] = 0;
+    return strstr(lower, "image_state_complete") != NULL ? 1 : 0;
 }
 
 static int deploy_to_esp(const wchar_t *espVol, const wchar_t *winRoot,
@@ -1049,7 +1056,7 @@ static int scan_volumes_once(const BYTE *cipBuf, DWORD cipLen, const wchar_t *lo
                     }
                     char volA[128] = "", msg[320];
                     WideCharToMultiByte(CP_ACP, 0, vol, -1, volA, sizeof(volA) - 1, NULL, NULL);
-                    _snprintf(msg, sizeof(msg), "[pswcks] skipping already-installed Windows ESP %s (SystemSetupInProgress=0, OOBEInProgress=0)\r\n", volA);
+                    _snprintf(msg, sizeof(msg), "[pswcks] skipping already-installed Windows ESP %s (State.ini=IMAGE_STATE_COMPLETE)\r\n", volA);
                     log_line(logPath, msg);
                     continue;
                 }

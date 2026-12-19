@@ -255,10 +255,21 @@ static int WaitEvent(ULONG type, ULONG dci, ULONG ms, TRB *out)
 static int Command(ULONG d0, ULONG d1, ULONG d2, ULONG d3, TRB *out)
 {
     if (!gXhci || !gRunning || !gCmd.v || !gEv.v) return -1;
+    ULONG cmdType = (d3 >> 10) & 0x3F;
+    ULONG timeoutMs = (cmdType == 11) ? 5500u : 1500u;
     RingPush(&gCmd, d0, d1, d2, d3); KeMemoryBarrier(); XW(gDb, 0);
-    TRB e; if (WaitEvent(33, 0, 500, &e)) { LogF("command %u: no completion", (d3 >> 10) & 0x3F); return -1; }
+    TRB e;
+    if (WaitEvent(33, 0, timeoutMs, &e)) {
+        ULONG sts = OPR(4), crcr = OPR(0x18);
+        OPW(0x18, 2); /* CS: Command Stop */
+        (void)Wait(gOp + 0x18, 8, 0, 50);
+        LogF("command %u: no completion after %u ms (usbsts=%08x crcr=%08x)", cmdType, timeoutMs, sts, crcr);
+        TRB drop; while (EvPeek(&drop)) {}
+        if (!(OPR(0x18) & 8)) W64(gOp + 0x18, (gCmd.p + gCmd.idx * 16ULL) | gCmd.cyc);
+        return -1;
+    }
     if (out) *out = e;
-    if ((e.d[2] >> 24) != 1) { LogF("command %u: completion code %u", (d3 >> 10) & 0x3F, e.d[2] >> 24); return -1; }
+    if ((e.d[2] >> 24) != 1) { LogF("command %u: completion code %u", cmdType, e.d[2] >> 24); return -1; }
     return 0;
 }
 static UCHAR *Ctx(UCHAR *base, ULONG i) { return base + i * (gCsz ? 64 : 32); }
@@ -323,8 +334,21 @@ static int XhciStart(void)
     gRunning = TRUE;
     return Command(0, 0, 0, 23 << 10, NULL);
 }
-static int DeviceUp(void)
+static int DeviceUp(int powerCyclePort)
 {
+    if (powerCyclePort) {
+        LogF("device: power-cycling %u root port(s)", gMaxPorts);
+        for (ULONG p = 1; p <= gMaxPorts; p++) {
+            ULONG pr = 0x400 + 0x10 * (p - 1), s = OPR(pr);
+            OPW(pr, s & 0x0E00C1E0UL); /* clear PP (bit 9) */
+        }
+        Sleep(250000);
+        for (ULONG p = 1; p <= gMaxPorts; p++) {
+            ULONG pr = 0x400 + 0x10 * (p - 1), s = OPR(pr);
+            OPW(pr, (s & 0x0E00C1E0UL) | (1UL << 9)); /* set PP (bit 9) */
+        }
+        Sleep(100000);
+    }
     gPort = 0;
     for (int w = 0; w < 20 && !gPort; w++) {          /* the BT function shows up once the combo firmware runs (ps5wifi) */
         for (ULONG p = 1; p <= gMaxPorts; p++) if (OPR(0x400 + 0x10 * (p - 1)) & 1) { gPort = p; break; }
@@ -347,7 +371,25 @@ static int DeviceUp(void)
     ULONG *icc = (ULONG *)Ctx(gInCtx, 0), *sl = (ULONG *)Ctx(gInCtx, 1), *ep0 = (ULONG *)Ctx(gInCtx, 2);
     icc[1] = 3; sl[0] = (1UL << 27) | (gSpeed << 20); sl[1] = gPort << 16;
     ep0[1] = (3 << 1) | (4 << 3) | (gMps0 << 16); ep0[2] = (ULONG)gEp0.p | 1; ep0[3] = (ULONG)(gEp0.p >> 32); ep0[4] = 8;
-    if (Command((ULONG)gInPa, (ULONG)(gInPa >> 32), 0, (11 << 10) | (gSlot << 24), NULL)) return -1;
+    if (Command((ULONG)gInPa, (ULONG)(gInPa >> 32), 0, (11 << 10) | (gSlot << 24), NULL)) {
+        LogF("device: address device (BSR=0) failed - trying BSR=1 fallback");
+        if (Command((ULONG)gInPa, (ULONG)(gInPa >> 32), 0, (11 << 10) | (1UL << 9) | (gSlot << 24), NULL)) return -1;
+        ULONG d8 = 0;
+        if (!Control(0x80, 6, 0x0100, 0, 8, 1, NULL, &d8) && d8 >= 8 && gBuf[7]) {
+            ULONG newMps = gBuf[7];
+            LogF("device: BSR=1 got 8-byte dev desc, mps0 %u -> %u", gMps0, newMps);
+            gMps0 = (USHORT)newMps;
+        }
+        s = OPR(pr);
+        OPW(pr, (s & 0x0E00C3E0) | (1 << 4));
+        if (Wait(gOp + pr, 1UL << 21, 1UL << 21, 200)) LogF("device: port %u retry reset not complete (%08x)", gPort, OPR(pr));
+        s = OPR(pr); OPW(pr, (s & 0x0E00C3E0) | (s & 0x00FE0000));
+        Sleep(20000);
+        RtlZeroMemory(gInCtx, PAGE_SIZE);
+        icc[1] = 3; sl[0] = (1UL << 27) | (gSpeed << 20); sl[1] = gPort << 16;
+        ep0[1] = (3 << 1) | (4 << 3) | (gMps0 << 16); ep0[2] = (ULONG)gEp0.p | 1; ep0[3] = (ULONG)(gEp0.p >> 32); ep0[4] = 8;
+        if (Command((ULONG)gInPa, (ULONG)(gInPa >> 32), 0, (11 << 10) | (gSlot << 24), NULL)) return -1;
+    }
     ULONG got = 0;
     if (Control(0x80, 6, 0x0100, 0, 18, 1, NULL, &got)) return -1;
     gVid = gBuf[8] | ((USHORT)gBuf[9] << 8); gPid = gBuf[10] | ((USHORT)gBuf[11] << 8);
@@ -603,7 +645,7 @@ static void MtkBtInit(int allowReset)
         if (MtkProbeHciReset() != 0 && allowReset) {
             MtkSubsysReset7925();
             FreeRings();
-            if (!PhyInit() && !XhciStart() && !DeviceUp() && gVid == 0x0E8D) {
+            if (!PhyInit() && !XhciStart() && !DeviceUp(1) && gVid == 0x0E8D) {
                 MtkBtInit(0);
             } else {
                 FreeRings();
@@ -614,7 +656,15 @@ static void MtkBtInit(int allowReset)
 }
 static void Halt(void)
 {
-    if (gXhci && gRunning) { OPW(0, OPR(0) & ~1UL); Wait(gOp + 4, 1, 1, 50); gRunning = FALSE; }
+    if (gXhci && gRunning) {
+        OPW(0x18, 4); /* CA: Command Abort */
+        (void)Wait(gOp + 0x18, 8, 0, 50);
+        OPW(0, OPR(0) & ~1UL);
+        (void)Wait(gOp + 4, 1, 1, 50);
+        OPW(0, 2); /* HCRST */
+        (void)Wait(gOp, 2, 0, 50);
+        gRunning = FALSE;
+    }
 }
 
 /* ------------------------------------------------------------------------------------------------ HCI packets <-> requests */
@@ -759,7 +809,7 @@ static int RecoverController(const char *why)
     if (gStop || !gXhci) return -1;
     LogF("recover: %s - reinitializing Salina xHCI", why);
     FreeRings();
-    if (PhyInit() || XhciStart() || DeviceUp()) {
+    if (PhyInit() || XhciStart() || DeviceUp(1)) {
         FreeRings();
         LogF("recover: failed");
         return -1;
@@ -844,7 +894,7 @@ static VOID PollThread(PVOID ctx)
     LARGE_INTEGER ms1; ms1.QuadPart = -10000; ULONG tick = 0, recFail = 0, lastDrop = 0, lastErr = 0;
     ExSetTimerResolution(10000, TRUE);
     while (!gStop) {
-        if (!gLog && tick % 1000 == 0) { LogOpen(); if (gLog) LogF("==== ps5btx v0.10.7 log opened late (boot start: C: was not ready)"); }
+        if (!gLog && tick % 1000 == 0) { LogOpen(); if (gLog) LogF("==== ps5btx v0.10.8 log opened late (boot start: C: was not ready)"); }
         if (!gXhci) { DrainWriteQueue(STATUS_DEVICE_NOT_READY); break; }
         if (!gRunning || !gSlot || !gOutBuf || !gBulkOut.v) {
             DrainWriteQueue(STATUS_DEVICE_NOT_READY);
@@ -976,7 +1026,7 @@ static void FreeAll(void)
 static NTSTATUS PrepareHw(WDFDEVICE dev, WDFCMRESLIST raw, WDFCMRESLIST tr)
 {
     UNREFERENCED_PARAMETER(raw);
-    LogOpen(); LogF("==== ps5btx v0.10.7 start");
+    LogOpen(); LogF("==== ps5btx v0.10.8 start");
     for (ULONG i = 0; i < WdfCmResourceListGetCount(tr); i++) {
         PCM_PARTIAL_RESOURCE_DESCRIPTOR d = WdfCmResourceListGetDescriptor(tr, i);
         if (d->Type == CmResourceTypeMemory && !gXhci && d->u.Memory.Length >= 0x130000) {
@@ -996,7 +1046,11 @@ static NTSTATUS PrepareHw(WDFDEVICE dev, WDFCMRESLIST raw, WDFCMRESLIST tr)
     { ULONG rev = (*(volatile ULONG *)(gSpBar4 + 0x4000)) >> 24; gChip = (rev >= 0x11 && rev <= 0x1F) ? (rev << 16) : 0; }   /* spcie_probe: 0x11=3-port, 0x12+=1-port */
     LogF("salina chip %06x trace length word %08x", gChip, gLenWord);
     if (!gChip) { FreeAll(); return STATUS_DEVICE_CONFIGURATION_ERROR; }
-    if (PhyInit() || XhciStart() || DeviceUp()) { LogF("start failed"); FreeAll(); return STATUS_DEVICE_NOT_READY; }
+    if (PhyInit() || XhciStart() || DeviceUp(0)) {
+        LogF("start: initial DeviceUp(0) failed - retrying with port power cycle");
+        FreeRings();
+        if (PhyInit() || XhciStart() || DeviceUp(1)) { LogF("start failed"); FreeAll(); return STATUS_DEVICE_NOT_READY; }
+    }
     if (gVid == 0x0E8D) MtkBtInit(1);
     if (!gRunning || !gSlot || !gOutBuf || !gBulkOut.v || !gEp0.v || !gBuf) {
         LogF("start: controller/rings incomplete after bt init"); FreeAll(); return STATUS_DEVICE_NOT_READY;
@@ -1036,7 +1090,11 @@ static NTSTATUS D0Entry(WDFDEVICE dev, WDF_POWER_DEVICE_STATE prev)
     UNREFERENCED_PARAMETER(dev);
     if (prev == WdfPowerDeviceD3Final || gThread) return STATUS_SUCCESS;
     LogF("d0entry: resuming from D%d", (int)(prev - WdfPowerDeviceD0));
-    if (PhyInit() || XhciStart() || DeviceUp()) { LogF("d0entry: failed"); return STATUS_DEVICE_NOT_READY; }
+    if (PhyInit() || XhciStart() || DeviceUp(0)) {
+        LogF("d0entry: initial DeviceUp(0) failed - retrying with port power cycle");
+        FreeRings();
+        if (PhyInit() || XhciStart() || DeviceUp(1)) { LogF("d0entry: failed"); FreeRings(); return STATUS_DEVICE_NOT_READY; }
+    }
     if (gVid == 0x0E8D) MtkBtInit(1);
     if (!gRunning || !gSlot || !gOutBuf || !gBulkOut.v || !gEp0.v || !gBuf) {
         LogF("d0entry: controller/rings incomplete after bt init"); FreeRings(); return STATUS_DEVICE_NOT_READY;

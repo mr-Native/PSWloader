@@ -1679,16 +1679,28 @@ static int inject_offline_nvme(wchar_t drive, wchar_t stick_drive, const wchar_t
         }
     }
     enable_reg_privs();
-    LONG rc = RegLoadKeyW(HKEY_LOCAL_MACHINE, L"PSW_OFFLINE_SYS", hive);
+    LONG rc = ERROR_SHARING_VIOLATION;
+    int attempt = 0;
+    for (attempt = 0; attempt < 60; attempt++) {
+        RegUnLoadKeyW(HKEY_LOCAL_MACHINE, L"PSW_OFFLINE_SYS");
+        rc = RegLoadKeyW(HKEY_LOCAL_MACHINE, L"PSW_OFFLINE_SYS", hive);
+        if (rc == ERROR_SUCCESS) break;
+        if (attempt + 1 < 60) Sleep(100);
+    }
     if (rc != ERROR_SUCCESS) {
-        if (logf) { fwprintf(logf, L"nvmewatch: RegLoadKey %ls failed (%ld) - will retry\n", hive, rc); fflush(logf); }
+        if (logf) { fwprintf(logf, L"nvmewatch: RegLoadKey %ls failed (%ld) after %d attempts - will retry\n", hive, rc, attempt + 1); fflush(logf); }
         return 0; /* retry later (hive may be locked by Setup) */
+    }
+    if (attempt > 0 && logf) {
+        fwprintf(logf, L"nvmewatch: RegLoadKey %ls succeeded on attempt %d\n", hive, attempt + 1);
+        fflush(logf);
     }
 
     BOOL c1 = CopyFileW(nvmsi_src, dst_nv, FALSE);
     BOOL c2 = CopyFileW(m2flt_src, dst_m2, FALSE);
     if (logf) { fwprintf(logf, L"nvmewatch: %lc:\\ copy ps5nvmsi=%d ps5m2flt=%d\n", drive, (int)c1, (int)c2); fflush(logf); }
 
+    int patched_ok = 0;
     HKEY root = NULL;
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"PSW_OFFLINE_SYS", 0, KEY_ALL_ACCESS, &root) == ERROR_SUCCESS) {
         DWORD csnum = 1, cb = sizeof csnum;
@@ -1699,6 +1711,7 @@ static int inject_offline_nvme(wchar_t drive, wchar_t stick_drive, const wchar_t
         }
         wchar_t cs[64]; swprintf(cs, 64, L"ControlSet%03lu", (unsigned long)(csnum ? csnum : 1));
         wchar_t sub[512]; HKEY hk = NULL, pk = NULL;
+        int nv_key_ok = 0, m2_key_ok = 0;
 
         /* 1. Services\ps5nvmsi (boot-start, BootFlags=0x14 for winload USB/Stage-2 boot) */
         swprintf(sub, 512, L"%ls\\Services\\ps5nvmsi", cs);
@@ -1718,6 +1731,7 @@ static int inject_offline_nvme(wchar_t drive, wchar_t stick_drive, const wchar_t
             }
             RegDeleteKeyW(hk, L"StartOverride");
             RegCloseKey(hk);
+            nv_key_ok = 1;
         }
 
         /* 2. Services\ps5m2flt (boot-start) */
@@ -1729,6 +1743,7 @@ static int inject_offline_nvme(wchar_t drive, wchar_t stick_drive, const wchar_t
             reg_set_str(hk, L"DisplayName", REG_SZ, L"PS5 M.2 Nested GPT Overlay Filter");
             RegDeleteKeyW(hk, L"StartOverride");
             RegCloseKey(hk);
+            m2_key_ok = 1;
         }
 
         /* 3. Services\stornvme (ensure boot-start and remove StartOverride) */
@@ -1862,14 +1877,20 @@ static int inject_offline_nvme(wchar_t drive, wchar_t stick_drive, const wchar_t
          * (only LowerFilters + MSI values, no Service/ClassGUID/ConfigFlags) carries the real instance id of the boot
          * NVMe; PnP then takes it as an already configured device without a driver and the first boot waits forever on
          * the spinner. The SCSIAdapter class filter (4b) attaches ps5nvmsi and ps5nvmsi >= 0.8.6 sets the MSI limit itself. */
-        if (logf) { fwprintf(logf, L"nvmewatch: %lc:\\ offline SYSTEM (%ls) patched ok\n", drive, cs); fflush(logf); }
+        if (logf) { fwprintf(logf, L"nvmewatch: %lc:\\ offline SYSTEM (%ls) patched ok (nv=%d m2=%d)\n", drive, cs, nv_key_ok, m2_key_ok); fflush(logf); }
         RegFlushKey(root);
         RegCloseKey(root);
+        if (nv_key_ok && m2_key_ok) patched_ok = 1;
     }
 
     LONG urc = RegUnLoadKeyW(HKEY_LOCAL_MACHINE, L"PSW_OFFLINE_SYS");
-    if (logf) { fwprintf(logf, L"nvmewatch: RegUnLoadKey=%ld\n", urc); fflush(logf); }
+    if (logf) { fwprintf(logf, L"nvmewatch: RegUnLoadKey=%ld patched_ok=%d\n", urc, patched_ok); fflush(logf); }
     if (stick_drive) mirror_to_rundir(stick_drive, L"X:\\psw-nvmewatch.log", L"psw-nvmewatch.log");
+    if (!(c1 && c2 && patched_ok && urc == ERROR_SUCCESS)) {
+        DeleteFileW(dst_nv);
+        if (logf) { fwprintf(logf, L"nvmewatch: %lc:\\ incomplete injection - removed dst ps5nvmsi.sys for clean retry\n", drive); fflush(logf); }
+        return 0;
+    }
 
     /* v1.4-beta-r3: synchronously deploy CKS to the target ESP once hives are unloaded so pswcks/nvmewatch
      * never race on the SOFTWARE hive lock right before the 79% Phase-1 reboot. */
@@ -1926,7 +1947,7 @@ static int inject_offline_nvme(wchar_t drive, wchar_t stick_drive, const wchar_t
         }
         if (logf) { fwprintf(logf, L"nvmewatch: %lc:\\ persisted language + WinPE telemetry to ProgramData\\PSWloader\\install\n", drive); fflush(logf); }
     }
-    return (c1 && c2 && urc == ERROR_SUCCESS) ? 1 : 0;
+    return (c1 && c2 && patched_ok && urc == ERROR_SUCCESS) ? 1 : 0;
 }
 
 /* v1.4-PRE1.2: offline emergency USB BOT / Native UASP toggle for WinPE Tools (`pswsvc usbbot <toggle|on|off|status> [drive]`).
@@ -2165,38 +2186,152 @@ static void mirror_to_rundir(wchar_t stick, const wchar_t *src, const wchar_t *n
     CopyFileW(src, dst, FALSE);
 }
 
-/* v2.1: background watcher in WinPE - waits for Windows Setup to finish copying files to any drive and injects
+/* v2.1 / v2.6: background watcher in WinPE - waits for Windows Setup to finish copying files to any drive and injects
  * ps5nvmsi + ps5m2flt into the offline SYSTEM hive before Setup reboots (prevents 0x7B INACCESSIBLE_BOOT_DEVICE). */
-static int nvmewatch(const wchar_t *stick_drive, const wchar_t *nvmsi_src, const wchar_t *m2flt_src)
+static volatile LONG g_nvmewatch_stop = 0;
+static DWORD g_nvmewatch_done_mask = 0;
+static wchar_t g_nw_skip = 0;
+static const wchar_t *g_nw_nvmsi = NULL;
+static const wchar_t *g_nw_m2flt = NULL;
+static FILE *g_nw_logf = NULL;
+static wchar_t g_nw_stick_log[MAX_PATH] = L"";
+
+static int nw_state_ini_completed(wchar_t drive)
 {
-    wchar_t skip = (stick_drive && stick_drive[0]) ? towupper(stick_drive[0]) : 0;
-    wchar_t stick_log[MAX_PATH] = L"";
-    if (skip) {
-        wchar_t rd[MAX_PATH];
-        get_pswlogs_rundir(skip, rd, MAX_PATH);
-        if (rd[0]) swprintf(stick_log, MAX_PATH, L"%ls\\psw-nvmewatch.log", rd);
+    wchar_t statePath[MAX_PATH];
+    swprintf(statePath, MAX_PATH, L"%lc:\\Windows\\Setup\\State\\State.ini", drive);
+    HANDLE h = CreateFileW(statePath, GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    BYTE buf[1024];
+    DWORD rd = 0;
+    BOOL ok = ReadFile(h, buf, sizeof(buf) - 2, &rd, NULL);
+    CloseHandle(h);
+    if (!ok || rd == 0) return 0;
+    buf[rd] = 0;
+    buf[rd + 1] = 0;
+    if ((rd >= 2 && buf[0] == 0xFF && buf[1] == 0xFE) || (rd >= 4 && buf[1] == 0 && buf[3] == 0)) {
+        const wchar_t *ws = (const wchar_t *)buf;
+        if (rd >= 2 && buf[0] == 0xFF && buf[1] == 0xFE) ws++;
+        wchar_t lower[512];
+        size_t i = 0;
+        for (; ws[i] && i < 511; i++)
+            lower[i] = (ws[i] >= L'A' && ws[i] <= L'Z') ? (wchar_t)(ws[i] + (L'a' - L'A')) : ws[i];
+        lower[i] = 0;
+        return wcsstr(lower, L"image_state_complete") != NULL ? 1 : 0;
     }
-    FILE *logf = _wfopen(L"X:\\psw-nvmewatch.log", L"w");
-    if (logf) { fwprintf(logf, L"nvmewatch v2.3 started (skip=%lc)\n", skip ? skip : L'-'); fflush(logf); }
-    for (;;) {
-        for (wchar_t d = L'C'; d <= L'Z'; d++) {
-            if (d == L'X' || d == skip) continue;
-            wchar_t sys[MAX_PATH], spec[MAX_PATH], drv[MAX_PATH];
-            swprintf(sys, MAX_PATH, L"%lc:\\Windows\\System32\\config\\SYSTEM", d);
-            swprintf(spec, MAX_PATH, L"%lc:\\Windows\\Setup\\Scripts\\psw-specialize.cmd", d);
-            swprintf(drv, MAX_PATH, L"%lc:\\Windows\\System32\\drivers\\ps5nvmsi.sys", d);
-            if (GetFileAttributesW(sys) != INVALID_FILE_ATTRIBUTES &&
-                GetFileAttributesW(spec) != INVALID_FILE_ATTRIBUTES &&
-                GetFileAttributesW(drv) == INVALID_FILE_ATTRIBUTES) {
-                inject_offline_nvme(d, skip, nvmsi_src, m2flt_src, logf);
-                if (logf) fflush(logf);
-                if (stick_log[0]) {
-                    CopyFileW(L"X:\\psw-nvmewatch.log", stick_log, FALSE);
+    char lower[1024];
+    DWORD i = 0;
+    for (; i < rd && i < 1023; i++) {
+        char c = (char)buf[i];
+        lower[i] = (c >= 'A' && c <= 'Z') ? (char)(c + ('a' - 'A')) : c;
+    }
+    lower[i] = 0;
+    return strstr(lower, "image_state_complete") != NULL ? 1 : 0;
+}
+
+static void nvmewatch_scan_once(void)
+{
+    if (!g_nw_nvmsi || !g_nw_m2flt) return;
+    for (wchar_t d = L'C'; d <= L'Z'; d++) {
+        if (d == L'X' || d == g_nw_skip) continue;
+        DWORD bit = 1u << (d - L'A');
+        if (g_nvmewatch_done_mask & bit) continue;
+        wchar_t sys[MAX_PATH], spec[MAX_PATH];
+        swprintf(sys, MAX_PATH, L"%lc:\\Windows\\System32\\config\\SYSTEM", d);
+        swprintf(spec, MAX_PATH, L"%lc:\\Windows\\Setup\\Scripts\\psw-specialize.cmd", d);
+        if (GetFileAttributesW(sys) != INVALID_FILE_ATTRIBUTES &&
+            GetFileAttributesW(spec) != INVALID_FILE_ATTRIBUTES) {
+            if (nw_state_ini_completed(d)) {
+                g_nvmewatch_done_mask |= bit;
+                if (g_nw_logf) {
+                    fwprintf(g_nw_logf, L"nvmewatch: %lc:\\ already completed (State.ini=IMAGE_STATE_COMPLETE) - skipping\n", d);
+                    fflush(g_nw_logf);
                 }
+                continue;
+            }
+            if (inject_offline_nvme(d, g_nw_skip, g_nw_nvmsi, g_nw_m2flt, g_nw_logf) == 1) {
+                g_nvmewatch_done_mask |= bit;
+            }
+            if (g_nw_logf) fflush(g_nw_logf);
+            if (g_nw_stick_log[0]) {
+                CopyFileW(L"X:\\psw-nvmewatch.log", g_nw_stick_log, FALSE);
             }
         }
-        Sleep(2000);   /* v2.5: fast enough to catch the pre-reboot window after $OEM$ copy */
     }
+}
+
+static LRESULT CALLBACK nvmewatch_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (msg == WM_QUERYENDSESSION) {
+        nvmewatch_scan_once();
+        if (g_nw_logf) {
+            fwprintf(g_nw_logf, L"nvmewatch: WM_QUERYENDSESSION flush complete (done_mask=0x%08lx)\n", (unsigned long)g_nvmewatch_done_mask);
+            fflush(g_nw_logf);
+        }
+        if (g_nw_stick_log[0]) CopyFileW(L"X:\\psw-nvmewatch.log", g_nw_stick_log, FALSE);
+        return TRUE;
+    }
+    if (msg == WM_ENDSESSION) {
+        if (wp) {
+            nvmewatch_scan_once();
+            if (g_nw_logf) {
+                fwprintf(g_nw_logf, L"nvmewatch: WM_ENDSESSION flush complete (done_mask=0x%08lx)\n", (unsigned long)g_nvmewatch_done_mask);
+                fflush(g_nw_logf);
+            }
+            if (g_nw_stick_log[0]) CopyFileW(L"X:\\psw-nvmewatch.log", g_nw_stick_log, FALSE);
+        }
+        InterlockedExchange(&g_nvmewatch_stop, 1);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static int nvmewatch(const wchar_t *stick_drive, const wchar_t *nvmsi_src, const wchar_t *m2flt_src)
+{
+    g_nw_skip = (stick_drive && stick_drive[0]) ? towupper(stick_drive[0]) : 0;
+    g_nw_nvmsi = nvmsi_src;
+    g_nw_m2flt = m2flt_src;
+    g_nw_stick_log[0] = 0;
+    g_nvmewatch_done_mask = 0;
+    InterlockedExchange(&g_nvmewatch_stop, 0);
+    if (g_nw_skip) {
+        wchar_t rd[MAX_PATH];
+        get_pswlogs_rundir(g_nw_skip, rd, MAX_PATH);
+        if (rd[0]) swprintf(g_nw_stick_log, MAX_PATH, L"%ls\\psw-nvmewatch.log", rd);
+    }
+    g_nw_logf = _wfopen(L"X:\\psw-nvmewatch.log", L"w");
+    if (g_nw_logf) { fwprintf(g_nw_logf, L"nvmewatch v2.6 started (skip=%lc, poll=400ms, retry=60x100ms, shutdown-flush)\n", g_nw_skip ? g_nw_skip : L'-'); fflush(g_nw_logf); }
+
+    SetProcessShutdownParameters(0x3FF, SHUTDOWN_NORETRY);
+    WNDCLASSW wc;
+    ZeroMemory(&wc, sizeof(wc));
+    wc.lpfnWndProc = nvmewatch_wndproc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = L"PSW_NVMEWATCH_WND";
+    RegisterClassW(&wc);
+    HWND hWnd = CreateWindowExW(0, L"PSW_NVMEWATCH_WND", L"", 0, 0, 0, 0, 0, NULL, NULL, wc.hInstance, NULL);
+
+    while (!InterlockedCompareExchange(&g_nvmewatch_stop, 0, 0)) {
+        nvmewatch_scan_once();
+        if (hWnd) {
+            DWORD wr = MsgWaitForMultipleObjects(0, NULL, FALSE, 400, QS_ALLINPUT);
+            if (wr == WAIT_OBJECT_0) {
+                MSG m;
+                while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
+                    if (m.message == WM_QUIT) { InterlockedExchange(&g_nvmewatch_stop, 1); break; }
+                    TranslateMessage(&m);
+                    DispatchMessageW(&m);
+                }
+            }
+        } else {
+            Sleep(400);
+        }
+    }
+    if (hWnd) DestroyWindow(hWnd);
+    if (g_nw_logf) { fclose(g_nw_logf); g_nw_logf = NULL; }
+    return 0;
 }
 
 static int xml_tag_w(const wchar_t *start, const wchar_t *end, const wchar_t *tag, wchar_t *out, size_t cap)

@@ -210,23 +210,28 @@ typedef struct {
   UINT64 NextFlags; UINT8 NextGuid[16];     /* 168: for the restarted firmware - bit0 open the Boot Manager (OS asked for
                                              * the firmware UI), bit1 boot the ESP with this partition GUID at once */
   UINT64 ProbeFn, ProbeMbox, ProbeBell;      /* 192: debug probe - physical WarmIccOff, ICC mailbox/doorbell (physical) */
+  UINT64 ParamsPhys;                         /* 216: physical address of PS5_WARM_PARAMS in .data (W^X trampoline) */
 } __attribute__((packed)) PS5_WARM_PARAMS;
+_Static_assert (sizeof (PS5_WARM_PARAMS) == 224 && OFFSET_OF (PS5_WARM_PARAMS, ParamsPhys) == 216, "PS5_WARM_PARAMS layout");
 #define PS5W_FIXED      0x111800000ULL   /* page tables (5 pages) + stack (64 KiB) in the loader's reserved arena: the
                                           * restarted firmware sees that range as reserved and never overwrites it */
 #define PS5W_TRAMP_CTX  0x111806600ULL   /* [0]=PhysPage, [1]=WarmIccPower phys, [2]=mMailbox, [3]=mDoorbell, [4]=mAvailable */
 #define PS5W_TRAMP_DIAG 0x111806680ULL   /* [0]="PSWTRMP1", [1]=stage, [2]=gp_skip, [3]=last_gp_msr, [4]=xhci_halted, [5]=fault */
-extern UINT8 ps5_warm_tramp_start[], ps5_warm_tramp_params[], ps5_warm_tramp_end[];
+extern UINT8 ps5_warm_tramp_start[], ps5_warm_tramp_end[];
 extern UINT8 ps5_warm_idt_start[], ps5_warm_idt_iret[], ps5_warm_idt_gp[], ps5_warm_idt_fault[], ps5_warm_idt_end[];
 __asm__ (
-  ".text\n.global ps5_warm_tramp_start\n.global ps5_warm_tramp_params\n.global ps5_warm_tramp_end\n"
-  ".hidden ps5_warm_tramp_start\n.hidden ps5_warm_tramp_params\n.hidden ps5_warm_tramp_end\n"   /* PC-relative refs also link into the host-test shared object */
+  ".text\n.balign 64\n.global ps5_warm_tramp_start\n.global ps5_warm_tramp_end\n"
+  ".hidden ps5_warm_tramp_start\n.hidden ps5_warm_tramp_end\n"   /* PC-relative refs also link into the host-test shared object */
   "ps5_warm_tramp_start:\n"
   "  cli\n"
-  "  lea ps5_warm_tramp_params(%rip), %rbx\n"
-  "  mov 8(%rbx), %rax\n  mov %rax, %cr3\n"                       /* our tables also map this page's current address */
-  "  lea 1f(%rip), %rax\n  lea ps5_warm_tramp_start(%rip), %rcx\n  sub %rcx, %rax\n  add (%rbx), %rax\n  jmp *%rax\n"
+  "  mov %rcx, %rbx\n"                                            /* MS x64 ABI: PS5_WARM_PARAMS * in %rcx */
+  "  mov (%rbx), %r8\n"                                           /* PhysPage */
+  "  mov 8(%rbx), %rax\n"                                         /* Cr3 */
+  "  mov 216(%rbx), %rdx\n"                                       /* ParamsPhys */
+  "  mov %rax, %cr3\n"                                            /* our tables also map this code's current VA */
+  "  lea 1f(%rip), %rax\n  lea ps5_warm_tramp_start(%rip), %rcx\n  sub %rcx, %rax\n  add %r8, %rax\n  jmp *%rax\n"
   "1:\n"
-  "  lea ps5_warm_tramp_params(%rip), %rbx\n"                   /* physical now */
+  "  mov %rdx, %rbx\n"                                            /* physical PS5_WARM_PARAMS now */
 #if defined (PS5_WARM_PROBE) && PS5_WARM_PROBE == 11
   "  jmp 40f\n"   /* debug probe: GPU-D3 signal at the physical copy (CR3 switched) */
 #endif
@@ -412,7 +417,7 @@ __asm__ (
   "  mov $16, %ecx\n"
   "21:\n  mov %r8, %rdi\n  push %rcx\n  mov $480, %ecx\n  mov %esi, %eax\n  rep stosl\n  pop %rcx\n  add %rdx, %r8\n  dec %ecx\n  jnz 21b\n"
   "22:\n  pop %r8\n  pop %rdi\n  pop %rdx\n  pop %rcx\n  pop %rax\n  ret\n"
-  ".balign 16\nps5_warm_tramp_params:\n  .fill 216,1,0\nps5_warm_tramp_end:\n"
+  "ps5_warm_tramp_end:\n"
 );
 /* r6.2.26: trampoline IDT handlers copied to PS5W_FIXED + 0x31000 (outside the 4 KiB trampoline page).
  * Vector 13 skips a faulting wrmsr inside the trampoline and logs skipped count + MSR; any other exception records
@@ -465,10 +470,11 @@ __asm__ (
   "ps5_warm_idt_end:\n"
 );
 STATIC BOOLEAN mWarmReady;
-STATIC UINT64  mWarmPhys, mWarmVa, *mWarmPml4;
-STATIC UINT64  *mWarmVaTables[3];
+STATIC UINT64  mWarmPhys, mWarmVa, mWarmParamsPhys, *mWarmPml4;
+STATIC UINTN   mWarmCodeLen;
+STATIC UINT64  *mWarmVaTables[9];
+STATIC PS5_WARM_PARAMS mWarmParamsBuf = { 0 };
 STATIC PS5_WARM_PARAMS *mWarmParams;
-STATIC UINTN mWarmParOff;
 /* framebuffer for the breadcrumb bars: taken while boot services exist (ReadyToBoot, or at the reset before EBS) */
 STATIC VOID WarmTakeFramebuffer (VOID) {
   EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop = NULL;
@@ -751,9 +757,7 @@ STATIC VOID WarmPrepare (VOID) {
   UINT8  *Save   = AllocateReservedPages (SavePages);
   UINT64 *Tables = (UINT64 *)(UINTN)PS5W_FIXED;
   UINT8  *Stack  = (UINT8 *)(UINTN)(PS5W_FIXED + 0x10000);
-  EFI_PHYSICAL_ADDRESS Tramp = 0;
-  if (Save == NULL || Tables == NULL || Stack == NULL ||
-      EFI_ERROR (gBS->AllocatePages (AllocateAnyPages, EfiRuntimeServicesCode, 1, &Tramp))) {
+  if (Save == NULL || Tables == NULL || Stack == NULL) {
     DEBUG ((DEBUG_ERROR, "PS5 warm re-entry: no memory for the copies\n")); return;
   }
   CopyMem (Save, Hob, HobLen);
@@ -813,15 +817,16 @@ STATIC VOID WarmPrepare (VOID) {
   /* r5.25.4: the pages for the trampoline's OS address are runtime data (mapped by the OS during SetVirtualAddressMap);
    * every upper PML4 entry points at that one PDPT now, so the VA-change event writes only runtime memory - it wrote the
    * arena before, which the OS does not map there (Windows hung at the logo whenever this code was built in) */
-  { EFI_PHYSICAL_ADDRESS Va3 = 0;
-    if (EFI_ERROR (gBS->AllocatePages (AllocateAnyPages, EfiRuntimeServicesData, 3, &Va3))) return;
-    ZeroMem ((VOID *)(UINTN)Va3, EFI_PAGES_TO_SIZE (3));
-    mWarmVaTables[0] = (UINT64 *)(UINTN)Va3; mWarmVaTables[1] = (UINT64 *)(UINTN)(Va3 + 0x1000); mWarmVaTables[2] = (UINT64 *)(UINTN)(Va3 + 0x2000);
+  { EFI_PHYSICAL_ADDRESS VaTbl = 0;
+    if (EFI_ERROR (gBS->AllocatePages (AllocateAnyPages, EfiRuntimeServicesData, 9, &VaTbl))) return;
+    ZeroMem ((VOID *)(UINTN)VaTbl, EFI_PAGES_TO_SIZE (9));
+    for (UINTN I = 0; I < 9; I++) mWarmVaTables[I] = (UINT64 *)(UINTN)(VaTbl + I * 0x1000);
     for (UINTN I = 1; I < 512; I++) mWarmPml4[I] = (UINT64)(UINTN)mWarmVaTables[0] | 0x3; }
-  UINTN CodeLen = (UINTN)(ps5_warm_tramp_end - ps5_warm_tramp_start), ParOff = (UINTN)(ps5_warm_tramp_params - ps5_warm_tramp_start);
-  if (CodeLen > EFI_PAGE_SIZE || ParOff + sizeof (PS5_WARM_PARAMS) > EFI_PAGE_SIZE) return;
-  CopyMem ((VOID *)(UINTN)Tramp, ps5_warm_tramp_start, CodeLen);
-  PS5_WARM_PARAMS *P = (PS5_WARM_PARAMS *)(UINTN)(Tramp + ParOff);
+  UINTN CodeLen = (UINTN)(ps5_warm_tramp_end - ps5_warm_tramp_start);
+  if (CodeLen > EFI_PAGE_SIZE) return;
+  UINT64 Tramp = (UINT64)(UINTN)ps5_warm_tramp_start;
+  UINT64 ParamsPhys = (UINT64)(UINTN)&mWarmParamsBuf;
+  PS5_WARM_PARAMS *P = &mWarmParamsBuf;
   ZeroMem (P, sizeof (*P));
   P->PhysPage = Tramp; P->Cr3 = (UINT64)(UINTN)Tables; P->StackTop = (UINT64)(UINTN)Stack + 0x10000 - 64;
   P->Entry = Entry; P->HobBase = PS5W_HOB_BASE;
@@ -829,33 +834,76 @@ STATIC VOID WarmPrepare (VOID) {
   P->HobSrc = (UINT64)(UINTN)Save; P->HobDst = PS5W_HOB_BASE; P->HobLen = HobLen;
   P->AcpiSrc = (UINT64)(UINTN)Save + EFI_PAGES_TO_SIZE (EFI_SIZE_TO_PAGES (HobLen)); P->AcpiDst = PS5W_ACPI_BASE; P->AcpiLen = AcpiLen;
   P->Gdt[0] = 0; P->Gdt[1] = 0x00AF9A000000FFFFULL; P->Gdt[2] = 0x00CF92000000FFFFULL;   /* 64-bit code 0x08, data 0x10 */
-  P->GdtLimit = sizeof (P->Gdt) - 1; P->GdtBase = Tramp + ParOff + OFFSET_OF (PS5_WARM_PARAMS, Gdt);
+  P->GdtLimit = sizeof (P->Gdt) - 1; P->GdtBase = ParamsPhys + OFFSET_OF (PS5_WARM_PARAMS, Gdt);
   P->ProbeFn = (UINT64)(UINTN)WarmIccPower; P->ProbeMbox = mMailbox; P->ProbeBell = mDoorbell;   /* physical: before SetVirtualAddressMap */
+  P->ParamsPhys = ParamsPhys;
   { volatile UINT64 *Ctx = (volatile UINT64 *)(UINTN)PS5W_TRAMP_CTX;
     Ctx[0] = Tramp; Ctx[1] = (UINT64)(UINTN)WarmIccPower; Ctx[2] = mMailbox; Ctx[3] = mDoorbell; Ctx[4] = mAvailable ? 1ULL : 0ULL; }
-  mWarmPhys = Tramp; mWarmVa = Tramp; mWarmParams = P; mWarmParOff = ParOff;
+  mWarmPhys = Tramp; mWarmVa = Tramp; mWarmCodeLen = CodeLen;
+  mWarmParamsPhys = ParamsPhys; mWarmParams = P;
   mWarmReady = TRUE;
 #ifdef PS5_WARM_RESCUE
   { /* debug probe: where the rescue watchdog AP finds the trampoline (boot services: current address = physical) */
     volatile UINT64 *Pub = (volatile UINT64 *)(UINTN)0x111806180ULL;
-    Pub[1] = Tramp; Pub[2] = Tramp + ParOff; Pub[0] = 0x504D415254575350ULL;
+    Pub[1] = Tramp; Pub[2] = ParamsPhys; Pub[0] = 0x504D415254575350ULL;
   }
 #endif
-  DEBUG ((DEBUG_ERROR, "PS5 warm re-entry: ready - container %lx (%lu bytes, entry %lx), HOBs %u bytes, ACPI %lu bytes, trampoline %lx\n",
-          Src, Bytes, Entry, (UINT32)HobLen, AcpiLen, Tramp));
+  DEBUG ((DEBUG_ERROR, "PS5 warm re-entry: ready - container %lx (%lu bytes, entry %lx), HOBs %u bytes, ACPI %lu bytes, trampoline .text %lx (%u bytes), params .data %lx\n",
+          Src, Bytes, Entry, (UINT32)HobLen, AcpiLen, Tramp, (UINT32)CodeLen, ParamsPhys));
 }
-/* SetVirtualAddressMap, still in physical mode: map the trampoline's new address in our tables (4 KiB) */
+/* SetVirtualAddressMap, still in physical mode: map one 4 KiB page of virtual address into our tables */
+STATIC BOOLEAN WarmMapVa4k (UINT64 Va, UINT64 Phys, UINTN *Used) {
+  UINTN I4 = (UINTN)((Va >> 39) & 511);
+  UINTN I3 = (UINTN)((Va >> 30) & 511);
+  UINTN I2 = (UINTN)((Va >> 21) & 511);
+  UINTN I1 = (UINTN)((Va >> 12) & 511);
+  if (I4 == 0) return FALSE;   /* would collide with the 1:1 range */
+  UINT64 *Pdpt = mWarmVaTables[0];
+  UINT64 *Pd;
+  if (Pdpt[I3] & 1) {
+    Pd = (UINT64 *)(UINTN)(Pdpt[I3] & ~0xFFFULL);
+  } else {
+    if (*Used >= 9) return FALSE;
+    Pd = mWarmVaTables[(*Used)++];
+    Pdpt[I3] = (UINT64)(UINTN)Pd | 0x3;
+  }
+  UINT64 *Pt;
+  if (Pd[I2] & 1) {
+    Pt = (UINT64 *)(UINTN)(Pd[I2] & ~0xFFFULL);
+  } else {
+    if (*Used >= 9) return FALSE;
+    Pt = mWarmVaTables[(*Used)++];
+    Pd[I2] = (UINT64)(UINTN)Pt | 0x3;
+  }
+  Pt[I1] = (Phys & ~0xFFFULL) | 0x3;
+  return TRUE;
+}
 STATIC VOID WarmMapVirtual (VOID) {
   if (!mWarmReady) return;
-  UINT64 Va = mWarmPhys;
-  if (EFI_ERROR (mPrivateRt->ConvertPointer (0, (VOID **)&Va))) { mWarmReady = FALSE; return; }
-  UINT64 *Pdpt = mWarmVaTables[0], *Pd = mWarmVaTables[1], *Pt = mWarmVaTables[2];
-  UINTN I4 = (UINTN)((Va >> 39) & 511), I3 = (UINTN)((Va >> 30) & 511), I2 = (UINTN)((Va >> 21) & 511), I1 = (UINTN)((Va >> 12) & 511);
-  if (Va != mWarmPhys) {
-    if (I4 == 0) { mWarmReady = FALSE; return; }   /* would collide with the 1:1 range */
-    Pdpt[I3] = (UINT64)(UINTN)Pd | 0x3; Pd[I2] = (UINT64)(UINTN)Pt | 0x3; Pt[I1] = mWarmPhys | 0x3;   /* runtime data only */
+  UINT64 Phys = mWarmPhys, Va = Phys;
+  UINT64 PPhys = mWarmParamsPhys, PVa = PPhys;
+  if (EFI_ERROR (mPrivateRt->ConvertPointer (0, (VOID **)&Va)) ||
+      EFI_ERROR (mPrivateRt->ConvertPointer (0, (VOID **)&PVa))) {
+    mWarmReady = FALSE; return;
+  }
+  if ((Va & 0xFFFULL) != (Phys & 0xFFFULL) || (PVa & 0xFFFULL) != (PPhys & 0xFFFULL)) {
+    mWarmReady = FALSE; return;
+  }
+  UINTN Used = 1;
+  if (Va != Phys) {
+    UINT64 Span = (Phys & 0xFFFULL) + mWarmCodeLen;
+    for (UINT64 Off = 0; Off < Span; Off += EFI_PAGE_SIZE) {
+      if (!WarmMapVa4k ((Va & ~0xFFFULL) + Off, (Phys & ~0xFFFULL) + Off, &Used)) { mWarmReady = FALSE; return; }
+    }
+  }
+  if (PVa != PPhys) {
+    UINT64 PSpan = (PPhys & 0xFFFULL) + sizeof (PS5_WARM_PARAMS);
+    for (UINT64 Off = 0; Off < PSpan; Off += EFI_PAGE_SIZE) {
+      if (!WarmMapVa4k ((PVa & ~0xFFFULL) + Off, (PPhys & ~0xFFFULL) + Off, &Used)) { mWarmReady = FALSE; return; }
+    }
   }
   mWarmVa = Va;
+  mWarmParams = (PS5_WARM_PARAMS *)(UINTN)PVa;
 }
 /* What Windows asked for: OsIndications BOOT_TO_FW_UI (shutdown /r /fw) -> Boot Manager; BootNext, else the first
  * BootOrder entry named "Windows Boot Manager" (written by Windows Setup / bcdboot) -> boot that ESP directly. Runs in the
@@ -967,10 +1015,10 @@ STATIC VOID WarmReentry (VOID) {
   /* r5.25.5: the warm firmware's BDS asks for a cold restart through GameOS (direct-boot target missing) -
    * ResetCold then falls through to Power (TRUE). Before EBS only: afterwards the arena is not mapped for runtime code. */
   if (!mWarmEbs && *(volatile UINT64 *)(UINTN)0x1118061A0ULL == 0x31444C4F43575350ULL) return;   /* "PSWCOLD1" */
-  WarmReadOsRequest ((PS5_WARM_PARAMS *)(UINTN)(mWarmVa + mWarmParOff));
+  WarmReadOsRequest (mWarmParams);
   if (!mWarmEbs) {   /* r5.25.13: the BDS asked to start an updated firmware (before EBS only, the arena is mapped 1:1 then) */
     volatile UINT64 *U = (volatile UINT64 *)(UINTN)PS5W_UPD_CELL; UINT64 B = 0, E = 0;
-    PS5_WARM_PARAMS *P = (PS5_WARM_PARAMS *)(UINTN)(mWarmVa + mWarmParOff);
+    PS5_WARM_PARAMS *P = mWarmParams;
     if (U[0] == 0x3154445055575350ULL && U[3] == 1 && U[1] == PS5W_UPD_IMAGE &&
         WarmContainerOk (PS5W_UPD_IMAGE, PS5W_UPD_IMAGE + PS5W_UPD_MAX, &B, &E) &&
         WarmPatchFvHob ((UINT8 *)(UINTN)P->HobSrc, (UINTN)P->HobLen, PS5W_UPD_IMAGE)) {   /* r5.26.3 */
@@ -994,7 +1042,7 @@ STATIC VOID WarmReentry (VOID) {
   WarmTakeFramebuffer ();
   /* r5.25.5 (otherwise a restart from Windows hangs dark right away): after the OS the framebuffer belongs to a GPU the OS
    * may have left in D3 - no breadcrumb bars and no debug squares there (only the firmware self-test before ReadyToBoot paints) */
-  if (mWarmEbs || mWarmRtb) ((PS5_WARM_PARAMS *)(UINTN)(mWarmVa + mWarmParOff))->FbBase = 0;   /* the OS address - mWarmParams is physical */
+  if (mWarmEbs || mWarmRtb) mWarmParams->FbBase = 0;
 #if defined (PS5_WARM_PROBE) && PS5_WARM_PROBE == 5
   Power (FALSE);   /* debug probe: off here = OsIndications/BootNext/BootOrder were read inside ResetSystem */
 #endif
@@ -1002,7 +1050,7 @@ STATIC VOID WarmReentry (VOID) {
    * the calling core the boot core (APIC_BASE BSC bit) and INIT reaches the former one with all others.
    * Note: a restart that still goes through GameOS is ps5pwr rebooting through the ICC first, not Windows going around ResetSystem. */
   DisableInterrupts ();
-  ((VOID (*)(VOID))(UINTN)mWarmVa) ();
+  ((VOID (EFIAPI *)(PS5_WARM_PARAMS *))(UINTN)mWarmVa) (mWarmParams);
 }
 VOID EFIAPI ResetCold (VOID) { WarmReentry (); Power (TRUE); }
 VOID EFIAPI ResetWarm (VOID) { WarmReentry (); Power (TRUE); }
