@@ -1,4 +1,4 @@
-name: Moderate and notify issues for v1.4-PRE1.3
+name: Moderate and notify issues for v1.4-PRE1.5
 
 on:
   workflow_dispatch:
@@ -12,16 +12,16 @@ permissions:
   issues: write
 
 jobs:
-  moderate-v14-pre1-3:
+  moderate-v14-pre1-5:
     runs-on: ubuntu-latest
     steps:
-      - name: Moderate open issues and link PSWloader v1.4-PRE1.3
+      - name: Moderate need-to-be-checked issues and link PSWloader v1.4-PRE1.5
         uses: actions/github-script@v7
         with:
           script: |
             const { owner, repo } = context.repo;
             const header = "**Note:** This message was prepared with the assistance of an AI tool and has been manually reviewed and approved for accuracy by the project author before being sent.\n\nWe use AI-assisted tools to help process issues more efficiently, maintain a clear overview, and ensure that requests are handled in a timely and structured manner.\n\n";
-            const marker = "v1.4-PRE1.3";
+            const marker = "v1.4-PRE1.5";
             const actions = [
               {
                 "num": 138,
@@ -30,7 +30,7 @@ jobs:
                   "waiting for feedback"
                 ],
                 "state": "open",
-                "text": "Thank you for the detailed offline analysis. PSWloader v1.4-PRE1.3 rebases the graphics stack onto NAGi 39v7 (40.7.216.1318 / 40.7.216.119) with hardened display clock stepping, fixes ps5pwr (1.36.20.0) HDMI bridge locking, and fixes a kernel page fault crash in ps5btx (0.10.7.0): https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.3\n\nPlease test updating to v1.4-PRE1.3. If the console still powers off at the Windows boot logo, please also test removing `preset=oc` from `PS5UEFI.CFG` (or toggling the BOT fallback in WinPE Tools if your USB enclosure is sensitive) and attach `PS5UEFI.LOG` / `pswloader.txt`."
+                "text": "@SirMDigital That looks like UASP corruption under heavy disk load on PRE1.3. In v1.4-PRE1.4 we switched USB SSDs to safe BOT mode (`pswbot.sys`) by default and stopped the Health Check from running write benchmarks while the drive is busy. Please reinstall with v1.4-PRE1.5 (and replace `PSWloader.elf` first): https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.5\n\n@ggcc13 Please replace `PSWloader.elf` on your PS5 first before booting Windows, then try v1.4-PRE1.5 — v1.4-PRE1.5 now also explicitly reminds you about the required ELF (`r6.2.51`). If it still shuts off at the Windows logo, attach `PS5UEFI.LOG` / `pswloader.txt` from a FAT32 USB stick so we can see where it stops."
               },
               {
                 "num": 137,
@@ -39,16 +39,7 @@ jobs:
                   "waiting for feedback"
                 ],
                 "state": "open",
-                "text": "You are installing with an older release (v1.3.31). Please retry using the latest PSWloader v1.4-PRE1.3 (`Install-Files.zip` and the matching `PSWloader.elf`), which includes major USB, UASP, and installer fixes: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.3\n\nIf installation still stops around 19%, please zip and attach the `PSWLOGS` folder from the install USB drive so we can inspect the exact error."
-              },
-              {
-                "num": 135,
-                "labels": [
-                  "bug"
-                ],
-                "state": "closed",
-                "state_reason": "completed",
-                "text": "Thank you for confirming that the TPM Storage Root Key now persists cleanly across cold boots without any reset events. Closing this issue as completed (feel free to reopen if a warm restart ever shows otherwise). PSWloader v1.4-PRE1.3 is also out now: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.3"
+                "text": "@zigzag2112 Thanks for sharing that — using an official Windows 11 Pro ISO (24H2 / 26100) really does matter here.\n\n@iceboy1369 Can you try again with an official Windows 11 Pro ISO and the latest v1.4-PRE1.5 (`Install-Files.zip` + `PSWloader.elf`)? https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.5\nIf it still stops at 19%, please zip and attach the `PSWLOGS` folder from the USB stick so we can see the actual error."
               },
               {
                 "num": 134,
@@ -57,7 +48,7 @@ jobs:
                   "waiting for feedback"
                 ],
                 "state": "open",
-                "text": "Thank you for isolating the crash to `VK_EXT_mesh_shader` and providing the driver traces. This is fixed in PSWloader v1.4-PRE1.3, which updates the entire graphics stack to NAGi 39v7 (40.7.216.1318 / 40.7.216.119), enables the RADV DirectMesh preset across all PS5 and PS5 Pro PCI IDs, and also fixes the `ps5btx` 0x50 BSOD (0.10.7.0): https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.3\n\nPlease remove the `VKD3D_DISABLE_EXTENSIONS` workaround, update to v1.4-PRE1.3, and let us know if your UE5 DX12 SM6 games now launch cleanly."
+                "text": "Thanks for the super clear test and isolating the `0x116` TDR on Viola (`13DA`). DirectMesh is now excluded on PS5 Pro Viola (`13DA`/`13DC`) in v1.4-PRE1.5 while staying enabled on PS5 Oberon and BC-250, so you shouldn't get either `E_OUTOFMEMORY` or the `0x116` hang anymore.\n\nPlease update to v1.4-PRE1.5 (replace `PSWloader.elf` first, then run the updater), remove the `VKD3D_DISABLE_EXTENSIONS` workaround, and let us know if Subliminal and the other UE5 games run properly now: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.5"
               },
               {
                 "num": 132,
@@ -66,7 +57,25 @@ jobs:
                   "waiting for feedback"
                 ],
                 "state": "open",
-                "text": "Glad to hear all 60 compute units are now stable on your PS5 Pro. The 4K at 120 Hz system crash and 4x tiled corruption are specifically addressed in PSWloader v1.4-PRE1.3 via hardened display clock stepping, fixed HDMI FRL pixel DTO modulo handling, hang-detector pause across FRL retraining, and per-ICC HDMI bridge locking in `ps5pwr` 1.36.20.0: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.3\n\nPlease update to v1.4-PRE1.3 and let us know how 3840x2160 at 120 Hz behaves now."
+                "text": "Good catch — we found a hive-locking race between `pswcks` and `nvmewatch` during fresh WinPE installs that caused that `0x7B` loop. It's fixed in v1.4-PRE1.5 (`pswcks` no longer locks the `SYSTEM` hive and `nvmewatch` retries cleanly on shutdown): https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.5\n\nPlease redo the fresh install with v1.4-PRE1.5 (`Install-Files.zip` + matching `PSWloader.elf`) and let us know if it boots straight into Setup and whether 4K@120 Hz is solid too."
+              },
+              {
+                "num": 130,
+                "labels": [
+                  "bug",
+                  "waiting for feedback"
+                ],
+                "state": "open",
+                "text": "Same root cause as your update in #138 — UASP corruption under heavy disk load on PRE1.3. From v1.4-PRE1.4 onward we switched USB storage to safe BOT mode (`pswbot.sys`) by default and stopped the Health Check write benchmark when the drive is busy.\n\nPlease reinstall using v1.4-PRE1.5 (replace `PSWloader.elf` first) — it also fixes the fresh-install `0x7B` race: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.5\nLet's track the rest in #138 so we don't split the discussion."
+              },
+              {
+                "num": 123,
+                "labels": [
+                  "question",
+                  "waiting for feedback"
+                ],
+                "state": "open",
+                "text": "Thanks for doing the raw scan — that clears everything up. Direct answers to your three questions:\n\n1. **Yes, it overwrote it.** On an M.2 SSD, PSWloader hides the first ~33 MB and last ~17 MB (GameOS's own partition table/markers), and everything in between is exposed as a raw disk to Windows. An internal M.2 SSD can't hold GameOS Extended Storage games and Windows at the same time — when Windows Setup wrote its GPT, EFI, MSR, and `C:` at the start of that area, it overwrote the start of GameOS's extended-storage filesystem. (Internal PS5 Console Storage / savegames aren't affected.)\n2. **We don't know of a backup header.** GameOS extended storage uses Sony's encrypted format and the exact metadata layout isn't documented publicly, so we can't point you to a second copy near the end of the drive.\n3. **No known remount tool.** Once the start of the encrypted filesystem metadata is overwritten, GameOS won't mount it again — keeping a raw image if you still want to wait/experiment is smart, otherwise reformatting in GameOS is the only option.\n\nWe've also added a clear warning about M.2 Extended Storage right in the README of v1.4-PRE1.5 so others don't hit this: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.5\nLeaving this open as requested."
               },
               {
                 "num": 99,
@@ -75,19 +84,10 @@ jobs:
                   "waiting for feedback"
                 ],
                 "state": "open",
-                "text": "Glad to hear Counter-Strike 2 and exclusive fullscreen are fixed for you. PSWloader v1.4-PRE1.3 is now available with the updated NAGi 39v7 graphics stack: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.3\n\nPlease test Project Zomboid on v1.4-PRE1.3 and share a fresh Support ZIP if changing resolution from its in-game dropdown still does not apply."
-              },
-              {
-                "num": 70,
-                "labels": [
-                  "bug",
-                  "enhancement"
-                ],
-                "state": "closed",
-                "state_reason": "completed",
-                "text": "Glad to hear SteamVR and ALVR work reliably now with normal latency. Native VCN hardware video encoding is a known missing feature rather than a SteamVR/ALVR bug and remains a separate future goal, so we are closing this issue as resolved. PSWloader v1.4-PRE1.3 is also available here: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.3"
+                "text": "Glad the 40 CU toggle is finally staying put. For Project Zomboid and OpenShot Video Editor, nothing specifically changed for those two in v1.4-PRE1.5 yet (there's a small update there, mainly unrelated fixes: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE1.5).\n\nBoth sound like they're separate from the original fullscreen black-screen bug — we'll check the Support ZIPs you uploaded against OpenShot's video decode path and Project Zomboid's resolution switch. In the meantime, does Project Zomboid work in borderless/windowed mode at 1440p, and what exact error or symptom does OpenShot show when playing the clip (black frame, frozen, crash)?"
               }
             ];
+
             for (const a of actions) {
               const { data: comments } = await github.rest.issues.listComments({
                 owner,
