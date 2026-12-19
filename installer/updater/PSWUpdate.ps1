@@ -1121,7 +1121,8 @@ namespace PswMftReg {
                 if (-not (Test-Path $cnKey)) { New-Item -Path $cnKey -Force | Out-Null }
                 New-ItemProperty -Path $cnKey -Name 'RadeonSoftwareVersion' -Value $amdVer -PropertyType String -Force | Out-Null
                 if ($amdRelVer) { New-ItemProperty -Path $cnKey -Name 'ReleaseVersion' -Value $amdRelVer -PropertyType String -Force | Out-Null }
-                if ($kmdVerStr) { New-ItemProperty -Path $cnKey -Name 'DriverVersion' -Value $kmdVerStr -PropertyType String -Force | Out-Null }
+                $cnDrvVer = if ($amdRelVer) { $amdRelVer } else { $kmdVerStr }
+                if ($cnDrvVer) { New-ItemProperty -Path $cnKey -Name 'DriverVersion' -Value $cnDrvVer -PropertyType String -Force | Out-Null }
             }
             LogOk "GPU: AMD Adrenalin identity set ($amdVer / $amdRelVer)"
         }

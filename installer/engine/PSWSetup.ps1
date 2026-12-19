@@ -1021,7 +1021,8 @@ namespace PswMftReg {
         foreach ($cnKey in @('HKLM:\SOFTWARE\AMD\CN', 'HKLM:\SOFTWARE\WOW6432Node\AMD\CN')) {
           Set-RegValue System $cnKey 'RadeonSoftwareVersion' $amdVer String | Out-Null
           if ($amdRelVer) { Set-RegValue System $cnKey 'ReleaseVersion' $amdRelVer String | Out-Null }
-          if ($kmdVerStr) { Set-RegValue System $cnKey 'DriverVersion' $kmdVerStr String | Out-Null }
+          $cnDrvVer = if ($amdRelVer) { $amdRelVer } else { $kmdVerStr }
+          if ($cnDrvVer) { Set-RegValue System $cnKey 'DriverVersion' $cnDrvVer String | Out-Null }
         }
       }
     } catch { }
