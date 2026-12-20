@@ -292,22 +292,91 @@ public sealed class PswPdh : IDisposable {
   [DllImport("pdh.dll", CharSet = CharSet.Unicode)] static extern uint PdhGetFormattedCounterArrayW(IntPtr c, uint fmt, ref uint sz, ref uint cnt, IntPtr buf);
   [DllImport("pdh.dll")] static extern uint PdhCloseQuery(IntPtr q);
 
+  [StructLayout(LayoutKind.Sequential)] struct MEMORYSTATUSEX {
+    public uint dwLength, dwMemoryLoad;
+    public ulong ullTotalPhys, ullAvailPhys, ullTotalPageFile, ullAvailPageFile, ullTotalVirtual, ullAvailVirtual, ullAvailExtendedVirtual;
+  }
+  [DllImport("kernel32.dll")] static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX m);
+  [DllImport("kernel32.dll")] static extern bool GetSystemTimes(out long idle, out long kern, out long user);
+
   IntPtr _q, _cpu, _mem, _disk, _rx, _tx, _vd, _vs;
   bool _disposed;
+  bool _haveSysTimes;
+  long _prevIdle, _prevKern, _prevUser;
+  bool _haveNetSnap;
+  long _prevRxBytes, _prevTxBytes, _prevNetTicks;
 
-  public bool Valid { get { return _q != IntPtr.Zero; } }
+  public bool Valid { get { return true; } }
 
   public PswPdh() {
-    if (PdhOpenQueryW(null, IntPtr.Zero, out _q) != 0) { _q = IntPtr.Zero; return; }
-    if (PdhAddEnglishCounterW(_q, "\\Processor(_Total)\\% Processor Time", IntPtr.Zero, out _cpu) != 0)
-      if (PdhAddEnglishCounterW(_q, "\\Processor Information(_Total)\\% Processor Time", IntPtr.Zero, out _cpu) != 0) _cpu = IntPtr.Zero;
-    if (PdhAddEnglishCounterW(_q, "\\Memory\\Available Bytes", IntPtr.Zero, out _mem) != 0) _mem = IntPtr.Zero;
-    if (PdhAddEnglishCounterW(_q, "\\PhysicalDisk(_Total)\\% Idle Time", IntPtr.Zero, out _disk) != 0) _disk = IntPtr.Zero;
-    if (PdhAddEnglishCounterW(_q, "\\Network Interface(*)\\Bytes Received/sec", IntPtr.Zero, out _rx) != 0) _rx = IntPtr.Zero;
-    if (PdhAddEnglishCounterW(_q, "\\Network Interface(*)\\Bytes Sent/sec", IntPtr.Zero, out _tx) != 0) _tx = IntPtr.Zero;
-    if (PdhAddEnglishCounterW(_q, "\\GPU Adapter Memory(*)\\Dedicated Usage", IntPtr.Zero, out _vd) != 0) _vd = IntPtr.Zero;
-    if (PdhAddEnglishCounterW(_q, "\\GPU Adapter Memory(*)\\Shared Usage", IntPtr.Zero, out _vs) != 0) _vs = IntPtr.Zero;
-    PdhCollectQueryData(_q);
+    if (PdhOpenQueryW(null, IntPtr.Zero, out _q) == 0) {
+      if (PdhAddEnglishCounterW(_q, "\\Processor(_Total)\\% Processor Time", IntPtr.Zero, out _cpu) != 0)
+        if (PdhAddEnglishCounterW(_q, "\\Processor Information(_Total)\\% Processor Time", IntPtr.Zero, out _cpu) != 0) _cpu = IntPtr.Zero;
+      if (PdhAddEnglishCounterW(_q, "\\Memory\\Available Bytes", IntPtr.Zero, out _mem) != 0) _mem = IntPtr.Zero;
+      if (PdhAddEnglishCounterW(_q, "\\PhysicalDisk(_Total)\\% Idle Time", IntPtr.Zero, out _disk) != 0) _disk = IntPtr.Zero;
+      if (PdhAddEnglishCounterW(_q, "\\Network Interface(*)\\Bytes Received/sec", IntPtr.Zero, out _rx) != 0) _rx = IntPtr.Zero;
+      if (PdhAddEnglishCounterW(_q, "\\Network Interface(*)\\Bytes Sent/sec", IntPtr.Zero, out _tx) != 0) _tx = IntPtr.Zero;
+      if (PdhAddEnglishCounterW(_q, "\\GPU Adapter Memory(*)\\Dedicated Usage", IntPtr.Zero, out _vd) != 0) _vd = IntPtr.Zero;
+      if (PdhAddEnglishCounterW(_q, "\\GPU Adapter Memory(*)\\Shared Usage", IntPtr.Zero, out _vs) != 0) _vs = IntPtr.Zero;
+      PdhCollectQueryData(_q);
+    } else {
+      _q = IntPtr.Zero;
+    }
+    _haveSysTimes = GetSystemTimes(out _prevIdle, out _prevKern, out _prevUser);
+    SampleNetFallback(false);
+    double memFb; if (ReadMemFallback(out memFb)) Avail = memFb;
+  }
+
+  static bool ReadMemFallback(out double avail) {
+    avail = 0;
+    try {
+      MEMORYSTATUSEX msx = new MEMORYSTATUSEX();
+      msx.dwLength = (uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX));
+      if (GlobalMemoryStatusEx(ref msx) && msx.ullTotalPhys > 0) {
+        avail = (double)msx.ullAvailPhys;
+        return true;
+      }
+    } catch { }
+    return false;
+  }
+
+  bool ReadCpuFallback(out double pct) {
+    pct = 0;
+    long idle, kern, user;
+    if (!GetSystemTimes(out idle, out kern, out user)) return false;
+    if (!_haveSysTimes) { _prevIdle = idle; _prevKern = kern; _prevUser = user; _haveSysTimes = true; return false; }
+    long dIdle = idle - _prevIdle, dKern = kern - _prevKern, dUser = user - _prevUser;
+    _prevIdle = idle; _prevKern = kern; _prevUser = user;
+    long total = dKern + dUser;
+    if (total <= 0) return false;
+    pct = Math.Max(0.0, Math.Min(100.0, 100.0 * (1.0 - (double)dIdle / (double)total)));
+    return true;
+  }
+
+  void SampleNetFallback(bool updateRates) {
+    try {
+      long rxSum = 0, txSum = 0;
+      foreach (var ni in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()) {
+        if (ni.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up) continue;
+        if (ni.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback ||
+            ni.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Tunnel) continue;
+        try {
+          var st = ni.GetIPStatistics();
+          rxSum += st.BytesReceived;
+          txSum += st.BytesSent;
+        } catch { }
+      }
+      long nowTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+      if (_haveNetSnap && updateRates) {
+        double dt = (double)(nowTicks - _prevNetTicks) / (double)System.Diagnostics.Stopwatch.Frequency;
+        if (dt >= 0.05) {
+          Rx = Math.Max(0.0, (double)(rxSum - _prevRxBytes) / dt);
+          Tx = Math.Max(0.0, (double)(txSum - _prevTxBytes) / dt);
+        }
+      }
+      _prevRxBytes = rxSum; _prevTxBytes = txSum; _prevNetTicks = nowTicks;
+      _haveNetSnap = true;
+    } catch { }
   }
 
   static bool ReadSingle(IntPtr c, out double v) {
@@ -363,25 +432,29 @@ public sealed class PswPdh : IDisposable {
   public double Cpu = 0, Avail = 0, Disk = -1, Rx = 0, Tx = 0, VramDed = -1, VramShr = 0;
 
   public void Collect() {
-    if (_q == IntPtr.Zero) return;
-    if (PdhCollectQueryData(_q) != 0) return;
+    bool pdhOk = (_q != IntPtr.Zero && PdhCollectQueryData(_q) == 0);
     double v;
-    if (ReadSingle(_cpu, out v)) Cpu = Math.Max(0.0, Math.Min(100.0, v));
-    if (ReadSingle(_mem, out v)) Avail = Math.Max(0.0, v);
-    if (ReadSingle(_disk, out v)) Disk = Math.Max(0.0, 100.0 - Math.Min(100.0, v));
-    bool ok;
-    double rx = SumArrayDbl(_rx, out ok); if (ok) Rx = Math.Max(0.0, rx);
-    double tx = SumArrayDbl(_tx, out ok); if (ok) Tx = Math.Max(0.0, tx);
-    var dedMap = ReadMapI64(_vd);
-    var shrMap = ReadMapI64(_vs);
-    if (dedMap.Count > 0) {
-      double bestD = -1, bestS = 0;
-      foreach (var kv in dedMap) {
-        double s = 0; shrMap.TryGetValue(kv.Key, out s);
-        if (bestD < 0 || kv.Value > bestD) { bestD = kv.Value; bestS = s; }
+    bool cpuOk = false, memOk = false, rxOk = false, txOk = false;
+    if (pdhOk) {
+      if (ReadSingle(_cpu, out v)) { Cpu = Math.Max(0.0, Math.Min(100.0, v)); cpuOk = true; }
+      if (ReadSingle(_mem, out v) && v > 0) { Avail = Math.Max(0.0, v); memOk = true; }
+      if (ReadSingle(_disk, out v)) Disk = Math.Max(0.0, 100.0 - Math.Min(100.0, v));
+      double rx = SumArrayDbl(_rx, out rxOk); if (rxOk) Rx = Math.Max(0.0, rx);
+      double tx = SumArrayDbl(_tx, out txOk); if (txOk) Tx = Math.Max(0.0, tx);
+      var dedMap = ReadMapI64(_vd);
+      var shrMap = ReadMapI64(_vs);
+      if (dedMap.Count > 0) {
+        double bestD = -1, bestS = 0;
+        foreach (var kv in dedMap) {
+          double s = 0; shrMap.TryGetValue(kv.Key, out s);
+          if (bestD < 0 || kv.Value > bestD) { bestD = kv.Value; bestS = s; }
+        }
+        if (bestD >= 0) { VramDed = bestD; VramShr = bestS; }
       }
-      if (bestD >= 0) { VramDed = bestD; VramShr = bestS; }
     }
+    if (!cpuOk && ReadCpuFallback(out v)) Cpu = v;
+    if (!memOk && ReadMemFallback(out v)) Avail = v;
+    if (!rxOk || !txOk) SampleNetFallback(true);
   }
 
   public void Dispose() {

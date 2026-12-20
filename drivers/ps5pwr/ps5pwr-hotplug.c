@@ -559,6 +559,29 @@ int ps5_hp_program_mode(struct ps5_hp *hp, const struct ps5_icc_io *io, struct p
     return result;
 }
 
+int ps5_hp_audio_refresh(struct ps5_hp *hp, const struct ps5_icc_io *io, struct ps5_hdmi_commands *packet,
+                         ps5_hp_gate gate, void *ctx)
+{
+    static const unsigned audio_stages[2] = { 12u, 13u };
+    uint32_t seq;
+    int result = 0;
+    if (!hp || !io || !packet) return PS5_HP_BUILD_FAIL;
+    if (verde(hp)) return 0;   /* VERDE does not use FLAVA3 stage 12/13 audio config */
+    seq = hp->unplug_seq;
+    for (unsigned i = 0; i < 2u; i++) {
+        unsigned stage = audio_stages[i];
+        int r, unplug;
+        if (gate && gate(ctx, i, stage, 0)) { result = PS5_HP_ABORT_STOP; break; }
+        r = send_stage(hp, io, stage, packet, 0, 0, 0);
+        unplug = hp->unplug_seq != seq;
+        if (gate) gate(ctx, i, stage, 1);
+        ps5_hp_log(hp->log_ctx, "hotplug: audio refresh stage %u result %d", stage, r);
+        if (r) { result = r; break; }
+        if (unplug) { result = PS5_HP_ABORT_UNPLUG; break; }
+    }
+    return result;
+}
+
 int ps5_hp_program_timing(struct ps5_hp *hp, const struct ps5_icc_io *io, struct ps5_hdmi_commands *packet,
                           const struct ps5_timing *t, ps5_hp_gate gate, void *ctx, unsigned stages[PS5_HP_MAX_STAGES],
                           int results[PS5_HP_MAX_STAGES], unsigned *n)

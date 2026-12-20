@@ -1084,6 +1084,29 @@ static void test_flava3_frl_failure_cleanup(void)
     CHECK(found_scdc_clr == 1);
 }
 
+struct audio_cap { unsigned st[4]; unsigned n; };
+static int audio_cap_gate(void *ctx, unsigned idx, unsigned stage, int after) {
+    struct audio_cap *cap = (struct audio_cap *)ctx;
+    (void)idx;
+    if (!after && cap && cap->n < 4) cap->st[cap->n++] = stage;
+    return 0;
+}
+
+static void test_hp_audio_refresh(void)
+{
+    struct audio_cap cap;
+    memset(&cap, 0, sizeof cap);
+    mock_reset(); hp_setup(PS5_HP_PICK, 0);
+    CHECK(ps5_hp_audio_refresh(&HP, &IO, &PKT, audio_cap_gate, &cap) == 0);
+    CHECK(cap.n == 2 && cap.st[0] == 12 && cap.st[1] == 13);
+    /* VERDE: no-op returning 0 with zero stages */
+    mock_reset(); hp_setup(PS5_HP_PICK, 0);
+    HP.cfg.converter = PS5_HP_CONVERTER_VERDE;
+    memset(&cap, 0, sizeof cap);
+    CHECK(ps5_hp_audio_refresh(&HP, &IO, &PKT, audio_cap_gate, &cap) == 0);
+    CHECK(cap.n == 0);
+}
+
 int main(int argc, char **argv)
 {
     verbose = argc > 1 && !strcmp(argv[1], "-v");
@@ -1116,6 +1139,7 @@ int main(int argc, char **argv)
         { "v1.36 VERDE CTA HDR EDID strip and event 3 link-up tracking (c8fe83a4)", test_verde_hdr_and_linkup },
         { "v1.36 VERDE identical-EDID hotplug storm guard (ps5-linux)", test_verde_hotplug_storm_guard },
         { "v1.36.10 FLAVA3 FRL failure SCDC/encode cleanup (#122)", test_flava3_frl_failure_cleanup },
+        { "v1.36.21 FLAVA3 audio refresh sends stages 12+13 (no-op on VERDE)", test_hp_audio_refresh },
     };
     for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
         int before = failures;

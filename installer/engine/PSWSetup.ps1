@@ -317,6 +317,9 @@ function Get-InfCatalogName([string]$Inf) { ((Select-String -LiteralPath $Inf -P
 function Test-Ps5PwrBound {   # v0.5.2: is ps5pwr already the function driver of 104D:9107 (then: update at the next start)
   [bool]@(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { @($_.HardwareID) -like 'PCI\VEN_104D&DEV_9107*' -and $_.Service -eq 'ps5pwr' }).Count
 }
+function Test-Ps5BtxBound {   # is ps5btx already the function driver of 104D:9108 (then: update at the next start, never live restart Salina)
+  [bool]@(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { @($_.HardwareID) -like 'PCI\VEN_104D&DEV_9108*' -and $_.Service -eq 'ps5btx' }).Count
+}
 function Install-DriverPackage([string]$Component, [string]$PkgRel, [string]$InfName, [scriptblock]$Prepare = $null, [string]$ReinstallAtBootHwId = '') {
   $files = @((Get-Manifest).files | Where-Object { $_.path -like "$PkgRel/*" })
   if (-not $files.Count) { throw "payload has no files under $PkgRel" }
@@ -345,6 +348,16 @@ function Install-DriverPackage([string]$Component, [string]$PkgRel, [string]$Inf
       Where-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash -eq $want } | Select-Object -First 1
     if (-not $hit) { throw "${InfName}: the added package was not found in the driver store" }
     [void](Set-RegValue $Component "HKLM:\SYSTEM\CurrentControlSet\Services\$($sys.BaseName)" 'ImagePath' ('\SystemRoot\System32\DriverStore\FileRepository\' + $hit.Directory.Name + '\' + $sys.Name) 'ExpandString')
+    Remove-Item -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$($sys.BaseName)\StartOverride" -Recurse -Force -ErrorAction SilentlyContinue
+    if ($InfName -ieq 'ps5btx.inf') {
+      $drvDir = "$env:SystemRoot\System32\drivers"
+      foreach ($fw in @(Get-ChildItem -LiteralPath $hit.Directory.FullName -Filter 'BT_RAM_CODE_*.bin' -File -ErrorAction SilentlyContinue)) {
+        $dst = Join-Path $drvDir $fw.Name
+        if (-not (Test-Path -LiteralPath $dst) -or (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $fw.FullName -Algorithm SHA256).Hash) {
+          Copy-Item -LiteralPath $fw.FullName -Destination $dst -Force -ErrorAction SilentlyContinue
+        }
+      }
+    }
     Log "  ${InfName}: the service loads the new driver at the next start - no device restart now (check: ps5pwr.ps1 -Version)" }
   $oem = ([regex]::Matches($r[1], '(?i)\boem\d+\.inf\b') | Select-Object -First 1).Value
   Log "  pnputil: $(($r[1] -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -Last 3) -join ' | ')"
@@ -1465,7 +1478,7 @@ $Comp.Dashboard = @{ Default = $true; Phase = 2
 }
 $Comp.Bluetooth = @{ Default = $true; Phase = 2   # v0.6.0: ps5btx 0.7 - Salina xHCI 104D:9108 + IW620 Bluetooth as Bluetooth extensible transport (inbox BthMini)
   Detect = { [ordered]@{ DriverCurrent = Test-DriverCurrent 'ps5btx' 'drivers/ps5btx/ps5btx.sys' } }
-  Install = { if ((Test-Path (Join-Path $Payload 'drivers/ps5btx/ps5btx.inf')) -and (-not (Test-DriverCurrent 'ps5btx' 'drivers/ps5btx/ps5btx.sys') -or $Force)) { Install-DriverPackage Bluetooth 'drivers/ps5btx' 'ps5btx.inf' } }
+  Install = { if ((Test-Path (Join-Path $Payload 'drivers/ps5btx/ps5btx.inf')) -and (-not (Test-DriverCurrent 'ps5btx' 'drivers/ps5btx/ps5btx.sys') -or $Force)) { Install-DriverPackage Bluetooth 'drivers/ps5btx' 'ps5btx.inf' -ReinstallAtBootHwId $(if (Test-Ps5BtxBound) { 'PCI\VEN_104D&DEV_9108' } else { '' }) } }
 }
 $Comp.Display = @{ Default = $false; Phase = 2   # v0.6.2: off by default - the resolution is chosen in Windows Settings (GPU driver 0.7.216.1230); v0.6.0 (PSWloader v1.2, firmware r5.27): Start-menu entry "PSWloader Display" - choose the resolution
   Detect = { [ordered]@{ Script = Test-FileHashIs "$env:ProgramData\PSWloader\psw-display.ps1" (Get-PayloadEntry 'scripts/psw-display.ps1').sha256

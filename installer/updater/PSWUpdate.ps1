@@ -75,6 +75,7 @@ function Set-Ps5PwrImageAtBoot([string]$StagedSys, [string]$NewVer = '') {
     if (-not $hit) { return $null }
     $img = '\SystemRoot\System32\DriverStore\FileRepository\' + $hit.Directory.Name + '\ps5pwr.sys'
     Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr' -Name ImagePath -Value $img -Type ExpandString -ErrorAction Stop
+    Remove-Item -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\StartOverride' -Recurse -Force -ErrorAction SilentlyContinue
     return $img
 }
 function Set-Ps5BtxImageAtBoot([string]$StagedSys, [string]$NewVer = '') {
@@ -1482,14 +1483,14 @@ if (Test-Path $SelfSrc) {
         New-Item -ItemType Directory -Path 'C:\PSWloader\selfcheck\results' -Force | Out-Null
         Copy-Item -Path (Join-Path $SelfSrc '*') -Destination 'C:\PSWloader\selfcheck' -Force
         LogOk "Installed the support tool to C:\PSWloader\selfcheck"
-        if (Test-Path 'C:\PSWloader\selfcheck\PSWWatch.ps1') {   # background log (C:\PSWloader\logs\watch), at startup and every minute
+        if (Test-Path 'C:\PSWloader\selfcheck\PSWWatch.ps1') {   # background log (C:\PSWloader\logs\watch), at startup and every 10 minutes
             $wa = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" `
                 -Argument '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\PSWloader\selfcheck\PSWWatch.ps1"'
-            $wt = @((New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1)))
+            $wt = @((New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 10)))
             $wp = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
             $ws = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
             Register-ScheduledTask -TaskName 'PSWloader Watch' -Action $wa -Trigger $wt -Principal $wp -Settings $ws -Force -ErrorAction Stop | Out-Null
-            LogOk "Background log task 'PSWloader Watch' registered (C:\PSWloader\logs\watch)"
+            LogOk "Background log task 'PSWloader Watch' registered (every 10 min, C:\PSWloader\logs\watch)"
         }
     } catch {
         LogWarn "Could not install the support tool: $_"
