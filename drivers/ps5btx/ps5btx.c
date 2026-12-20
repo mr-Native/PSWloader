@@ -24,6 +24,7 @@
 #include <ntstrsafe.h>
 #include <bthxddi.h>
 #include "ps5btx-quirks.h"
+#include "ps5btx-btsync.h"
 
 #define ECAM_BASE 0xF0000000ULL
 #define TAG 'tb5p'
@@ -31,7 +32,8 @@ typedef struct { ULONG d[4]; } TRB;
 typedef struct { TRB *v; ULONGLONG p; ULONG idx, cyc; } RING;
 
 /* ------------------------------------------------------------------------------------------------ state (one device) */
-static volatile UCHAR *gXhci, *gSpBar2, *gSpBar4; static ULONG gXhciLen;
+static volatile UCHAR *gXhci, *gSpBar2, *gSpBar2Gate, *gSpBar4; static ULONG gXhciLen;
+static BOOLEAN gHwReady;
 static ULONG gChip, gLenWord = 0xFFFFFFFF, gOp, gRt, gDb, gMaxPorts, gCsz, gSlot, gPort, gSpeed, gMps0;
 static USHORT gVid, gPid;
 static RING gCmd, gEv, gEp0, gIntIn, gBulkIn, gBulkOut;
@@ -44,6 +46,9 @@ static ULONG gNEv, gNAclIn, gNAclOut, gNCmd, gNDrop, gNErr;
 static struct ps5_iw620_bt_quirks gIwQuirks;
 static BOOLEAN gLkReplyPending;
 static UCHAR gLkReplyCmd[PS5_IW620_LK_REPLY_CMD_LEN];
+static BOOLEAN gBdAddrProbeActive;
+static BOOLEAN gBdAddrProbeGot;
+static UCHAR gBdAddrProbeMac[6];
 static void ClearPendingLkReply(void)
 {
     gLkReplyPending = FALSE;
@@ -133,6 +138,94 @@ static volatile UCHAR *FindSpcie(void)   /* config space of 104D:9107 (bus 0x40 
         MmUnmapIoSpace((PVOID)b, 1 << 20);
     }
     return NULL;
+}
+static ULONG Sp2R(ULONG o) { return *(volatile ULONG *)(gSpBar2 + o); }
+static void Sp2W(ULONG o, ULONG v) { *(volatile ULONG *)(gSpBar2 + o) = v; }
+static ULONG Sp2GateR(ULONG o) { return *(volatile ULONG *)(gSpBar2Gate + o); }
+static void Sp2GateW(ULONG o, ULONG v) { *(volatile ULONG *)(gSpBar2Gate + o) = v; }
+static ULONG Sp4R(ULONG o) { return *(volatile ULONG *)(gSpBar4 + o); }
+static void Sp4W(ULONG o, ULONG v) { *(volatile ULONG *)(gSpBar4 + o) = v; }
+static BOOLEAN SalinaXhciReady(void)
+{
+    if (!gSpBar2 || !gSpBar2Gate || !gSpBar4 || !gChip) return FALSE;
+    ULONG wantClk = (gChip == 0x110000) ? 7u : 1u;
+    return ((Sp4R(0x74cc) & wantClk) == wantClk) &&
+           ((Sp4R(0x7c1c) & 0xFu) == 0xFu) &&
+           ((Sp4R(0x7c08) & 1u) == 1u) &&
+           ((Sp4R(0x22000) & 7u) == 0u) &&
+           ((Sp2GateR(0x20) & 0x11u) == 0u);
+}
+static void EnsurePci9108(void)
+{
+    for (ULONG n = 0; n < 0x80; n++) {
+        ULONG bus = (n + 0x40) & 0x7F;
+        PHYSICAL_ADDRESS pa;
+        pa.QuadPart = (LONGLONG)(ECAM_BASE + ((ULONGLONG)bus << 20));
+        volatile UCHAR *b = (volatile UCHAR *)MmMapIoSpace(pa, 1 << 20, MmNonCached);
+        if (!b) continue;
+        for (ULONG df = 0; df < 256; df++) {
+            volatile UCHAR *f = b + ((ULONG_PTR)df << 12);
+            ULONG id = *(volatile ULONG *)f;
+            if (id == 0x9108104DUL) {
+                ULONG cmd = *(volatile USHORT *)(f + 0x04);
+                ULONG bar0 = *(volatile ULONG *)(f + 0x10);
+                ULONG pmcsrOff = 0;
+                UCHAR cap = *(volatile UCHAR *)(f + 0x34) & 0xFCu;
+                for (ULONG hop = 0; hop < 16 && cap >= 0x40u; hop++) {
+                    UCHAR cid = *(volatile UCHAR *)(f + cap);
+                    if (cid == 0x01u) { pmcsrOff = (ULONG)cap + 4u; break; }
+                    cap = *(volatile UCHAR *)(f + cap + 1u) & 0xFCu;
+                }
+                if (!pmcsrOff && *(volatile UCHAR *)(f + 0xF8) == 0x01u) pmcsrOff = 0xFCu;
+                ULONG pmcsr = pmcsrOff ? *(volatile USHORT *)(f + pmcsrOff) : 0u;
+                LogF("pci9108: bus=%02x df=%02x cmd=%04x pmcsr=%04x bar0=%08x", bus, df, cmd, pmcsr, bar0);
+                if (pmcsrOff && (pmcsr & 3u) != 0u) {
+                    *(volatile USHORT *)(f + pmcsrOff) = (USHORT)(pmcsr & ~3u);
+                    KeMemoryBarrier();
+                    Sleep(10000);
+                }
+                if ((cmd & 6u) != 6u) {
+                    *(volatile USHORT *)(f + 0x04) = (USHORT)(cmd | 6u);
+                    KeMemoryBarrier();
+                }
+                MmUnmapIoSpace((PVOID)b, 1 << 20);
+                return;
+            }
+            if ((df & 7) == 0 && id == 0xFFFFFFFF) df += 7;
+        }
+        MmUnmapIoSpace((PVOID)b, 1 << 20);
+    }
+    LogF("pci9108: ECAM entry not found");
+}
+static void SalinaInitXhciFallback(void)
+{
+    if (!gSpBar2 || !gSpBar2Gate || !gSpBar4 || !gChip) return;
+    ULONG wantClk = (gChip == 0x110000) ? 7u : 1u;
+    LogF("salina: fallback ip=3 init (clk=%08x pwr=%08x glb=%08x qui=%08x gate=%08x rst=%08x)",
+         Sp4R(0x74cc), Sp4R(0x7c1c), Sp4R(0x7c08), Sp4R(0x22000), Sp2GateR(0x20), Sp2R(0x24));
+    Sp4W(0x22004, 1u);
+    int i;
+    for (i = 0; i < 100000 && (Sp4R(0x22000) & 7u) != 4u; i++) KeStallExecutionProcessor(10);
+    if (i == 100000) {
+        LogF("salina: fallback fabric lock timeout (qui=%08x)", Sp4R(0x22000));
+        return;
+    }
+    Sp2GateW(0x20, Sp2GateR(0x20) | 0x10u);
+    for (i = 0; i < 10000 && (Sp2GateR(0x28) & 0xF0u); i++) KeStallExecutionProcessor(10);
+    Sp2GateW(0x20, Sp2GateR(0x20) | 0x01u);
+    Sp2W(0x24, 3u);
+    Sp4W(0x74cc, wantClk);
+    Sp4W(0x7c1c, 0xFu);
+    Sp2GateW(0x20, Sp2GateR(0x20) & ~0x11u);
+    if (!(Sp4R(0x7c08) & 1u)) {
+        Sp2W(0x4c, 1u);
+        Sp4W(0x7c08, 1u);
+        Sp2W(0x4c, 0u);
+    }
+    Sp4W(0x22004, 0u);
+    for (i = 0; i < 100000 && (Sp4R(0x22000) & 4u); i++) KeStallExecutionProcessor(10);
+    LogF("salina: fallback done (clk=%08x pwr=%08x glb=%08x qui=%08x gate=%08x rst=%08x)",
+         Sp4R(0x74cc), Sp4R(0x7c1c), Sp4R(0x7c08), Sp4R(0x22000), Sp2GateR(0x20), Sp2R(0x24));
 }
 static ULONG XR(ULONG off) { return *(volatile ULONG *)(gXhci + off); }
 static void XW(ULONG off, ULONG v) { *(volatile ULONG *)(gXhci + off) = v; }
@@ -305,10 +398,23 @@ static int Control(UCHAR rt, UCHAR rq, USHORT val, USHORT idx, USHORT len, int i
 }
 static int XhciStart(void)
 {
+    ULONG cap0 = XR(0);
+    ULONG op = cap0 & 0xFF;
+    if (cap0 == 0xFFFFFFFF || (cap0 >> 16) == 0xFFFF || op < 0x20 || op > 0x80 || (op & 3) != 0) {
+        LogF("xhci: BAR0 unreadable after PhyInit (cap0=%08x rst=%08x clk=%08x pwr=%08x glb=%08x qui=%08x gate=%08x)",
+             cap0,
+             gSpBar2 ? Sp2R(0x24) : 0xFFFFFFFFu,
+             gSpBar4 ? Sp4R(0x74cc) : 0xFFFFFFFFu,
+             gSpBar4 ? Sp4R(0x7c1c) : 0xFFFFFFFFu,
+             gSpBar4 ? Sp4R(0x7c08) : 0xFFFFFFFFu,
+             gSpBar4 ? Sp4R(0x22000) : 0xFFFFFFFFu,
+             gSpBar2Gate ? Sp2GateR(0x20) : 0xFFFFFFFFu);
+        return -1;
+    }
     ULONG hcs1 = XR(4), hcs2 = XR(8), hcc1 = XR(0x10);
-    gOp = XR(0) & 0xFF; gRt = XR(0x18) & ~0x1FUL; gDb = XR(0x14) & ~3UL; gMaxPorts = hcs1 >> 24; gCsz = (hcc1 >> 2) & 1;
+    gOp = op; gRt = XR(0x18) & ~0x1FUL; gDb = XR(0x14) & ~3UL; gMaxPorts = hcs1 >> 24; gCsz = (hcc1 >> 2) & 1;
     ULONG sp = ((hcs2 >> 21) & 0x1F) << 5 | (hcs2 >> 27);
-    LogF("xhci: version %x ports %u csz %u scratchpads %u", XR(0) >> 16, gMaxPorts, gCsz, sp);
+    LogF("xhci: version %x ports %u csz %u scratchpads %u", cap0 >> 16, gMaxPorts, gCsz, sp);
     OPW(0, OPR(0) & ~1UL); Wait(gOp + 4, 1, 1, 50);
     if (gChip == 0x110000) XClr(0x100000, 2);
     OPW(0, 2); Sleep(1000);
@@ -656,15 +762,15 @@ static void MtkBtInit(int allowReset)
 }
 static void Halt(void)
 {
-    if (gXhci && gRunning) {
+    if (gXhci && gRunning && gOp >= 0x20 && gOp <= 0x80 && XR(0) != 0xFFFFFFFF) {
         OPW(0x18, 4); /* CA: Command Abort */
         (void)Wait(gOp + 0x18, 8, 0, 50);
         OPW(0, OPR(0) & ~1UL);
         (void)Wait(gOp + 4, 1, 1, 50);
         OPW(0, 2); /* HCRST */
         (void)Wait(gOp, 2, 0, 50);
-        gRunning = FALSE;
     }
+    gRunning = FALSE;
 }
 
 /* ------------------------------------------------------------------------------------------------ HCI packets <-> requests */
@@ -682,7 +788,7 @@ static void Deliver(UCHAR type, const UCHAR *d, ULONG n)
     LogHex("in ", type, d, n);
     if (type == HciPacketEvent) gNEv++; else gNAclIn++;
     KeAcquireSpinLock(&gFifoLock, &q);
-    if (f->count == 0 && NT_SUCCESS(WdfIoQueueRetrieveNextRequest(rq, &r))) { KeReleaseSpinLock(&gFifoLock, q); FillRead(r, type, d, n); return; }
+    if (f->count == 0 && rq != NULL && NT_SUCCESS(WdfIoQueueRetrieveNextRequest(rq, &r))) { KeReleaseSpinLock(&gFifoLock, q); FillRead(r, type, d, n); return; }
     if (f->count < FIFO_N && n <= ACL_IN_MAX) { PKT *p = &f->p[(f->head + f->count) % FIFO_N]; p->type = type; p->len = n; RtlCopyMemory(p->data, d, n); f->count++; }
     else gNDrop++;
     KeReleaseSpinLock(&gFifoLock, q);
@@ -743,6 +849,13 @@ static void Dispatch(TRB *e)
             if (!gStop) ArmEvent();
             while (gEvAsmLen >= 2 && gEvAsmLen >= 2u + gEvAsm[1]) {   /* complete event(s) */
                 ULONG len = 2u + gEvAsm[1];
+                if (gBdAddrProbeActive) {
+                    if (ps5_bt_parse_read_bd_addr_ev(gEvAsm, len, gBdAddrProbeMac)) {
+                        gBdAddrProbeGot = TRUE;
+                    }
+                    RtlMoveMemory(gEvAsm, gEvAsm + len, gEvAsmLen - len); gEvAsmLen -= len;
+                    continue;
+                }
                 UCHAR lkCmd[PS5_IW620_LK_REPLY_CMD_LEN];
                 ULONGLONG nowMs = KeQueryInterruptTime() / 10000ULL;
                 enum ps5_iw620_bt_action act = ps5_iw620_bt_filter_event(&gIwQuirks, gEvAsm, len, nowMs, lkCmd);
@@ -808,6 +921,9 @@ static int RecoverController(const char *why)
 {
     if (gStop || !gXhci) return -1;
     LogF("recover: %s - reinitializing Salina xHCI", why);
+    for (ULONG w = 0; w < 20 && !gStop && !SalinaXhciReady(); w++) Sleep(100000);
+    if (gStop) return -1;
+    EnsurePci9108();
     FreeRings();
     if (PhyInit() || XhciStart() || DeviceUp(1)) {
         FreeRings();
@@ -888,13 +1004,24 @@ static void DrainWriteQueue(NTSTATUS st)
     while (NT_SUCCESS(WdfIoQueueRetrieveNextRequest(gWriteQ, &r)))
         WdfRequestCompleteWithInformation(r, st, 0);
 }
+static int DeferredBringUp(void);
 static VOID PollThread(PVOID ctx)
 {
     UNREFERENCED_PARAMETER(ctx);
     LARGE_INTEGER ms1; ms1.QuadPart = -10000; ULONG tick = 0, recFail = 0, lastDrop = 0, lastErr = 0;
     ExSetTimerResolution(10000, TRUE);
+    if (!gHwReady) {
+        if (!gLog) { LogOpen(); if (gLog) LogF("==== ps5btx v0.10.11 log opened late (boot start: C: was not ready)"); }
+        if (DeferredBringUp() != 0) {
+            DrainWriteQueue(gStop ? STATUS_CANCELLED : STATUS_DEVICE_NOT_READY);
+            LogF("poll: deferred bring-up did not complete (stop=%ld)", gStop);
+            ExSetTimerResolution(0, FALSE);
+            PsTerminateSystemThread(STATUS_SUCCESS);
+            return;
+        }
+    }
     while (!gStop) {
-        if (!gLog && tick % 1000 == 0) { LogOpen(); if (gLog) LogF("==== ps5btx v0.10.8 log opened late (boot start: C: was not ready)"); }
+        if (!gLog && tick % 1000 == 0) { LogOpen(); if (gLog) LogF("==== ps5btx v0.10.11 log opened late (boot start: C: was not ready)"); }
         if (!gXhci) { DrainWriteQueue(STATUS_DEVICE_NOT_READY); break; }
         if (!gRunning || !gSlot || !gOutBuf || !gBulkOut.v) {
             DrainWriteQueue(STATUS_DEVICE_NOT_READY);
@@ -934,6 +1061,366 @@ static VOID PollThread(PVOID ctx)
     DrainWriteQueue(gStop ? STATUS_CANCELLED : STATUS_DEVICE_NOT_READY);
     ExSetTimerResolution(0, FALSE);
     PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+/* ------------------------------------------------------------------------------------------------ pre-BTHPORT GameOS BT sync */
+typedef NTSTATUS (NTAPI *PFN_EX_GET_FW_ENV_VAR)(
+    PUNICODE_STRING VariableName,
+    LPGUID VendorGuid,
+    PVOID Value,
+    PULONG ValueLength,
+    PULONG Attributes
+);
+
+static int ReadLocalBdAddr(UCHAR outMac[6])
+{
+    static const UCHAR cmd[3] = { 0x09u, 0x10u, 0x00u }; /* HCI_Read_BD_ADDR */
+    TRB ev;
+    int rc = -1;
+    if (!gRunning || !gSlot || !gEp0.v || !gBuf || !gEv.v || !gEvBuf || !gDciInt) return -1;
+    gBdAddrProbeGot = FALSE;
+    RtlZeroMemory(gBdAddrProbeMac, sizeof(gBdAddrProbeMac));
+    gBdAddrProbeActive = TRUE;
+    ArmEvent();
+    if (!Control(0x20, 0, 0, 0, 3, 0, cmd, NULL)) {
+        for (int tries = 0; tries < 8 && !gBdAddrProbeGot; tries++) {
+            ArmEvent();
+            if (WaitEvent(32, gDciInt, 400, &ev)) break;
+            Dispatch(&ev);
+        }
+        if (gBdAddrProbeGot) {
+            RtlCopyMemory(outMac, gBdAddrProbeMac, 6);
+            rc = 0;
+        }
+    }
+    gBdAddrProbeActive = FALSE;
+    return rc;
+}
+
+static NTSTATUS RegCreatePath(PCWSTR path, PHANDLE outH)
+{
+    WCHAR tmp[260];
+    size_t len = 0;
+    *outH = NULL;
+    if (!NT_SUCCESS(RtlStringCchCopyW(tmp, 260, path))) return STATUS_NAME_TOO_LONG;
+    if (!NT_SUCCESS(RtlStringCchLengthW(tmp, 260, &len)) || len == 0) return STATUS_INVALID_PARAMETER;
+
+    /* Walk path segments starting after \Registry\Machine\ so missing parents are created safely. */
+    size_t slashes = 0;
+    for (size_t i = 0; i <= len; i++) {
+        if (tmp[i] == L'\\' || tmp[i] == L'\0') {
+            slashes++;
+            if (slashes < 4) continue; /* skip \Registry\Machine */
+            if (i == 0 || tmp[i - 1] == L'\\') continue;
+            WCHAR saved = tmp[i];
+            tmp[i] = L'\0';
+            UNICODE_STRING us;
+            OBJECT_ATTRIBUTES oa;
+            HANDLE h = NULL;
+            ULONG disp = 0;
+            RtlInitUnicodeString(&us, tmp);
+            InitializeObjectAttributes(&oa, &us, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
+            NTSTATUS st = ZwCreateKey(&h, KEY_ALL_ACCESS, &oa, 0, NULL, REG_OPTION_NON_VOLATILE, &disp);
+            tmp[i] = saved;
+            if (!NT_SUCCESS(st)) return st;
+            if (saved == L'\0') { *outH = h; return STATUS_SUCCESS; }
+            ZwClose(h);
+        }
+    }
+    return STATUS_INVALID_PARAMETER;
+}
+
+static BOOLEAN RegKeyExists(PCWSTR path)
+{
+    UNICODE_STRING us;
+    OBJECT_ATTRIBUTES oa;
+    HANDLE h = NULL;
+    RtlInitUnicodeString(&us, path);
+    InitializeObjectAttributes(&oa, &us, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
+    if (!NT_SUCCESS(ZwOpenKey(&h, KEY_READ, &oa))) return FALSE;
+    ZwClose(h);
+    return TRUE;
+}
+
+static void RegSetDword(HANDLE h, PCWSTR name, ULONG val)
+{
+    UNICODE_STRING vn;
+    RtlInitUnicodeString(&vn, name);
+    (void)ZwSetValueKey(h, &vn, 0, REG_DWORD, &val, sizeof(val));
+}
+
+static void RegSetQword(HANDLE h, PCWSTR name, ULONGLONG val)
+{
+    UNICODE_STRING vn;
+    RtlInitUnicodeString(&vn, name);
+    (void)ZwSetValueKey(h, &vn, 0, REG_QWORD, &val, sizeof(val));
+}
+
+static void RegSetBin(HANDLE h, PCWSTR name, const void *data, ULONG len)
+{
+    UNICODE_STRING vn;
+    RtlInitUnicodeString(&vn, name);
+    (void)ZwSetValueKey(h, &vn, 0, REG_BINARY, (PVOID)data, len);
+}
+
+static void RegSetEmptySz(HANDLE h, PCWSTR name)
+{
+    static const WCHAR empty = L'\0';
+    UNICODE_STRING vn;
+    RtlInitUnicodeString(&vn, name);
+    (void)ZwSetValueKey(h, &vn, 0, REG_SZ, (PVOID)&empty, sizeof(empty));
+}
+
+static int FindSingleAdapterKeyMac(UCHAR outMac[6])
+{
+    UNICODE_STRING us;
+    OBJECT_ATTRIBUTES oa;
+    HANDLE hKeys = NULL;
+    ULONG found = 0;
+    UCHAR candidate[6] = { 0 };
+    RtlInitUnicodeString(&us, L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\BTHPORT\\Parameters\\Keys");
+    InitializeObjectAttributes(&oa, &us, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
+    if (!NT_SUCCESS(ZwOpenKey(&hKeys, KEY_ENUMERATE_SUB_KEYS, &oa))) return -1;
+    for (ULONG idx = 0; idx < 16; idx++) {
+        UCHAR buf[128];
+        ULONG retLen = 0;
+        NTSTATUS st = ZwEnumerateKey(hKeys, idx, KeyBasicInformation, buf, sizeof(buf) - sizeof(WCHAR), &retLen);
+        if (!NT_SUCCESS(st)) break;
+        PKEY_BASIC_INFORMATION info = (PKEY_BASIC_INFORMATION)buf;
+        if (info->NameLength == 12u * sizeof(WCHAR)) {
+            UCHAR tmp[6];
+            if (ps5_bt_parse_mac_w(info->Name, 12u, tmp)) {
+                RtlCopyMemory(candidate, tmp, 6);
+                found++;
+            }
+        }
+    }
+    ZwClose(hKeys);
+    if (found == 1u) {
+        RtlCopyMemory(outMac, candidate, 6);
+        return 0;
+    }
+    return -1;
+}
+
+static void SyncGameOsBtPairings(void)
+{
+    static const GUID kPswGuid = { 0x5efc5ae0u, 0xb753u, 0x4f7au, { 0xa6u, 0x62u, 0xe3u, 0x4du, 0x15u, 0xa6u, 0xd8u, 0xe5u } };
+    UNICODE_STRING fnName, varName;
+    RtlInitUnicodeString(&fnName, L"ExGetFirmwareEnvironmentVariable");
+    PFN_EX_GET_FW_ENV_VAR pGetVar = (PFN_EX_GET_FW_ENV_VAR)(ULONG_PTR)MmGetSystemRoutineAddress(&fnName);
+    if (!pGetVar) {
+        LogF("btsync: ExGetFirmwareEnvironmentVariable unavailable");
+        return;
+    }
+
+    UCHAR localMac[6] = { 0 };
+    if (ReadLocalBdAddr(localMac) != 0 && FindSingleAdapterKeyMac(localMac) != 0) {
+        LogF("btsync: local BT MAC unavailable; skipping pre-BTHPORT sync");
+        return;
+    }
+
+    ULONG bufLen = 4096u;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    UCHAR *buf = (UCHAR *)ExAllocatePoolWithTag(NonPagedPoolNx, bufLen, TAG);
+#pragma clang diagnostic pop
+    if (!buf) return;
+    RtlZeroMemory(buf, bufLen);
+
+    RtlInitUnicodeString(&varName, L"PswBtPairings");
+    GUID guidCopy = kPswGuid;
+    ULONG attrs = 0;
+    NTSTATUS st = pGetVar(&varName, &guidCopy, buf, &bufLen, &attrs);
+    if (!NT_SUCCESS(st) || bufLen < PS5_BT_HDR_SIZE) {
+        RtlSecureZeroMemory(buf, 4096u);
+        ExFreePoolWithTag(buf, TAG);
+        return;
+    }
+
+    const struct ps5_bt_handoff *h = (const struct ps5_bt_handoff *)buf;
+    if (ps5_bt_handoff_validate(h, bufLen) == 0u) {
+        LogF("btsync: invalid PswBtPairings blob (len=%u)", bufLen);
+        RtlSecureZeroMemory(buf, 4096u);
+        ExFreePoolWithTag(buf, TAG);
+        return;
+    }
+
+    WCHAR localW[13];
+    ps5_bt_format_mac_w(localMac, localW);
+    ULONG synced = 0, hidVc = 0;
+
+    for (ULONG i = 0; i < h->count; i++) {
+        const struct ps5_bt_entry *e = &h->entries[i];
+        if (e->key_type != 4u || !ps5_bt_mac_valid(e->peer) || ps5_bt_mac_equal(e->peer, localMac) ||
+            !ps5_bt_key_valid(e->key) || e->dev_class == 0u || e->dev_class > 0xFFFFFFu ||
+            e->name_len == 0u || e->name_len >= PS5_BT_NAME_MAX) {
+            continue;
+        }
+
+        CHAR nameCopy[PS5_BT_NAME_MAX];
+        RtlZeroMemory(nameCopy, sizeof(nameCopy));
+        RtlCopyMemory(nameCopy, e->name, e->name_len);
+        nameCopy[PS5_BT_NAME_MAX - 1] = '\0';
+
+        WCHAR peerW[13];
+        ps5_bt_format_mac_w(e->peer, peerW);
+
+        /* 1. Pre-seed HIDBTH VirtuallyCabled=1 so HidBthStartDevice enters LISTENING (State=3)
+         *    and never fires the 26s Event 4 auto-unpair timer. */
+        if (ps5_bt_is_hid_class(e->dev_class)) {
+            WCHAR hidPath[260];
+            if (NT_SUCCESS(RtlStringCchPrintfW(
+                    hidPath, 260,
+                    L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\HIDBTH\\Parameters\\Devices\\%s%s",
+                    localW, peerW))) {
+                HANDLE hHid = NULL;
+                if (NT_SUCCESS(RegCreatePath(hidPath, &hHid))) {
+                    RegSetDword(hHid, L"ConnectionAuthenticated", 1u);
+                    RegSetDword(hHid, L"VirtuallyCabled", 1u);
+                    ZwClose(hHid);
+                    hidVc++;
+                }
+            }
+        }
+
+        WCHAR sfPath[260];
+        if (!NT_SUCCESS(RtlStringCchPrintfW(
+                sfPath, 260,
+                L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\BTHPORT\\Parameters\\Devices\\%s\\ServicesFor%s",
+                peerW, localW))) {
+            continue;
+        }
+
+        USHORT dsPid = ps5_bt_detect_dualsense_pid(nameCopy);
+        BOOLEAN alreadyPaired = RegKeyExists(sfPath);
+        if (dsPid == 0u && !alreadyPaired) {
+            continue;
+        }
+
+        /* 2. Write 16-byte GameOS BR/EDR link key BEFORE bthport.sys starts (never log key bytes!). */
+        WCHAR keysPath[260];
+        if (NT_SUCCESS(RtlStringCchPrintfW(
+                keysPath, 260,
+                L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\BTHPORT\\Parameters\\Keys\\%s",
+                localW))) {
+            HANDLE hKeys = NULL;
+            if (NT_SUCCESS(RegCreatePath(keysPath, &hKeys))) {
+                RegSetBin(hKeys, peerW, e->key, 16u);
+                ZwClose(hKeys);
+            }
+        }
+
+        /* 3. For DualSense / DualSense Edge: seed BTHPORT device metadata, exact SDP records, and ServicesFor. */
+        if (dsPid != 0u) {
+            WCHAR devPath[260];
+            if (NT_SUCCESS(RtlStringCchPrintfW(
+                    devPath, 260,
+                    L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\BTHPORT\\Parameters\\Devices\\%s",
+                    peerW))) {
+                HANDLE hDev = NULL;
+                if (NT_SUCCESS(RegCreatePath(devPath, &hDev))) {
+                    static const UCHAR friendlyZero = 0u;
+                    RegSetBin(hDev, L"Name", nameCopy, (ULONG)e->name_len + 1u);
+                    RegSetBin(hDev, L"FriendlyName", &friendlyZero, 1u);
+                    RegSetDword(hDev, L"COD", e->dev_class);
+                    RegSetDword(hDev, L"VID", PS5_DUALSENSE_VID);
+                    RegSetDword(hDev, L"PID", dsPid);
+                    RegSetDword(hDev, L"VIDType", 2u);
+                    RegSetDword(hDev, L"Version", 0u);
+                    RegSetDword(hDev, L"ManufacturerId", 70u);
+                    RegSetDword(hDev, L"LmpVersion", 10u);
+                    RegSetDword(hDev, L"LmpSubversion", 0u);
+                    RegSetDword(hDev, L"LocalEvaldIoCap", 1u);
+                    RegSetDword(hDev, L"DibServiceVersion", 131072u);
+                    RegSetQword(hDev, L"HostSupportedFeaturesMap", 1ULL);
+                    ZwClose(hDev);
+                }
+
+                UCHAR pnpCached[PS5_DUALSENSE_SDP_PNPC_LEN];
+                UCHAR pnpDyn[PS5_DUALSENSE_SDP_PNPD_LEN];
+                ps5_bt_patch_pnp_sdp(pnpCached, pnpDyn, dsPid);
+
+                WCHAR subPath[260];
+                HANDLE hSub = NULL;
+                if (NT_SUCCESS(RtlStringCchPrintfW(subPath, 260, L"%s\\CachedServices", devPath)) &&
+                    NT_SUCCESS(RegCreatePath(subPath, &hSub))) {
+                    RegSetBin(hSub, L"00010001", PS5_DUALSENSE_SDP_HID, PS5_DUALSENSE_SDP_HID_LEN);
+                    RegSetBin(hSub, L"00010002", pnpCached, PS5_DUALSENSE_SDP_PNPC_LEN);
+                    ZwClose(hSub);
+                }
+                if (NT_SUCCESS(RtlStringCchPrintfW(subPath, 260, L"%s\\DynamicCachedServices", devPath)) &&
+                    NT_SUCCESS(RegCreatePath(subPath, &hSub))) {
+                    RegSetBin(hSub, L"00010001", PS5_DUALSENSE_SDP_HID, PS5_DUALSENSE_SDP_HID_LEN);
+                    RegSetBin(hSub, L"00010002", pnpDyn, PS5_DUALSENSE_SDP_PNPD_LEN);
+                    ZwClose(hSub);
+                }
+            }
+
+            HANDLE hSf = NULL;
+            if (NT_SUCCESS(RegCreatePath(sfPath, &hSf))) {
+                RegSetDword(hSf, L"SSP Paired", 1u);
+                RegSetDword(hSf, L"SSP MITM Protected", 0u);
+                RegSetDword(hSf, L"SSP Supported", 1u);
+                RegSetDword(hSf, L"AuthenticationRequirements", 0u);
+                RegSetDword(hSf, L"RemoteAuthenticationRequirements", 4u);
+                RegSetDword(hSf, L"IoCapability", 3u);
+                RegSetDword(hSf, L"BasebandSupport", 16384u);
+                RegSetDword(hSf, L"BRFlags", 0u);
+                RegSetDword(hSf, L"BRExtendedDeviceInfoFlags", 0u);
+                ZwClose(hSf);
+            }
+
+            UCHAR svcName[256];
+            RtlZeroMemory(svcName, sizeof(svcName));
+            RtlCopyMemory(svcName, nameCopy, e->name_len);
+            WCHAR svcPath[260];
+            HANDLE hSvc = NULL;
+            if (NT_SUCCESS(RtlStringCchPrintfW(svcPath, 260, L"%s\\{00001124-0000-1000-8000-00805f9b34fb}", sfPath)) &&
+                NT_SUCCESS(RegCreatePath(svcPath, &hSvc))) {
+                RegSetDword(hSvc, L"Instance", 1u);
+                ZwClose(hSvc);
+            }
+            if (NT_SUCCESS(RtlStringCchPrintfW(svcPath, 260, L"%s\\{00001124-0000-1000-8000-00805f9b34fb}\\C00000000", sfPath)) &&
+                NT_SUCCESS(RegCreatePath(svcPath, &hSvc))) {
+                RegSetBin(hSvc, L"PriLangServiceName", svcName, sizeof(svcName));
+                RegSetEmptySz(hSvc, L"DeviceString");
+                RegSetDword(hSvc, L"CounterInstanceId", 0u);
+                RegSetDword(hSvc, L"Enabled", 1u);
+                ZwClose(hSvc);
+            }
+
+            UCHAR zeroName[256];
+            RtlZeroMemory(zeroName, sizeof(zeroName));
+            if (NT_SUCCESS(RtlStringCchPrintfW(svcPath, 260, L"%s\\{00001200-0000-1000-8000-00805f9b34fb}", sfPath)) &&
+                NT_SUCCESS(RegCreatePath(svcPath, &hSvc))) {
+                RegSetDword(hSvc, L"Instance", 1u);
+                ZwClose(hSvc);
+            }
+            if (NT_SUCCESS(RtlStringCchPrintfW(svcPath, 260, L"%s\\{00001200-0000-1000-8000-00805f9b34fb}\\C00000000", sfPath)) &&
+                NT_SUCCESS(RegCreatePath(svcPath, &hSvc))) {
+                RegSetBin(hSvc, L"PriLangServiceName", zeroName, sizeof(zeroName));
+                RegSetEmptySz(hSvc, L"DeviceString");
+                RegSetDword(hSvc, L"CounterInstanceId", 0u);
+                RegSetDword(hSvc, L"Enabled", 1u);
+                ZwClose(hSvc);
+            }
+        } else {
+            HANDLE hSf = NULL;
+            if (NT_SUCCESS(RegCreatePath(sfPath, &hSf))) {
+                RegSetDword(hSf, L"SSP Paired", 1u);
+                ZwClose(hSf);
+            }
+        }
+        synced++;
+    }
+
+    ULONG totalEntries = h->count;
+    RtlSecureZeroMemory(buf, 4096u);
+    ExFreePoolWithTag(buf, TAG);
+    LogF("btsync: adapter=%02x%02x%02x%02x%02x%02x entries=%u synced=%u hid_vc=%u",
+         localMac[0], localMac[1], localMac[2], localMac[3], localMac[4], localMac[5],
+         totalEntries, synced, hidVc);
 }
 
 /* ------------------------------------------------------------------------------------------------ PDO (BthX) */
@@ -987,6 +1474,7 @@ static VOID PdoIoctl(WDFQUEUE q, WDFREQUEST r, size_t outLen, size_t inLen, ULON
 }
 static NTSTATUS CreatePdo(WDFDEVICE fdo)
 {
+    if (gPdo) return STATUS_SUCCESS;
     DECLARE_CONST_UNICODE_STRING(devId, L"PS5BT\\BTHX");
     DECLARE_CONST_UNICODE_STRING(hwId, L"MS_BTHX_BTHMINI");
     DECLARE_CONST_UNICODE_STRING(instId, L"0");
@@ -1012,7 +1500,9 @@ static NTSTATUS CreatePdo(WDFDEVICE fdo)
     if (!NT_SUCCESS(st = WdfIoQueueCreate(gPdo, &qc, WDF_NO_OBJECT_ATTRIBUTES, &gWriteQ))) return st;
     WDF_DEVICE_PNP_CAPABILITIES pc; WDF_DEVICE_PNP_CAPABILITIES_INIT(&pc); pc.Removable = WdfFalse; pc.SurpriseRemovalOK = WdfTrue;
     pc.UniqueID = WdfTrue; pc.Address = 0; pc.UINumber = 0; WdfDeviceSetPnpCapabilities(gPdo, &pc);
-    return WdfFdoAddStaticChild(fdo, gPdo);
+    st = WdfFdoAddStaticChild(fdo, gPdo);
+    if (!NT_SUCCESS(st)) { WdfObjectDelete(gPdo); gPdo = NULL; }
+    return st;
 }
 
 /* ------------------------------------------------------------------------------------------------ FDO */
@@ -1021,12 +1511,100 @@ static void FreeAll(void)
     FreeRings();
     if (gXhci) { MmUnmapIoSpace((PVOID)gXhci, gXhciLen); gXhci = NULL; }
     if (gSpBar2) { MmUnmapIoSpace((PVOID)gSpBar2, 4096); gSpBar2 = NULL; }
-    if (gSpBar4) { MmUnmapIoSpace((PVOID)gSpBar4, 0x8000); gSpBar4 = NULL; }
+    if (gSpBar2Gate) { MmUnmapIoSpace((PVOID)gSpBar2Gate, 4096); gSpBar2Gate = NULL; }
+    if (gSpBar4) { MmUnmapIoSpace((PVOID)gSpBar4, 0x24000); gSpBar4 = NULL; }
+}
+static int BringUpController(void)
+{
+    EnsurePci9108();
+    if (PhyInit() || XhciStart() || DeviceUp(0)) {
+        if (XR(0) == 0xFFFFFFFF) {
+            LogF("start: BAR0 unreadable - skipping port power cycle retry");
+            FreeRings();
+            return -1;
+        }
+        LogF("start: initial DeviceUp(0) failed - retrying with port power cycle");
+        FreeRings();
+        if (PhyInit() || XhciStart() || DeviceUp(1)) { LogF("start failed"); FreeRings(); return -1; }
+    }
+    if (gVid == 0x0E8D) MtkBtInit(1);
+    if (!gRunning || !gSlot || !gOutBuf || !gBulkOut.v || !gEp0.v || !gBuf) {
+        LogF("start: controller/rings incomplete after bt init");
+        FreeRings();
+        return -1;
+    }
+    {
+        ULONG leFix = RegReadDword(L"Iw620LeFix", 1u);
+        ULONG lkFix = RegReadDword(L"Iw620LinkKeyFix", 1u);
+        ps5_iw620_bt_init(&gIwQuirks, gVid, gPid, leFix != 0, lkFix != 0);
+        if (gIwQuirks.enabled_le || gIwQuirks.enabled_lk)
+            LogF("iw620 quirks enabled: le=%d linkkey=%d (vid=%04x pid=%04x)",
+                 gIwQuirks.enabled_le, gIwQuirks.enabled_lk, gVid, gPid);
+    }
+    SyncGameOsBtPairings();
+    gFifoEv.head = gFifoEv.count = gFifoAcl.head = gFifoAcl.count = 0;
+    return 0;
+}
+static int DeferredBringUp(void)
+{
+    ULONG elapsed = 0;
+    ULONG readyTries = 0;
+    BOOLEAN didFallback = FALSE;
+    while (!gStop && elapsed < 20000u) {
+        if (!gLog && (elapsed % 1000u) == 0u) {
+            LogOpen();
+            if (gLog) LogF("==== ps5btx v0.10.11 log opened late (deferred bring-up at %u ms)", elapsed);
+        }
+        if (!SalinaXhciReady()) {
+            if (elapsed >= 15000u && !didFallback) {
+                SalinaInitXhciFallback();
+                didFallback = TRUE;
+                Sleep(50000);
+                elapsed += 50u;
+                continue;
+            }
+            Sleep(100000);
+            elapsed += 100u;
+            continue;
+        }
+        Sleep(200000);
+        elapsed += 200u;
+        if (gStop) return -1;
+        if (!SalinaXhciReady()) continue;
+        LogF("deferred: Salina ready at %u ms (clk=%08x pwr=%08x glb=%08x qui=%08x gate=%08x rst=%08x cap0=%08x)",
+             elapsed, Sp4R(0x74cc), Sp4R(0x7c1c), Sp4R(0x7c08), Sp4R(0x22000), Sp2GateR(0x20), Sp2R(0x24), XR(0));
+        if (BringUpController() == 0) {
+            NTSTATUS st = CreatePdo(gFdo);
+            LogF("bthx child (deferred after %u ms): %08x", elapsed, st);
+            if (NT_SUCCESS(st)) { gHwReady = TRUE; return 0; }
+            FreeRings();
+            return -1;
+        }
+        FreeRings();
+        readyTries++;
+        if (readyTries >= 3u && !didFallback) {
+            SalinaInitXhciFallback();
+            didFallback = TRUE;
+        }
+        Sleep(500000);
+        elapsed += 500u;
+    }
+    LogF("deferred: timed out after %u ms (clk=%08x pwr=%08x glb=%08x qui=%08x gate=%08x rst=%08x cap0=%08x)",
+         elapsed,
+         gSpBar4 ? Sp4R(0x74cc) : 0xFFFFFFFFu,
+         gSpBar4 ? Sp4R(0x7c1c) : 0xFFFFFFFFu,
+         gSpBar4 ? Sp4R(0x7c08) : 0xFFFFFFFFu,
+         gSpBar4 ? Sp4R(0x22000) : 0xFFFFFFFFu,
+         gSpBar2Gate ? Sp2GateR(0x20) : 0xFFFFFFFFu,
+         gSpBar2 ? Sp2R(0x24) : 0xFFFFFFFFu,
+         gXhci ? XR(0) : 0xFFFFFFFFu);
+    return -1;
 }
 static NTSTATUS PrepareHw(WDFDEVICE dev, WDFCMRESLIST raw, WDFCMRESLIST tr)
 {
     UNREFERENCED_PARAMETER(raw);
-    LogOpen(); LogF("==== ps5btx v0.10.8 start");
+    LogOpen(); LogF("==== ps5btx v0.10.11 start");
+    gHwReady = FALSE;
     for (ULONG i = 0; i < WdfCmResourceListGetCount(tr); i++) {
         PCM_PARTIAL_RESOURCE_DESCRIPTOR d = WdfCmResourceListGetDescriptor(tr, i);
         if (d->Type == CmResourceTypeMemory && !gXhci && d->u.Memory.Length >= 0x130000) {
@@ -1039,43 +1617,38 @@ static NTSTATUS PrepareHw(WDFDEVICE dev, WDFCMRESLIST raw, WDFCMRESLIST tr)
     ULONGLONG s2 = CfgBar(sc, 2), s4 = CfgBar(sc, 4); MmUnmapIoSpace((PVOID)sc, 4096);
     PHYSICAL_ADDRESS pa;
     pa.QuadPart = (LONGLONG)(s2 + 0x180000); gSpBar2 = (volatile UCHAR *)MmMapIoSpace(pa, 4096, MmNonCached);
-    pa.QuadPart = (LONGLONG)s4; gSpBar4 = (volatile UCHAR *)MmMapIoSpace(pa, 0x8000, MmNonCached);
-    if (!gSpBar2 || !gSpBar4) { FreeAll(); return STATUS_INSUFFICIENT_RESOURCES; }
+    pa.QuadPart = (LONGLONG)(s2 + 0x144000); gSpBar2Gate = (volatile UCHAR *)MmMapIoSpace(pa, 4096, MmNonCached);
+    pa.QuadPart = (LONGLONG)s4; gSpBar4 = (volatile UCHAR *)MmMapIoSpace(pa, 0x24000, MmNonCached);
+    if (!gSpBar2 || !gSpBar2Gate || !gSpBar4) { FreeAll(); return STATUS_INSUFFICIENT_RESOURCES; }
     { PHYSICAL_ADDRESS lp; lp.QuadPart = 0x9bf40; volatile ULONG *p = (volatile ULONG *)MmMapIoSpace(lp, 16, MmNonCached);
       gLenWord = p ? p[1] : 0xFFFFFFFF; if (p) MmUnmapIoSpace((PVOID)p, 16); }   /* Linux: (word >> 8n) & 0x1f, no plausibility check */
     { ULONG rev = (*(volatile ULONG *)(gSpBar4 + 0x4000)) >> 24; gChip = (rev >= 0x11 && rev <= 0x1F) ? (rev << 16) : 0; }   /* spcie_probe: 0x11=3-port, 0x12+=1-port */
     LogF("salina chip %06x trace length word %08x", gChip, gLenWord);
     if (!gChip) { FreeAll(); return STATUS_DEVICE_CONFIGURATION_ERROR; }
-    if (PhyInit() || XhciStart() || DeviceUp(0)) {
-        LogF("start: initial DeviceUp(0) failed - retrying with port power cycle");
+    LogF("salina state: clk=%08x pwr=%08x glb=%08x qui=%08x gate=%08x rst=%08x cap0=%08x",
+         Sp4R(0x74cc), Sp4R(0x7c1c), Sp4R(0x7c08), Sp4R(0x22000), Sp2GateR(0x20), Sp2R(0x24), XR(0));
+    if (SalinaXhciReady() && BringUpController() == 0) {
+        NTSTATUS st = CreatePdo(dev);
+        LogF("bthx child: %08x", st);
+        if (!NT_SUCCESS(st)) { FreeAll(); return st; }
+        gHwReady = TRUE;
+    } else {
         FreeRings();
-        if (PhyInit() || XhciStart() || DeviceUp(1)) { LogF("start failed"); FreeAll(); return STATUS_DEVICE_NOT_READY; }
+        gHwReady = FALSE;
+        LogF("start: Salina xHCI not ready yet (clk=%08x pwr=%08x glb=%08x qui=%08x gate=%08x rst=%08x cap0=%08x) - deferring init to PollThread",
+             Sp4R(0x74cc), Sp4R(0x7c1c), Sp4R(0x7c08), Sp4R(0x22000), Sp2GateR(0x20), Sp2R(0x24), XR(0));
     }
-    if (gVid == 0x0E8D) MtkBtInit(1);
-    if (!gRunning || !gSlot || !gOutBuf || !gBulkOut.v || !gEp0.v || !gBuf) {
-        LogF("start: controller/rings incomplete after bt init"); FreeAll(); return STATUS_DEVICE_NOT_READY;
-    }
-    {
-        ULONG leFix = RegReadDword(L"Iw620LeFix", 1u);
-        ULONG lkFix = RegReadDword(L"Iw620LinkKeyFix", 1u);
-        ps5_iw620_bt_init(&gIwQuirks, gVid, gPid, leFix != 0, lkFix != 0);
-        if (gIwQuirks.enabled_le || gIwQuirks.enabled_lk)
-            LogF("iw620 quirks enabled: le=%d linkkey=%d (vid=%04x pid=%04x)",
-                 gIwQuirks.enabled_le, gIwQuirks.enabled_lk, gVid, gPid);
-    }
-    gFifoEv.head = gFifoEv.count = gFifoAcl.head = gFifoAcl.count = 0;
-    NTSTATUS st = CreatePdo(dev);
-    LogF("bthx child: %08x", st);
-    if (!NT_SUCCESS(st)) { FreeAll(); return st; }
     gStop = 0; HANDLE h; OBJECT_ATTRIBUTES oa; InitializeObjectAttributes(&oa, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
-    st = PsCreateSystemThread(&h, THREAD_ALL_ACCESS, &oa, NULL, NULL, PollThread, NULL);
+    NTSTATUS st = PsCreateSystemThread(&h, THREAD_ALL_ACCESS, &oa, NULL, NULL, PollThread, NULL);
     if (NT_SUCCESS(st)) { ObReferenceObjectByHandle(h, THREAD_ALL_ACCESS, *PsThreadType, KernelMode, (PVOID *)&gThread, NULL); ZwClose(h); }
+    else { gHwReady = FALSE; FreeAll(); }
     return st;
 }
 static NTSTATUS ReleaseHw(WDFDEVICE dev, WDFCMRESLIST tr)
 {
     UNREFERENCED_PARAMETER(dev); UNREFERENCED_PARAMETER(tr);
     if (gThread) { gStop = 1; KeSetEvent(&gWake, 0, FALSE); KeWaitForSingleObject(gThread, Executive, KernelMode, FALSE, NULL); ObDereferenceObject(gThread); gThread = NULL; }
+    gHwReady = FALSE;
     ps5_iw620_bt_clear_key(&gIwQuirks);
     ClearPendingLkReply();
     LogF("stop: events %u acl in %u acl out %u cmds %u dropped %u errors %u | iw620 le_feat %u le_cmd %u lk_fix %u",
@@ -1087,17 +1660,17 @@ static NTSTATUS ReleaseHw(WDFDEVICE dev, WDFCMRESLIST tr)
 }
 static NTSTATUS D0Entry(WDFDEVICE dev, WDF_POWER_DEVICE_STATE prev)
 {
-    UNREFERENCED_PARAMETER(dev);
     if (prev == WdfPowerDeviceD3Final || gThread) return STATUS_SUCCESS;
     LogF("d0entry: resuming from D%d", (int)(prev - WdfPowerDeviceD0));
-    if (PhyInit() || XhciStart() || DeviceUp(0)) {
-        LogF("d0entry: initial DeviceUp(0) failed - retrying with port power cycle");
+    gHwReady = FALSE;
+    if (SalinaXhciReady() && BringUpController() == 0) {
+        NTSTATUS st = CreatePdo(dev);
+        if (!NT_SUCCESS(st)) { FreeRings(); return st; }
+        gHwReady = TRUE;
+    } else {
         FreeRings();
-        if (PhyInit() || XhciStart() || DeviceUp(1)) { LogF("d0entry: failed"); FreeRings(); return STATUS_DEVICE_NOT_READY; }
-    }
-    if (gVid == 0x0E8D) MtkBtInit(1);
-    if (!gRunning || !gSlot || !gOutBuf || !gBulkOut.v || !gEp0.v || !gBuf) {
-        LogF("d0entry: controller/rings incomplete after bt init"); FreeRings(); return STATUS_DEVICE_NOT_READY;
+        gHwReady = FALSE;
+        LogF("d0entry: Salina xHCI not ready yet - deferring init to PollThread");
     }
     gStop = 0; HANDLE h; OBJECT_ATTRIBUTES oa; InitializeObjectAttributes(&oa, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
     NTSTATUS st = PsCreateSystemThread(&h, THREAD_ALL_ACCESS, &oa, NULL, NULL, PollThread, NULL);

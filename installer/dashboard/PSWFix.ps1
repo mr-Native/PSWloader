@@ -138,12 +138,21 @@ function Get-ForeignDevices([string]$Svc, [string]$InfPath) {   # the hardware o
 function Install-Package([string]$Svc) {
   $src = Get-StorePackage $Svc
   if (-not $src) { return @{ Ok = $false; Restart = $false; Text = 'the driver package is not in the Windows driver store' } }
-  # v1.2: ps5pwr is never reinstalled or restarted while Windows runs - a stop of 104D:9107 reset the USB boot
-  # disk and ended in BUGCODE_USB3_DRIVER. Its service is pointed at the newest package; it loads at the next start.
-  if ($Svc -eq 'ps5pwr' -and (Get-SvcDevices 'ps5pwr').Count) {
-    $img = '\SystemRoot\System32\DriverStore\FileRepository\' + (Split-Path -Leaf (Split-Path -Parent $src)) + '\ps5pwr.sys'
-    Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr' -Name ImagePath -Value $img -Type ExpandString
-    return @{ Ok = $true; Restart = $true; Text = 'the power driver loads its installed package at the next start (it is never reinstalled while Windows runs)' } }
+  # v1.2+: Salina drivers (ps5pwr on 104D:9107, ps5btx on 104D:9108) are never reinstalled or restarted while Windows runs.
+  # A live stop/restart on Salina can reset the USB boot disk or power off the console. Point the service at the newest package for the next boot.
+  if ($Svc -in 'ps5pwr', 'ps5btx' -and (Get-SvcDevices $Svc).Count) {
+    $srcDir = Split-Path -Parent $src
+    $img = '\SystemRoot\System32\DriverStore\FileRepository\' + (Split-Path -Leaf $srcDir) + "\$Svc.sys"
+    Set-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$Svc" -Name ImagePath -Value $img -Type ExpandString
+    if ($Svc -eq 'ps5btx') {
+      foreach ($fw in @(Get-ChildItem -LiteralPath $srcDir -Filter 'BT_RAM_CODE_*.bin' -ErrorAction SilentlyContinue)) {
+        $dstFw = Join-Path "$env:SystemRoot\System32\drivers" $fw.Name
+        if (-not (Test-Path -LiteralPath $dstFw) -or (Get-Item -LiteralPath $dstFw).Length -ne $fw.Length) {
+          Copy-Item -LiteralPath $fw.FullName -Destination $dstFw -Force -ErrorAction SilentlyContinue
+        }
+      }
+    }
+    return @{ Ok = $true; Restart = $true; Text = "the $($DevName[$Svc]) driver loads its installed package at the next start (Salina drivers are never reinstalled while Windows runs)" } }
   $r = Invoke-Tool 'pnputil.exe' @('/add-driver', $src, '/install') 180
   $ok = (-not $r.TimedOut) -and ($r.Code -eq 0 -or $r.Code -eq 3010 -or $r.Out -match '(?i)up to date|already')
   $rb = ($r.Code -eq 3010); $txt = @("driver package installed again$(if (-not $ok) { " - pnputil failed (exit $($r.Code))" })")
@@ -163,7 +172,7 @@ function Set-NoWindowsUpdateDrivers {   # Windows Update stops replacing device 
   Set-ItemProperty -LiteralPath $pk -Name ExcludeWUDriversInQualityUpdate -Value 1 -Type DWord
   Set-ItemProperty -LiteralPath $dk -Name SearchOrderConfig -Value 0 -Type DWord }
 function Restart-Devices([string]$Svc) {
-  if ($Svc -eq 'ps5pwr') { return $false }   # never while Windows runs (see Install-Package)
+  if ($Svc -in 'ps5pwr', 'ps5btx') { return $false }   # never while Windows runs (Salina 104D:9107/9108)
   foreach ($dev in Get-SvcDevices $Svc) { [void](Invoke-Tool 'pnputil.exe' @('/restart-device', $dev.PNPDeviceID) 90) }
   $true }
 function Invoke-Watch {   # PSWloader Watch once, until it ended (at most 90 s) -> $null or why it could not run
@@ -1074,7 +1083,7 @@ function Fix-SignedDrivers {
     $shippedInfs[$f.Name.ToLower()] = $f
   }
   $replaced = @(); $failed = @()
-  $safeUninstallInfs = @('ps5gbe.inf', 'ps5wifi.inf', 'ps5btx.inf', 'mtkwl6ex.inf', 'mtkwecx.inf')
+  $safeUninstallInfs = @('ps5gbe.inf', 'ps5wifi.inf', 'mtkwl6ex.inf', 'mtkwecx.inf')
   foreach ($origInf in $staleByInf.Keys) {
     $srcInf = $shippedInfs[$origInf]
     if (-not $srcInf) { $failed += "$origInf (not in payload)"; continue }
@@ -1084,24 +1093,20 @@ function Fix-SignedDrivers {
       $delArgs = if ($canUninst) { @('/delete-driver', $oldOem, '/uninstall', '/force') } else { @('/delete-driver', $oldOem, '/force') }
       [void](Invoke-Tool 'pnputil.exe' $delArgs 60)
     }
-    $addArgs = if ($origInf -in @('ps5pwr.inf', 'ps5nvmsi.inf', 'ps5m2flt.inf', 'ps5cmos.inf')) { @('/add-driver', $srcInf.FullName) } else { @('/add-driver', $srcInf.FullName, '/install') }
+    $addArgs = if ($origInf -in @('ps5pwr.inf', 'ps5btx.inf', 'ps5nvmsi.inf', 'ps5m2flt.inf', 'ps5cmos.inf')) { @('/add-driver', $srcInf.FullName) } else { @('/add-driver', $srcInf.FullName, '/install') }
     $rAdd = Invoke-Tool 'pnputil.exe' $addArgs 120
     if ($rAdd.TimedOut -or ($rAdd.Code -notin 0, 3010, 259)) { $failed += "$origInf (add exit $($rAdd.Code))"; continue }
     if ($origInf -in @('mtkwl6ex.inf', 'mtkwecx.inf')) {
       [void](Ensure-ProxyWifiNetMsi -RestartDevs)
     }
-    if ($origInf -eq 'ps5pwr.inf') {
-      $repoHit = Get-ChildItem "$env:SystemRoot\System32\DriverStore\FileRepository\ps5pwr.inf_amd64_*\ps5pwr.sys" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($origInf -in @('ps5pwr.inf', 'ps5btx.inf')) {
+      $salSvc = if ($origInf -eq 'ps5pwr.inf') { 'ps5pwr' } else { 'ps5btx' }
+      $repoHit = Get-ChildItem "$env:SystemRoot\System32\DriverStore\FileRepository\${salSvc}.inf_amd64_*\${salSvc}.sys" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
       if ($repoHit) {
-        Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr' -Name ImagePath -Value ('\SystemRoot\System32\DriverStore\FileRepository\' + $repoHit.Directory.Name + '\ps5pwr.sys') -Type ExpandString -ErrorAction SilentlyContinue
-      }
-      foreach ($d in @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { @($_.HardwareID) -like 'PCI\VEN_104D&DEV_9107*' })) {
-        $ek = "HKLM:\SYSTEM\CurrentControlSet\Enum\$($d.InstanceId)"
-        $cf = 0; try { $cf = [int](Get-ItemProperty -LiteralPath $ek -Name ConfigFlags -ErrorAction SilentlyContinue).ConfigFlags } catch { }
-        Set-ItemProperty -LiteralPath $ek -Name ConfigFlags -Value ($cf -bor 0x20) -Type DWord -ErrorAction SilentlyContinue
+        Set-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$salSvc" -Name ImagePath -Value ('\SystemRoot\System32\DriverStore\FileRepository\' + $repoHit.Directory.Name + "\${salSvc}.sys") -Type ExpandString -ErrorAction SilentlyContinue
       }
     } else {
-      $svcMap = @{ 'ps5gpu.inf' = 'bc250kmd'; 'ps5gbe.inf' = 'ps5gbe'; 'ps5wifi.inf' = 'ps5wifi'; 'ps5btx.inf' = 'ps5btx'; 'mtkwl6ex.inf' = 'mtkwlex'; 'mtkwecx.inf' = 'mtkwecx' }
+      $svcMap = @{ 'ps5gpu.inf' = 'bc250kmd'; 'ps5gbe.inf' = 'ps5gbe'; 'ps5wifi.inf' = 'ps5wifi'; 'mtkwl6ex.inf' = 'mtkwlex'; 'mtkwecx.inf' = 'mtkwecx' }
       $sTarget = $svcMap[$origInf]
       if ($sTarget) {
         foreach ($d in @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.Service -eq $sTarget })) {

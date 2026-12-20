@@ -77,6 +77,32 @@ function Set-Ps5PwrImageAtBoot([string]$StagedSys, [string]$NewVer = '') {
     Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr' -Name ImagePath -Value $img -Type ExpandString -ErrorAction Stop
     return $img
 }
+function Set-Ps5BtxImageAtBoot([string]$StagedSys, [string]$NewVer = '') {
+    $want = (Get-FileHash -LiteralPath $StagedSys -Algorithm SHA256).Hash
+    $repo = "$env:SystemRoot\System32\DriverStore\FileRepository"
+    $hit = Get-ChildItem "$repo\ps5btx.inf_amd64_*\ps5btx.sys" -ErrorAction SilentlyContinue |
+        Where-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash -eq $want } | Select-Object -First 1
+    if (-not $hit -and $NewVer) {
+        $hit = Get-ChildItem "$repo\ps5btx.inf_amd64_*\ps5btx.inf" -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending |
+            Where-Object { (Select-String -LiteralPath $_.FullName -Pattern "^\s*DriverVer\s*=\s*[^,]+,\s*$([regex]::Escape($NewVer))\b" -Quiet) } |
+            ForEach-Object { Get-Item (Join-Path $_.DirectoryName 'ps5btx.sys') -ErrorAction SilentlyContinue } |
+            Select-Object -First 1
+    }
+    if (-not $hit) { return $null }
+    $img = '\SystemRoot\System32\DriverStore\FileRepository\' + $hit.Directory.Name + '\ps5btx.sys'
+    $svcPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5btx'
+    Set-ItemProperty -LiteralPath $svcPath -Name ImagePath -Value $img -Type ExpandString -ErrorAction Stop
+    Remove-Item -LiteralPath "$svcPath\StartOverride" -Recurse -Force -ErrorAction SilentlyContinue
+    $drvDir = "$env:SystemRoot\System32\drivers"
+    foreach ($fw in @(Get-ChildItem -LiteralPath $hit.Directory.FullName -Filter 'BT_RAM_CODE_*.bin' -File -ErrorAction SilentlyContinue)) {
+        $dst = Join-Path $drvDir $fw.Name
+        if (-not (Test-Path -LiteralPath $dst) -or (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $fw.FullName -Algorithm SHA256).Hash) {
+            Copy-Item -LiteralPath $fw.FullName -Destination $dst -Force -ErrorAction SilentlyContinue
+        }
+    }
+    return $img
+}
 function Set-ReinstallAtBoot([string]$InstanceId) {
     $key = "HKLM\SYSTEM\CurrentControlSet\Enum\$InstanceId"
     $cur = 0
@@ -475,6 +501,8 @@ if (Test-Path $DriversDir) {
         else { LogInfo "  Installing driver: $rel" }
         $pwrDevs = @()
         $pwrUnbound = @()
+        $btxDevs = @()
+        $btxUnbound = @()
         if ($inf.Name -ieq 'ps5pwr.inf') {
             $all9107 = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue |
                 Where-Object { @($_.HardwareID) -like 'PCI\VEN_104D&DEV_9107*' })
@@ -487,6 +515,20 @@ if (Test-Path $DriversDir) {
             $imgFile = $img -replace '^\\SystemRoot', $env:SystemRoot
             $same = (Test-Path -LiteralPath $imgFile) -and ((Get-FileHash -LiteralPath $imgFile).Hash -eq (Get-FileHash -LiteralPath (Join-Path $inf.DirectoryName 'ps5pwr.sys')).Hash)
             if ($pwrDevs.Count -and -not $pwrUnbound.Count -and $same -and -not $hasLocalCat) { LogInfo "  ps5pwr: the loaded driver file is this package's - nothing to do"; $script:DriversUpToDate++; continue }
+        }
+        if ($inf.Name -ieq 'ps5btx.inf') {
+            $all9108 = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue |
+                Where-Object { @($_.HardwareID) -like 'PCI\VEN_104D&DEV_9108*' })
+            $btxDevs = @($all9108 | Where-Object { $_.Service -eq 'ps5btx' })
+            $btxUnbound = @($all9108 | Where-Object { $_.Service -ne 'ps5btx' })
+            $img = [string](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5btx' -Name ImagePath -ErrorAction SilentlyContinue).ImagePath
+            $imgFile = if ($img) {
+                $t = $img -replace '^\\\?\?\\', '' -replace '^\\SystemRoot', $env:SystemRoot
+                if ($t -match '^System32\\') { Join-Path $env:SystemRoot $t } else { $t }
+            } else { '' }
+            $srcBtx = Join-Path $inf.DirectoryName 'ps5btx.sys'
+            $same = ($imgFile -and (Test-Path -LiteralPath $imgFile) -and (Test-Path -LiteralPath $srcBtx) -and ((Get-FileHash -LiteralPath $imgFile).Hash -eq (Get-FileHash -LiteralPath $srcBtx).Hash))
+            if ($btxDevs.Count -and -not $btxUnbound.Count -and $same -and -not $hasLocalCat) { LogInfo "  ps5btx: the loaded driver file is this package's - nothing to do"; $script:DriversUpToDate++; continue }
         }
         # v1.1 / v1.3.4-beta-r3 (#84): a bound GPU driver NEVER gets live 'pnputil /install' - not even when the
         # DriverVer number matches (a fresher build date or .cat timestamp still triggers a live bc250kmd unload/reload
@@ -552,7 +594,6 @@ if (Test-Path $DriversDir) {
         $ps5SafeMap = @{
             'ps5wifi.inf'  = @('ps5wifi',  'ps5wifi.sys')
             'ps5gbe.inf'   = @('ps5gbe',   'ps5gbe.sys')
-            'ps5btx.inf'   = @('ps5btx',   'ps5btx.sys')
             'ps5m2flt.inf' = @('ps5m2flt', 'ps5m2flt.sys')
             'ps5nvmsi.inf' = @('ps5nvmsi', 'ps5nvmsi.sys')
         }
@@ -584,7 +625,7 @@ if (Test-Path $DriversDir) {
         }
         # Delete stale locally-signed oem*.inf BEFORE adding the CKS-signed package so Windows PnP does not deduplicate against an identical .inf/.sys and keep the local catalog (#130)
         if ($hasLocalCat) {
-            $canUninst = $infLower -in @('ps5gbe.inf', 'ps5wifi.inf', 'ps5btx.inf', 'mtkwl6ex.inf', 'mtkwecx.inf')
+            $canUninst = $infLower -in @('ps5gbe.inf', 'ps5wifi.inf', 'mtkwl6ex.inf', 'mtkwecx.inf')
             foreach ($oldOem in $localSignedOems[$infLower]) {
                 $delArgs = if ($canUninst) { "/delete-driver $oldOem /uninstall /force" } else { "/delete-driver $oldOem /force" }
                 try {
@@ -597,7 +638,7 @@ if (Test-Path $DriversDir) {
                 }
             }
         }
-        $deferLive = ($pwrDevs.Count -gt 0 -or $pwrUnbound.Count -gt 0 -or $gpuDevs.Count -gt 0 -or $deferredDevs.Count -gt 0 -or ($hasLocalCat -and $infLower -in @('ps5pwr.inf','ps5gpu.inf','ps5m2flt.inf','ps5nvmsi.inf','ps5cmos.inf')) -or ($ps5SafeMap.ContainsKey($infLower) -and ($infLower -eq 'ps5m2flt.inf' -or $infLower -eq 'ps5nvmsi.inf') -and (Test-Path "HKLM:\SYSTEM\CurrentControlSet\Services\$($ps5SafeMap[$infLower][0])")))
+        $deferLive = ($pwrDevs.Count -gt 0 -or $pwrUnbound.Count -gt 0 -or $btxDevs.Count -gt 0 -or $btxUnbound.Count -gt 0 -or $gpuDevs.Count -gt 0 -or $deferredDevs.Count -gt 0 -or ($hasLocalCat -and $infLower -in @('ps5pwr.inf','ps5btx.inf','ps5gpu.inf','ps5m2flt.inf','ps5nvmsi.inf','ps5cmos.inf')) -or ($ps5SafeMap.ContainsKey($infLower) -and ($infLower -eq 'ps5m2flt.inf' -or $infLower -eq 'ps5nvmsi.inf') -and (Test-Path "HKLM:\SYSTEM\CurrentControlSet\Services\$($ps5SafeMap[$infLower][0])")))
         $pnpArgs = if ($deferLive) { "/add-driver `"$($inf.FullName)`"" } else { "/add-driver `"$($inf.FullName)`" /install" }
         $p = Start-Process -FilePath "$env:SystemRoot\System32\pnputil.exe" `
             -ArgumentList $pnpArgs `
@@ -627,20 +668,29 @@ if (Test-Path $DriversDir) {
                     $script:DriversInstalled++
                     LogOk "  Driver $rel staged; the service loads it at the next start ($img) - no Salina PnP reinstall flag"
                 } else {
-                    $rebindOk = $true
-                    foreach ($d in $pwrDevs) {
-                        if (-not (Set-ReinstallAtBoot $d.InstanceId)) { $rebindOk = $false }
-                    }
-                    if ($rebindOk) {
-                        $script:DriversInstalled++
-                        LogOk "  Driver $rel staged; PnP rebind scheduled at next start (no live Salina restart now)"
-                    } else { LogWarn "  Driver $rel staged, but its file was not found in the driver store - ps5pwr stays on the old version" }
+                    LogWarn "  Driver $rel staged, but its file was not found in the driver store - skipping CONFIGFLAG_REINSTALL on active Salina 104D:9107 (ps5pwr stays on the old version)"
                 }
             }
             foreach ($d in $pwrUnbound) {
                 if (Set-ReinstallAtBoot $d.InstanceId) { LogOk "  $($d.InstanceId): ps5pwr put in at the next start (no live Salina restart now)" }
                 else { LogWarn "  $($d.InstanceId): could not set the reinstall flag for ps5pwr" }
                 if (-not $pwrDevs.Count) { $script:DriversInstalled++ }
+            }
+        } elseif (($p.ExitCode -eq 0 -or $p.ExitCode -eq 3010 -or $p.ExitCode -eq 259) -and ($btxDevs.Count -or $btxUnbound.Count)) {
+            $btxVer = ((Select-String -Path $inf.FullName -Pattern '^\s*DriverVer\s*=\s*[^,]+,\s*([0-9.]+)' | Select-Object -First 1).Matches.Groups[1].Value)
+            if ($btxDevs.Count) {
+                $img = $null; try { $img = Set-Ps5BtxImageAtBoot (Join-Path $inf.DirectoryName 'ps5btx.sys') $btxVer } catch { $img = $null }
+                if ($img) {
+                    $script:DriversInstalled++
+                    LogOk "  Driver $rel staged; the service loads it at the next start ($img) - no Salina PnP reinstall flag"
+                } else {
+                    LogWarn "  Driver $rel staged, but its file was not found in the driver store - skipping CONFIGFLAG_REINSTALL on active Salina 104D:9108 (ps5btx stays on the old version)"
+                }
+            }
+            foreach ($d in $btxUnbound) {
+                if (Set-ReinstallAtBoot $d.InstanceId) { LogOk "  $($d.InstanceId): ps5btx put in at the next start (no live Salina restart now)" }
+                else { LogWarn "  $($d.InstanceId): could not set the reinstall flag for ps5btx" }
+                if (-not $btxDevs.Count) { $script:DriversInstalled++ }
             }
         } elseif (($p.ExitCode -eq 0 -or $p.ExitCode -eq 3010 -or $p.ExitCode -eq 259) -and $gpuDevs.Count) {
             $pubOem = if ($out -match '\b(oem\d+\.inf)\b') { $Matches[1].ToLower() } else { '' }
@@ -1398,7 +1448,21 @@ if (Test-Path $PbSrc) {
         New-Item -ItemType Directory -Path 'C:\ps5-work' -Force | Out-Null
         Copy-Item -Path $PbSrc -Destination 'C:\ps5-work\ps5-postboot.ps1' -Force
         $BtSrc = Join-Path $ToolsSrc 'PSWBluetoothSync.ps1'
-        if (Test-Path $BtSrc) { Copy-Item -Path $BtSrc -Destination 'C:\ps5-work\PSWBluetoothSync.ps1' -Force }
+        if (Test-Path $BtSrc) {
+            Copy-Item -Path $BtSrc -Destination 'C:\ps5-work\PSWBluetoothSync.ps1' -Force
+            try {
+                $bthSvc = Get-Service -Name 'bthserv' -ErrorAction SilentlyContinue
+                if ($bthSvc) {
+                    if ($bthSvc.StartType -ne 'Automatic') { Set-Service -Name 'bthserv' -StartupType Automatic -ErrorAction SilentlyContinue }
+                    if ($bthSvc.Status -ne 'Running') { Start-Service -Name 'bthserv' -ErrorAction SilentlyContinue }
+                }
+                $tBt = New-ScheduledTaskTrigger -AtStartup
+                $bta = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\ps5-work\PSWBluetoothSync.ps1'
+                $btp = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+                $bts = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+                Register-ScheduledTask -TaskName 'PSW-BluetoothSync' -Action $bta -Trigger $tBt -Principal $btp -Settings $bts -Force -ErrorAction Stop | Out-Null
+            } catch { }
+        }
         try {
             $t1 = New-ScheduledTaskTrigger -AtLogOn; $t1.Delay = 'PT20S'
             $t2 = New-ScheduledTaskTrigger -AtStartup; $t2.Delay = 'PT30S'

@@ -1,4 +1,4 @@
-# PSWBluetoothSync.ps1 - Import GameOS Bluetooth BR/EDR pairings into Windows BTHPORT.
+﻿# PSWBluetoothSync.ps1 - Import GameOS Bluetooth BR/EDR pairings into Windows BTHPORT.
 # Ports GameOS Bluetooth pairing sync (ps5-linux-loader source/bluetooth.c + ps5-linux-patches
 # bluetooth/ps5-bt-sync) to native Windows 11.
 #
@@ -77,6 +77,35 @@ public static class PswBtNative {
         public ushort manufacturer;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SYSTEMTIME {
+        public ushort wYear, wMonth, wDayOfWeek, wDay, wHour, wMinute, wSecond, wMilliseconds;
+    }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct BLUETOOTH_DEVICE_INFO {
+        public uint dwSize;
+        public ulong Address;
+        public uint ulClassofDevice;
+        [MarshalAs(UnmanagedType.Bool)] public bool fConnected;
+        [MarshalAs(UnmanagedType.Bool)] public bool fRemembered;
+        [MarshalAs(UnmanagedType.Bool)] public bool fAuthenticated;
+        public SYSTEMTIME stLastSeen;
+        public SYSTEMTIME stLastUsed;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 248)]
+        public string szName;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    public struct BLUETOOTH_DEVICE_SEARCH_PARAMS {
+        public uint dwSize;
+        [MarshalAs(UnmanagedType.Bool)] public bool fReturnAuthenticated;
+        [MarshalAs(UnmanagedType.Bool)] public bool fReturnRemembered;
+        [MarshalAs(UnmanagedType.Bool)] public bool fReturnUnknown;
+        [MarshalAs(UnmanagedType.Bool)] public bool fReturnConnected;
+        [MarshalAs(UnmanagedType.Bool)] public bool fIssueInquiry;
+        public byte cTimeoutMultiplier;
+        public IntPtr hRadio;
+    }
+
     [DllImport("advapi32.dll", SetLastError = true)]
     static extern bool OpenProcessToken(IntPtr hProc, uint access, out IntPtr hTok);
     [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
@@ -97,6 +126,16 @@ public static class PswBtNative {
     static extern uint BluetoothGetRadioInfo(IntPtr hRadio, ref BLUETOOTH_RADIO_INFO info);
     [DllImport("BluetoothAPIs.dll", SetLastError = true)]
     static extern bool BluetoothFindRadioClose(IntPtr hFind);
+    [DllImport("BluetoothAPIs.dll", SetLastError = true)]
+    static extern bool BluetoothEnableIncomingConnections(IntPtr hRadio, bool fEnabled);
+    [DllImport("BluetoothAPIs.dll", SetLastError = true)]
+    static extern uint BluetoothSetServiceState(IntPtr hRadio, ref BLUETOOTH_DEVICE_INFO pbtdi, ref Guid pGuidService, uint dwServiceFlags);
+    [DllImport("BluetoothAPIs.dll", SetLastError = true)]
+    static extern IntPtr BluetoothFindFirstDevice(ref BLUETOOTH_DEVICE_SEARCH_PARAMS pbtsp, ref BLUETOOTH_DEVICE_INFO pbtdi);
+    [DllImport("BluetoothAPIs.dll", SetLastError = true)]
+    static extern bool BluetoothFindNextDevice(IntPtr hFind, ref BLUETOOTH_DEVICE_INFO pbtdi);
+    [DllImport("BluetoothAPIs.dll", SetLastError = true)]
+    static extern bool BluetoothFindDeviceClose(IntPtr hFind);
 
     public static bool EnableSystemEnvPrivilege() {
         IntPtr tok;
@@ -138,9 +177,73 @@ public static class PswBtNative {
                 (a >> 40) & 0xff, (a >> 32) & 0xff, (a >> 24) & 0xff,
                 (a >> 16) & 0xff, (a >> 8) & 0xff, a & 0xff);
         } finally {
+            if (hRadio != IntPtr.Zero) {
+                try { BluetoothEnableIncomingConnections(hRadio, true); } catch { }
+                CloseHandle(hRadio);
+            }
+            BluetoothFindRadioClose(hFind);
+        }
+    }
+
+    public static bool EnableIncomingConnections() {
+        var p = new BLUETOOTH_FIND_RADIO_PARAMS { dwSize = (uint)Marshal.SizeOf<BLUETOOTH_FIND_RADIO_PARAMS>() };
+        IntPtr hRadio;
+        IntPtr hFind = BluetoothFindFirstRadio(ref p, out hRadio);
+        if (hFind == IntPtr.Zero) return false;
+        try {
+            if (hRadio == IntPtr.Zero) return false;
+            return BluetoothEnableIncomingConnections(hRadio, true);
+        } finally {
             if (hRadio != IntPtr.Zero) CloseHandle(hRadio);
             BluetoothFindRadioClose(hFind);
         }
+    }
+
+    public static uint EnableHidService(string peerMacHex) {
+        if (string.IsNullOrEmpty(peerMacHex) || peerMacHex.Length != 12) return 87u;
+        ulong addr = Convert.ToUInt64(peerMacHex, 16);
+        var p = new BLUETOOTH_FIND_RADIO_PARAMS { dwSize = (uint)Marshal.SizeOf<BLUETOOTH_FIND_RADIO_PARAMS>() };
+        IntPtr hRadio;
+        IntPtr hFind = BluetoothFindFirstRadio(ref p, out hRadio);
+        if (hFind == IntPtr.Zero) return 1167u;
+        try {
+            if (hRadio == IntPtr.Zero) return 1167u;
+            var di = new BLUETOOTH_DEVICE_INFO {
+                dwSize = (uint)Marshal.SizeOf<BLUETOOTH_DEVICE_INFO>(),
+                Address = addr,
+                fRemembered = true,
+                fAuthenticated = true
+            };
+            Guid hidGuid = new Guid("00001124-0000-1000-8000-00805f9b34fb");
+            return BluetoothSetServiceState(hRadio, ref di, ref hidGuid, 1u);
+        } finally {
+            if (hRadio != IntPtr.Zero) CloseHandle(hRadio);
+            BluetoothFindRadioClose(hFind);
+        }
+    }
+
+    public static bool IsPeerAuthenticated(string peerMacHex) {
+        if (string.IsNullOrEmpty(peerMacHex) || peerMacHex.Length != 12) return false;
+        ulong target = Convert.ToUInt64(peerMacHex, 16);
+        var sp = new BLUETOOTH_DEVICE_SEARCH_PARAMS {
+            dwSize = (uint)Marshal.SizeOf<BLUETOOTH_DEVICE_SEARCH_PARAMS>(),
+            fReturnAuthenticated = true,
+            fReturnRemembered = true,
+            fReturnUnknown = false,
+            fReturnConnected = true,
+            fIssueInquiry = false
+        };
+        var di = new BLUETOOTH_DEVICE_INFO { dwSize = (uint)Marshal.SizeOf<BLUETOOTH_DEVICE_INFO>() };
+        IntPtr hFind = BluetoothFindFirstDevice(ref sp, ref di);
+        if (hFind == IntPtr.Zero) return false;
+        try {
+            do {
+                if (di.Address == target) return di.fAuthenticated;
+            } while (BluetoothFindNextDevice(hFind, ref di));
+        } finally {
+            BluetoothFindDeviceClose(hFind);
+        }
+        return false;
     }
 
     public static uint Crc32(byte[] data, int offset, int count) {
@@ -167,6 +270,347 @@ function Test-ValidKey([byte[]]$key) {
   return ($orAll -ne 0) -and ($nonFf -ne 0)
 }
 
+function ConvertFrom-HexString([string]$hex) {
+  $n = $hex.Length / 2
+  $out = New-Object byte[] $n
+  for ($i = 0; $i -lt $n; $i++) {
+    $out[$i] = [Convert]::ToByte($hex.Substring($i * 2, 2), 16)
+  }
+  return $out
+}
+
+function Test-IsHidClass([uint32]$cod) {
+  return ((($cod -shr 8) -band 0x1F) -eq 5)
+}
+
+function Test-IsDualSenseName([string]$name, [uint32]$cod) {
+  if (-not $name) { return $null }
+  if ($name -imatch 'DualSense\s+Edge') { return 'DualSenseEdge' }
+  if ($name -imatch 'DualSense') { return 'DualSense' }
+  return $null
+}
+
+function Get-DualSenseSdpBlobs([uint16]$pidVal) {
+  # Exact DualSense BR/EDR SDP records captured from a real Sony DualSense Wireless Controller (054C:0CE6).
+  $hidHex =
+    '36024a0900000a000100010900013503191124090004350d3506190100090011' +
+    '3503190011090006350909656e09006a09010009000935083506191124090100' +
+    '09000d350f350d35061901000900133503190011090100251d4475616c53656e' +
+    '736520576972656c65737320436f6e74726f6c6c6572090101250f47616d6520' +
+    '436f6e74726f6c6c6572090102251e536f6e7920496e74657261637469766520' +
+    '456e7465727461696e6d656e7409020009010009020109011109020208080902' +
+    '03080009020428010902052801090206360148360145082226014005010905a1' +
+    '0185010930093109320935150026ff007508950481020939150025073500463b' +
+    '016514750495018142650005091901290e150025017501950e81027506950181' +
+    '01050109330934150026ff007508950281020600ff150026ff007508954d8531' +
+    '09319102093b810285320932958d91028533093395cd910285340934960d0191' +
+    '0285350935964d01910285360936968d0191028537093796cd01910285380938' +
+    '960d0291028539093996220291020680ff850509339528b10285080934952fb1' +
+    '02850909249513b102850b09419529b10285200926953fb10285220940953fb1' +
+    '0285800928953fb10285810929953fb1028582092a9509b1028583092b953fb1' +
+    '0285f10931953fb10285f20932950fb10285f00930953fb10285f4092c953fb1' +
+    '0285f5092d9507b10285f6092e962202b10285f7092f9507b102c00902073508' +
+    '35060904090901000902082800090209280109020a280109020b09010009020c' +
+    '091f4009020d280009020e2800'
+  $pnpCachedHex =
+    '35520900000a000100020900013503191200090004350d350619010009000135' +
+    '031900010900093508350619120009010309020009010309020109054c090202' +
+    '090ce60902030901000902042801090205090002'
+  $pnpDynHex =
+    '3600520900000a000100020900013503191200090004350d3506190100090001' +
+    '35031900010900093508350619120009010309020009010309020109054c0902' +
+    '02090ce60902030901000902042801090205090002'
+
+  $hid = ConvertFrom-HexString $hidHex
+  $pnpCached = ConvertFrom-HexString $pnpCachedHex
+  $pnpDyn = ConvertFrom-HexString $pnpDynHex
+
+  # Patch attribute 0x0202 (ProductID) when provisioning DualSense Edge (0x0DF2) vs DualSense (0x0CE6)
+  $pidHi = [byte](($pidVal -shr 8) -band 0xFF)
+  $pidLo = [byte]($pidVal -band 0xFF)
+  $pnpCached[65] = $pidHi; $pnpCached[66] = $pidLo
+  $pnpDyn[66] = $pidHi;    $pnpDyn[67] = $pidLo
+
+  return [pscustomobject]@{
+    Hid = $hid
+    PnpCached = $pnpCached
+    PnpDynamic = $pnpDyn
+  }
+}
+
+function Set-HidBthVirtuallyCabled {
+  param(
+    [Parameter(Mandatory)][string]$AdapterMac,
+    [Parameter(Mandatory)][string]$PeerMac,
+    [switch]$DryRun
+  )
+  $aMac = $AdapterMac.ToLowerInvariant()
+  $pMac = $PeerMac.ToLowerInvariant()
+  if (-not (Test-ValidMac $aMac) -or -not (Test-ValidMac $pMac)) { return $false }
+
+  # 1. Exact fallback key read by hidbth.sys (0x1400075d0):
+  #    \Registry\Machine\System\CurrentControlSet\Services\HIDBTH\Parameters\Devices\%04x%08x
+  #    = 24-char lowercase hex concatenation of local adapter MAC + remote peer MAC.
+  $hidBthDevKey = "HKLM:\SYSTEM\CurrentControlSet\Services\HIDBTH\Parameters\Devices\$aMac$pMac"
+  if ($DryRun) {
+    Write-BtLog ("bt-sync [dry-run]: would set VirtuallyCabled=1 ConnectionAuthenticated=1 at {0}" -f $hidBthDevKey)
+  } else {
+    try {
+      New-Item -Path $hidBthDevKey -Force | Out-Null
+      New-ItemProperty -LiteralPath $hidBthDevKey -Name 'ConnectionAuthenticated' -Value 1 -PropertyType DWord -Force | Out-Null
+      New-ItemProperty -LiteralPath $hidBthDevKey -Name 'VirtuallyCabled' -Value 1 -PropertyType DWord -Force | Out-Null
+    } catch {
+      Write-BtLog ("bt-sync: warn failed to write HIDBTH key for {0}: {1}" -f $pMac, $_.Exception.Message)
+    }
+  }
+
+  # 2. Primary key read by hidbth.sys (0x140007734): Enum\BTHENUM\{00001124-*}\<inst>\Device Parameters
+  $bthEnumRoot = 'HKLM:\SYSTEM\CurrentControlSet\Enum\BTHENUM'
+  $restartedAny = $false
+  if (Test-Path -LiteralPath $bthEnumRoot) {
+    foreach ($lvl1 in @(Get-ChildItem -LiteralPath $bthEnumRoot -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like '{00001124-*' })) {
+      foreach ($inst in @(Get-ChildItem -LiteralPath $lvl1.PSPath -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -imatch $pMac })) {
+        $dp = Join-Path $inst.PSPath 'Device Parameters'
+        $instanceId = "BTHENUM\$($lvl1.PSChildName)\$($inst.PSChildName)"
+        $vc = $null; $ca = $null
+        if (Test-Path -LiteralPath $dp) {
+          $props = Get-ItemProperty -LiteralPath $dp -ErrorAction SilentlyContinue
+          if ($props) {
+            $vc = $props.VirtuallyCabled
+            $ca = $props.ConnectionAuthenticated
+          }
+        }
+        if ($vc -ne 1 -or $ca -ne 1) {
+          if ($DryRun) {
+            Write-BtLog ("bt-sync [dry-run]: would set VirtuallyCabled=1 ConnectionAuthenticated=1 and restart {0}" -f $instanceId)
+          } else {
+            try {
+              if (-not (Test-Path -LiteralPath $dp)) { New-Item -Path $dp -Force | Out-Null }
+              New-ItemProperty -LiteralPath $dp -Name 'ConnectionAuthenticated' -Value 1 -PropertyType DWord -Force | Out-Null
+              New-ItemProperty -LiteralPath $dp -Name 'VirtuallyCabled' -Value 1 -PropertyType DWord -Force | Out-Null
+              # Restart ONLY this single HID child devnode (never bthserv!).
+              $pnOut = & pnputil.exe /restart-device "$instanceId" 2>&1
+              $pnExit = $LASTEXITCODE
+              $pnMsg = (($pnOut | Out-String) -replace '\s+', ' ').Trim()
+              Write-BtLog ("bt-sync: applied VirtuallyCabled=1 and restarted {0} (rc={1}: {2})" -f $instanceId, $pnExit, $pnMsg)
+              $restartedAny = $true
+            } catch {
+              Write-BtLog ("bt-sync: warn failed to update/restart {0}: {1}" -f $instanceId, $_.Exception.Message)
+            }
+          }
+        }
+      }
+    }
+  }
+  return $restartedAny
+}
+
+function Repair-AllHidBthVirtuallyCabled {
+  param(
+    [Parameter(Mandatory)][string]$AdapterMac,
+    [switch]$DryRun
+  )
+  $bthEnumRoot = 'HKLM:\SYSTEM\CurrentControlSet\Enum\BTHENUM'
+  $devsRoot = 'HKLM:\SYSTEM\CurrentControlSet\Services\BTHPORT\Parameters\Devices'
+  if (-not (Test-Path -LiteralPath $bthEnumRoot)) { return }
+  $checked = @{}
+  foreach ($lvl1 in @(Get-ChildItem -LiteralPath $bthEnumRoot -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like '{00001124-*' })) {
+    foreach ($inst in @(Get-ChildItem -LiteralPath $lvl1.PSPath -ErrorAction SilentlyContinue)) {
+      if ($inst.PSChildName -notmatch '&([0-9A-Fa-f]{12})_') { continue }
+      $peer = $Matches[1].ToLowerInvariant()
+      if ($checked.ContainsKey($peer)) { continue }
+      $checked[$peer] = $true
+
+      $isTarget = ($lvl1.PSChildName -imatch 'VID&0002054c')
+      if (-not $isTarget) {
+        $devPath = Join-Path $devsRoot $peer
+        if (Test-Path -LiteralPath $devPath) {
+          try {
+            $props = Get-ItemProperty -LiteralPath $devPath -ErrorAction SilentlyContinue
+            if ($props -and $null -ne $props.COD -and (Test-IsHidClass ([uint32]$props.COD))) {
+              $isTarget = $true
+            }
+          } catch { }
+        }
+      }
+      if ($isTarget) {
+        [void](Set-HidBthVirtuallyCabled -AdapterMac $AdapterMac -PeerMac $peer -DryRun:$DryRun)
+      }
+    }
+  }
+
+  # Clean stale duplicate BTHENUM\{00001124-*} devnodes in Error state when an OK devnode exists for the same peer.
+  if (-not $DryRun) {
+    try {
+      $hidDevs = @(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'BTHENUM\{00001124-*' })
+      $byPeer = @{}
+      foreach ($hd in $hidDevs) {
+        if ($hd.InstanceId -match '&([0-9A-Fa-f]{12})_') {
+          $pm = $Matches[1].ToLowerInvariant()
+          if (-not $byPeer.ContainsKey($pm)) { $byPeer[$pm] = @() }
+          $byPeer[$pm] += $hd
+        }
+      }
+      foreach ($pm in $byPeer.Keys) {
+        $list = @($byPeer[$pm])
+        $hasOk = (@($list | Where-Object { $_.Status -eq 'OK' }).Count -gt 0)
+        if ($hasOk) {
+          foreach ($errDev in @($list | Where-Object { $_.Status -eq 'Error' })) {
+            $pnOut = & pnputil.exe /remove-device "$($errDev.InstanceId)" 2>&1
+            $pnExit = $LASTEXITCODE
+            $pnMsg = (($pnOut | Out-String) -replace '\s+', ' ').Trim()
+            Write-BtLog ("bt-sync: removed stale duplicate BT HID {0} (rc={1}: {2})" -f $errDev.InstanceId, $pnExit, $pnMsg)
+          }
+        }
+      }
+    } catch {
+      Write-BtLog ("bt-sync: warn duplicate BT HID cleanup failed: {0}" -f $_.Exception.Message)
+    }
+  }
+}
+
+function Restart-BthMiniRadio {
+  param([switch]$DryRun)
+  if ($DryRun) {
+    Write-BtLog 'bt-sync [dry-run]: would restart PS5BT\BTHX\0 (BthMini) to reload link keys into bthport.sys'
+    return $false
+  }
+  $restarted = $false
+  try {
+    $targets = @(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object {
+      $_.InstanceId -like 'PS5BT\BTHX\*' -or ($_.Class -eq 'Bluetooth' -and $_.Service -eq 'BthMini')
+    })
+    foreach ($t in $targets) {
+      $pnOut = & pnputil.exe /restart-device "$($t.InstanceId)" 2>&1
+      $pnExit = $LASTEXITCODE
+      $pnMsg = (($pnOut | Out-String) -replace '\s+', ' ').Trim()
+      if ($pnExit -eq 3010) {
+        Write-BtLog ("bt-sync: BthMini reload requires reboot (rc=3010); ps5btx.sys will apply synced keys before bthport.sys on next boot")
+        return $false
+      }
+      Write-BtLog ("bt-sync: restarted {0} to reload bthport.sys keys (rc={1}: {2})" -f $t.InstanceId, $pnExit, $pnMsg)
+      if ($pnExit -eq 0) { $restarted = $true }
+    }
+  } catch {
+    Write-BtLog ("bt-sync: warn failed restarting BthMini radio: {0}" -f $_.Exception.Message)
+  }
+  if ($restarted) {
+    $ready = $false
+    for ($i = 0; $i -lt 16; $i++) {
+      Start-Sleep -Milliseconds 500
+      $m = ''
+      try { $m = [PswBtNative]::GetFirstRadioMac() } catch { $m = '' }
+      if (Test-ValidMac $m) {
+        $ready = $true
+        break
+      }
+    }
+    try { [void][PswBtNative]::EnableIncomingConnections() } catch { }
+    Write-BtLog ("bt-sync: BthMini reload complete (radioReady={0})" -f $ready)
+  }
+  return $restarted
+}
+
+function Provision-ZeroTouchDualSense {
+  param(
+    [Parameter(Mandatory)][string]$AdapterMac,
+    [Parameter(Mandatory)]$Device,
+    [Parameter(Mandatory)][string]$DsKind,
+    [switch]$DryRun
+  )
+  $peer = $Device.Peer.ToLowerInvariant()
+  $pidVal = if ($DsKind -eq 'DualSenseEdge') { [uint16]0x0DF2 } else { [uint16]0x0CE6 }
+  $keysPath = "HKLM:\SYSTEM\CurrentControlSet\Services\BTHPORT\Parameters\Keys\$AdapterMac"
+  $devPath  = "HKLM:\SYSTEM\CurrentControlSet\Services\BTHPORT\Parameters\Devices\$peer"
+
+  if ($DryRun) {
+    Write-BtLog ("bt-sync [dry-run]: would zero-touch provision {0} (054C:{1:X4}) peer={2} name='{3}' class=0x{4:x6}" -f $DsKind, $pidVal, $peer, $Device.Name, $Device.Class)
+    [void](Set-HidBthVirtuallyCabled -AdapterMac $AdapterMac -PeerMac $peer -DryRun)
+    return
+  }
+
+  # 1. Pre-seed HIDBTH VirtuallyCabled=1 FIRST so HidBth starts in LISTENING state (ControlChannel.State=3)
+  #    on the very first enumeration and never fires the 26s Event 4 auto-unpair timer.
+  [void](Set-HidBthVirtuallyCabled -AdapterMac $AdapterMac -PeerMac $peer)
+
+  # 2. Write GameOS BR/EDR link key directly into BTHPORT\Parameters\Keys (identical byte order).
+  if (-not (Test-Path -LiteralPath $keysPath)) { New-Item -Path $keysPath -Force | Out-Null }
+  $existing = (Get-ItemProperty -LiteralPath $keysPath -Name $peer -ErrorAction SilentlyContinue).$peer
+  if ($existing -is [byte[]] -and $existing.Length -eq 16) {
+    New-ItemProperty -LiteralPath $keysPath -Name ("BeforePswSync_$peer") -Value $existing -PropertyType Binary -Force | Out-Null
+  }
+  New-ItemProperty -LiteralPath $keysPath -Name $peer -Value $Device.Key -PropertyType Binary -Force | Out-Null
+
+  # 3. Seed BTHPORT\Parameters\Devices\<peer> metadata & exact SDP records.
+  New-Item -Path $devPath -Force | Out-Null
+  $nameBytes = New-Object byte[] ([Text.Encoding]::UTF8.GetByteCount($Device.Name) + 1)
+  [void][Text.Encoding]::UTF8.GetBytes($Device.Name, 0, $Device.Name.Length, $nameBytes, 0)
+  $friendlyZero = New-Object byte[] 1
+
+  New-ItemProperty -LiteralPath $devPath -Name 'Name' -Value $nameBytes -PropertyType Binary -Force | Out-Null
+  New-ItemProperty -LiteralPath $devPath -Name 'FriendlyName' -Value $friendlyZero -PropertyType Binary -Force | Out-Null
+  New-ItemProperty -LiteralPath $devPath -Name 'COD' -Value ([uint32]$Device.Class) -PropertyType DWord -Force | Out-Null
+  New-ItemProperty -LiteralPath $devPath -Name 'VID' -Value 0x054C -PropertyType DWord -Force | Out-Null
+  New-ItemProperty -LiteralPath $devPath -Name 'PID' -Value ([int]$pidVal) -PropertyType DWord -Force | Out-Null
+  New-ItemProperty -LiteralPath $devPath -Name 'VIDType' -Value 2 -PropertyType DWord -Force | Out-Null
+  New-ItemProperty -LiteralPath $devPath -Name 'Version' -Value 0 -PropertyType DWord -Force | Out-Null
+  New-ItemProperty -LiteralPath $devPath -Name 'ManufacturerId' -Value 70 -PropertyType DWord -Force | Out-Null
+  New-ItemProperty -LiteralPath $devPath -Name 'LmpVersion' -Value 10 -PropertyType DWord -Force | Out-Null
+  New-ItemProperty -LiteralPath $devPath -Name 'LmpSubversion' -Value 0 -PropertyType DWord -Force | Out-Null
+  New-ItemProperty -LiteralPath $devPath -Name 'LocalEvaldIoCap' -Value 1 -PropertyType DWord -Force | Out-Null
+  New-ItemProperty -LiteralPath $devPath -Name 'DibServiceVersion' -Value 131072 -PropertyType DWord -Force | Out-Null
+  New-ItemProperty -LiteralPath $devPath -Name 'HostSupportedFeaturesMap' -Value ([int64]1) -PropertyType QWord -Force | Out-Null
+
+  $sdp = Get-DualSenseSdpBlobs -pidVal $pidVal
+  $csPath = Join-Path $devPath 'CachedServices'
+  $dsPath = Join-Path $devPath 'DynamicCachedServices'
+  New-Item -Path $csPath -Force | Out-Null
+  New-ItemProperty -LiteralPath $csPath -Name '00010001' -Value $sdp.Hid -PropertyType Binary -Force | Out-Null
+  New-ItemProperty -LiteralPath $csPath -Name '00010002' -Value $sdp.PnpCached -PropertyType Binary -Force | Out-Null
+  New-Item -Path $dsPath -Force | Out-Null
+  New-ItemProperty -LiteralPath $dsPath -Name '00010001' -Value $sdp.Hid -PropertyType Binary -Force | Out-Null
+  New-ItemProperty -LiteralPath $dsPath -Name '00010002' -Value $sdp.PnpDynamic -PropertyType Binary -Force | Out-Null
+
+  # 4. Seed ServicesFor<adapterMac> + HID (0x1124) & PnP (0x1200) service entries.
+  $sfPath = Join-Path $devPath ("ServicesFor$AdapterMac")
+  New-Item -Path $sfPath -Force | Out-Null
+  New-ItemProperty -LiteralPath $sfPath -Name 'SSP Paired' -Value 1 -PropertyType DWord -Force | Out-Null
+  New-ItemProperty -LiteralPath $sfPath -Name 'SSP MITM Protected' -Value 0 -PropertyType DWord -Force | Out-Null
+  New-ItemProperty -LiteralPath $sfPath -Name 'SSP Supported' -Value 1 -PropertyType DWord -Force | Out-Null
+  New-ItemProperty -LiteralPath $sfPath -Name 'AuthenticationRequirements' -Value 0 -PropertyType DWord -Force | Out-Null
+  New-ItemProperty -LiteralPath $sfPath -Name 'RemoteAuthenticationRequirements' -Value 4 -PropertyType DWord -Force | Out-Null
+  New-ItemProperty -LiteralPath $sfPath -Name 'IoCapability' -Value 3 -PropertyType DWord -Force | Out-Null
+  New-ItemProperty -LiteralPath $sfPath -Name 'BasebandSupport' -Value 16384 -PropertyType DWord -Force | Out-Null
+  New-ItemProperty -LiteralPath $sfPath -Name 'BRFlags' -Value 0 -PropertyType DWord -Force | Out-Null
+  New-ItemProperty -LiteralPath $sfPath -Name 'BRExtendedDeviceInfoFlags' -Value 0 -PropertyType DWord -Force | Out-Null
+
+  $hidName256 = New-Object byte[] 256
+  $rawName = [Text.Encoding]::UTF8.GetBytes($Device.Name)
+  $copyLen = [Math]::Min($rawName.Length, 255)
+  [Buffer]::BlockCopy($rawName, 0, $hidName256, 0, $copyLen)
+  $zero256 = New-Object byte[] 256
+
+  $hidSvcPath = Join-Path $sfPath '{00001124-0000-1000-8000-00805f9b34fb}'
+  $hidInstPath = Join-Path $hidSvcPath 'C00000000'
+  New-Item -Path $hidInstPath -Force | Out-Null
+  New-ItemProperty -LiteralPath $hidSvcPath -Name 'Instance' -Value 1 -PropertyType DWord -Force | Out-Null
+  New-ItemProperty -LiteralPath $hidInstPath -Name 'PriLangServiceName' -Value $hidName256 -PropertyType Binary -Force | Out-Null
+  New-ItemProperty -LiteralPath $hidInstPath -Name 'DeviceString' -Value '' -PropertyType String -Force | Out-Null
+  New-ItemProperty -LiteralPath $hidInstPath -Name 'CounterInstanceId' -Value 0 -PropertyType DWord -Force | Out-Null
+  New-ItemProperty -LiteralPath $hidInstPath -Name 'Enabled' -Value 1 -PropertyType DWord -Force | Out-Null
+
+  $pnpSvcPath = Join-Path $sfPath '{00001200-0000-1000-8000-00805f9b34fb}'
+  $pnpInstPath = Join-Path $pnpSvcPath 'C00000000'
+  New-Item -Path $pnpInstPath -Force | Out-Null
+  New-ItemProperty -LiteralPath $pnpSvcPath -Name 'Instance' -Value 1 -PropertyType DWord -Force | Out-Null
+  New-ItemProperty -LiteralPath $pnpInstPath -Name 'PriLangServiceName' -Value $zero256 -PropertyType Binary -Force | Out-Null
+  New-ItemProperty -LiteralPath $pnpInstPath -Name 'DeviceString' -Value '' -PropertyType String -Force | Out-Null
+  New-ItemProperty -LiteralPath $pnpInstPath -Name 'CounterInstanceId' -Value 0 -PropertyType DWord -Force | Out-Null
+  New-ItemProperty -LiteralPath $pnpInstPath -Name 'Enabled' -Value 1 -PropertyType DWord -Force | Out-Null
+
+  Write-BtLog ("bt-sync: zero-touch provisioned {0} (054C:{1:X4}) peer={2} name='{3}' class=0x{4:x6}" -f $DsKind, $pidVal, $peer, $Device.Name, $Device.Class)
+}
+
 function Test-BtDeviceWindowsPaired {
   param(
     [Parameter(Mandatory)][string]$MacHex,
@@ -174,12 +618,18 @@ function Test-BtDeviceWindowsPaired {
     [string]$BthEnumRoot = 'HKLM:\SYSTEM\CurrentControlSet\Enum\BTHENUM'
   )
   $devPath = Join-Path $DevicesRoot $MacHex
-  $servicesPath = Join-Path $devPath 'Services'
-  if (Test-Path -LiteralPath $servicesPath) {
-    $svcKids = @(Get-ChildItem -LiteralPath $servicesPath -ErrorAction SilentlyContinue)
-    if ($svcKids.Count -gt 0) { return $true }
-  }
   if (Test-Path -LiteralPath $devPath) {
+    # Windows 10/11 stores paired services under 'Services' or 'ServicesFor<adapterMac>' (with child GUID keys).
+    # Do NOT treat 'DynamicCachedServices', 'FingerprintString', or 'VID'/'PID' as paired — Windows leaves those
+    # behind after failed pairing / HidBth auto-removal, and pre-seeding a link key onto an unpaired cache entry
+    # causes Authentication Failure (0x05) and breaks fresh Windows pairing.
+    foreach ($sub in @(Get-ChildItem -LiteralPath $devPath -ErrorAction SilentlyContinue)) {
+      $sn = $sub.PSChildName
+      if ($sn -like 'Services*') {
+        $svcKids = @(Get-ChildItem -LiteralPath $sub.PSPath -ErrorAction SilentlyContinue)
+        if ($svcKids.Count -gt 0) { return $true }
+      }
+    }
     try {
       $props = Get-ItemProperty -LiteralPath $devPath -ErrorAction SilentlyContinue
       if ($props -and $null -ne $props.CachedServices -and @($props.CachedServices).Count -gt 0) {
@@ -287,6 +737,31 @@ $usedJson = $false
 $usedUefi = $false
 
 try {
+  if (-not $DryRun) {
+    # Ensure Bluetooth Support Service starts automatically at Windows boot so pressing the
+    # DualSense PS button reconnects immediately without opening Windows Settings first.
+    try {
+      $bthSvc = Get-Service -Name 'bthserv' -ErrorAction SilentlyContinue
+      if ($bthSvc) {
+        if ($bthSvc.StartType -ne 'Automatic') {
+          Set-Service -Name 'bthserv' -StartupType Automatic -ErrorAction SilentlyContinue
+        }
+        if ($bthSvc.Status -ne 'Running') {
+          Start-Service -Name 'bthserv' -ErrorAction SilentlyContinue
+        }
+      }
+      [void][PswBtNative]::EnableIncomingConnections()
+    } catch { }
+  }
+
+  # Always repair VirtuallyCabled=1 on existing Sony/HID BTHENUM devices, even if no PswBtPairings
+  # export is present (e.g. already consumed earlier in boot or after a manual Windows pairing).
+  $earlyAdapter = ''
+  try { $earlyAdapter = Get-LocalAdapterMac } catch { $earlyAdapter = '' }
+  if ($earlyAdapter) {
+    Repair-AllHidBthVirtuallyCabled -AdapterMac $earlyAdapter -DryRun:$DryRun
+  }
+
   if ($TestBlobPath) {
     $source = 'test-blob'
     $bytes = [IO.File]::ReadAllBytes($TestBlobPath)
@@ -310,7 +785,7 @@ try {
     }
   }
 
-  $adapterMac = Get-LocalAdapterMac
+  $adapterMac = if ($earlyAdapter) { $earlyAdapter } else { Get-LocalAdapterMac }
   if (-not $adapterMac) {
     Write-BtLog 'bt-sync: local Bluetooth adapter not ready (will retry next boot)'
     Set-BtSyncStatus 'adapter-not-ready' $source '' $bundle.Devices.Count 0 $bundle.Skipped
@@ -324,6 +799,10 @@ try {
   $devsRoot = 'HKLM:\SYSTEM\CurrentControlSet\Services\BTHPORT\Parameters\Devices'
   $bthEnumRoot = 'HKLM:\SYSTEM\CurrentControlSet\Enum\BTHENUM'
   $seen = @{}
+  $provisionedPeers = @()
+  $syncedHidPeers = @()
+  $syncedPeers = @()
+  $needBthReload = $false
   $validCount = 0
   $updatedCount = 0
   $cleanedCount = 0
@@ -349,11 +828,27 @@ try {
       $existing = (Get-ItemProperty -LiteralPath $keysPath -Name $peer -ErrorAction SilentlyContinue).$peer
     }
     $devPath = Join-Path $devsRoot $peer
+    $isHid = Test-IsHidClass ([uint32]$d.Class)
 
-    # Only import/rotate link keys for devices that have already completed Windows pairing
-    # (have BTHPORT\Devices\<peer>\Services, CachedServices, or a BTHENUM PnP child devnode).
-    # Pre-seeding keys/stubs for never-paired devices breaks first-time Windows pairing (15s L2CAP timeout).
+    # Zero-touch GameOS -> Windows provisioning for DualSense / DualSense Edge controllers;
+    # for already-paired Windows devices, rotate/sync link key and enforce VirtuallyCabled=1.
     if (-not (Test-BtDeviceWindowsPaired -MacHex $peer -DevicesRoot $devsRoot -BthEnumRoot $bthEnumRoot)) {
+      $dsKind = Test-IsDualSenseName $d.Name ([uint32]$d.Class)
+      if ($dsKind) {
+        Provision-ZeroTouchDualSense -AdapterMac $adapterMac -Device $d -DsKind $dsKind -DryRun:$DryRun
+        $provisionedPeers += $peer
+        $syncedPeers += $peer
+        if ($isHid) { $syncedHidPeers += $peer }
+        $updatedCount++
+        [Array]::Clear($d.Key, 0, $d.Key.Length)
+        continue
+      }
+
+      if ($isHid) {
+        # Pre-seed HIDBTH VirtuallyCabled=1 so manual Windows pairing never hits the 26s Event 4 deadlock.
+        [void](Set-HidBthVirtuallyCabled -AdapterMac $adapterMac -PeerMac $peer -DryRun:$DryRun)
+      }
+
       $hadStub = ($null -ne $existing) -or (Test-Path -LiteralPath $devPath)
       if ($DryRun) {
         if ($hadStub) {
@@ -381,6 +876,12 @@ try {
       continue
     }
 
+    if ($isHid) {
+      [void](Set-HidBthVirtuallyCabled -AdapterMac $adapterMac -PeerMac $peer -DryRun:$DryRun)
+      $syncedHidPeers += $peer
+    }
+    $syncedPeers += $peer
+
     $sameKey = ($existing -is [byte[]]) -and ($existing.Length -eq 16)
     if ($sameKey) {
       for ($k = 0; $k -lt 16; $k++) { if ($existing[$k] -ne $d.Key[$k]) { $sameKey = $false; break } }
@@ -397,18 +898,87 @@ try {
         Write-BtLog ("bt-sync: updated link key for paired peer={0} name='{1}' class=0x{2:x6}" -f $peer, $d.Name, $d.Class)
       }
       $updatedCount++
+    } elseif (-not $DryRun) {
+      $liveAuth = $false
+      try { $liveAuth = [PswBtNative]::IsPeerAuthenticated($peer) } catch { $liveAuth = $false }
+      if (-not $liveAuth) {
+        $needBthReload = $true
+        Write-BtLog ("bt-sync: peer={0} key matches registry but bthport Auth=False; scheduling BthMini reload" -f $peer)
+      }
     }
     [Array]::Clear($d.Key, 0, $d.Key.Length)
   }
 
-  if (-not $DryRun -and ($updatedCount -gt 0 -or $cleanedCount -gt 0)) {
+  if (-not $DryRun -and $provisionedPeers.Count -gt 0) {
+    foreach ($pp in $provisionedPeers) {
+      try {
+        $svcRc = [PswBtNative]::EnableHidService($pp)
+        Write-BtLog ("bt-sync: BluetoothSetServiceState HID peer={0} rc={1}" -f $pp, $svcRc)
+        # Re-assert SSP Paired=1 after BluetoothSetServiceState because bthport.sys resets it when Auth=0 in RAM.
+        $sfFix = "HKLM:\SYSTEM\CurrentControlSet\Services\BTHPORT\Parameters\Devices\$pp\ServicesFor$adapterMac"
+        if (Test-Path -LiteralPath $sfFix) {
+          New-ItemProperty -LiteralPath $sfFix -Name 'SSP Paired' -Value 1 -PropertyType DWord -Force | Out-Null
+        }
+      } catch {
+        Write-BtLog ("bt-sync: warn BluetoothSetServiceState HID peer={0}: {1}" -f $pp, $_.Exception.Message)
+      }
+    }
+    Start-Sleep -Milliseconds 1500
+    $missingEnum = $false
+    foreach ($pp in $provisionedPeers) {
+      $foundNode = $false
+      if (Test-Path -LiteralPath $bthEnumRoot) {
+        foreach ($lvl1 in @(Get-ChildItem -LiteralPath $bthEnumRoot -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like '{00001124-*' })) {
+          if (@(Get-ChildItem -LiteralPath $lvl1.PSPath -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -imatch $pp }).Count -gt 0) {
+            $foundNode = $true; break
+          }
+        }
+      }
+      if (-not $foundNode) { $missingEnum = $true }
+    }
+    if ($missingEnum) {
+      # Restart ONLY Microsoft Bluetooth Enumerator (BTH\MS_BTHBRB) — safe, never touches bthserv or WinRM.
+      try {
+        $brbDevs = @(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'BTH\MS_BTHBRB\*' })
+        foreach ($bd in $brbDevs) {
+          $pnOut = & pnputil.exe /restart-device "$($bd.InstanceId)" 2>&1
+          $pnExit = $LASTEXITCODE
+          $pnMsg = (($pnOut | Out-String) -replace '\s+', ' ').Trim()
+          Write-BtLog ("bt-sync: restarted {0} for zero-touch HID enum (rc={1}: {2})" -f $bd.InstanceId, $pnExit, $pnMsg)
+        }
+      } catch {
+        Write-BtLog ("bt-sync: warn failed restarting BTH\MS_BTHBRB: {0}" -f $_.Exception.Message)
+      }
+      Start-Sleep -Seconds 2
+    }
+    foreach ($pp in $provisionedPeers) {
+      [void](Set-HidBthVirtuallyCabled -AdapterMac $adapterMac -PeerMac $pp)
+    }
+  }
+
+  if (-not $DryRun -and ($updatedCount -gt 0 -or $cleanedCount -gt 0 -or $provisionedPeers.Count -gt 0 -or $needBthReload)) {
     try {
       $svc = Get-Service -Name 'bthserv' -ErrorAction SilentlyContinue
-      if ($svc -and $svc.Status -eq 'Running') {
-        Restart-Service -Name 'bthserv' -Force -ErrorAction SilentlyContinue
-        Write-BtLog 'bt-sync: restarted bthserv to apply link key changes'
+      if ($svc -and $svc.Status -eq 'Stopped') {
+        Start-Service -Name 'bthserv' -ErrorAction SilentlyContinue
+        Write-BtLog 'bt-sync: started bthserv after link key update'
       }
-    } catch { }
+      # Do NOT force-restart a running bthserv: on Windows 11 it shares svchost and can hang in StopPending.
+      # bthport.sys caches BTHPORT\Parameters\Keys in RAM at BthMini start, so restart ONLY PS5BT\BTHX\0
+      # (the stateless child PDO bound to BthMini/bthport.sys) to reload keys live without touching XHCI or WinRM.
+      [void](Restart-BthMiniRadio)
+      foreach ($hp in ($syncedHidPeers | Select-Object -Unique)) {
+        [void](Set-HidBthVirtuallyCabled -AdapterMac $adapterMac -PeerMac $hp)
+      }
+      [void][PswBtNative]::EnableIncomingConnections()
+      foreach ($sp in ($syncedPeers | Select-Object -Unique)) {
+        $liveAuth = $false
+        try { $liveAuth = [PswBtNative]::IsPeerAuthenticated($sp) } catch { $liveAuth = $false }
+        Write-BtLog ("bt-sync: post-reload peer={0} Auth={1}" -f $sp, $liveAuth)
+      }
+    } catch {
+      Write-BtLog ("bt-sync: warn post-update reload error: {0}" -f $_.Exception.Message)
+    }
   }
 
   if (-not $DryRun -and $usedUefi -and -not $KeepUefiVar) {

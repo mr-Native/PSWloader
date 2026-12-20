@@ -468,9 +468,9 @@ Step 'pswloader check' {
         Chk 1 $d[1] 'MediaTek Wi-Fi is missing the PS5 MSI filter (ps5nvmsi / 1-MSI limit) - run Troubleshoot to restore.' 'netmsi'; continue
       }
     }
-    if ($svc -eq 'ps5pwr') {   # v1.9: an update points the service at the new package (no device reinstall) - its INF tells the version
-      $ip = [string](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr' -Name ImagePath -ErrorAction SilentlyContinue).ImagePath
-      $pinf = Join-Path (Split-Path -Parent ($ip -replace '^\\SystemRoot', $env:SystemRoot)) 'ps5pwr.inf'
+    if ($svc -in 'ps5pwr', 'ps5btx') {   # v1.9: an update points the service at the new package (no device reinstall) - its INF tells the version
+      $ip = [string](Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$svc" -Name ImagePath -ErrorAction SilentlyContinue).ImagePath
+      $pinf = Join-Path (Split-Path -Parent ($ip -replace '^\\SystemRoot', $env:SystemRoot)) "$svc.inf"
       $m = if (Test-Path -LiteralPath $pinf) { Select-String -LiteralPath $pinf -Pattern '^\s*DriverVer\s*=\s*[^,]+,\s*([0-9.]+)' | Select-Object -First 1 } else { $null }
       if ($m) { $ver = $m.Matches[0].Groups[1].Value } }
     if ($err.Count) { Chk 2 $d[1] "The device reports a problem (code $($err[0].ConfigManagerErrorCode))." "device:$svc" }

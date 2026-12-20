@@ -393,9 +393,21 @@ bool IsIgnoredProcessName(const wchar_t* nameLower) {
   static const wchar_t* const kIgnored[] = {
     L"explorer.exe", L"dwm.exe", L"shellexperiencehost.exe", L"startmenuexperiencehost.exe",
     L"searchhost.exe", L"textinputhost.exe", L"applicationframehost.exe", L"systemsettings.exe",
+    L"shellhost.exe", L"widgets.exe", L"widgetservice.exe", L"phoneexperiencehost.exe",
+    L"crossdeviceresume.exe", L"pickerhost.exe", L"smartscreen.exe", L"credentialuibroker.exe",
+    L"openwith.exe", L"systemsettingsbroker.exe", L"runtimebroker.exe", L"sihost.exe",
+    L"taskhostw.exe", L"dllhost.exe", L"consent.exe", L"snippingtool.exe",
+    L"screenclippinghost.exe",
     L"taskmgr.exe", L"powershell.exe", L"pwsh.exe", L"cmd.exe", L"conhost.exe",
     L"windowsterminal.exe", L"notepad.exe", L"msiexec.exe", L"msedge.exe", L"chrome.exe",
-    L"firefox.exe", L"steam.exe", L"steamwebhelper.exe", L"pswoverlay.exe",
+    L"firefox.exe", L"brave.exe", L"opera.exe", L"vivaldi.exe",
+    L"discord.exe", L"spotify.exe", L"ms-teams.exe", L"utorrent.exe", L"qbittorrent.exe",
+    L"code.exe", L"devenv.exe",
+    L"steam.exe", L"steamwebhelper.exe", L"epicgameslauncher.exe", L"battle.net.exe",
+    L"upc.exe", L"eadesktop.exe", L"gogalaxy.exe", L"playnite.desktopapp.exe",
+    L"pswoverlay.exe", L"pswdashboard.exe", L"pswcontroller.exe", L"pswui.exe",
+    L"ds4windows.exe", L"dsx.exe", L"hwinfo64.exe", L"gpu-z.exe", L"cpuz.exe",
+    L"vlc.exe", L"mpv.exe", L"obs64.exe",
     L"lockapp.exe", L"logonui.exe", L"control.exe", L"mmc.exe", L"regedit.exe",
     L"gameoverlayui.exe"
   };
@@ -406,10 +418,73 @@ bool IsIgnoredProcessName(const wchar_t* nameLower) {
   return false;
 }
 
+bool IsIgnoredProcessPath(const wchar_t* pathLower) {
+  if (!pathLower || !pathLower[0])
+    return false;
+  if (wcsstr(pathLower, L"\\windows\\") != nullptr)
+    return true;
+  if (wcsstr(pathLower, L"\\program files\\pswloader\\") != nullptr ||
+      wcsstr(pathLower, L"\\programdata\\pswloader\\") != nullptr) {
+    return true;
+  }
+  if (wcsstr(pathLower, L"\\program files\\windowsapps\\") != nullptr) {
+    static const wchar_t* const kSystemUwpPrefixes[] = {
+      L"microsoft.windows", L"microsoftwindows.", L"microsoft.desktopappinstaller",
+      L"microsoft.gamingapp", L"microsoft.xbox", L"microsoft.store",
+      L"microsoft.paint", L"microsoft.screensketch", L"microsoft.media.",
+      L"microsoft.bing", L"microsoft.edge", L"microsoft.zune",
+      L"microsoft.photos", L"microsoft.sec", L"microsoft.people",
+      L"microsoft.todos", L"microsoft.yourphone", L"microsoft.outlook",
+      L"microsoft.office", L"microsoft.teams"
+    };
+    for (const wchar_t* pfx : kSystemUwpPrefixes) {
+      if (wcsstr(pathLower, pfx) != nullptr)
+        return true;
+    }
+  }
+  return false;
+}
+
+bool IsShellWindowClass(HWND hwnd) {
+  if (!hwnd)
+    return true;
+  wchar_t cls[128]{};
+  if (GetClassNameW(hwnd, cls, (int)_countof(cls)) <= 0)
+    return false;
+  static const wchar_t* const kShellClasses[] = {
+    L"Windows.UI.Core.CoreWindow",
+    L"ApplicationFrameWindow",
+    L"Shell_TrayWnd",
+    L"Shell_SecondaryTrayWnd",
+    L"NotifyIconOverflowWindow",
+    L"TopLevelWindowForOverflowXamlIsland",
+    L"XamlExplorerHostIslandWindow",
+    L"ControlCenterWindow",
+    L"WorkerW",
+    L"Progman"
+  };
+  for (const wchar_t* sc : kShellClasses) {
+    if (_wcsicmp(cls, sc) == 0)
+      return true;
+  }
+  return false;
+}
+
+bool IsGameSizedWindow(HWND hwnd) {
+  if (!hwnd)
+    return false;
+  RECT rc{};
+  if (!GetWindowRect(hwnd, &rc))
+    return false;
+  return (rc.right - rc.left) >= 640 && (rc.bottom - rc.top) >= 480;
+}
+
 bool IsTransientOverlayOrShellName(const wchar_t* nameLower) {
   static const wchar_t* const kTransient[] = {
     L"gameoverlayui.exe", L"steamwebhelper.exe", L"steam.exe", L"pswoverlay.exe",
-    L"dwm.exe", L"shellexperiencehost.exe", L"textinputhost.exe", L"applicationframehost.exe"
+    L"dwm.exe", L"shellexperiencehost.exe", L"shellhost.exe",
+    L"startmenuexperiencehost.exe", L"searchhost.exe",
+    L"textinputhost.exe", L"applicationframehost.exe"
   };
   for (const wchar_t* tr : kTransient) {
     if (wcscmp(nameLower, tr) == 0)
@@ -431,8 +506,10 @@ bool IsProcessStillAlive(DWORD pid) {
   return alive;
 }
 
-bool GetProcessLowerName(DWORD pid, wchar_t* out, size_t cap) {
-  out[0] = L'\0';
+bool GetProcessLowerPathAndName(DWORD pid, wchar_t* pathOut, size_t pathCap,
+                                wchar_t* nameOut, size_t nameCap) {
+  pathOut[0] = L'\0';
+  nameOut[0] = L'\0';
   HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
   if (!h) return false;
   wchar_t path[MAX_PATH]{};
@@ -440,10 +517,11 @@ bool GetProcessLowerName(DWORD pid, wchar_t* out, size_t cap) {
   bool ok = QueryFullProcessImageNameW(h, 0, path, &len) != 0;
   CloseHandle(h);
   if (!ok || !len) return false;
-  const wchar_t* slash = wcsrchr(path, L'\\');
-  const wchar_t* base = slash ? (slash + 1) : path;
-  wcsncpy_s(out, cap, base, _TRUNCATE);
-  _wcslwr_s(out, cap);
+  wcsncpy_s(pathOut, pathCap, path, _TRUNCATE);
+  _wcslwr_s(pathOut, pathCap);
+  const wchar_t* slash = wcsrchr(pathOut, L'\\');
+  const wchar_t* base = slash ? (slash + 1) : pathOut;
+  wcsncpy_s(nameOut, nameCap, base, _TRUNCATE);
   return true;
 }
 
@@ -1331,17 +1409,22 @@ int RunOverlayGui(bool forceAlways, bool previewMode) {
     HWND fgWnd = GetForegroundWindow();
     if (fgWnd) GetWindowThreadProcessId(fgWnd, &fgPid);
 
+    wchar_t fgPathLower[MAX_PATH]{};
     wchar_t fgLower[64]{};
-    bool gotFgName = (fgPid > 4 && GetProcessLowerName(fgPid, fgLower, _countof(fgLower)));
-    bool isGameCand = (gotFgName && fgPid != GetCurrentProcessId() && !IsIgnoredProcessName(fgLower));
+    bool gotFgName = (fgPid > 4 && GetProcessLowerPathAndName(fgPid, fgPathLower, _countof(fgPathLower),
+                                                               fgLower, _countof(fgLower)));
+    bool isGameCand = (gotFgName && fgPid != GetCurrentProcessId() &&
+                       !IsIgnoredProcessName(fgLower) &&
+                       !IsIgnoredProcessPath(fgPathLower) &&
+                       !IsShellWindowClass(fgWnd));
     bool isTransientFg = (!fgWnd || fgPid <= 4 || fgPid == GetCurrentProcessId() ||
                           (gotFgName && IsTransientOverlayOrShellName(fgLower)));
 
     const ShmProcSlot* fgSlot = isGameCand ? findSlot(fgPid) : nullptr;
     bool fgPresentingNow = false;
-    if (fgSlot) {
+    if (fgSlot && IsGameSizedWindow(fgWnd)) {
       LONGLONG ageMs = (LONGLONG)nowMs - fgSlot->lastPresentTickMs;
-      if (ageMs >= 0 && ageMs <= 2500LL && fgSlot->totalPresents >= 2)
+      if (ageMs >= 0 && ageMs <= 2500LL && fgSlot->totalPresents >= 15)
         fgPresentingNow = true;
     }
 

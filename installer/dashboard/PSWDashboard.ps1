@@ -508,9 +508,10 @@ $xaml = @"
       </StackPanel>
       <StackPanel>
         <RadioButton x:Name="NavOverview" Style="{StaticResource Nav}" GroupName="N" Content="Overview" IsChecked="True"/>
+        <RadioButton x:Name="NavHealth" Style="{StaticResource Nav}" GroupName="N" Content="Health"/>
         <RadioButton x:Name="NavPower" Style="{StaticResource Nav}" GroupName="N" Content="Power &amp; Fan"/>
         <RadioButton x:Name="NavGraphics" Style="{StaticResource Nav}" GroupName="N" Content="Graphics"/>
-        <RadioButton x:Name="NavHealth" Style="{StaticResource Nav}" GroupName="N" Content="Health"/>
+        <RadioButton x:Name="NavController" Style="{StaticResource Nav}" GroupName="N" Content="Controller"/>
         <RadioButton x:Name="NavTools" Style="{StaticResource Nav}" GroupName="N" Content="Tools"/>
         <RadioButton x:Name="NavUpdates" Style="{StaticResource Nav}" GroupName="N" Content="Updates"/>
       </StackPanel>
@@ -861,7 +862,7 @@ $xaml = @"
             </DockPanel>
           </Border>
           <TextBlock FontSize="12" Foreground="#8C8C87" TextWrapping="Wrap" Margin="4,12,4,4">
-            <Run Text="Thanks to our Supporters!: " Foreground="#B4B4AE" FontWeight="SemiBold"/><Run Text="melongasoil, nolla58, blackie chan, Raiyan Hussain, the_mentoe, W"/><Run Text=" &amp; all other supporters"/>
+            <Run Text="Thanks to our Supporters!: " Foreground="#B4B4AE" FontWeight="SemiBold"/><Run Text="melongasoil, nolla58, blackie chan, Raiyan Hussain, the_mentoe, W, Davuuud, Matrixburn"/><Run Text=" &amp; all other supporters"/>
           </TextBlock>
         </StackPanel>
       </ScrollViewer>
@@ -916,6 +917,152 @@ $xaml = @"
         <Button x:Name="FixRepOpen" Style="{StaticResource Btn}" Content="Open report" Margin="0,0,12,0"/>
         <Button x:Name="FixRepClose" Style="{StaticResource Btn}" Content="Close"/>
       </StackPanel>
+    </Grid>
+    <!-- controller (DualSense status, lightbar RGB & desktop control - clean minimalist Dashboard style) -->
+    <Grid x:Name="PageController" Visibility="Collapsed">
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+      <DockPanel Margin="0,0,0,12">
+        <Border DockPanel.Dock="Right" Background="#1F1F1F" BorderBrush="#303030" BorderThickness="1" CornerRadius="14" Padding="12,5" VerticalAlignment="Center">
+          <StackPanel Orientation="Horizontal">
+            <Ellipse x:Name="CtrlStatusDot" Width="7" Height="7" Fill="#7A7A75" VerticalAlignment="Center" Margin="0,0,8,0"/>
+            <TextBlock x:Name="CtrlStatusText" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="12.5" Foreground="#E6E6E2" VerticalAlignment="Center" Text="Not connected"/>
+          </StackPanel>
+        </Border>
+        <TextBlock Text="Controller" Style="{StaticResource Head}"/>
+      </DockPanel>
+      <!-- Live status strip (matches Overview Facts card) -->
+      <Border Grid.Row="1" Style="{StaticResource Card}" Padding="16,12" Margin="0,0,0,12">
+        <UniformGrid Rows="1">
+          <StackPanel>
+            <TextBlock Style="{StaticResource Cap}" Text="STATUS"/>
+            <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+              <Ellipse x:Name="CtrlFactDot" Width="7" Height="7" Fill="#7A7A75" VerticalAlignment="Center" Margin="0,1,7,0"/>
+              <TextBlock x:Name="CtrlFactState" Text="Disconnected" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="14" Foreground="#F2F2F0" VerticalAlignment="Center"/>
+            </StackPanel>
+          </StackPanel>
+          <StackPanel>
+            <TextBlock Style="{StaticResource Cap}" Text="CONNECTION"/>
+            <TextBlock x:Name="CtrlFactConn" Text="-" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="14" Foreground="#F2F2F0" Margin="0,4,0,0"/>
+          </StackPanel>
+          <StackPanel>
+            <TextBlock Style="{StaticResource Cap}" Text="BATTERY"/>
+            <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+              <TextBlock x:Name="CtrlFactBat" Text="-" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="14" Foreground="#F2F2F0" VerticalAlignment="Center"/>
+              <TextBlock x:Name="CtrlFactBolt" Text=" &#x26A1;" FontFamily="Segoe UI Symbol, Segoe UI" FontSize="13.5" Foreground="#E8A33D" VerticalAlignment="Center" Visibility="Collapsed"/>
+              <TextBlock x:Name="CtrlFactChg" Text="Charging" FontSize="12" Foreground="#9A9A95" VerticalAlignment="Center" Margin="4,0,0,0" Visibility="Collapsed"/>
+            </StackPanel>
+            <Border Background="#2D2D2D" Height="3" CornerRadius="1.5" Margin="0,6,24,0" HorizontalAlignment="Stretch">
+              <Border x:Name="CtrlBatBar" Background="#3A86E0" Height="3" CornerRadius="1.5" HorizontalAlignment="Left" Width="0"/>
+            </Border>
+          </StackPanel>
+        </UniformGrid>
+      </Border>
+      <ScrollViewer x:Name="CtrlScroll" Grid.Row="2" VerticalScrollBarVisibility="Auto">
+        <ScrollViewer.Resources><Style TargetType="ScrollBar"><Setter Property="Width" Value="8"/><Setter Property="MinWidth" Value="8"/><Setter Property="Template"><Setter.Value>
+          <ControlTemplate TargetType="ScrollBar"><Track x:Name="PART_Track" IsDirectionReversed="True"><Track.Thumb><Thumb><Thumb.Template>
+            <ControlTemplate TargetType="Thumb"><Border Background="#3C3C3C" CornerRadius="4" Margin="0,4"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb></Track></ControlTemplate>
+        </Setter.Value></Setter></Style></ScrollViewer.Resources>
+        <StackPanel Margin="0,0,10,0">
+          <!-- Card 1: Lightbar (matches Console Light & Fan Curve card styling) -->
+          <Border Style="{StaticResource Card}" Padding="16,14" Margin="0,0,0,12">
+            <StackPanel>
+              <DockPanel Margin="0,0,0,12">
+                <Border DockPanel.Dock="Right" Background="#181818" BorderBrush="#2E2E2E" BorderThickness="1" CornerRadius="6" Padding="3" VerticalAlignment="Center">
+                  <StackPanel Orientation="Horizontal">
+                    <Button x:Name="CtrlModeDefault" Style="{StaticResource Primary}" Content="Default" Height="26" Padding="12,0" FontSize="12" Margin="0,0,3,0"/>
+                    <Button x:Name="CtrlModeStatic" Style="{StaticResource Btn}" Content="Static" Height="26" Padding="12,0" FontSize="12" Margin="0,0,3,0"/>
+                    <Button x:Name="CtrlModeFlow" Style="{StaticResource Btn}" Content="RGB Flow" Height="26" Padding="12,0" FontSize="12"/>
+                  </StackPanel>
+                </Border>
+                <StackPanel VerticalAlignment="Center">
+                  <StackPanel Orientation="Horizontal">
+                    <TextBlock Style="{StaticResource Cap}" Text="LIGHTBAR" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                    <Border x:Name="CtrlPreviewDot" Width="10" Height="10" CornerRadius="5" Background="#32C3FF" BorderBrush="#44FFFFFF" BorderThickness="1" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                    <TextBlock x:Name="CtrlHexText" Text="#32C3FF" FontFamily="Consolas, Segoe UI" FontSize="12" Foreground="#B4B4AE" VerticalAlignment="Center"/>
+                  </StackPanel>
+                  <TextBlock x:Name="CtrlModeHint" Text="Synced live with the PS5 Console Light (Ice blue default)." FontSize="12" Foreground="#8A8A85" Margin="0,3,0,0" TextWrapping="Wrap"/>
+                </StackPanel>
+              </DockPanel>
+              <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="20"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <!-- Clean circular RGB spectrum wheel (matches LedSphere on Power & Fan) -->
+                <Grid Grid.Column="0" Width="156" Height="156" VerticalAlignment="Center">
+                  <Ellipse x:Name="CtrlWheel" Width="156" Height="156" Cursor="Hand" Stroke="#343434" StrokeThickness="1"/>
+                  <Canvas x:Name="CtrlWheelCanvas" Width="156" Height="156" IsHitTestVisible="False">
+                    <Ellipse x:Name="CtrlWheelKnob" Width="14" Height="14" Stroke="#FFFFFF" StrokeThickness="2">
+                      <Ellipse.Effect><DropShadowEffect BlurRadius="4" ShadowDepth="0" Opacity="0.8"/></Ellipse.Effect>
+                    </Ellipse>
+                  </Canvas>
+                </Grid>
+                <!-- Right controls: neutral preset pills, brightness, flow speed -->
+                <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                  <UniformGrid Columns="4" Margin="0,0,-6,12">
+                    <Button x:Name="CtrlSwIce" Tag="#32C3FF" Style="{StaticResource Btn}" Height="28" Padding="6,0" FontSize="11.5" Margin="0,0,6,6"><StackPanel Orientation="Horizontal"><Ellipse Width="8" Height="8" Fill="#32C3FF" Margin="0,0,6,0"/><TextBlock Text="Ice blue"/></StackPanel></Button>
+                    <Button x:Name="CtrlSwBlue" Tag="#0055FF" Style="{StaticResource Btn}" Height="28" Padding="6,0" FontSize="11.5" Margin="0,0,6,6"><StackPanel Orientation="Horizontal"><Ellipse Width="8" Height="8" Fill="#0055FF" Margin="0,0,6,0"/><TextBlock Text="Blue"/></StackPanel></Button>
+                    <Button x:Name="CtrlSwWhite" Tag="#F0F4FF" Style="{StaticResource Btn}" Height="28" Padding="6,0" FontSize="11.5" Margin="0,0,6,6"><StackPanel Orientation="Horizontal"><Ellipse Width="8" Height="8" Fill="#F0F4FF" Margin="0,0,6,0"/><TextBlock Text="White"/></StackPanel></Button>
+                    <Button x:Name="CtrlSwPurple" Tag="#A955FF" Style="{StaticResource Btn}" Height="28" Padding="6,0" FontSize="11.5" Margin="0,0,6,6"><StackPanel Orientation="Horizontal"><Ellipse Width="8" Height="8" Fill="#A955FF" Margin="0,0,6,0"/><TextBlock Text="Purple"/></StackPanel></Button>
+                    <Button x:Name="CtrlSwCyan" Tag="#00E5D4" Style="{StaticResource Btn}" Height="28" Padding="6,0" FontSize="11.5" Margin="0,0,6,0"><StackPanel Orientation="Horizontal"><Ellipse Width="8" Height="8" Fill="#00E5D4" Margin="0,0,6,0"/><TextBlock Text="Cyan"/></StackPanel></Button>
+                    <Button x:Name="CtrlSwGreen" Tag="#2ED573" Style="{StaticResource Btn}" Height="28" Padding="6,0" FontSize="11.5" Margin="0,0,6,0"><StackPanel Orientation="Horizontal"><Ellipse Width="8" Height="8" Fill="#2ED573" Margin="0,0,6,0"/><TextBlock Text="Green"/></StackPanel></Button>
+                    <Button x:Name="CtrlSwGold" Tag="#E8A33D" Style="{StaticResource Btn}" Height="28" Padding="6,0" FontSize="11.5" Margin="0,0,6,0"><StackPanel Orientation="Horizontal"><Ellipse Width="8" Height="8" Fill="#E8A33D" Margin="0,0,6,0"/><TextBlock Text="Amber"/></StackPanel></Button>
+                    <Button x:Name="CtrlSwRed" Tag="#E84152" Style="{StaticResource Btn}" Height="28" Padding="6,0" FontSize="11.5" Margin="0,0,6,0"><StackPanel Orientation="Horizontal"><Ellipse Width="8" Height="8" Fill="#E84152" Margin="0,0,6,0"/><TextBlock Text="Red"/></StackPanel></Button>
+                  </UniformGrid>
+                  <DockPanel Margin="0,0,0,10">
+                    <TextBlock x:Name="CtrlBrightPct" DockPanel.Dock="Right" Width="44" TextAlignment="Right" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="12.5" Foreground="#F2F2F0" Text="100 %" VerticalAlignment="Center"/>
+                    <TextBlock DockPanel.Dock="Left" Width="110" Text="Brightness" FontSize="12.5" Foreground="#9A9A95" VerticalAlignment="Center"/>
+                    <Slider x:Name="CtrlBrightSlider" Style="{StaticResource PswSlider}" Minimum="0" Maximum="100" Value="100" SmallChange="1" LargeChange="10" VerticalAlignment="Center" Margin="8,0,10,0"/>
+                  </DockPanel>
+                  <DockPanel x:Name="CtrlSpeedRow">
+                    <TextBlock x:Name="CtrlSpeedPct" DockPanel.Dock="Right" Width="44" TextAlignment="Right" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="12.5" Foreground="#F2F2F0" Text="40 %" VerticalAlignment="Center"/>
+                    <TextBlock DockPanel.Dock="Left" Width="110" Text="RGB Flow speed" FontSize="12.5" Foreground="#9A9A95" VerticalAlignment="Center"/>
+                    <Slider x:Name="CtrlSpeedSlider" Style="{StaticResource PswSlider}" Minimum="1" Maximum="100" Value="40" SmallChange="1" LargeChange="10" VerticalAlignment="Center" Margin="8,0,10,0"/>
+                  </DockPanel>
+                  <TextBlock x:Name="CtrlSpeedHint" Text="Smooth continuous transition across the full RGB spectrum." FontSize="11.5" Foreground="#7A7A75" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                </StackPanel>
+              </Grid>
+            </StackPanel>
+          </Border>
+          <!-- Card 2: Windows Desktop Control (matches Performance Overlay card style) -->
+          <Border Style="{StaticResource Card}" Padding="16,14" Margin="0,0,0,12">
+            <StackPanel>
+              <DockPanel Margin="0,0,0,10">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
+                  <TextBlock x:Name="CtrlDesktopState" Text="Active" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="12.5" Foreground="#8A8A85" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                  <CheckBox x:Name="CtrlDesktopToggle" Style="{StaticResource Switch}" IsChecked="True" VerticalAlignment="Center"/>
+                </StackPanel>
+                <StackPanel VerticalAlignment="Center">
+                  <TextBlock Style="{StaticResource Cap}" Text="WINDOWS DESKTOP CONTROL"/>
+                  <TextBlock Text="Control Windows with Touchpad, Sticks and Buttons. Pauses automatically in games and whenever external controller software (DS4Windows, DSX, DualSenseX, reWASD) is running." FontSize="12" Foreground="#8A8A85" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                </StackPanel>
+              </DockPanel>
+              <DockPanel Margin="0,0,0,12">
+                <TextBlock x:Name="CtrlSensPct" DockPanel.Dock="Right" Width="44" TextAlignment="Right" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="12.5" Foreground="#F2F2F0" Text="100 %" VerticalAlignment="Center"/>
+                <TextBlock DockPanel.Dock="Left" Width="120" Text="Cursor sensitivity" FontSize="12.5" Foreground="#9A9A95" VerticalAlignment="Center"/>
+                <Slider x:Name="CtrlSensSlider" Style="{StaticResource PswSlider}" Minimum="20" Maximum="200" Value="100" SmallChange="5" LargeChange="20" VerticalAlignment="Center" Margin="8,0,10,0"/>
+              </DockPanel>
+              <Border Background="#1A1A1A" BorderBrush="#2A2A2A" BorderThickness="1" CornerRadius="6" Padding="12,8">
+                <UniformGrid Columns="2">
+                  <StackPanel Margin="0,0,12,0">
+                    <TextBlock Text="Touchpad / Left Stick  -  Mouse cursor" FontSize="12" Foreground="#B4B4AE" Margin="0,2"/>
+                    <TextBlock Text="2-Finger / Right Stick  -  Scroll" FontSize="12" Foreground="#B4B4AE" Margin="0,2"/>
+                    <TextBlock Text="Cross / R2 / Tap  -  Left click" FontSize="12" Foreground="#B4B4AE" Margin="0,2"/>
+                    <TextBlock Text="Square / L2  -  Right click" FontSize="12" Foreground="#B4B4AE" Margin="0,2"/>
+                    <TextBlock Text="D-Pad  -  Arrow keys" FontSize="12" Foreground="#B4B4AE" Margin="0,2"/>
+                    <TextBlock Text="L3  -  Middle click" FontSize="12" Foreground="#B4B4AE" Margin="0,2"/>
+                  </StackPanel>
+                  <StackPanel>
+                    <TextBlock Text="Circle  -  Escape / Back" FontSize="12" Foreground="#B4B4AE" Margin="0,2"/>
+                    <TextBlock Text="Triangle / R3  -  On-screen keyboard" FontSize="12" Foreground="#B4B4AE" Margin="0,2"/>
+                    <TextBlock Text="L1 / R1  -  Browser Back / Forward" FontSize="12" Foreground="#B4B4AE" Margin="0,2"/>
+                    <TextBlock Text="Options / Create  -  Enter / Alt+Tab" FontSize="12" Foreground="#B4B4AE" Margin="0,2"/>
+                    <TextBlock Text="PS (tap) / Mute  -  Start Menu / Audio Mute" FontSize="12" Foreground="#B4B4AE" Margin="0,2"/>
+                    <TextBlock Text="PS + Options  -  Toggle Desktop mode" FontSize="12" Foreground="#9A9A95" Margin="0,2"/>
+                  </StackPanel>
+                </UniformGrid>
+              </Border>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </ScrollViewer>
     </Grid>
     <!-- graphics (v1.4-beta-r1: single-location VRAM allocation, clean game settings, shader caches & collapsible advanced driver options) -->
     <Grid x:Name="PageGraphics" Visibility="Collapsed">
@@ -1159,7 +1306,8 @@ $xaml = @"
 </Grid>
 "@
 $root = [Windows.Markup.XamlReader]::Parse($xaml)
-$u = @{}; foreach ($n in 'ModalOverlay','ModalHost','LedMixIcon','LedMixRing','LedPurple','LedName','LedMix','LedMixPop','LedSphere','LedKnob','LedMixB','LedMixW','LedMixA','LedIce','LedPct','LedSlider','LedBlue','LedWhite','LedAmber','LoadOverlay','LoadBar','LoadPct','LoadStep','SideSupport','SideDiscord','PageSupport','SupportQr','SupportOpen','SupportDiscord','SideDot','SideState','SideVersion','NavOverview','NavPower','NavGraphics','NavHealth','NavTools','NavUpdates','PageOverview','PagePower','PageGraphics','PageHealth','PageTools','PageUpdates',
+$u = @{}; foreach ($n in 'ModalOverlay','ModalHost','LedMixIcon','LedMixRing','LedPurple','LedName','LedMix','LedMixPop','LedSphere','LedKnob','LedMixB','LedMixW','LedMixA','LedIce','LedPct','LedSlider','LedBlue','LedWhite','LedAmber','LoadOverlay','LoadBar','LoadPct','LoadStep','SideSupport','SideDiscord','PageSupport','SupportQr','SupportOpen','SupportDiscord','SideDot','SideState','SideVersion','NavOverview','NavPower','NavGraphics','NavController','NavHealth','NavTools','NavUpdates','PageOverview','PagePower','PageGraphics','PageController','PageHealth','PageTools','PageUpdates',
+                      'CtrlScroll','CtrlStatusDot','CtrlStatusText','CtrlFactDot','CtrlFactState','CtrlFactConn','CtrlFactBat','CtrlFactBolt','CtrlFactChg','CtrlBatBar','CtrlModeDefault','CtrlModeStatic','CtrlModeFlow','CtrlModeHint','CtrlWheel','CtrlWheelCanvas','CtrlWheelKnob','CtrlPreviewDot','CtrlHexText','CtrlSwIce','CtrlSwBlue','CtrlSwCyan','CtrlSwGreen','CtrlSwGold','CtrlSwRed','CtrlSwPurple','CtrlSwWhite','CtrlBrightPct','CtrlBrightSlider','CtrlSpeedRow','CtrlSpeedPct','CtrlSpeedSlider','CtrlSpeedHint','CtrlDesktopState','CtrlDesktopToggle','CtrlSensPct','CtrlSensSlider',
                       'GfxScroll','GfxGpuTitle','GfxProBadge','GfxProDot','GfxProBadgeText','GfxProSub','GfxSumLine','GfxFsrDesc','GfxAdvToggle','GfxAdvArrow','GfxAdvBody','GfxViolaDiag','GfxHangLine','GfxFeatLine','PswOverlayToggle','PswOverlayStatus','GfxFps','GfxVsync','GfxAf','GfxLatency','GfxVkRoute','GfxFsr4','GfxApply','GfxReset','GfxGameStatus','GfxTdr','GfxHwPtr','GfxDwmDxvk','GfxComputeRow','GfxCompute','GfxGdiRow','GfxGdi','GfxDrvApply','GfxDrvRestart','GfxDrvStatus','GfxCacheD3d12Text','GfxCacheD3d12Clear','GfxCacheD3d11Text','GfxCacheD3d11Clear','GfxCacheMesaText','GfxCacheMesaClear','GfxCacheRefresh','GfxCacheClearAll','GfxCacheStatus',
                       'Facts','StatusBanner','StatusDot','StatusHead','StatusText','OverviewScanBtn','OverviewScanProg','OverviewScanDots','OverviewScanCount','GlobalSpanBar','GlobalSpanStack','Tiles','Specs','Disks','DiskScroll','DiskLive',
                       'FanLiveReadout','FanHint','FanProfileBar','FanProfList','FanProfAdd','FanProfRename','FanProfDelete','FanFooter','PwrEff','PwrEffDesc','PwrOc','PwrOcDesc','CuLine','CuRow','CuUnlock','CuNote','ProGpuLine','ProGpuRow','ProGpuDot','ProGpuText','PageCu','CuHead','CuIntro','CuRisk','CuFoot','CuRestart','CuCancel','VramActive','VramVal','VramSplit','VramMinus','VramPlus','VramSlider','VramDot','VramZoneText','VramFoot','VramApply','VramRestart','FanDefault','FanCustom','FanCanvas','FanApply','FanReset','PwrStatus',
@@ -1712,13 +1860,14 @@ Update-GlobalSpanHighlight
 
 function Show-Page([string]$Name) {
   if ($Name -eq 'Vram') { $Name = 'Graphics' }
-  foreach ($p in 'Overview', 'Power', 'Graphics', 'Health', 'Tools', 'Updates', 'Support', 'WhatsNew', 'FixReport') { $u["Page$p"].Visibility = if ($p -eq $Name) { 'Visible' } else { 'Collapsed' } }
+  foreach ($p in 'Overview', 'Power', 'Graphics', 'Controller', 'Health', 'Tools', 'Updates', 'Support', 'WhatsNew', 'FixReport') { $u["Page$p"].Visibility = if ($p -eq $Name) { 'Visible' } else { 'Collapsed' } }
   if ($u.PageCu -and $u.PageCu.Visibility -eq 'Visible') { $u.PageCu.Visibility = 'Collapsed'; Update-CuUi }   # v1.8.8: leaving the confirmation = Cancel
   if ($u["Nav$Name"]) { $u["Nav$Name"].IsChecked = $true }
-  else { foreach ($p in 'Overview', 'Power', 'Graphics', 'Health', 'Tools', 'Updates') { $u["Nav$p"].IsChecked = $false } }   # Support has no nav entry
+  else { foreach ($p in 'Overview', 'Power', 'Graphics', 'Controller', 'Health', 'Tools', 'Updates') { $u["Nav$p"].IsChecked = $false } }   # Support has no nav entry
   if ($Name -eq 'Overview') { foreach ($tk in 'cpu','gpu','ram','temp') { Redraw-Tile $tk } }
   if ($Name -eq 'Power') { Draw-FanCurve }
   if ($Name -eq 'Graphics') { Load-GraphicsUi; if ($u.GfxScroll) { $u.GfxScroll.ScrollToTop() } }
+  if ($Name -eq 'Controller') { Load-ControllerUi; Update-ControllerLive; if ($u.CtrlScroll) { $u.CtrlScroll.ScrollToTop() } }
   if ($Name -eq 'Tools') { Fill-WindowsTweaks }
   if ($Name -eq 'WhatsNew') { Fill-News }
 }
@@ -4057,8 +4206,301 @@ $u.LedSlider.Add_ValueChanged({ $script:LedLevel = [int][Math]::Round($u.LedSlid
 $u.LedSlider.Add_PreviewMouseLeftButtonDown({ $_.Handled = $true; Set-LedFromScreen; $script:LedDrag.Start() })   # no window drag, no thumb drag - the timer follows the mouse
 Load-PowerFanState
 
-$u.NavOverview.Add_Checked({ Show-Page 'Overview' }); $u.NavPower.Add_Checked({ Show-Page 'Power' }); $u.NavGraphics.Add_Checked({ Show-Page 'Graphics' }); $u.NavHealth.Add_Checked({ Show-Page 'Health' })
+$u.NavOverview.Add_Checked({ Show-Page 'Overview' }); $u.NavPower.Add_Checked({ Show-Page 'Power' }); $u.NavGraphics.Add_Checked({ Show-Page 'Graphics' }); $u.NavController.Add_Checked({ Show-Page 'Controller' }); $u.NavHealth.Add_Checked({ Show-Page 'Health' })
 $u.NavTools.Add_Checked({ Show-Page 'Tools' }); $u.NavUpdates.Add_Checked({ Show-Page 'Updates' })
+
+# ---------------------------------------------------------------- controller page (DualSense RGB Spectrum, RGB Flow & Desktop Control)
+$script:CtrlRegPath = 'HKCU:\Software\PSWloader\Controller'
+$script:CtrlStatusPath = 'HKCU:\Software\PSWloader\Controller\Status'
+$script:CtrlMode = 0        # 0=Default (Console LED sync), 1=Static, 2=RGB Flow
+$script:CtrlRgb = 0x32C3FF  # 0xRRGGBB
+$script:CtrlBright = 100
+$script:CtrlSpeed = 40
+$script:CtrlDesktop = $true
+$script:CtrlSens = 100
+$script:CtrlLoading = $false
+$script:CtrlWheelR = 78.0
+
+function Convert-HsvToRgb([double]$hDeg, [double]$s, [double]$v) {
+  $h = (($hDeg % 360.0) + 360.0) % 360.0
+  $c = $v * $s; $x = $c * (1.0 - [Math]::Abs((($h / 60.0) % 2.0) - 1.0)); $m = $v - $c
+  $r = 0.0; $g = 0.0; $b = 0.0
+  if ($h -lt 60) { $r = $c; $g = $x } elseif ($h -lt 120) { $r = $x; $g = $c } elseif ($h -lt 180) { $g = $c; $b = $x }
+  elseif ($h -lt 240) { $g = $x; $b = $c } elseif ($h -lt 300) { $r = $x; $b = $c } else { $r = $c; $b = $x }
+  @([int][Math]::Round([Math]::Max(0, [Math]::Min(255, ($r + $m) * 255))),
+    [int][Math]::Round([Math]::Max(0, [Math]::Min(255, ($g + $m) * 255))),
+    [int][Math]::Round([Math]::Max(0, [Math]::Min(255, ($b + $m) * 255))))
+}
+function Convert-RgbToHsv([int]$r, [int]$g, [int]$b) {
+  $rf = $r / 255.0; $gf = $g / 255.0; $bf = $b / 255.0
+  $mx = [Math]::Max($rf, [Math]::Max($gf, $bf)); $mn = [Math]::Min($rf, [Math]::Min($gf, $bf)); $d = $mx - $mn
+  $h = 0.0
+  if ($d -gt 0.0001) {
+    if ($mx -eq $rf) { $h = 60.0 * ((($gf - $bf) / $d) % 6.0) }
+    elseif ($mx -eq $gf) { $h = 60.0 * ((($bf - $rf) / $d) + 2.0) }
+    else { $h = 60.0 * ((($rf - $gf) / $d) + 4.0) }
+  }
+  if ($h -lt 0) { $h += 360.0 }
+  $s = if ($mx -le 0.0001) { 0.0 } else { $d / $mx }
+  @($h, $s, $mx)
+}
+# Generate full 360-degree HSV RGB spectrum wheel cleanly via WPF WriteableBitmap
+try {
+  $sz = 156; $rad = $sz / 2.0
+  $wb = New-Object System.Windows.Media.Imaging.WriteableBitmap($sz, $sz, 96, 96, [System.Windows.Media.PixelFormats]::Bgra32, $null)
+  $px = New-Object byte[] ($sz * $sz * 4)
+  for ($y = 0; $y -lt $sz; $y++) {
+    $dy = $y - $rad + 0.5
+    for ($x = 0; $x -lt $sz; $x++) {
+      $dx = $x - $rad + 0.5
+      $dist = [Math]::Sqrt($dx * $dx + $dy * $dy) / $rad
+      $off = ($y * $sz + $x) * 4
+      if ($dist -le 1.02) {
+        $sat = [Math]::Min(1.0, $dist)
+        $ang = ([Math]::Atan2($dy, $dx) * 180.0 / [Math]::PI + 360.0) % 360.0
+        $c = $sat; $xx = $c * (1.0 - [Math]::Abs((($ang / 60.0) % 2.0) - 1.0)); $mm = 1.0 - $c
+        $rr = 0.0; $gg = 0.0; $bb = 0.0
+        if ($ang -lt 60) { $rr = $c; $gg = $xx } elseif ($ang -lt 120) { $rr = $xx; $gg = $c } elseif ($ang -lt 180) { $gg = $c; $bb = $xx }
+        elseif ($ang -lt 240) { $gg = $xx; $bb = $c } elseif ($ang -lt 300) { $rr = $xx; $bb = $c } else { $rr = $c; $bb = $xx }
+        $px[$off]     = [byte][Math]::Min(255, [int](($bb + $mm) * 255))
+        $px[$off + 1] = [byte][Math]::Min(255, [int](($gg + $mm) * 255))
+        $px[$off + 2] = [byte][Math]::Min(255, [int](($rr + $mm) * 255))
+        $px[$off + 3] = 255
+      }
+    }
+  }
+  $wb.WritePixels([System.Windows.Int32Rect]::new(0, 0, $sz, $sz), $px, $sz * 4, 0)
+  $wb.Freeze()
+  if ($u.CtrlWheel) { $u.CtrlWheel.Fill = New-Object System.Windows.Media.ImageBrush $wb }
+} catch { }
+
+function Ensure-PswControllerRunning {
+  try {
+    $sid = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
+    $running = @(Get-Process -Name 'PSWController' -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $sid }).Count -gt 0
+    if (-not $running) {
+      $exe = @((Join-Path $PSScriptRoot 'PSWController.exe'), "$env:ProgramFiles\PSWloader\PSWController.exe", "$Data\tools\dashboard\PSWController.exe") |
+        Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+      if ($exe) { Start-Process -FilePath $exe -WindowStyle Hidden -ErrorAction SilentlyContinue }
+    }
+  } catch { }
+}
+function Save-ControllerConfig {
+  try {
+    if (-not (Test-Path -LiteralPath $script:CtrlRegPath)) { New-Item -Path $script:CtrlRegPath -Force | Out-Null }
+    Set-ItemProperty -Path $script:CtrlRegPath -Name 'LedMode'        -Value ([int]$script:CtrlMode) -Type DWord -Force
+    Set-ItemProperty -Path $script:CtrlRegPath -Name 'StaticColor'    -Value ([int]$script:CtrlRgb) -Type DWord -Force
+    Set-ItemProperty -Path $script:CtrlRegPath -Name 'Brightness'     -Value ([int]$script:CtrlBright) -Type DWord -Force
+    Set-ItemProperty -Path $script:CtrlRegPath -Name 'FlowSpeed'      -Value ([int]$script:CtrlSpeed) -Type DWord -Force
+    Set-ItemProperty -Path $script:CtrlRegPath -Name 'DesktopControl' -Value $(if ($script:CtrlDesktop) { 1 } else { 0 }) -Type DWord -Force
+    Set-ItemProperty -Path $script:CtrlRegPath -Name 'CursorSpeed'    -Value ([int]$script:CtrlSens) -Type DWord -Force
+  } catch { }
+  Ensure-PswControllerRunning
+}
+function Update-ControllerKnob {
+  if (-not $u.CtrlWheelKnob) { return }
+  $r = ($script:CtrlRgb -shr 16) -band 0xFF; $g = ($script:CtrlRgb -shr 8) -band 0xFF; $b = $script:CtrlRgb -band 0xFF
+  $hsv = Convert-RgbToHsv $r $g $b
+  $rad = $hsv[1] * ($script:CtrlWheelR - 7.0)
+  $th = $hsv[0] * [Math]::PI / 180.0
+  $kx = $script:CtrlWheelR + $rad * [Math]::Cos($th) - 7.0
+  $ky = $script:CtrlWheelR + $rad * [Math]::Sin($th) - 7.0
+  [System.Windows.Controls.Canvas]::SetLeft($u.CtrlWheelKnob, $kx)
+  [System.Windows.Controls.Canvas]::SetTop($u.CtrlWheelKnob, $ky)
+  $hex = '#{0:X2}{1:X2}{2:X2}' -f $r, $g, $b
+  $u.CtrlWheelKnob.Fill = Br $hex
+  if ($script:CtrlMode -eq 1) {
+    $u.CtrlPreviewDot.Background = Br $hex
+    $u.CtrlHexText.Text = $hex
+  }
+}
+function Update-ControllerUi {
+  if (-not $u.CtrlModeDefault) { return }
+  $u.CtrlModeDefault.Style = $root.Resources[$(if ($script:CtrlMode -eq 0) { 'Primary' } else { 'Btn' })]
+  $u.CtrlModeStatic.Style  = $root.Resources[$(if ($script:CtrlMode -eq 1) { 'Primary' } else { 'Btn' })]
+  $u.CtrlModeFlow.Style    = $root.Resources[$(if ($script:CtrlMode -eq 2) { 'Primary' } else { 'Btn' })]
+  $u.CtrlModeHint.Text = switch ($script:CtrlMode) {
+    0 { L 'Synced live with the PS5 Console Light (Ice blue default).' }
+    1 { L 'Pick any colour from the full RGB spectrum with live preview on the DualSense.' }
+    2 { L 'Dynamic full-spectrum RGB Flow across all colours. Adjust flow speed below.' }
+  }
+  $u.CtrlBrightPct.Text = '{0} %' -f [int]$script:CtrlBright
+  $u.CtrlSpeedPct.Text  = '{0} %' -f [int]$script:CtrlSpeed
+  $u.CtrlSensPct.Text   = '{0} %' -f [int]$script:CtrlSens
+  $u.CtrlSpeedRow.Opacity = if ($script:CtrlMode -eq 2) { 1.0 } else { 0.45 }
+  $u.CtrlSpeedHint.Opacity = if ($script:CtrlMode -eq 2) { 1.0 } else { 0.45 }
+  $u.CtrlWheel.Opacity = if ($script:CtrlMode -eq 1) { 1.0 } else { 0.72 }
+  Update-ControllerKnob
+}
+function Load-ControllerUi {
+  $script:CtrlLoading = $true
+  try {
+    $p = Get-ItemProperty -LiteralPath $script:CtrlRegPath -ErrorAction SilentlyContinue
+    if ($p) {
+      if ($null -ne $p.LedMode)        { $script:CtrlMode    = [Math]::Max(0, [Math]::Min(2, [int]$p.LedMode)) }
+      if ($null -ne $p.StaticColor)    { $script:CtrlRgb     = ([int]$p.StaticColor) -band 0xFFFFFF }
+      if ($null -ne $p.Brightness)     { $script:CtrlBright  = [Math]::Max(0, [Math]::Min(100, [int]$p.Brightness)) }
+      if ($null -ne $p.FlowSpeed)      { $script:CtrlSpeed   = [Math]::Max(1, [Math]::Min(100, [int]$p.FlowSpeed)) }
+      if ($null -ne $p.DesktopControl) { $script:CtrlDesktop = ([int]$p.DesktopControl -ne 0) }
+      if ($null -ne $p.CursorSpeed)    { $script:CtrlSens    = [Math]::Max(20, [Math]::Min(200, [int]$p.CursorSpeed)) }
+    }
+  } catch { }
+  if ($u.CtrlBrightSlider) { $u.CtrlBrightSlider.Value = $script:CtrlBright }
+  if ($u.CtrlSpeedSlider)  { $u.CtrlSpeedSlider.Value  = $script:CtrlSpeed }
+  if ($u.CtrlSensSlider)   { $u.CtrlSensSlider.Value   = $script:CtrlSens }
+  if ($u.CtrlDesktopToggle) { $u.CtrlDesktopToggle.IsChecked = $script:CtrlDesktop }
+  $script:CtrlLoading = $false
+  Update-ControllerUi
+}
+function Update-ControllerLive {
+  if (-not $u.CtrlStatusText) { return }
+  try {
+    $st = Get-ItemProperty -LiteralPath $script:CtrlStatusPath -ErrorAction SilentlyContinue
+    $yielded = if ($st -and $st.YieldedTo) { [string]$st.YieldedTo } else { '' }
+    if ($yielded) {
+      $u.CtrlStatusDot.Fill = Br '#3A86E0'
+      $u.CtrlStatusText.Text = "{0} ({1})" -f (L 'Managed externally'), $yielded
+      if ($u.CtrlFactDot) { $u.CtrlFactDot.Fill = Br '#3A86E0' }
+      if ($u.CtrlFactState) { $u.CtrlFactState.Text = "{0} ({1})" -f (L 'Paused'), $yielded }
+      if ($u.CtrlFactConn) { $u.CtrlFactConn.Text = $yielded }
+      if ($u.CtrlFactBat) { $u.CtrlFactBat.Text = '-' }
+      if ($u.CtrlFactBolt) { $u.CtrlFactBolt.Visibility = 'Collapsed' }
+      if ($u.CtrlFactChg) { $u.CtrlFactChg.Visibility = 'Collapsed' }
+      if ($u.CtrlBatBar) { $u.CtrlBatBar.Width = 0 }
+      $u.CtrlDesktopState.Text = "{0} ({1})" -f (L 'Paused'), $yielded
+      $u.CtrlDesktopState.Foreground = Br '#66B0FF'
+      return
+    }
+    if ($st -and [int]$st.Connected -gt 0) {
+      $tr = if ($st.Transport) { [string]$st.Transport } else { 'HID' }
+      $bat = [Math]::Max(0, [Math]::Min(100, [int]$st.BatteryPct))
+      $isChg = ([int]$st.Charging -ne 0)
+      $cntTxt = if ([int]$st.Count -gt 1) { " ($([int]$st.Count))" } else { '' }
+      $boltTxt = if ($isChg) { " $([char]0x26A1)" } else { '' }
+      $u.CtrlStatusDot.Fill = Br '#4EC97A'
+      $u.CtrlStatusText.Text = "{0}{1} $([char]0xB7) {2} $([char]0xB7) {3}%{4}" -f (L 'Connected'), $cntTxt, $tr, $bat, $boltTxt
+      if ($u.CtrlFactDot) { $u.CtrlFactDot.Fill = Br '#4EC97A' }
+      if ($u.CtrlFactState) { $u.CtrlFactState.Text = "{0}{1}" -f (L 'Connected'), $cntTxt }
+      if ($u.CtrlFactConn) { $u.CtrlFactConn.Text = $tr }
+      if ($u.CtrlFactBat) { $u.CtrlFactBat.Text = "{0} %" -f $bat }
+      if ($u.CtrlFactBolt) { $u.CtrlFactBolt.Visibility = if ($isChg) { 'Visible' } else { 'Collapsed' } }
+      if ($u.CtrlFactChg) { $u.CtrlFactChg.Visibility = if ($isChg) { 'Visible' } else { 'Collapsed' }; $u.CtrlFactChg.Text = L 'Charging' }
+      if ($u.CtrlBatBar) {
+        $u.CtrlBatBar.Width = [Math]::Max(4, [int](140.0 * $bat / 100.0))
+        $u.CtrlBatBar.Background = Br $(if ($isChg) { '#E8A33D' } elseif ($bat -le 20) { '#E05A5A' } else { '#4EC97A' })
+      }
+      $curRgb = ([int]$st.CurrentRgb) -band 0xFFFFFF
+      $hex = '#{0:X6}' -f $curRgb
+      if ($script:CtrlMode -ne 1) {
+        $u.CtrlPreviewDot.Background = Br $hex
+        $u.CtrlHexText.Text = $hex
+      }
+      if ([int]$st.GameModeActive -ne 0) {
+        $gm = if ($st.ActiveGameExe) { [string]$st.ActiveGameExe } else { 'Game' }
+        $u.CtrlDesktopState.Text = "{0} ({1})" -f (L 'Game Mode'), $gm
+        $u.CtrlDesktopState.Foreground = Br '#66B0FF'
+      } elseif (-not $script:CtrlDesktop -or [int]$st.DesktopActive -eq 0) {
+        $u.CtrlDesktopState.Text = L 'Off'
+        $u.CtrlDesktopState.Foreground = Br '#8A8A85'
+      } else {
+        $u.CtrlDesktopState.Text = L 'Active'
+        $u.CtrlDesktopState.Foreground = Br '#4EC97A'
+      }
+    } else {
+      $u.CtrlStatusDot.Fill = Br '#7A7A75'
+      $u.CtrlStatusText.Text = L 'Not connected'
+      if ($u.CtrlFactDot) { $u.CtrlFactDot.Fill = Br '#7A7A75' }
+      if ($u.CtrlFactState) { $u.CtrlFactState.Text = L 'Disconnected' }
+      if ($u.CtrlFactConn) { $u.CtrlFactConn.Text = '-' }
+      if ($u.CtrlFactBat) { $u.CtrlFactBat.Text = '-' }
+      if ($u.CtrlFactBolt) { $u.CtrlFactBolt.Visibility = 'Collapsed' }
+      if ($u.CtrlFactChg) { $u.CtrlFactChg.Visibility = 'Collapsed' }
+      if ($u.CtrlBatBar) { $u.CtrlBatBar.Width = 0 }
+      $u.CtrlDesktopState.Text = if ($script:CtrlDesktop) { L 'Ready' } else { L 'Off' }
+      $u.CtrlDesktopState.Foreground = Br $(if ($script:CtrlDesktop) { '#8A8A85' } else { '#7A7A75' })
+    }
+  } catch { }
+}
+function Set-CtrlWheelFromScreen {
+  try {
+    $cp = [System.Windows.Forms.Cursor]::Position
+    $pt = $u.CtrlWheel.PointFromScreen([System.Windows.Point]::new($cp.X, $cp.Y))
+    $x = $pt.X - $script:CtrlWheelR; $y = $pt.Y - $script:CtrlWheelR
+    $r = [Math]::Sqrt($x * $x + $y * $y); $max = $script:CtrlWheelR - 6.0
+    if ($r -gt $max) { $x = $x * $max / $r; $y = $y * $max / $r; $r = $max }
+    $sat = [Math]::Min(1.0, $r / $max)
+    $ang = ([Math]::Atan2($y, $x) * 180.0 / [Math]::PI + 360.0) % 360.0
+    $rgb = Convert-HsvToRgb $ang $sat 1.0
+    $val = ($rgb[0] -shl 16) -bor ($rgb[1] -shl 8) -bor $rgb[2]
+    $changed = ($val -ne $script:CtrlRgb -or $script:CtrlMode -ne 1)
+    $script:CtrlRgb = $val; $script:CtrlMode = 1
+    if ($changed) { Update-ControllerUi; Save-ControllerConfig }
+  } catch { }
+}
+$script:CtrlWheelDrag = New-Object System.Windows.Threading.DispatcherTimer([System.Windows.Threading.DispatcherPriority]::Input)
+$script:CtrlWheelDrag.Interval = [TimeSpan]::FromMilliseconds(24)
+$script:CtrlWheelDrag.Add_Tick({
+  if ([System.Windows.Forms.Control]::MouseButtons -band [System.Windows.Forms.MouseButtons]::Left) { Set-CtrlWheelFromScreen }
+  else { $script:CtrlWheelDrag.Stop(); Save-ControllerConfig }
+})
+if ($u.CtrlWheel) {
+  $u.CtrlWheel.Add_PreviewMouseLeftButtonDown({ $_.Handled = $true; Set-CtrlWheelFromScreen; $script:CtrlWheelDrag.Start() })
+}
+if ($u.CtrlModeDefault) { $u.CtrlModeDefault.Add_Click({ $script:CtrlMode = 0; Update-ControllerUi; Save-ControllerConfig }) }
+if ($u.CtrlModeStatic)  { $u.CtrlModeStatic.Add_Click({  $script:CtrlMode = 1; Update-ControllerUi; Save-ControllerConfig }) }
+if ($u.CtrlModeFlow)    { $u.CtrlModeFlow.Add_Click({    $script:CtrlMode = 2; Update-ControllerUi; Save-ControllerConfig }) }
+foreach ($swName in 'CtrlSwIce','CtrlSwBlue','CtrlSwCyan','CtrlSwGreen','CtrlSwGold','CtrlSwRed','CtrlSwPurple','CtrlSwWhite') {
+  if ($u[$swName]) {
+    $u[$swName].Add_Click({
+      param($s, $e)
+      $hx = ([string]$s.Tag).TrimStart('#')
+      $script:CtrlRgb = [Convert]::ToInt32($hx, 16)
+      $script:CtrlMode = 1
+      Update-ControllerUi; Save-ControllerConfig
+    })
+  }
+}
+if ($u.CtrlBrightSlider) {
+  $u.CtrlBrightSlider.Add_ValueChanged({
+    if ($script:CtrlLoading) { return }
+    $script:CtrlBright = [int][Math]::Round($u.CtrlBrightSlider.Value)
+    $u.CtrlBrightPct.Text = '{0} %' -f $script:CtrlBright
+    Save-ControllerConfig
+  })
+}
+if ($u.CtrlSpeedSlider) {
+  $u.CtrlSpeedSlider.Add_ValueChanged({
+    if ($script:CtrlLoading) { return }
+    $script:CtrlSpeed = [int][Math]::Round($u.CtrlSpeedSlider.Value)
+    $u.CtrlSpeedPct.Text = '{0} %' -f $script:CtrlSpeed
+    if ($script:CtrlMode -ne 2) { $script:CtrlMode = 2; Update-ControllerUi }
+    Save-ControllerConfig
+  })
+}
+if ($u.CtrlSensSlider) {
+  $u.CtrlSensSlider.Add_ValueChanged({
+    if ($script:CtrlLoading) { return }
+    $script:CtrlSens = [int][Math]::Round($u.CtrlSensSlider.Value)
+    $u.CtrlSensPct.Text = '{0} %' -f $script:CtrlSens
+    Save-ControllerConfig
+  })
+}
+if ($u.CtrlDesktopToggle) {
+  $u.CtrlDesktopToggle.Add_Click({
+    if ($script:CtrlLoading) { return }
+    $script:CtrlDesktop = [bool]$u.CtrlDesktopToggle.IsChecked
+    Save-ControllerConfig
+    Update-ControllerLive
+  })
+}
+$script:CtrlLiveTimer = New-Object System.Windows.Threading.DispatcherTimer
+$script:CtrlLiveTimer.Interval = [TimeSpan]::FromMilliseconds(450)
+$script:CtrlLiveTimer.Add_Tick({
+  if ($u.PageController -and $u.PageController.Visibility -eq 'Visible') { Update-ControllerLive }
+})
+$script:CtrlLiveTimer.Start()
+Load-ControllerUi
+Ensure-PswControllerRunning
 $u.StatusBanner.Add_PreviewMouseLeftButtonDown({ $_.Handled = $true })
 $u.StatusBanner.Add_MouseLeftButtonUp({ Show-Page 'Health' })
 if ($u.OverviewScanBtn) { $u.OverviewScanBtn.Add_Click({ Start-Check }) }

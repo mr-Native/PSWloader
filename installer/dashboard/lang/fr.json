@@ -2,7 +2,7 @@
   "_meta": {
     "language": "Français",
     "code": "fr",
-    "version": "v1.4-PRE2.2"
+    "version": "v1.4-PRE3"
   },
   "Overview": "Aperçu",
   "Power & Fan": "Alimentation et ventilateur",
@@ -776,5 +776,31 @@
   "Native USB UASP mode (experimental)": "Mode UASP USB natif (expérimental)",
   "Default is safe Bulk-Only (BOT). Only enable this to test faster speeds; some USB bridges may crash or corrupt data under load (requires restart).": "Le mode sécurisé Bulk-Only (BOT) est utilisé par défaut. Activez cette option uniquement pour tester plus de débit ; certains boîtiers USB peuvent planter ou corrompre des données sous charge (redémarrage requis).",
   "CPU cores": "Cœurs CPU",
-  "USB disks run Bulk-Only (automatic fallback after a UASP error).": "Les disques USB utilisent Bulk-Only (basculement automatique après une erreur UASP)."
+  "USB disks run Bulk-Only (automatic fallback after a UASP error).": "Les disques USB utilisent Bulk-Only (basculement automatique après une erreur UASP).",
+  "Controller": "Manette",
+  "Waiting for DualSense (press PS button)": "En attente de DualSense (appuyez sur PS)",
+  "DUALSENSE LIGHTBAR & RGB SPECTRUM": "BARRE LUMINEUSE DUALSENSE & SPECTRE RGB",
+  "Static": "Statique",
+  "RGB Flow": "RGB Flow",
+  "Synced live with the PS5 Console Light (Ice blue default).": "Synchronisé en direct avec la LED de la console PS5 (Bleu glacé par défaut).",
+  "Pick any colour from the full RGB spectrum with live preview on the DualSense.": "Choisissez n'importe quelle couleur du spectre RGB avec aperçu en direct sur la DualSense.",
+  "Dynamic full-spectrum RGB Flow across all colours. Adjust flow speed below.": "Défilement RGB dynamique sur tout le spectre. Réglez la vitesse ci-dessous.",
+  "Quick colours": "Couleurs rapides",
+  "RGB Flow speed": "Vitesse RGB Flow",
+  "Smooth continuous transition across the full RGB spectrum.": "Transition fluide et continue sur tout le spectre RGB.",
+  "WINDOWS DESKTOP CONTROL": "CONTRÔLE DU BUREAU WINDOWS",
+  "Control Windows with Touchpad, Sticks and Buttons. Pauses automatically when a game starts so games receive pure native DualSense input.": "Contrôlez Windows au pavé tactile, sticks et boutons. Se met en pause automatiquement en jeu.",
+  "Cursor sensitivity": "Sensibilité du curseur",
+  "Connected": "Connecté",
+  "Game Mode": "Mode jeu",
+  "Not connected": "Non connecté",
+  "Disconnected": "Déconnecté",
+  "CONNECTION": "CONNEXION",
+  "BATTERY": "BATTERIE",
+  "Charging": "En charge",
+  "LIGHTBAR": "BARRE LUMINEUSE",
+  "Managed externally": "Géré en externe",
+  "Paused": "En pause",
+  "Green": "Vert",
+  "Red": "Rouge"
 }

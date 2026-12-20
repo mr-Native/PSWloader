@@ -406,11 +406,10 @@ try {
   if ($btCanHeal) {
     try {
       $btBad = @(Get-CimInstance Win32_PnPEntity -Filter 'ConfigManagerErrorCode=10' -ErrorAction SilentlyContinue |
-        Where-Object { $_.Service -eq 'ps5btx' -or $_.PNPDeviceID -match 'VEN_104D&DEV_9102' }) | Select-Object -First 1
+        Where-Object { $_.Service -eq 'ps5btx' -or $_.PNPDeviceID -match 'VEN_104D&DEV_9108' }) | Select-Object -First 1
       if ($btBad) {
-        & pnputil.exe /restart-device "$($btBad.PNPDeviceID)" 2>&1 | Out-Null
         $btHealedAt = (Get-Date).ToString('o')
-        W "$(T $now) BT    self-heal: Code 10 on $($btBad.Name) -> restarted $($btBad.PNPDeviceID) (exit $LASTEXITCODE)"
+        W "$(T $now) BT    self-heal skipped: Salina 104D:9108 ($($btBad.PNPDeviceID)) has Code 10 (live pnputil restart unsafe on Salina; ps5btx handles recovery internally)"
       }
     } catch { }
   }

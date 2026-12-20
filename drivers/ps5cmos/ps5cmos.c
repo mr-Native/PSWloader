@@ -1,4 +1,9 @@
 /*
+ * ps5cmos v1.7 - v1.7: fix boot priority-inversion hang caused by v1.6 spawning up to 64 realtime priority-29
+ *   watch threads scanning cpuz100..299 every 5 ms for 5 s on every loaded boot driver. Filter out standard
+ *   Windows/PS5 system driver directories via ps5cmos-filter.h (always allowing "cpuz" and temp paths), drop
+ *   watch_thread priority to dynamic LOW_REALTIME_PRIORITY-4 (12) with 10 ms poll and g_watching cap 4, probe
+ *   cpuz150..199 first, and defer sweep_thread by 15 s at LOW_PRIORITY+1 with a 500 ms interval.
  * ps5cmos v1.6 - v1.6: high-resolution kernel timers (0.5 ms tick enabled by ps5wifi/games) made the 200-iteration
  *   watch_thread timeout expire in ~100 ms before IopLoadDriver finished creating \Driver\cpuz168 on 26H2, leaving
  *   3DMark SystemInfo (FMSIScan.exe / cpuidsdk.dll) spinning on RTC Status A forever. watch_thread now uses monotonic
@@ -44,6 +49,7 @@
  */
 #include <ntddk.h>
 #include "rtc-emu.h"
+#include "ps5cmos-filter.h"
 
 #define CPUZ_READ_B  0x9C402480u
 #define CPUZ_READ_W  0x9C402484u
@@ -107,7 +113,7 @@ static NTSTATUS ctl(PIRP irp, PIO_STACK_LOCATION s)
     if (s->MajorFunction == IRP_MJ_DEVICE_CONTROL && s->Parameters.DeviceIoControl.IoControlCode == IOCTL_PS5CMOS_STATS &&
         s->Parameters.DeviceIoControl.OutputBufferLength >= 9 * sizeof(ULONG)) {
         ULONG *o = (ULONG *)irp->AssociatedIrp.SystemBuffer;
-        o[0] = 0x36314D43u; o[1] = g_filter != NULL; o[2] = (ULONG)g_reads; o[3] = (ULONG)g_writes; o[4] = (ULONG)g_dropped;
+        o[0] = 0x37314D43u; o[1] = g_filter != NULL; o[2] = (ULONG)g_reads; o[3] = (ULONG)g_writes; o[4] = (ULONG)g_dropped;
         o[5] = (ULONG)g_passed; o[6] = (ULONG)g_index; o[7] = (ULONG)g_attaches; o[8] = (ULONG)g_detaches;
         return done(irp, STATUS_SUCCESS, 9 * sizeof(ULONG));
     }
@@ -214,10 +220,10 @@ typedef struct { PVOID base; } WATCH;
 static KSTART_ROUTINE watch_thread;
 static KSTART_ROUTINE sweep_thread;
 /* \Driver\cpuz<NNN> whose image is exactly 'base' (the image that was just loaded), or NULL */
-static PDRIVER_OBJECT find_cpuz(PVOID base)   /* base NULL: any live loaded cpuz100..299 */
+static PDRIVER_OBJECT find_cpuz_range(PVOID base, ULONG lo, ULONG hi)
 {
     WCHAR buf[24]; UNICODE_STRING n;
-    for (ULONG v = 100; v <= 299; v++) {
+    for (ULONG v = lo; v <= hi; v++) {
         PDRIVER_OBJECT cz = NULL;
         RtlCopyMemory(buf, L"\\Driver\\cpuz", 12 * sizeof(WCHAR));
         buf[12] = (WCHAR)(L'0' + v / 100); buf[13] = (WCHAR)(L'0' + (v / 10) % 10); buf[14] = (WCHAR)(L'0' + v % 10); buf[15] = 0;
@@ -232,13 +238,22 @@ static PDRIVER_OBJECT find_cpuz(PVOID base)   /* base NULL: any live loaded cpuz
     }
     return NULL;
 }
+static PDRIVER_OBJECT find_cpuz(PVOID base)   /* base NULL: any live loaded cpuz100..299 (probe 150..199 first) */
+{
+    PDRIVER_OBJECT cz = find_cpuz_range(base, 150, 199);
+    if (cz != NULL) return cz;
+    cz = find_cpuz_range(base, 100, 149);
+    if (cz != NULL) return cz;
+    return find_cpuz_range(base, 200, 299);
+}
 static void watch_thread(PVOID ctx)
 {
     WATCH *w = (WATCH *)ctx; LARGE_INTEGER delay; NTSTATUS st = STATUS_TIMEOUT; ULONG found = 0;
     ULONGLONG start_100ns = KeQueryInterruptTime();
-    delay.QuadPart = -50000;                   /* 5 ms */
-    KeSetPriorityThread(KeGetCurrentThread(), HIGH_PRIORITY - 2);
+    delay.QuadPart = -100000;                  /* 10 ms */
+    KeSetPriorityThread(KeGetCurrentThread(), LOW_REALTIME_PRIORITY - 4); /* dynamic priority 12: never starve IopLoadDriver */
     for (;;) {
+        if (g_filter != NULL) { st = STATUS_ALREADY_REGISTERED; break; }
         ULONGLONG elapsed_100ns = KeQueryInterruptTime() - start_100ns;
         PDRIVER_OBJECT cz = find_cpuz(w->base);
         if (cz != NULL) {
@@ -263,7 +278,10 @@ static void sweep_thread(PVOID ctx)
 {
     LARGE_INTEGER delay;
     UNREFERENCED_PARAMETER(ctx);
-    delay.QuadPart = -1000000;                 /* 100 ms fallback sweep when unattached */
+    KeSetPriorityThread(KeGetCurrentThread(), LOW_PRIORITY + 1);
+    delay.QuadPart = -150000000LL;             /* 15 s initial delay so boot never touches \Driver lock */
+    KeDelayExecutionThread(KernelMode, FALSE, &delay);
+    delay.QuadPart = -5000000LL;               /* 500 ms fallback sweep when unattached */
     for (;;) {
         if (g_filter == NULL) {
             PDRIVER_OBJECT cz = find_cpuz(NULL);
@@ -281,9 +299,12 @@ static void sweep_thread(PVOID ctx)
 }
 static void load_image(PUNICODE_STRING full, HANDLE pid, PIMAGE_INFO info)
 {
-    UNREFERENCED_PARAMETER(full);
     if (pid != NULL || info == NULL || !info->SystemModeImage || info->ImageBase == NULL) return;
-    if (InterlockedIncrement(&g_watching) > 64) { InterlockedDecrement(&g_watching); return; }
+    if (full != NULL && full->Buffer != NULL && full->Length > 0 &&
+        !ps5cmos_should_watch_path((const uint16_t *)full->Buffer, (size_t)(full->Length / sizeof(WCHAR)))) {
+        return;
+    }
+    if (InterlockedIncrement(&g_watching) > 4) { InterlockedDecrement(&g_watching); return; }
     WATCH *w = (WATCH *)ExAllocatePoolWithTag(NonPagedPoolNx, sizeof(WATCH), PS5CMOS_TAG);
     if (w == NULL) { InterlockedDecrement(&g_watching); return; }
     w->base = info->ImageBase;
@@ -308,9 +329,9 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT drv, PUNICODE_STRING reg)
     g_ctl->Flags &= ~DO_DEVICE_INITIALIZING;
     st = PsSetLoadImageNotifyRoutine(load_image);
     if (!NT_SUCCESS(st)) { IoDeleteSymbolicLink(&link); IoDeleteDevice(g_ctl); return st; }
-    /* a CPUID driver may already be running (loaded before us): attach to it once, plus keep 100 ms fallback sweep */
+    /* a CPUID driver may already be running (loaded before us): attach to it once, plus keep 500 ms deferred fallback sweep */
     { PDRIVER_OBJECT cz = find_cpuz(NULL); if (cz != NULL) { attach(cz); ObDereferenceObject(cz); } }
     if (NT_SUCCESS(PsCreateSystemThread(&sw, THREAD_ALL_ACCESS, NULL, NULL, NULL, sweep_thread, NULL))) ZwClose(sw);
-    DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "ps5cmos v1.6: RTC compatibility layer armed\n");
+    DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "ps5cmos v1.7: RTC compatibility layer armed\n");
     return STATUS_SUCCESS;
 }

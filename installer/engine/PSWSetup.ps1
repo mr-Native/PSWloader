@@ -1187,6 +1187,16 @@ $Comp.Tasks = @{ Default = $true; Phase = 2   # one boot-confirm task instead of
     Install-PayloadFile Tasks 'scripts/ps5-postboot.ps1' 'C:\ps5-work\ps5-postboot.ps1' | Out-Null
     if (Get-PayloadEntry 'scripts/PSWBluetoothSync.ps1') {
       Install-PayloadFile Tasks 'scripts/PSWBluetoothSync.ps1' 'C:\ps5-work\PSWBluetoothSync.ps1' | Out-Null
+      try {
+        $bthSvc = Get-Service -Name 'bthserv' -ErrorAction SilentlyContinue
+        if ($bthSvc) {
+          if ($bthSvc.StartType -ne 'Automatic') { Set-Service -Name 'bthserv' -StartupType Automatic -ErrorAction SilentlyContinue }
+          if ($bthSvc.Status -ne 'Running') { Start-Service -Name 'bthserv' -ErrorAction SilentlyContinue }
+        }
+      } catch { }
+      $tBt = New-ScheduledTaskTrigger -AtStartup
+      Register-Task Tasks 'PSW-BluetoothSync' (New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\ps5-work\PSWBluetoothSync.ps1') $tBt `
+        (New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries)
     }
     $t1 = New-ScheduledTaskTrigger -AtLogOn; $t1.Delay = 'PT20S'; $t2 = New-ScheduledTaskTrigger -AtStartup; $t2.Delay = 'PT30S'
     Remove-LegacyTask 'PS5-BootConfirm'
@@ -1335,6 +1345,7 @@ $Comp.BootMenu = @{ Default = $true; Phase = 2   # v0.5.5: Start-menu entry "PSW
 # (writable for administrators only); their results go to C:\ProgramData\PSWloader\dashboard (users read only).
 $DashFiles = @(@('PSWDashboard.ps1', 'tools/dashboard/PSWDashboard.ps1'), @('PSWLang.ps1', 'tools/dashboard/PSWLang.ps1'),
                @('PSWOverlay.exe', 'tools/dashboard/PSWOverlay.exe'),
+               @('PSWController.exe', 'tools/dashboard/PSWController.exe'),
                @('PSWFix.ps1', 'tools/dashboard/PSWFix.ps1'),
                @('PSWPowerApply.ps1', 'tools/dashboard/PSWPowerApply.ps1'), @('PSWDisplay.ps1', 'tools/dashboard/PSWDisplay.ps1'),
                @('PSWSelfCheck.ps1', 'tools/selfcheck/PSWSelfCheck.ps1'), @('psw-welcome.ps1', 'scripts/psw-welcome.ps1'),
@@ -1354,11 +1365,18 @@ $Comp.Dashboard = @{ Default = $true; Phase = 2
     $r.WindowHelper = Test-Path -LiteralPath "$pf\PswDwm.dll"
     $r.NoOldEntries = -not (@($DashOld | Where-Object { Test-Path -LiteralPath $_ }).Count)
     $r.Autostart = [string](Get-RegValue $DashRun 'PSWloader Dashboard') -match '-Autostart'
+    $r.ControllerAutostart = [string](Get-RegValue $DashRun 'PSWloader Controller') -match 'PSWController\.exe'
     $chkT = Get-ScheduledTask -TaskName 'PSWloader Check' -ErrorAction SilentlyContinue
     $r.CheckFastStart = [bool]($chkT -and (@($chkT.Triggers | Where-Object { $_.CimClass.CimClassName -eq 'MSFT_TaskBootTrigger' -and $_.Delay -eq 'PT10S' }).Count -gt 0))
     $r }
   Install = {
     $pf = "$env:ProgramFiles\PSWloader"; $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"; $dd = "$Data\dashboard"
+    if (Get-Process -Name 'PSWController' -ErrorAction SilentlyContinue) {
+      try { if (Test-Path -LiteralPath "$pf\PSWController.exe") { Start-Process -FilePath "$pf\PSWController.exe" -ArgumentList '--stop' -WindowStyle Hidden -ErrorAction SilentlyContinue } } catch { }
+      Start-Sleep -Milliseconds 250
+      Get-Process -Name 'PSWController' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+      Start-Sleep -Milliseconds 150
+    }
     foreach ($f in $DashFiles) { if (Get-PayloadEntry $f[1]) { Install-PayloadFile Dashboard $f[1] "$pf\$($f[0])" | Out-Null } }
     foreach ($need in 'PSWDashboard.ps1', 'PSWSelfCheck.ps1', 'PSWFix.ps1') { if (-not (Test-Path -LiteralPath "$pf\$need")) { throw "the package does not carry $need" } }
     # the windows' few native calls, compiled once into PswDwm.dll (text taken from the installed Dashboard, so both always
@@ -1439,6 +1457,9 @@ $Comp.Dashboard = @{ Default = $true; Phase = 2
     # v0.6.4: autostart for every account; the Dashboard itself ends at once when autostart is turned off (HKCU\Software\PSWloader
     # DashboardAutostart = 0, switch under Tools) and waits until the first-sign-in welcome window is closed
     [void](Set-RegValue Dashboard $DashRun 'PSWloader Dashboard' "`"$env:SystemRoot\System32\conhost.exe`" --headless `"$ps`" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$pf\PSWDashboard.ps1`" -Autostart" 'String')
+    if (Test-Path -LiteralPath "$pf\PSWController.exe") {
+      [void](Set-RegValue Dashboard $DashRun 'PSWloader Controller' "`"$pf\PSWController.exe`"" 'String')
+    }
     if ($PSCmdlet.ShouldProcess('PSWloader Check', 'first check')) { Start-ScheduledTask -TaskName 'PSWloader Check' -ErrorAction SilentlyContinue }
   }
 }
