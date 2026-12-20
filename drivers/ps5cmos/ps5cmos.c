@@ -1,4 +1,11 @@
 /*
+ * ps5cmos v1.6 - v1.6: high-resolution kernel timers (0.5 ms tick enabled by ps5wifi/games) made the 200-iteration
+ *   watch_thread timeout expire in ~100 ms before IopLoadDriver finished creating \Driver\cpuz168 on 26H2, leaving
+ *   3DMark SystemInfo (FMSIScan.exe / cpuidsdk.dll) spinning on RTC Status A forever. watch_thread now uses monotonic
+ *   KeQueryInterruptTime() deadlines (5 s for \Driver\cpuz100..299 object creation, 15 s for DeviceObject attach),
+ *   g_watching cap is raised from 8 to 64, and a lightweight 100 ms background sweep_thread guarantees attachment even
+ *   if load_image raced or cpuz stayed resident across scans while ignoring unloading drivers (DRVO_UNLOAD_INVOKED /
+ *   DOE_UNLOAD_PENDING).
  * ps5cmos v1.5 - v1.5: a service stop could hang
  *   in STOP_PENDING: with a device attached the I/O manager defers the unload (DOE_UNLOAD_PENDING in the target
  *   device's DEVOBJ_EXTENSION, no DriverUnload, so no DRVO_UNLOAD_INVOKED). The monitor now also detaches on
@@ -100,7 +107,7 @@ static NTSTATUS ctl(PIRP irp, PIO_STACK_LOCATION s)
     if (s->MajorFunction == IRP_MJ_DEVICE_CONTROL && s->Parameters.DeviceIoControl.IoControlCode == IOCTL_PS5CMOS_STATS &&
         s->Parameters.DeviceIoControl.OutputBufferLength >= 9 * sizeof(ULONG)) {
         ULONG *o = (ULONG *)irp->AssociatedIrp.SystemBuffer;
-        o[0] = 0x35314D43u; o[1] = g_filter != NULL; o[2] = (ULONG)g_reads; o[3] = (ULONG)g_writes; o[4] = (ULONG)g_dropped;
+        o[0] = 0x36314D43u; o[1] = g_filter != NULL; o[2] = (ULONG)g_reads; o[3] = (ULONG)g_writes; o[4] = (ULONG)g_dropped;
         o[5] = (ULONG)g_passed; o[6] = (ULONG)g_index; o[7] = (ULONG)g_attaches; o[8] = (ULONG)g_detaches;
         return done(irp, STATUS_SUCCESS, 9 * sizeof(ULONG));
     }
@@ -183,7 +190,7 @@ static NTSTATUS attach(PDRIVER_OBJECT cz)
 {
     PDEVICE_OBJECT target = cz->DeviceObject, me = NULL; NTSTATUS st; HANDLE th;
     if (target == NULL) return STATUS_DEVICE_NOT_READY;
-    if (cz->Flags & DRVO_UNLOAD_INVOKED) return STATUS_DELETE_PENDING;
+    if ((cz->Flags & DRVO_UNLOAD_INVOKED) || unload_pending(target)) return STATUS_DELETE_PENDING;
     ExAcquireFastMutex(&g_attach_lock);
     if (g_filter != NULL) { ExReleaseFastMutex(&g_attach_lock); return STATUS_ALREADY_REGISTERED; }
     st = IoCreateDevice(g_drv, sizeof(EXT), NULL, target->DeviceType, target->Characteristics, FALSE, &me);
@@ -205,16 +212,21 @@ static NTSTATUS attach(PDRIVER_OBJECT cz)
 }
 typedef struct { PVOID base; } WATCH;
 static KSTART_ROUTINE watch_thread;
+static KSTART_ROUTINE sweep_thread;
 /* \Driver\cpuz<NNN> whose image is exactly 'base' (the image that was just loaded), or NULL */
-static PDRIVER_OBJECT find_cpuz(PVOID base)   /* base NULL: any loaded cpuz1NN */
+static PDRIVER_OBJECT find_cpuz(PVOID base)   /* base NULL: any live loaded cpuz100..299 */
 {
     WCHAR buf[24]; UNICODE_STRING n;
-    for (ULONG v = 100; v <= 199; v++) {
+    for (ULONG v = 100; v <= 299; v++) {
         PDRIVER_OBJECT cz = NULL;
         RtlCopyMemory(buf, L"\\Driver\\cpuz", 12 * sizeof(WCHAR));
         buf[12] = (WCHAR)(L'0' + v / 100); buf[13] = (WCHAR)(L'0' + (v / 10) % 10); buf[14] = (WCHAR)(L'0' + v % 10); buf[15] = 0;
         RtlInitUnicodeString(&n, buf);
         if (!NT_SUCCESS(ObReferenceObjectByName(&n, OBJ_CASE_INSENSITIVE, NULL, 0, *IoDriverObjectType, KernelMode, NULL, (PVOID *)&cz))) continue;
+        if ((cz->Flags & DRVO_UNLOAD_INVOKED) || (cz->DeviceObject != NULL && unload_pending(cz->DeviceObject))) {
+            ObDereferenceObject(cz);
+            continue;
+        }
         if (base == NULL || cz->DriverStart == base) return cz;
         ObDereferenceObject(cz);
     }
@@ -223,17 +235,22 @@ static PDRIVER_OBJECT find_cpuz(PVOID base)   /* base NULL: any loaded cpuz1NN *
 static void watch_thread(PVOID ctx)
 {
     WATCH *w = (WATCH *)ctx; LARGE_INTEGER delay; NTSTATUS st = STATUS_TIMEOUT; ULONG found = 0;
-    delay.QuadPart = -10000;                   /* 1 ms */
+    ULONGLONG start_100ns = KeQueryInterruptTime();
+    delay.QuadPart = -50000;                   /* 5 ms */
     KeSetPriorityThread(KeGetCurrentThread(), HIGH_PRIORITY - 2);
-    for (ULONG i = 0; i < 3000; i++) {         /* <= ~3 s with a 1 ms timer, longer with a coarse one */
+    for (;;) {
+        ULONGLONG elapsed_100ns = KeQueryInterruptTime() - start_100ns;
         PDRIVER_OBJECT cz = find_cpuz(w->base);
         if (cz != NULL) {
             found = 1;
             st = cz->DeviceObject ? attach(cz) : STATUS_DEVICE_NOT_READY;
             ObDereferenceObject(cz);
             if (st != STATUS_DEVICE_NOT_READY) break;
-        } else if (i > 200 && !found) {        /* 200 ms after the load and still no cpuz driver object: not a CPUID image */
+            if (elapsed_100ns > 150000000ULL) { st = STATUS_TIMEOUT; break; }      /* 15 s wall-clock for DeviceObject */
+        } else if (!found && elapsed_100ns > 50000000ULL) {                        /* 5 s wall-clock for \Driver\cpuzNNN */
             st = STATUS_NOT_FOUND; break;
+        } else if (found) {
+            st = STATUS_NOT_FOUND; break;                                          /* unloaded before creating device */
         }
         KeDelayExecutionThread(KernelMode, FALSE, &delay);
     }
@@ -242,11 +259,31 @@ static void watch_thread(PVOID ctx)
     InterlockedDecrement(&g_watching);
     PsTerminateSystemThread(STATUS_SUCCESS);
 }
+static void sweep_thread(PVOID ctx)
+{
+    LARGE_INTEGER delay;
+    UNREFERENCED_PARAMETER(ctx);
+    delay.QuadPart = -1000000;                 /* 100 ms fallback sweep when unattached */
+    for (;;) {
+        if (g_filter == NULL) {
+            PDRIVER_OBJECT cz = find_cpuz(NULL);
+            if (cz != NULL) {
+                if (cz->DeviceObject != NULL) {
+                    NTSTATUS st = attach(cz);
+                    if (NT_SUCCESS(st))
+                        DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "ps5cmos: sweep attached to CPUID driver at %p\n", cz->DriverStart);
+                }
+                ObDereferenceObject(cz);
+            }
+        }
+        KeDelayExecutionThread(KernelMode, FALSE, &delay);
+    }
+}
 static void load_image(PUNICODE_STRING full, HANDLE pid, PIMAGE_INFO info)
 {
     UNREFERENCED_PARAMETER(full);
     if (pid != NULL || info == NULL || !info->SystemModeImage || info->ImageBase == NULL) return;
-    if (InterlockedIncrement(&g_watching) > 8) { InterlockedDecrement(&g_watching); return; }
+    if (InterlockedIncrement(&g_watching) > 64) { InterlockedDecrement(&g_watching); return; }
     WATCH *w = (WATCH *)ExAllocatePoolWithTag(NonPagedPoolNx, sizeof(WATCH), PS5CMOS_TAG);
     if (w == NULL) { InterlockedDecrement(&g_watching); return; }
     w->base = info->ImageBase;
@@ -259,7 +296,7 @@ static void load_image(PUNICODE_STRING full, HANDLE pid, PIMAGE_INFO info)
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT drv, PUNICODE_STRING reg)
 {
-    UNICODE_STRING ctlname, link; NTSTATUS st;
+    UNICODE_STRING ctlname, link; NTSTATUS st; HANDLE sw;
     UNREFERENCED_PARAMETER(reg);
     g_drv = drv;
     ExInitializeFastMutex(&g_attach_lock);
@@ -271,8 +308,9 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT drv, PUNICODE_STRING reg)
     g_ctl->Flags &= ~DO_DEVICE_INITIALIZING;
     st = PsSetLoadImageNotifyRoutine(load_image);
     if (!NT_SUCCESS(st)) { IoDeleteSymbolicLink(&link); IoDeleteDevice(g_ctl); return st; }
-    /* a CPUID driver may already be running (loaded before us): attach to it once */
+    /* a CPUID driver may already be running (loaded before us): attach to it once, plus keep 100 ms fallback sweep */
     { PDRIVER_OBJECT cz = find_cpuz(NULL); if (cz != NULL) { attach(cz); ObDereferenceObject(cz); } }
-    DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "ps5cmos v1.5: RTC compatibility layer armed\n");
+    if (NT_SUCCESS(PsCreateSystemThread(&sw, THREAD_ALL_ACCESS, NULL, NULL, NULL, sweep_thread, NULL))) ZwClose(sw);
+    DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "ps5cmos v1.6: RTC compatibility layer armed\n");
     return STATUS_SUCCESS;
 }

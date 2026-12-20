@@ -271,6 +271,32 @@ try {
     }
   } catch { L "hiber-guard: $($_.Exception.Message)" }
 
+  # v1.4-PRE2.2: Ensure connected EDID monitors/TVs carry their real VESA EDID display name instead of "Generic PnP Monitor"
+  try {
+    $hwNames = 'C:\ps5-work\set-hw-names.ps1'
+    if (Test-Path -LiteralPath $hwNames) {
+      $needMonName = $false
+      foreach ($hw in @(Get-ChildItem -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Enum\DISPLAY' -ErrorAction SilentlyContinue)) {
+        foreach ($inst in @(Get-ChildItem -LiteralPath $hw.PSPath -ErrorAction SilentlyContinue)) {
+          $ed = (Get-ItemProperty -LiteralPath "$($inst.PSPath)\Device Parameters" -Name EDID -ErrorAction SilentlyContinue).EDID
+          if ($ed -isnot [byte[]] -or $ed.Length -lt 128) { continue }
+          $md = (Get-ItemProperty -LiteralPath $inst.PSPath -Name Driver -ErrorAction SilentlyContinue).Driver
+          $mc = if ($md) { "HKLM:\SYSTEM\CurrentControlSet\Control\Class\$md" } else { '' }
+          $ip = if ($mc -and (Test-Path -LiteralPath $mc)) { [string](Get-ItemProperty -LiteralPath $mc -Name InfPath -ErrorAction SilentlyContinue).InfPath } else { '' }
+          if ($ip -and $ip -ine 'monitor.inf' -and -not (Test-Path 'HKLM:\SOFTWARE\PS5Names\OrigMonitors')) { continue }
+          $fn = [string](Get-ItemProperty -LiteralPath $inst.PSPath -Name FriendlyName -ErrorAction SilentlyContinue).FriendlyName
+          $dd = if ($mc -and (Test-Path -LiteralPath $mc)) { [string](Get-ItemProperty -LiteralPath $mc -Name DriverDesc -ErrorAction SilentlyContinue).DriverDesc } else { $fn }
+          if ([string]::IsNullOrWhiteSpace($fn) -or $fn -match '^(?i)(@monitor\.inf|Generic\b)' -or $dd -ne $fn) { $needMonName = $true; break }
+        }
+        if ($needMonName) { break }
+      }
+      if ($needMonName) {
+        & $hwNames -Mode apply *>$null
+        L 'display: applied EDID monitor display name(s) via set-hw-names.ps1'
+      }
+    }
+  } catch { L "display-name: $($_.Exception.Message)" }
+
   # v1.3.4-pre1: Log detected GPU architecture (Non-Pro Oberon vs PS5 Pro Viola firmware/CU state)
   # v1.4-beta-r7: Auto-stage PS5 Pro viola_*.bin from ESP (\PSWloader\viola) or USB (\PSW\lib\firmware\amdgpu) into System32\drivers\
   $violaStagedCount = 0

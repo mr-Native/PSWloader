@@ -623,17 +623,19 @@ if (Test-Path $DriversDir) {
             $pwrVer = ((Select-String -Path $inf.FullName -Pattern '^\s*DriverVer\s*=\s*[^,]+,\s*([0-9.]+)' | Select-Object -First 1).Matches.Groups[1].Value)
             if ($pwrDevs.Count) {
                 $img = $null; try { $img = Set-Ps5PwrImageAtBoot (Join-Path $inf.DirectoryName 'ps5pwr.sys') $pwrVer } catch { $img = $null }
-                $rebindOk = $true
-                foreach ($d in $pwrDevs) {
-                    if (-not (Set-ReinstallAtBoot $d.InstanceId)) { $rebindOk = $false }
-                }
                 if ($img) {
                     $script:DriversInstalled++
-                    LogOk "  Driver $rel staged; the service loads it at the next start ($img, PnP rebind=$rebindOk) - no device restart now"
-                } elseif ($rebindOk) {
-                    $script:DriversInstalled++
-                    LogOk "  Driver $rel staged; PnP rebind scheduled at next start (no live Salina restart now)"
-                } else { LogWarn "  Driver $rel staged, but its file was not found in the driver store - ps5pwr stays on the old version" }
+                    LogOk "  Driver $rel staged; the service loads it at the next start ($img) - no Salina PnP reinstall flag"
+                } else {
+                    $rebindOk = $true
+                    foreach ($d in $pwrDevs) {
+                        if (-not (Set-ReinstallAtBoot $d.InstanceId)) { $rebindOk = $false }
+                    }
+                    if ($rebindOk) {
+                        $script:DriversInstalled++
+                        LogOk "  Driver $rel staged; PnP rebind scheduled at next start (no live Salina restart now)"
+                    } else { LogWarn "  Driver $rel staged, but its file was not found in the driver store - ps5pwr stays on the old version" }
+                }
             }
             foreach ($d in $pwrUnbound) {
                 if (Set-ReinstallAtBoot $d.InstanceId) { LogOk "  $($d.InstanceId): ps5pwr put in at the next start (no live Salina restart now)" }

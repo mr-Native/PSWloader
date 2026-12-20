@@ -547,6 +547,32 @@ namespace PswMftReg {
     }
   } catch { }
 
+  # v1.8.1 (PSWloader v1.4-PRE2.2): automatically apply real EDID display names whenever a newly hotplugged monitor/TV binds generic monitor.inf
+  try {
+    $hwNames = 'C:\ps5-work\set-hw-names.ps1'
+    if (Test-Path -LiteralPath $hwNames) {
+      $needMonName = $false
+      foreach ($hw in @(Get-ChildItem -LiteralPath "$cs\Enum\DISPLAY" -ErrorAction SilentlyContinue)) {
+        foreach ($inst in @(Get-ChildItem -LiteralPath $hw.PSPath -ErrorAction SilentlyContinue)) {
+          $ed = (Get-ItemProperty -LiteralPath "$($inst.PSPath)\Device Parameters" -Name EDID -ErrorAction SilentlyContinue).EDID
+          if ($ed -isnot [byte[]] -or $ed.Length -lt 128) { continue }
+          $md = (Get-ItemProperty -LiteralPath $inst.PSPath -Name Driver -ErrorAction SilentlyContinue).Driver
+          $mc = if ($md) { "$cs\Control\Class\$md" } else { '' }
+          $ip = if ($mc -and (Test-Path -LiteralPath $mc)) { [string](Get-ItemProperty -LiteralPath $mc -Name InfPath -ErrorAction SilentlyContinue).InfPath } else { '' }
+          if ($ip -and $ip -ine 'monitor.inf' -and -not (Test-Path 'HKLM:\SOFTWARE\PS5Names\OrigMonitors')) { continue }
+          $fn = [string](Get-ItemProperty -LiteralPath $inst.PSPath -Name FriendlyName -ErrorAction SilentlyContinue).FriendlyName
+          $dd = if ($mc -and (Test-Path -LiteralPath $mc)) { [string](Get-ItemProperty -LiteralPath $mc -Name DriverDesc -ErrorAction SilentlyContinue).DriverDesc } else { $fn }
+          if ([string]::IsNullOrWhiteSpace($fn) -or $fn -match '^(?i)(@monitor\.inf|Generic\b)' -or $dd -ne $fn) { $needMonName = $true; break }
+        }
+        if ($needMonName) { break }
+      }
+      if ($needMonName) {
+        & $hwNames -Mode apply *>$null
+        W "$(T $now) DISP  applied EDID monitor display name(s) via set-hw-names.ps1"
+      }
+    }
+  } catch { }
+
   # v1.7.8 (PSWloader v1.3.3): stop dormant CrossDeviceResume (~18 MB VRAM) and gently trim bloated Windows shell,
   # background web helpers, TextInputHost (~298 MB -> ~15 MB; trimming avoids Windows respawning it fresh), & PSWloader PowerShell processes
   try {

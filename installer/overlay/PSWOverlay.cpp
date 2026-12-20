@@ -396,13 +396,39 @@ bool IsIgnoredProcessName(const wchar_t* nameLower) {
     L"taskmgr.exe", L"powershell.exe", L"pwsh.exe", L"cmd.exe", L"conhost.exe",
     L"windowsterminal.exe", L"notepad.exe", L"msiexec.exe", L"msedge.exe", L"chrome.exe",
     L"firefox.exe", L"steam.exe", L"steamwebhelper.exe", L"pswoverlay.exe",
-    L"lockapp.exe", L"logonui.exe", L"control.exe", L"mmc.exe", L"regedit.exe"
+    L"lockapp.exe", L"logonui.exe", L"control.exe", L"mmc.exe", L"regedit.exe",
+    L"gameoverlayui.exe"
   };
   for (const wchar_t* ig : kIgnored) {
     if (wcscmp(nameLower, ig) == 0)
       return true;
   }
   return false;
+}
+
+bool IsTransientOverlayOrShellName(const wchar_t* nameLower) {
+  static const wchar_t* const kTransient[] = {
+    L"gameoverlayui.exe", L"steamwebhelper.exe", L"steam.exe", L"pswoverlay.exe",
+    L"dwm.exe", L"shellexperiencehost.exe", L"textinputhost.exe", L"applicationframehost.exe"
+  };
+  for (const wchar_t* tr : kTransient) {
+    if (wcscmp(nameLower, tr) == 0)
+      return true;
+  }
+  return false;
+}
+
+bool IsProcessStillAlive(DWORD pid) {
+  if (pid <= 4) return false;
+  HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (!h) {
+    // Access denied means the process still exists (e.g. elevated/protected game)
+    return GetLastError() == ERROR_ACCESS_DENIED;
+  }
+  DWORD code = 0;
+  bool alive = (GetExitCodeProcess(h, &code) != 0 && code == STILL_ACTIVE);
+  CloseHandle(h);
+  return alive;
 }
 
 bool GetProcessLowerName(DWORD pid, wchar_t* out, size_t cap) {
@@ -695,8 +721,10 @@ struct OverlayState {
   bool always = false;
 
   DWORD activePid = 0;
-  wchar_t procLabel[48] = L"PSWloader HUD";
+  wchar_t procLabel[48] = L"PSWloader";
+  uint64_t lockStartMs = 0;
   uint64_t lastActiveSeenMs = 0;
+  uint64_t lostFocusSinceMs = 0;
   uint64_t lastResetMs = 0;
   LONG lastReadHead = 0;
 
@@ -725,8 +753,12 @@ struct OverlayState {
   uint64_t ramTotalBytes = 0;
 
   void ResetSession(DWORD newPid, const wchar_t* label) {
+    uint64_t nowMs = GetTickMs64();
     activePid = newPid;
-    wcsncpy_s(procLabel, label ? label : L"PSWloader HUD", _TRUNCATE);
+    wcsncpy_s(procLabel, label ? label : L"PSWloader", _TRUNCATE);
+    lockStartMs = nowMs;
+    lastActiveSeenMs = nowMs;
+    lostFocusSinceMs = 0;
     lastReadHead = 0;
     curFps = 0.0;
     curFrameMs = 0.0;
@@ -743,7 +775,7 @@ struct OverlayState {
     axisMinFps = 0.0;
     axisMaxFps = 120.0;
     axisMaxFt = 20.0;
-    lastResetMs = GetTickMs64();
+    lastResetMs = nowMs;
   }
 
   void FeedFrames(const std::vector<double>& batchMs) {
@@ -866,10 +898,9 @@ Gdiplus::Color FpsColor(double fps) {
   return Gdiplus::Color(255, 229, 83, 75);                    // red #E5534B
 }
 
-void DrawSpark(Gdiplus::Graphics& g, float x, float y, float w, float h,
-               const std::vector<double>& vals, double yMin, double yMax,
-               const Gdiplus::Color& lineCol, const Gdiplus::Color& fillTop, const Gdiplus::Color& fillBot,
-               float strokeW) {
+void DrawFlatTrace(Gdiplus::Graphics& g, float x, float y, float w, float h,
+                   const std::vector<double>& vals, double yMin, double yMax,
+                   const Gdiplus::Color& lineCol, float strokeW) {
   if (vals.size() < 2) return;
   double den = std::max(0.001, yMax - yMin);
   size_t n = vals.size();
@@ -879,40 +910,12 @@ void DrawSpark(Gdiplus::Graphics& g, float x, float y, float w, float h,
     double v = std::clamp(vals[i], yMin, yMax);
     float px = x + w * (float)i / (float)(n - 1);
     float norm = (float)((v - yMin) / den);
-    float py = y + h - 1.5f - (h - 3.0f) * norm;
+    float py = y + h - 1.0f - (h - 2.0f) * norm;
     pts.emplace_back(px, py);
   }
-
-  Gdiplus::GraphicsPath fillPath;
-  fillPath.AddLine(pts.front().X, y + h, pts.front().X, pts.front().Y);
-  fillPath.AddCurve(pts.data(), (INT)pts.size(), 0.25f);
-  fillPath.AddLine(pts.back().X, pts.back().Y, pts.back().X, y + h);
-  fillPath.CloseFigure();
-
-  Gdiplus::LinearGradientBrush grad(Gdiplus::PointF(0, y), Gdiplus::PointF(0, y + h), fillTop, fillBot);
-  g.FillPath(&grad, &fillPath);
-
   Gdiplus::Pen pen(lineCol, strokeW);
-  pen.SetLineJoin(Gdiplus::LineJoinRound);
-  pen.SetStartCap(Gdiplus::LineCapRound);
-  pen.SetEndCap(Gdiplus::LineCapRound);
-  g.DrawCurve(&pen, pts.data(), (INT)pts.size(), 0.25f);
-}
-
-void DrawMetricBar(Gdiplus::Graphics& g, float x, float y, float w, float h, double frac, const Gdiplus::Color& col) {
-  frac = std::clamp(frac, 0.0, 1.0);
-  Gdiplus::GraphicsPath bgPath;
-  AddRoundedRectPath(bgPath, x, y, w, h, h * 0.5f);
-  Gdiplus::SolidBrush bgBr(Gdiplus::Color(180, 44, 48, 56));
-  g.FillPath(&bgBr, &bgPath);
-
-  float fw = std::max(h, (float)(w * frac));
-  if (frac > 0.005) {
-    Gdiplus::GraphicsPath fgPath;
-    AddRoundedRectPath(fgPath, x, y, fw, h, h * 0.5f);
-    Gdiplus::SolidBrush fgBr(col);
-    g.FillPath(&fgBr, &fgPath);
-  }
+  pen.SetLineJoin(Gdiplus::LineJoinMiter);
+  g.DrawLines(&pen, pts.data(), (INT)pts.size());
 }
 
 PswHudShm* CreateHudShm(HANDLE& outMap) {
@@ -966,9 +969,9 @@ void RenderOverlayWindow(HWND hwnd, const OverlayState& st, PswHudShm* hudShm, b
   int monH = std::max(720, (int)(mi.rcMonitor.bottom - mi.rcMonitor.top));
   float s = std::clamp((float)monH / 1080.0f, 0.85f, 2.25f);
 
-  const int W = (int)std::lround(288.0f * s);
-  const int H = (int)std::lround(244.0f * s);
-  const int margin = (int)std::lround(16.0f * s);
+  const int W = (int)std::lround(236.0f * s);
+  const int H = (int)std::lround(142.0f * s);
+  const int margin = (int)std::lround(14.0f * s);
   const int posX = mi.rcMonitor.right - W - margin;
   const int posY = mi.rcMonitor.top + margin;
 
@@ -992,181 +995,136 @@ void RenderOverlayWindow(HWND hwnd, const OverlayState& st, PswHudShm* hudShm, b
     g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
     g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
 
-    // Translucent dark card background + crisp 1px rim
-    Gdiplus::GraphicsPath cardPath;
-    AddRoundedRectPath(cardPath, 0.5f, 0.5f, (float)W - 1.0f, (float)H - 1.0f, 10.0f * s);
-    Gdiplus::SolidBrush cardBr(Gdiplus::Color(214, 15, 17, 21));
-    g.FillPath(&cardBr, &cardPath);
-    Gdiplus::Pen borderPen(Gdiplus::Color(88, 255, 255, 255), std::max(1.0f, 1.0f * s));
-    g.DrawPath(&borderPen, &cardPath);
+    // Clean, minimal flat dark panel (RTSS / Steam / MangoHud style)
+    Gdiplus::GraphicsPath panelPath;
+    AddRoundedRectPath(panelPath, 0.5f, 0.5f, (float)W - 1.0f, (float)H - 1.0f, 3.0f * s);
+    Gdiplus::SolidBrush bgBr(Gdiplus::Color(202, 10, 12, 15));
+    g.FillPath(&bgBr, &panelPath);
+    Gdiplus::Pen rimPen(Gdiplus::Color(36, 255, 255, 255), 1.0f);
+    g.DrawPath(&rimPen, &panelPath);
 
-    Gdiplus::FontFamily ff(L"Segoe UI");
-    Gdiplus::Font fBadge(&ff, 8.2f * s, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-    Gdiplus::Font fTitle(&ff, 11.2f * s, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-    Gdiplus::Font fFpsBig(&ff, 21.5f * s, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-    Gdiplus::Font fMs(&ff, 10.5f * s, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
-    Gdiplus::Font fStatLbl(&ff, 8.5f * s, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-    Gdiplus::Font fStatVal(&ff, 11.5f * s, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-    Gdiplus::Font fSmall(&ff, 9.5f * s, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
-    Gdiplus::Font fTiny(&ff, 8.5f * s, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    Gdiplus::FontFamily ffMono(L"Consolas");
+    Gdiplus::FontFamily ffUi(L"Segoe UI");
+    const Gdiplus::FontFamily* ff = (ffMono.GetLastStatus() == Gdiplus::Ok) ? &ffMono : &ffUi;
 
-    Gdiplus::SolidBrush brWhite(Gdiplus::Color(255, 244, 244, 242));
-    Gdiplus::SolidBrush brMuted(Gdiplus::Color(255, 148, 154, 164));
-    Gdiplus::SolidBrush brDim(Gdiplus::Color(255, 116, 122, 132));
-    Gdiplus::SolidBrush brBlue(Gdiplus::Color(255, 58, 134, 224));
+    Gdiplus::Font fFpsBig(ff, 19.5f * s, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+    Gdiplus::Font fRow(ff, 10.8f * s, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    Gdiplus::Font fRowBold(ff, 10.8f * s, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+    Gdiplus::Font fMeta(ff, 9.4f * s, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+
+    Gdiplus::SolidBrush brText(Gdiplus::Color(245, 236, 238, 240));
+    Gdiplus::SolidBrush brLabel(Gdiplus::Color(220, 146, 152, 160));
+    Gdiplus::SolidBrush brDim(Gdiplus::Color(195, 118, 124, 132));
+    Gdiplus::SolidBrush brAmber(Gdiplus::Color(255, 232, 163, 61));
+    Gdiplus::SolidBrush brRed(Gdiplus::Color(255, 229, 83, 75));
 
     Gdiplus::StringFormat sfLeft;
-    sfLeft.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
     sfLeft.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
     Gdiplus::StringFormat sfRight;
     sfRight.SetAlignment(Gdiplus::StringAlignmentFar);
     sfRight.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
-    Gdiplus::StringFormat sfCenter;
-    sfCenter.SetAlignment(Gdiplus::StringAlignmentCenter);
-    sfCenter.SetLineAlignment(Gdiplus::StringAlignmentCenter);
 
-    const float padX = 12.0f * s;
+    const float padX = 10.0f * s;
     const float innerW = (float)W - 2.0f * padX;
-
-    // --- Header: PSW badge + game name | Big FPS + ms ---
-    Gdiplus::GraphicsPath badgePath;
-    AddRoundedRectPath(badgePath, padX, 11.0f * s, 30.0f * s, 15.0f * s, 4.0f * s);
-    g.FillPath(&brBlue, &badgePath);
-    Gdiplus::RectF rBadge(padX, 11.0f * s, 30.0f * s, 15.0f * s);
-    g.DrawString(L"PSW", -1, &fBadge, rBadge, &sfCenter, &brWhite);
-
-    Gdiplus::RectF rName(padX + 35.0f * s, 11.0f * s, innerW - 132.0f * s, 16.0f * s);
-    g.DrawString(st.procLabel, -1, &fTitle, rName, &sfLeft, &brWhite);
-
     wchar_t buf[128]{};
-    Gdiplus::Color fpsCol = (st.curFps > 0.1) ? FpsColor(st.curFps) : Gdiplus::Color(255, 180, 184, 192);
+
+    // --- Row 0: Primary FPS + Frametime (left) | AVG + 1% LOW (right) ---
+    bool staleFrame = (!previewMode && !forceAlways && st.lastActiveSeenMs > 0 &&
+                       (GetTickMs64() - st.lastActiveSeenMs) > 3000ULL);
+    bool hasFps = (!staleFrame && st.curFps > 0.1);
+    Gdiplus::Color fpsCol = hasFps ? FpsColor(st.curFps) : Gdiplus::Color(220, 170, 175, 182);
     Gdiplus::SolidBrush brFps(fpsCol);
 
-    if (st.curFps > 0.1) swprintf_s(buf, _countof(buf), L"%.0f", st.curFps);
+    if (hasFps) swprintf_s(buf, _countof(buf), L"%.0f", st.curFps);
     else wcscpy_s(buf, L"--");
-    Gdiplus::RectF rFps(padX + innerW - 96.0f * s, 6.0f * s, 50.0f * s, 26.0f * s);
-    g.DrawString(buf, -1, &fFpsBig, rFps, &sfRight, &brFps);
+    Gdiplus::RectF rFpsNum(padX, 6.0f * s, 50.0f * s, 23.0f * s);
+    g.DrawString(buf, -1, &fFpsBig, rFpsNum, &sfLeft, &brFps);
 
-    if (st.curFps > 0.1) swprintf_s(buf, _countof(buf), L"FPS\n%.1f ms", st.curFrameMs);
-    else wcscpy_s(buf, L"FPS\n-- ms");
-    Gdiplus::RectF rMs(padX + innerW - 44.0f * s, 8.0f * s, 44.0f * s, 24.0f * s);
-    Gdiplus::StringFormat sfRightWrap;
-    sfRightWrap.SetAlignment(Gdiplus::StringAlignmentFar);
-    g.DrawString(buf, -1, &fTiny, rMs, &sfRightWrap, &brMuted);
+    if (hasFps) swprintf_s(buf, _countof(buf), L"FPS  %.1f ms", st.curFrameMs);
+    else wcscpy_s(buf, L"FPS  -- ms");
+    Gdiplus::RectF rFpsMs(padX + 46.0f * s, 13.5f * s, 86.0f * s, 14.0f * s);
+    g.DrawString(buf, -1, &fMeta, rFpsMs, &sfLeft, &brLabel);
 
-    // --- Row 2: AVG | MIN | MAX | 1% LOW strip ---
-    float stripY = 36.0f * s, stripH = 29.0f * s;
-    Gdiplus::GraphicsPath stripPath;
-    AddRoundedRectPath(stripPath, padX, stripY, innerW, stripH, 6.0f * s);
-    Gdiplus::SolidBrush stripBr(Gdiplus::Color(150, 26, 29, 36));
-    g.FillPath(&stripBr, &stripPath);
+    if (st.avgFps > 0.1) swprintf_s(buf, _countof(buf), L"AVG %3.0f", st.avgFps);
+    else wcscpy_s(buf, L"AVG  --");
+    Gdiplus::RectF rAvg(padX + innerW - 76.0f * s, 7.5f * s, 76.0f * s, 12.0f * s);
+    g.DrawString(buf, -1, &fMeta, rAvg, &sfRight, &brDim);
 
-    const wchar_t* lbls[4] = { L"AVG", L"MIN", L"MAX", L"1% LOW" };
-    double vals[4] = { st.avgFps, st.minFps, st.maxFps, st.onePctLowFps };
-    float colW = innerW / 4.0f;
-    for (int i = 0; i < 4; ++i) {
-      float cx = padX + i * colW;
-      if (i > 0) {
-        Gdiplus::Pen sepPen(Gdiplus::Color(48, 255, 255, 255), 1.0f);
-        g.DrawLine(&sepPen, cx, stripY + 5.0f * s, cx, stripY + stripH - 5.0f * s);
-      }
-      Gdiplus::RectF rl(cx, stripY + 3.0f * s, colW, 11.0f * s);
-      g.DrawString(lbls[i], -1, &fStatLbl, rl, &sfCenter, &brDim);
-      if (vals[i] > 0.1) swprintf_s(buf, _countof(buf), L"%.0f", vals[i]);
-      else wcscpy_s(buf, L"--");
-      Gdiplus::RectF rv(cx, stripY + 13.0f * s, colW, 14.0f * s);
-      g.DrawString(buf, -1, &fStatVal, rv, &sfCenter, (i == 3 && vals[i] > 0.1) ? &brFps : &brWhite);
-    }
+    if (st.onePctLowFps > 0.1) swprintf_s(buf, _countof(buf), L"1%%  %3.0f", st.onePctLowFps);
+    else wcscpy_s(buf, L"1%%   --");
+    Gdiplus::RectF rLow(padX + innerW - 76.0f * s, 18.5f * s, 76.0f * s, 12.0f * s);
+    g.DrawString(buf, -1, &fMeta, rLow, &sfRight, &brLabel);
 
-    // --- Row 3: Auto-scaling FPS Graph ---
-    float fpsBoxY = 71.0f * s, fpsBoxH = 54.0f * s;
-    Gdiplus::GraphicsPath fpsBoxPath;
-    AddRoundedRectPath(fpsBoxPath, padX, fpsBoxY, innerW, fpsBoxH, 6.0f * s);
-    Gdiplus::SolidBrush boxBr(Gdiplus::Color(145, 20, 22, 27));
-    g.FillPath(&boxBr, &fpsBoxPath);
-    Gdiplus::Pen boxBorder(Gdiplus::Color(42, 255, 255, 255), 1.0f);
-    g.DrawPath(&boxBorder, &fpsBoxPath);
+    // --- Row 1: Minimal flat frametime line (no nested card, no gradient) ---
+    float ftY = 33.5f * s;
+    float ftH = 19.0f * s;
+    Gdiplus::Pen basePen(Gdiplus::Color(22, 255, 255, 255), 1.0f);
+    g.DrawLine(&basePen, padX, ftY + ftH * 0.5f, padX + innerW, ftY + ftH * 0.5f);
+    DrawFlatTrace(g, padX, ftY, innerW, ftH, st.ftHist, 0.0, st.axisMaxFt,
+                  Gdiplus::Color(220, 165, 198, 232), std::max(1.15f, 1.25f * s));
 
-    // Grid mid-line
-    Gdiplus::Pen gridPen(Gdiplus::Color(28, 255, 255, 255), 1.0f);
-    g.DrawLine(&gridPen, padX + 4.0f * s, fpsBoxY + fpsBoxH * 0.5f, padX + innerW - 4.0f * s, fpsBoxY + fpsBoxH * 0.5f);
+    // Subtle hairline divider
+    float divY = 56.5f * s;
+    Gdiplus::Pen divPen(Gdiplus::Color(30, 255, 255, 255), 1.0f);
+    g.DrawLine(&divPen, padX, divY, padX + innerW, divY);
 
-    DrawSpark(g, padX + 4.0f * s, fpsBoxY + 13.0f * s, innerW - 8.0f * s, fpsBoxH - 16.0f * s,
-              st.fpsHist, st.axisMinFps, st.axisMaxFps,
-              Gdiplus::Color(255, 62, 201, 106),
-              Gdiplus::Color(92, 62, 201, 106), Gdiplus::Color(6, 62, 201, 106),
-              std::max(1.4f, 1.5f * s));
+    // --- Tabular telemetry rows (GPU / VRAM / RAM / CPU+FAN) ---
+    float rowY = 62.5f * s;
+    const float rowStep = 18.5f * s;
+    const float lblW = 42.0f * s;
 
-    Gdiplus::RectF rFpsLbl(padX + 6.0f * s, fpsBoxY + 2.0f * s, 70.0f * s, 12.0f * s);
-    g.DrawString(L"FPS", -1, &fStatLbl, rFpsLbl, &sfLeft, &brDim);
-    swprintf_s(buf, _countof(buf), L"%.0f - %.0f", st.axisMinFps, st.axisMaxFps);
-    Gdiplus::RectF rFpsRange(padX + 70.0f * s, fpsBoxY + 2.0f * s, innerW - 76.0f * s, 12.0f * s);
-    g.DrawString(buf, -1, &fTiny, rFpsRange, &sfRight, &brDim);
-
-    // --- Row 4: Auto-scaling Frametime Graph ---
-    float ftBoxY = 130.0f * s, ftBoxH = 40.0f * s;
-    Gdiplus::GraphicsPath ftBoxPath;
-    AddRoundedRectPath(ftBoxPath, padX, ftBoxY, innerW, ftBoxH, 6.0f * s);
-    g.FillPath(&boxBr, &ftBoxPath);
-    g.DrawPath(&boxBorder, &ftBoxPath);
-
-    DrawSpark(g, padX + 4.0f * s, ftBoxY + 12.0f * s, innerW - 8.0f * s, ftBoxH - 14.0f * s,
-              st.ftHist, 0.0, st.axisMaxFt,
-              Gdiplus::Color(255, 88, 166, 255),
-              Gdiplus::Color(86, 88, 166, 255), Gdiplus::Color(6, 88, 166, 255),
-              std::max(1.2f, 1.35f * s));
-
-    Gdiplus::RectF rFtLbl(padX + 6.0f * s, ftBoxY + 2.0f * s, 90.0f * s, 12.0f * s);
-    g.DrawString(L"FRAMETIME", -1, &fStatLbl, rFtLbl, &sfLeft, &brDim);
-    double peakFt = st.ftHist.empty() ? 0.0 : *std::max_element(st.ftHist.begin(), st.ftHist.end());
-    swprintf_s(buf, _countof(buf), L"0 - %.0f ms (peak %.1f)", st.axisMaxFt, peakFt);
-    Gdiplus::RectF rFtRange(padX + 80.0f * s, ftBoxY + 2.0f * s, innerW - 86.0f * s, 12.0f * s);
-    g.DrawString(buf, -1, &fTiny, rFtRange, &sfRight, &brDim);
-
-    // --- Row 5: System Telemetry (GPU / VRAM / CPU+RAM+FAN) ---
-    float ySys = 177.0f * s;
-    float barW = innerW, barH = 3.5f * s;
-
-    // GPU line
-    Gdiplus::RectF rGpuL(padX, ySys, 44.0f * s, 13.0f * s);
-    g.DrawString(L"GPU", -1, &fStatLbl, rGpuL, &sfLeft, &brMuted);
+    // GPU row
+    g.DrawString(L"GPU", -1, &fRow, Gdiplus::RectF(padX, rowY, lblW, 15.0f * s), &sfLeft, &brLabel);
+    Gdiplus::SolidBrush* gpuValBr = &brText;
+    if (st.thermal.validFan && st.thermal.socTempC >= 92.0) gpuValBr = &brRed;
+    else if (st.thermal.validFan && st.thermal.socTempC >= 84.0) gpuValBr = &brAmber;
     if (st.thermal.validGfx && st.thermal.validFan)
-      swprintf_s(buf, _countof(buf), L"%.0f%%  ·  %d MHz  ·  %.0f °C", st.thermal.gpuBusyPct, st.thermal.gpuMhz, st.thermal.socTempC);
+      swprintf_s(buf, _countof(buf), L"%3.0f%%  %4d MHz  %2.0f C", st.thermal.gpuBusyPct, st.thermal.gpuMhz, st.thermal.socTempC);
     else if (st.thermal.validGfx)
-      swprintf_s(buf, _countof(buf), L"%.0f%%  ·  %d MHz", st.thermal.gpuBusyPct, st.thermal.gpuMhz);
+      swprintf_s(buf, _countof(buf), L"%3.0f%%  %4d MHz", st.thermal.gpuBusyPct, st.thermal.gpuMhz);
+    else if (st.thermal.validFan)
+      swprintf_s(buf, _countof(buf), L"%2.0f C", st.thermal.socTempC);
     else
       wcscpy_s(buf, L"--");
-    Gdiplus::RectF rGpuV(padX + 42.0f * s, ySys, innerW - 42.0f * s, 13.0f * s);
-    g.DrawString(buf, -1, &fSmall, rGpuV, &sfRight, &brWhite);
-    DrawMetricBar(g, padX, ySys + 13.5f * s, barW, barH, st.thermal.gpuBusyPct / 100.0, Gdiplus::Color(255, 88, 166, 255));
+    g.DrawString(buf, -1, &fRow, Gdiplus::RectF(padX + lblW, rowY, innerW - lblW, 15.0f * s), &sfRight, gpuValBr);
 
-    // VRAM line
-    float yVram = ySys + 22.0f * s;
+    // VRAM row
+    rowY += rowStep;
     double vUsedGb = (double)st.vramUsedBytes / (1024.0 * 1024.0 * 1024.0);
     double vTotGb = (double)st.vramTotalBytes / (1024.0 * 1024.0 * 1024.0);
     double vFrac = (st.vramTotalBytes > 0) ? ((double)st.vramUsedBytes / (double)st.vramTotalBytes) : 0.0;
-    Gdiplus::Color vCol = (vFrac >= 0.94) ? Gdiplus::Color(255, 229, 83, 75)
-                        : (vFrac >= 0.85) ? Gdiplus::Color(255, 232, 163, 61)
-                        : Gdiplus::Color(255, 62, 201, 106);
-
-    Gdiplus::RectF rVramL(padX, yVram, 44.0f * s, 13.0f * s);
-    g.DrawString(L"VRAM", -1, &fStatLbl, rVramL, &sfLeft, &brMuted);
+    Gdiplus::SolidBrush* vramBr = (vFrac >= 0.94) ? &brRed : (vFrac >= 0.85) ? &brAmber : &brText;
+    g.DrawString(L"VRAM", -1, &fRow, Gdiplus::RectF(padX, rowY, lblW, 15.0f * s), &sfLeft, &brLabel);
     if (st.vramTotalBytes > 0)
-      swprintf_s(buf, _countof(buf), L"%.2f / %.1f GB (%.0f%%)", vUsedGb, vTotGb, vFrac * 100.0);
+      swprintf_s(buf, _countof(buf), L"%4.1f / %4.1f GB  %2.0f%%", vUsedGb, vTotGb, vFrac * 100.0);
     else
       wcscpy_s(buf, L"--");
-    Gdiplus::RectF rVramV(padX + 42.0f * s, yVram, innerW - 42.0f * s, 13.0f * s);
-    g.DrawString(buf, -1, &fSmall, rVramV, &sfRight, &brWhite);
-    DrawMetricBar(g, padX, yVram + 13.5f * s, barW, barH, vFrac, vCol);
+    g.DrawString(buf, -1, &fRow, Gdiplus::RectF(padX + lblW, rowY, innerW - lblW, 15.0f * s), &sfRight, vramBr);
 
-    // CPU + RAM + FAN compact line
-    float yCpu = yVram + 22.0f * s;
+    // System RAM row (dedicated, clearly visible)
+    rowY += rowStep;
     double rUsedGb = (double)st.ramUsedBytes / (1024.0 * 1024.0 * 1024.0);
     double rTotGb = (double)st.ramTotalBytes / (1024.0 * 1024.0 * 1024.0);
-    swprintf_s(buf, _countof(buf), L"CPU %.0f%%   ·   RAM %.1f/%.0f GB   ·   FAN %.0f%%",
-               st.cpuPct, rUsedGb, rTotGb, st.thermal.validFan ? st.thermal.fanDutyPct : 0.0);
-    Gdiplus::RectF rCpu(padX, yCpu, innerW, 14.0f * s);
-    g.DrawString(buf, -1, &fSmall, rCpu, &sfLeft, &brMuted);
+    double rFrac = (st.ramTotalBytes > 0) ? ((double)st.ramUsedBytes / (double)st.ramTotalBytes) : 0.0;
+    Gdiplus::SolidBrush* ramBr = (rFrac >= 0.93) ? &brRed : (rFrac >= 0.85) ? &brAmber : &brText;
+    g.DrawString(L"RAM", -1, &fRow, Gdiplus::RectF(padX, rowY, lblW, 15.0f * s), &sfLeft, &brLabel);
+    if (st.ramTotalBytes > 0)
+      swprintf_s(buf, _countof(buf), L"%4.1f / %4.1f GB  %2.0f%%", rUsedGb, rTotGb, rFrac * 100.0);
+    else
+      wcscpy_s(buf, L"--");
+    g.DrawString(buf, -1, &fRow, Gdiplus::RectF(padX + lblW, rowY, innerW - lblW, 15.0f * s), &sfRight, ramBr);
+
+    // CPU + FAN row
+    rowY += rowStep;
+    g.DrawString(L"CPU", -1, &fRow, Gdiplus::RectF(padX, rowY, 34.0f * s, 15.0f * s), &sfLeft, &brLabel);
+    swprintf_s(buf, _countof(buf), L"%2.0f%%", st.cpuPct);
+    g.DrawString(buf, -1, &fRowBold, Gdiplus::RectF(padX + 34.0f * s, rowY, 44.0f * s, 15.0f * s), &sfLeft, &brText);
+
+    if (st.thermal.validFan)
+      swprintf_s(buf, _countof(buf), L"FAN %2.0f%%", st.thermal.fanDutyPct);
+    else
+      wcscpy_s(buf, L"FAN  --");
+    g.DrawString(buf, -1, &fRow, Gdiplus::RectF(padX + innerW - 76.0f * s, rowY, 76.0f * s, 15.0f * s), &sfRight, &brLabel);
   }
 
   if (hudShm && bits) {
@@ -1191,11 +1149,15 @@ void RenderOverlayWindow(HWND hwnd, const OverlayState& st, PswHudShm* hudShm, b
   }
 
   ULONGLONG nowHudMs = GetTickCount64();
+  // Hold UMD compositor ownership for 6s across DX11 loading stalls and defer layered fallback
+  // for 350ms right after game lock-on so DX11 never flashes GDI+ layered window before UMD takes over.
   bool umdDrawing = (!previewMode && !forceAlways && hudShm && st.activePid != 0 &&
                      hudShm->umdActivePid == st.activePid &&
-                     (nowHudMs - hudShm->umdActiveMs) <= 1500ULL);
+                     (nowHudMs - hudShm->umdActiveMs) <= 6000ULL);
+  bool umdStartupGrace = (!previewMode && !forceAlways && st.activePid != 0 &&
+                          st.lockStartMs != 0 && (nowHudMs - st.lockStartMs) < 350ULL);
 
-  if (umdDrawing) {
+  if (umdDrawing || umdStartupGrace) {
     if (IsWindowVisible(hwnd))
       ShowWindow(hwnd, SW_HIDE);
   } else {
@@ -1354,36 +1316,43 @@ int RunOverlayGui(bool forceAlways, bool previewMode) {
       continue;
     }
 
-    // Detect foreground window PID & whether it is actively presenting 3D frames
+    // Helper to find ETW slot for a given PID
+    auto findSlot = [&] (DWORD pid) -> const ShmProcSlot* {
+      if (!shm || pid <= 4) return nullptr;
+      for (int i = 0; i < (int)SHM_MAX_PROCS; ++i) {
+        if ((DWORD)shm->slots[i].pid == pid)
+          return &shm->slots[i];
+      }
+      return nullptr;
+    };
+
+    // Detect foreground window PID & whether it is a candidate 3D game
     DWORD fgPid = 0;
     HWND fgWnd = GetForegroundWindow();
     if (fgWnd) GetWindowThreadProcessId(fgWnd, &fgPid);
 
     wchar_t fgLower[64]{};
-    bool isGameCand = (fgPid > 4 && fgPid != GetCurrentProcessId() &&
-                       GetProcessLowerName(fgPid, fgLower, _countof(fgLower)) &&
-                       !IsIgnoredProcessName(fgLower));
+    bool gotFgName = (fgPid > 4 && GetProcessLowerName(fgPid, fgLower, _countof(fgLower)));
+    bool isGameCand = (gotFgName && fgPid != GetCurrentProcessId() && !IsIgnoredProcessName(fgLower));
+    bool isTransientFg = (!fgWnd || fgPid <= 4 || fgPid == GetCurrentProcessId() ||
+                          (gotFgName && IsTransientOverlayOrShellName(fgLower)));
 
-    const ShmProcSlot* matchedSlot = nullptr;
-    if (shm && isGameCand) {
-      for (int i = 0; i < (int)SHM_MAX_PROCS; ++i) {
-        if ((DWORD)shm->slots[i].pid == fgPid) {
-          matchedSlot = &shm->slots[i];
-          break;
-        }
-      }
+    const ShmProcSlot* fgSlot = isGameCand ? findSlot(fgPid) : nullptr;
+    bool fgPresentingNow = false;
+    if (fgSlot) {
+      LONGLONG ageMs = (LONGLONG)nowMs - fgSlot->lastPresentTickMs;
+      if (ageMs >= 0 && ageMs <= 2500LL && fgSlot->totalPresents >= 2)
+        fgPresentingNow = true;
     }
 
-    bool activeGameNow = false;
-    if (matchedSlot) {
-      LONGLONG ageMs = (LONGLONG)nowMs - matchedSlot->lastPresentTickMs;
-      if (ageMs >= 0 && ageMs <= 1600LL && matchedSlot->totalPresents >= 3)
-        activeGameNow = true;
+    // Also allow DXVK UMD heartbeat to lock onto a foreground game immediately
+    if (!fgPresentingNow && isGameCand && hudShm && hudShm->umdActivePid == fgPid &&
+        (nowMs - hudShm->umdActiveMs) <= 2500ULL) {
+      fgPresentingNow = true;
     }
 
-    if (activeGameNow) {
-      if (st.activePid != fgPid || (nowMs - st.lastActiveSeenMs) > 6000ULL) {
-        // Strip ".exe" cleanly for header display
+    if (fgPresentingNow) {
+      if (st.activePid != fgPid) {
         wchar_t disp[48]{};
         wcsncpy_s(disp, fgLower, _TRUNCATE);
         size_t dl = wcslen(disp);
@@ -1392,30 +1361,87 @@ int RunOverlayGui(bool forceAlways, bool previewMode) {
         if (disp[0] >= L'a' && disp[0] <= L'z')
           disp[0] = (wchar_t)(disp[0] - L'a' + L'A');
         st.ResetSession(fgPid, disp);
-        LONG h = matchedSlot->ringHead;
-        st.lastReadHead = std::max<LONG>(0, h - 8);
+        if (fgSlot) {
+          LONG h = fgSlot->ringHead;
+          st.lastReadHead = std::max<LONG>(0, h - 8);
+        }
       }
+      st.lostFocusSinceMs = 0;
       st.lastActiveSeenMs = nowMs;
       st.visible = true;
+    } else if (st.activePid != 0) {
+      // Hysteresis lock-on: keep overlay rock-steady across loading screens, shader compiles,
+      // swapchain reloads, and transient focus blips without turning off and back on.
+      if (!IsProcessStillAlive(st.activePid)) {
+        st.activePid = 0;
+        st.visible = forceAlways;
+      } else {
+        const ShmProcSlot* lockedSlot = findSlot(st.activePid);
+        bool lockedPresentFresh = false;
+        if (lockedSlot) {
+          LONGLONG ageMs = (LONGLONG)nowMs - lockedSlot->lastPresentTickMs;
+          if (ageMs >= 0 && ageMs <= 2500LL) {
+            lockedPresentFresh = true;
+            st.lastActiveSeenMs = nowMs;
+          }
+        }
+        if (hudShm && hudShm->umdActivePid == st.activePid && (nowMs - hudShm->umdActiveMs) <= 2500ULL) {
+          lockedPresentFresh = true;
+          st.lastActiveSeenMs = nowMs;
+        }
 
-      // Consume newly produced frame delta microseconds from lock-free ring
-      LONG head = matchedSlot->ringHead;
-      MemoryBarrier();
-      LONG start = st.lastReadHead;
-      if (head - start > (LONG)SHM_RING_SIZE)
-        start = head - (LONG)SHM_RING_SIZE;
-
-      std::vector<double> batchMs;
-      for (LONG k = start; k < head; ++k) {
-        uint32_t us = matchedSlot->frameUs[k & SHM_RING_MASK];
-        if (us > 0) batchMs.push_back((double)us / 1000.0);
+        if (fgPid == st.activePid) {
+          // Game is still foreground and alive (e.g. loading screen / shader compile / swapchain reset):
+          // NEVER hide the overlay while the foreground game is loading!
+          st.lostFocusSinceMs = 0;
+          st.visible = true;
+        } else if (isTransientFg) {
+          // Transient NULL/shell/Steam overlay window during fullscreen transition or startup
+          if (st.lostFocusSinceMs == 0) st.lostFocusSinceMs = nowMs;
+          if (lockedPresentFresh || (nowMs - st.lostFocusSinceMs) < 4000ULL) {
+            st.visible = true;
+          } else {
+            st.activePid = 0;
+            st.visible = forceAlways;
+          }
+        } else {
+          // User switched focus to another real window (Alt-Tab): hold 1.5s to ignore popups, then hide cleanly
+          if (st.lostFocusSinceMs == 0) st.lostFocusSinceMs = nowMs;
+          if ((nowMs - st.lostFocusSinceMs) < 1500ULL) {
+            st.visible = true;
+          } else {
+            st.activePid = 0;
+            st.visible = forceAlways;
+          }
+        }
       }
-      st.lastReadHead = head;
-      st.FeedFrames(batchMs);
     } else if (forceAlways) {
       st.visible = true;
     } else {
       st.visible = false;
+    }
+
+    // Consume newly produced frame delta microseconds for the locked game PID
+    if (st.visible && st.activePid != 0) {
+      const ShmProcSlot* activeSlot = findSlot(st.activePid);
+      if (activeSlot) {
+        LONG head = activeSlot->ringHead;
+        MemoryBarrier();
+        LONG start = st.lastReadHead;
+        if (head - start > (LONG)SHM_RING_SIZE)
+          start = head - (LONG)SHM_RING_SIZE;
+
+        std::vector<double> batchMs;
+        for (LONG k = start; k < head; ++k) {
+          uint32_t us = activeSlot->frameUs[k & SHM_RING_MASK];
+          if (us > 0) batchMs.push_back((double)us / 1000.0);
+        }
+        st.lastReadHead = head;
+        if (!batchMs.empty()) {
+          st.lastActiveSeenMs = nowMs;
+          st.FeedFrames(batchMs);
+        }
+      }
     }
 
     if (st.visible && (nowMs - lastSysSampleMs >= 500ULL || lastSysSampleMs == 0)) {

@@ -795,14 +795,41 @@ $Comp.Tpm = @{ Default = $true; Phase = 2   # software TPM 2.0 behind the firmwa
              Add-Journal ([ordered]@{ c = 'Tpm'; t = 'service'; name = $s[0] }); $script:RebootNeeded = $true } }
   }
 }
-$Comp.Names = @{ Default = $true; Phase = 2   # "AMD Oberon (PS5 Custom GPU)" / "AMD Viola (PS5 Pro Custom GPU)" (set-hw-names.ps1; CPU name comes from firmware)
-  Detect = { $d = @(Get-PciDevice 'PCI\VEN_1002&DEV_13*' | Where-Object { $_.InstanceId -match 'DEV_13(FC|FE|DB|DC|DA|F9|FA|FB)' }); $exp = if ($d.Count -eq 1 -and $d[0].InstanceId -match 'DEV_13(DA|DC)') { 'AMD Viola (PS5 Pro Custom GPU)' } else { 'AMD Oberon (PS5 Custom GPU)' }; [ordered]@{ GpuName = ($d.Count -eq 1 -and (Get-RegValue "$CS\Enum\$($d[0].InstanceId)" 'FriendlyName') -eq $exp) } }
+$Comp.Names = @{ Default = $true; Phase = 2   # "AMD Oberon (PS5 Custom GPU)" / "AMD Viola (PS5 Pro Custom GPU)" + generic EDID monitor/TV names (set-hw-names.ps1)
+  Detect = {
+    $d = @(Get-PciDevice 'PCI\VEN_1002&DEV_13*' | Where-Object { $_.InstanceId -match 'DEV_13(FC|FE|DB|DC|DA|F9|FA|FB)' })
+    $exp = if ($d.Count -eq 1 -and $d[0].InstanceId -match 'DEV_13(DA|DC)') { 'AMD Viola (PS5 Pro Custom GPU)' } else { 'AMD Oberon (PS5 Custom GPU)' }
+    $monOk = $true
+    $dispRoot = "$CS\Enum\DISPLAY"
+    if (Test-Path -LiteralPath $dispRoot) {
+      foreach ($hw in @(Get-ChildItem -LiteralPath $dispRoot -ErrorAction SilentlyContinue)) {
+        foreach ($inst in @(Get-ChildItem -LiteralPath $hw.PSPath -ErrorAction SilentlyContinue)) {
+          $edid = Get-RegValue "$($inst.PSPath)\Device Parameters" 'EDID'
+          if ($edid -isnot [byte[]] -or $edid.Length -lt 128) { continue }
+          $mDrv = Get-RegValue $inst.PSPath 'Driver'
+          $mCls = if ($mDrv) { "$CS\Control\Class\$mDrv" } else { '' }
+          $infP = if ($mCls -and (Test-Path -LiteralPath $mCls)) { [string](Get-RegValue $mCls 'InfPath') } else { '' }
+          if ($infP -and $infP -ine 'monitor.inf' -and -not (Test-Path 'HKLM:\SOFTWARE\PS5Names\OrigMonitors')) { continue }
+          $fn = [string](Get-RegValue $inst.PSPath 'FriendlyName')
+          $dd = if ($mCls -and (Test-Path -LiteralPath $mCls)) { [string](Get-RegValue $mCls 'DriverDesc') } else { $fn }
+          if ([string]::IsNullOrWhiteSpace($fn) -or $fn -match '^(?i)(@monitor\.inf|Generic\b)' -or $dd -ne $fn) { $monOk = $false; break }
+        }
+        if (-not $monOk) { break }
+      }
+    }
+    [ordered]@{
+      ScriptCurrent = Test-FileHashIs 'C:\ps5-work\set-hw-names.ps1' (Get-PayloadEntry 'scripts/set-hw-names.ps1').sha256
+      GpuName       = ($d.Count -eq 1 -and (Get-RegValue "$CS\Enum\$($d[0].InstanceId)" 'FriendlyName') -eq $exp)
+      MonitorNames  = $monOk
+    }
+  }
   Install = {
-    if ((& $Comp.Names.Detect).GpuName) { return }
     $s = Install-PayloadFile Names 'scripts/set-hw-names.ps1' 'C:\ps5-work\set-hw-names.ps1'
+    $det = & $Comp.Names.Detect
+    if (-not $s -and $det.GpuName -and $det.MonitorNames) { return }
     $g = @(Get-PciDevice 'PCI\VEN_1002&DEV_13*' | Where-Object { $_.InstanceId -match 'DEV_13(FC|FE|DB|DC|DA|F9|FA|FB)' })
     if (-not $g.Count -or -not (Get-RegValue "$CS\Enum\$($g[0].InstanceId)" 'Driver')) { Log '  GPU has no driver key yet - names follow on the next run (PSW-BootConfirm does not rename)'; return }
-    if ($PSCmdlet.ShouldProcess('GPU names', 'set-hw-names apply')) {
+    if ($PSCmdlet.ShouldProcess('GPU and monitor names', 'set-hw-names apply')) {
       $o = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\ps5-work\set-hw-names.ps1 -Mode apply 2>&1
       Log "  set-hw-names: exit $LASTEXITCODE $(($o | Select-Object -Last 2) -join ' | ')"
       if ($LASTEXITCODE -eq 0) { Add-Journal ([ordered]@{ c = 'Names'; t = 'script'; file = 'C:\ps5-work\set-hw-names.ps1'; args = @('-Mode', 'revert') }) } }
