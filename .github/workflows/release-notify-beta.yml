@@ -1,4 +1,4 @@
-name: Moderate and notify issues for v1.4-PRE2
+name: Moderate and notify issues for v1.4-PRE3.1
 
 on:
   workflow_dispatch:
@@ -12,79 +12,41 @@ permissions:
   issues: write
 
 jobs:
-  moderate-v14-pre2:
+  moderate-v14-pre31:
     runs-on: ubuntu-latest
     steps:
-      - name: Notify open issues for PSWloader v1.4-PRE2 and set waiting for feedback
+      - name: Notify open issues for PSWloader v1.4-PRE3.1 and set waiting for feedback
         uses: actions/github-script@v7
         with:
           script: |
             const { owner, repo } = context.repo;
             const header = "**Note:** This message was prepared with the assistance of an AI tool and has been manually reviewed and approved for accuracy by the project author before being sent.\n\nWe use AI-assisted tools to help process issues more efficiently, maintain a clear overview, and ensure that requests are handled in a timely and structured manner.\n\n";
-            const marker = "v1.4-PRE2";
+            const marker = "v1.4-PRE3.1";
+            const pre31 = "https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE3.1";
             const actions = [
               {
-                "num": 144,
-                "labels": [
-                  "bug",
-                  "waiting for feedback"
-                ],
-                "state": "open",
-                "text": "We checked your Support ZIP (`forzahorizon6.exe`) and found why that warning still popped up: while `ReleaseVersion` was updated, `HKLM\\SOFTWARE\\AMD\\CN\\DriverVersion` was still reporting our internal KMD build number (`40.7.216.1318`) instead of the Adrenalin branch string (`26.20.21.02-...`).\n\nBoth the ADL libraries and `HKLM\\SOFTWARE\\AMD\\CN\\DriverVersion` (64-bit + `WOW6432Node`) are now fixed in v1.4-PRE2: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE2\nPlease replace `PSWloader.elf` on your PS5 first, then boot Windows and run the Dashboard Updater (or `Updater.zip`), and let us know if Forza Horizon 6 starts without the driver message now."
+                num: 145,
+                labels: ["bug", "waiting for feedback"],
+                state: "open",
+                text: `Thanks for the detailed report and support ZIP, @M-Beauchemin!\n\nIn your logs, Windows switched into \`2560x1440@120\` (497.75 MHz) with all 14 FLAVA3 stages returning \`0\`. Looking closely at the driver code, we found one real bug: on runtime mode switches, FLAVA3 audio stages 12+13 ran *before* \`DpAudioStart()\` (while DCN audio was still off), unlike at boot and on PS5 Linux.\n\nWe fixed that call order in **v1.4-PRE3.1**: ${pre31} (\`ps5pwr 1.36.21.0\` + \`bc250kmd 40.7.216.1320\`). Since you're already on \`v1.4-PRE3\`, running \`Updater.zip\` is enough (replacing \`PSWloader.elf\` is optional).\n\nWe don't have a TCL 65Q650G here to verify it directly — please test **v1.4-PRE3.1** and let us know whether HDMI audio works at both \`1440p120\` and \`1080p120\`. (One extra note from your logs: your TV's EDID switched between HDMI 2.1 with VIC 63/118 at boot and HDMI 2.0 without them after replug, so checking the TV's HDMI input format setting may help if 1080p120 is missing.)`
               },
               {
-                "num": 143,
-                "labels": [
-                  "bug",
-                  "waiting for feedback"
-                ],
-                "state": "open",
-                "text": "Thanks for the clear write-up — great to hear CachyOS + `kexec` are running from PSWloader's UEFI. Here is where each item stands in v1.4-PRE2 (`r6.2.52`): https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE2\n\n- **`MEMATTR` warm-restart trampoline (`RO + XP`)**: Fixed. `Ps5RuntimeResetDxe` now uses proper split PE/COFF sections (`.text` `RO` executable without `XP`, `.data` `RW + XP`), so you shouldn't need to skip `MEMATTR` on Linux anymore.\n- **`OsIndications` from a running OS**: Fixed. Runtime `SetVariable` writes `OsIndications` (`BIT0`) into the shared re-entry header before `ResetSystem`, and `Ps5BootMenu` honours and clears it so a runtime reboot-to-firmware-UI request opens PSWloader's menu instead of dropping to GameOS.\n- **`bootx64.efi` vs `bootmgfw.efi`**: Yes, newer builds since `PRE1.1` check `\\EFI\\Boot\\bootx64.efi` before `\\EFI\\Microsoft\\Boot\\bootmgfw.efi`.\n- **TPM 2.0 (`/dev/tpm0`)**: PSWloader exposes `MSFT0101` (`START_METHOD=2`, ACPI CRB with a software-serviced doorbell handled by our Windows servicer driver), so stock Linux `tpm_crb` won't see a hardware PSP/PTT completion without a matching servicer.\n- **Linux → Windows warm restart (`0x1B0`)**: You nailed the cause. Once Linux `amdgpu` has initialized Oberon's GFX/CP/SDMA/DCN state differently, PS5's SMU/PSP doesn't give us a safe standalone Mode1/BACO reset (which is why PS5 Linux disables GPU reset too), whereas `bc250kmd` preserves its own known RLC/SMU state across Windows → Windows restarts. We'll look into whether we can safely quiesce and re-POST after `amdgpu`, and also keep your per-loader boot menu idea on the list — for now, switching from Linux back to Windows still requires a cold reboot via GameOS.\n\nPlease replace `PSWloader.elf` and update to v1.4-PRE2, and let us know if `MEMATTR` enabled + runtime `OsIndications` work cleanly on your CachyOS setup."
+                num: 138,
+                labels: ["bug", "waiting for feedback"],
+                state: "open",
+                text: `Thanks for the log, @ggcc13! That log is still from \`v1.4-PRE1.5\`, which predates the Salina boot-order race fix (\`ps5btx v0.10.11\`), \`ps5cmos v1.7\`, and the live-restart guards in \`PSWWatch\`/\`PSWFix\`.\n\nCould you update to **v1.4-PRE3.1** (${pre31}) — please replace \`PSWloader.elf\` as well since you're coming from \`PRE1.5\`, then run \`Updater.zip\` — and test **Restart** again? If it still hits the black screen + 3 beeps, please attach a fresh \`PS5UEFI.LOG\` or Support ZIP from \`v1.4-PRE3.1\`.`
               },
               {
-                "num": 142,
-                "labels": [
-                  "bug",
-                  "waiting for feedback"
-                ],
-                "state": "open",
-                "text": "Fair point — reinstalling the INF alone won't wake Salina's xHCI port once the controller or command ring wedges after hours of uptime.\n\nIn v1.4-PRE2 (`ps5btx` `0.10.8.0`), driver start/recovery now explicitly aborts and resets a stuck `CRCR` command ring, power-cycles the root port (`PP` off/on), extends the `Address Device` timeout, and falls back to `BSR=1` enumeration if standard addressing times out: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE2\n\nPlease replace `PSWloader.elf` on your PS5 first, then boot Windows and update to v1.4-PRE2. Let us know if Bluetooth stays up across long sessions now — and if it ever drops again, whether disabling/re-enabling it (or running Repair) recovers it without a cold reboot."
+                num: 137,
+                labels: ["bug", "waiting for feedback"],
+                state: "open",
+                text: `Glad to hear the official Windows 11 25H2 ISO got you past the 19% install failure!\n\nOn the 1-minute lockup at 100% disk / ~1 MB/s: we found a bug in the updater where \`PSWloader Watch\` was still being registered every **1 minute** instead of every 10 minutes, causing a heavy PowerShell/PnP/disk spike right at the 1-minute mark. That's fixed in **v1.4-PRE3.1**: ${pre31} (run \`Updater.zip\`, and replace \`PSWloader.elf\` if you're still on \`PRE1.5\`).\n\nAlso worth keeping in mind: running Windows 11 and its pagefile off a **mechanical USB 3 HDD** will still bottleneck hard on random 4K I/O (~1 MB/s even when sequential reads hit 150 MB/s), so an SSD (USB 3 or internal M.2 NVMe) is strongly recommended for smooth use. Let us know how \`v1.4-PRE3.1\` behaves!`
               },
               {
-                "num": 141,
-                "labels": [
-                  "bug",
-                  "waiting for feedback"
-                ],
-                "state": "open",
-                "text": "First, thank you for calling out that fake PowerShell spam comment — you're 100% right that it was malicious.\n\nFor the actual `0x7B` loop on fresh M.2 installs: we tracked down a registry-hive locking race in WinPE where `pswcks` briefly mounted `SYSTEM` right as `nvmewatch` tried to inject the PS5 storage/MSI boot drivers before the first reboot. Both are fixed in v1.4-PRE2 (`pswcks` checks `State.ini` without touching `SYSTEM`, and `nvmewatch v2.6` retries and flushes cleanly on shutdown): https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE2\n\nPlease rebuild your USB installer with `pswloader-v1.4-PRE2-Install-Files.zip`, replace `PSWloader.elf` on your PS5, and let us know if the M.2 install goes straight through the first reboot now."
-              },
-              {
-                "num": 140,
-                "labels": [
-                  "bug",
-                  "waiting for feedback"
-                ],
-                "state": "open",
-                "text": "That was caused by the temporary 1-CPU setup flag getting left behind after an upgrade on `PRE1.3`. We fixed it in `PRE1.4` and rolled it into v1.4-PRE2 (the 1-CPU clamp is now capped at 3 setup boots, and both the Updater, post-boot script, and 1-Click Repair automatically clear any leftover `cpuclamp` / `numproc` state): https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE2\n\nPlease replace `PSWloader.elf` on your PS5 first, then boot Windows, update to v1.4-PRE2 (and reboot once), and confirm all 16 threads are back."
-              },
-              {
-                "num": 136,
-                "labels": [
-                  "bug",
-                  "waiting for feedback"
-                ],
-                "state": "open",
-                "text": "Your wake-up step is completely fine — once the orange Rest Mode LED stops pulsing and stays solid, pressing the power button **once normally** (or pressing the PS button on a USB-connected DualSense) is the right way to wake it. Don't hold it down or spam it.\n\nWe dug into how FW 11.00 handles PS5 Pro and found the real bug in `PSWloader.elf`: PS5 Pro reserves a 32 MiB memory window (`0x8e0000000..0x8e2000000`) with mapped pages below `+0x800000` and above `+0x1800000`, whereas the previous 11.xx wake handler only scanned a smaller 14 MiB slice and aborted safely back to the PS5 menu whenever an entry landed outside that slice.\n\n`PSWloader.elf` in v1.4-PRE2 fixes this by scanning all mapped 2 MiB slots across the full 32 MiB PS5 Pro window, and also logs `previous 11.xx wake state` on the next run if anything ever fails: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE2\nPlease replace `PSWloader.elf` (and update your USB/Windows files to v1.4-PRE2) and let us know if waking from Rest Mode boots into PSWloader UEFI on your PS5 Pro 11.00 now. If it still returns to the PS5 menu, run `PSWloader.elf` one more time right away and attach the new `pswloader.txt` so we can read that `previous 11.xx wake state` line."
-              },
-              {
-                "num": 99,
-                "labels": [
-                  "bug",
-                  "waiting for feedback"
-                ],
-                "state": "open",
-                "text": "Thanks for checking both and pointing back to the clip — that helps narrow them down:\n\n- **Project Zomboid**: You're spot-on about Java/LWJGL + OpenGL. Unlike DX11/DX12 games (like CS2), LWJGL relies on legacy Win32 `ChangeDisplaySettings` / desktop mode enumeration on top of our OpenGL-over-Vulkan (Zink) layer, so right now changing the Windows desktop resolution to 1440p before launching PZ (or running borderless at desktop resolution) is expected behavior while we check why PZ's mode switch gets ignored.\n- **OpenShot Video Editor**: From your Support ZIP, VLC/media playback works, which points to OpenShot's FFmpeg hardware decoder path (D3D11VA/DXVA2) clashing with our video decode output format. Can you open **OpenShot -> Edit -> Preferences -> Performance** and set **Hardware Decoder** to **CPU - No Acceleration**, restart OpenShot, and check if the `.mp4` decodes cleanly? That'll confirm right away whether it's strictly the hardware-decode path.\n\n(Also, v1.4-PRE2 is up now with the Bluetooth recovery fix for #142: https://github.com/mr-Native/PSWloader/releases/tag/v1.4-PRE2)"
+                num: 99,
+                labels: ["bug", "waiting for feedback"],
+                state: "open",
+                text: `Thanks for confirming that, @cargeaux! That isolates the OpenShot glitch cleanly to OpenShot's FFmpeg D3D11VA/DXVA2 hardware-decode path rather than display output or fullscreen switching.\n\nSince we've shipped several GPU/display fixes up through **v1.4-PRE3.1** (${pre31}), is the original exclusive-fullscreen black screen itself resolved for you now? If so, we can close this issue out (and track OpenShot HW decode separately if needed).`
               }
             ];
 
