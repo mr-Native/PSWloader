@@ -1,0 +1,49 @@
+--- a/driver/kmd/wddm.c
++++ b/driver/kmd/wddm.c
+@@ -12264,7 +12264,12 @@
+         ULONGLONG physical = 0;
+         const NTSTATUS mirror = DcnFlipSourceAddress(device, (ULONGLONG)wddm->PrimaryAddress.QuadPart, wddm->PrimaryPitch,
+                                                      wddm->PrimaryPlaneFormat, wddm->PrimaryBytes, FALSE, &physical, &wrote);
+-        if (NT_SUCCESS(mirror)) { InterlockedIncrement(&device->Ps5MirrorFlips); InterlockedIncrement(&device->Ps5MirrorEnd); programmed = TRUE; }
++        if (NT_SUCCESS(mirror)) {
++            InterlockedIncrement(&device->Ps5MirrorFlips);
++            InterlockedIncrement(&device->Ps5MirrorEnd);
++            programmed = TRUE;
++            if (wrote) Ps5HpAfterFlip(device);   /* 0.7.216.1253 (#99): clear mode-change black pattern on deposited flip */
++        }
+         else InterlockedIncrement(&device->Ps5MirrorRefused);
+         if (wrote && !NT_SUCCESS(mirror)) device->Ps5SplitMirror = FALSE;
+     }
+@@ -12510,8 +12515,21 @@
+         else if (allocation && allocation->ScanoutRequested &&
+             ((device->VramMcBase | (ULONGLONG)device->VramPhysical.QuadPart) & 0xFFFull))
+             admit=BC250_SCANOUT_ALIGNMENT;
+-        else
++        else {
+             admit=Bc250ScanoutAdmit(allocation?&candidate:NULL,width,height,BC250_WDDM_SEGMENT_VRAM,&pitch,&bytes);
++#if defined(BC250_PS5)
++            /* 0.7.216.1253 (#99): on PS5 split-pipe mirror (!VidPnFlipEnabled), DcnFlipSourceAddress only mirrors
++             * ARGB8888 surfaces at Post.Pitch. Never admit an application DirectFlip / exclusive-fullscreen allocation
++             * that the mirror will silently refuse (leaving DPG_CONTROL black pattern stuck ON); refusing here lets
++             * dxgkrnl/DWM compose cleanly into the native ARGB8888 primary at the new resolution. */
++            if (admit == BC250_SCANOUT_ADMIT_OK && !device->VidPnFlipEnabled && device->Ps5SplitMirror && candidate.ScanoutRequested) {
++                if (Bc250PlaneFormatOf(candidate.Format) != BC250_PLANE_FORMAT_ARGB8888)
++                    admit = BC250_SCANOUT_FORMAT;
++                else if (device->Modeset.InheritedFixed && pitch != device->Post.Pitch)
++                    admit = BC250_SCANOUT_PITCH;
++            }
++#endif
++        }
+         InterlockedIncrement(&wddm->ScanoutAdmits[admit]);
+         if (candidate.ScanoutRequested) InterlockedIncrement(&wddm->ScanoutRequests);
+         if (admit!=BC250_SCANOUT_ADMIT_OK) {
+@@ -12604,8 +12622,8 @@
+         // refusal or failure leaves the plane on what it showed and the flip is still reported as published, as path A
+         // always did; the counters say which.
+-        if (device->Ps5SplitMirror && args->hAllocation && (changed || wddm->PrimaryNeedsRestore) && NT_SUCCESS(status) &&
+-            !Ps5HoldNonNative(device)) {   /* v7: + owed restore; v10.8 test: hold */
++        if (device->Ps5SplitMirror && args->hAllocation && (changed || wddm->PrimaryNeedsRestore || Ps5HpBlackPending()) && NT_SUCCESS(status) &&
++            !Ps5HoldNonNative(device)) {   /* v7: + owed restore; v10.8 test: hold; 0.7.216.1253 (#99): + pending black clear */
+             ULONGLONG physical = 0;
+             BOOLEAN wrote = FALSE;
+             NTSTATUS mirror = DcnFlipSourceAddress(device, (ULONGLONG)address, pitch, planeFormat, bytes, FALSE,

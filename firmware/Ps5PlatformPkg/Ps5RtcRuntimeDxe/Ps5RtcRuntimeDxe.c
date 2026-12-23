@@ -13,10 +13,11 @@
  * Runtime state contains no pointers and calls no boot services.
  */
 #define PS5_TSC_HZ 1596300000ULL
-/* v1.1: build-time default UTC (2026-11-09T00:00:00Z) so the software clock is
- * valid from DXE init even without an external PS5UTC.SEED. Windows corrects it via NTP after
- * boot; a valid seed refines it earlier. Makes native boot independent of the per-boot seed. */
-#define PS5_DEFAULT_EPOCH 1794182400ULL
+/* v1.3.4-beta-r8 (GitHub #108): build-time default UTC (2026-12-08T00:00:00Z) so the software
+ * clock is valid from DXE init even without an external PS5UTC.SEED AND strictly after the CKS
+ * 2026 PKI certificate NotBefore (2026-11-27T12:46:31Z). Otherwise winload/CI rejects PS5-CKS-2026
+ * (IsAuthorized=false -> 0xc0000428) on fresh/offline boots before NTP runs. */
+#define PS5_DEFAULT_EPOCH 1796688000ULL
 STATIC UINT64 mEpoch,mTicks;
 STATIC UINT32 mNanos;
 STATIC volatile UINT32 mClockLock;

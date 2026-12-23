@@ -8,7 +8,7 @@ Class       = Extension
 ClassGuid   = {e2f84ce7-8efa-411c-aa69-97454ca4cb57}
 ExtensionId = {bd5f4b80-d659-497d-b2d6-9360b3c758f8}
 Provider    = %Provider%
-DriverVer   = 11/21/2026,1.2.5.0
+DriverVer   = 12/13/2026,1.2.6.0
 CatalogFile = ps5m2flt.cat
 PnpLockdown = 1
 

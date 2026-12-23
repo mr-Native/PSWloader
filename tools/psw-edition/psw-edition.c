@@ -115,7 +115,7 @@ int wmain(void) {
       done[ndone].pid = pe.th32ProcessID; done[ndone].created = cr; ndone++;
     } while (Process32NextW(snap, &pe));
     if (snap != INVALID_HANDLE_VALUE) CloseHandle(snap);
-    Sleep(GetTickCount64() - t0 < 300000 ? 50 : 2000);  /* fast for the first 5 minutes (boot, sign-in); v1.0.1: then 2 s (was 250 ms -
-                                                         * a process snapshot 4x per second cost ~1 % CPU around the clock) */
+    Sleep(GetTickCount64() - t0 < 30000 ? 500 : 5000);  /* v1.0.2: 2x/s for first 30 s (boot/sign-in), then every 5 s;
+                                                         * old 50 ms polling burned 18-26 s CPU right after boot */
   }
 }

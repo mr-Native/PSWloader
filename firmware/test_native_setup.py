@@ -168,6 +168,12 @@ int main(void){
  TargetSet=OnceOn=OnceOff=0;assert(Run(0,5,SCAN_DOWN,&Windows)==EFI_SUCCESS && Boots==1 && TargetSet && OnceOn==1 && OnceOff==1);
  /* Enter: boot now, no menu */
  assert(Run(0,5,0x10000|CHAR_CARRIAGE_RETURN,&Windows)==EFI_SUCCESS && Boots==0 && Adds==0 && Tsc<Hz);
+ /* Wait screen state transitions */
+ assert(!Ps5BootScreenIsWaiting());
+ Ps5BootScreenWait(&Gop,L"Initializing USB drive ... 20 s",L"Waiting for USB controller",25,45);
+ assert(Ps5BootScreenIsWaiting());
+ Ps5BootScreenResetWait();
+ assert(!Ps5BootScreenIsWaiting());
  return 0;
 }
 '''

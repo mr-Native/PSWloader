@@ -31,16 +31,16 @@ int main(void) {
     CHECK(ps5_edid_parse(edid, sizeof(edid), &e) == 0);
     CHECK(e.dtd_count >= 3 && e.dtd[0].h == 2560 && e.dtd[0].v == 1440 && e.dtd[0].hpos == 0 && e.dtd[0].vpos == 1);
     CHECK(ps5_display_offered(&e, PS5_MODE_1440P60));
-    CHECK(ps5_display_offered(&e, PS5_MODE_UGREEN1440P60));     /* stock 1440p setup, any 241.5/241.7 MHz timing */
+    CHECK(!ps5_display_offered(&e, PS5_MODE_UGREEN1440P60));    /* 241.7 MHz -H/-V only matches 241.7 MHz EDIDs (GitHub #78) */
     CHECK(ps5_display_offered(&e, PS5_MODE_2560P120));          /* same geometry and clock, other polarity */
     CHECK(!ps5_display_offered(&e, PS5_MODE_3440P60));
     CHECK(!ps5_display_offered(&e, PS5_MODE_720P144));
-    /* the release replays: 1080p60, 3440p60, 3440p100, UGREEN 1440p60, 2560p120, 720p144 */
-    uint32_t mask = (1u << PS5_MODE_1080P60) | (1u << PS5_MODE_3440P60) | (1u << PS5_MODE_3440P100) |
+    /* the release replays: 1080p60, 1440p60, 3440p60, 3440p100, UGREEN 1440p60, 2560p120, 720p144 */
+    uint32_t mask = (1u << PS5_MODE_1080P60) | (1u << PS5_MODE_1440P60) | (1u << PS5_MODE_3440P60) | (1u << PS5_MODE_3440P100) |
                     (1u << PS5_MODE_UGREEN1440P60) | (1u << PS5_MODE_2560P120) | (1u << PS5_MODE_720P144);
     CHECK(ps5_display_select(&e, 0, mask) == PS5_MODE_2560P120);
     CHECK(ps5_display_select_refresh_max(&e, mask) == PS5_MODE_2560P120);
-    CHECK(ps5_display_select(&e, 60, mask) == PS5_MODE_UGREEN1440P60);
+    CHECK(ps5_display_select(&e, 60, mask) == PS5_MODE_1440P60);
     printf("%s (%d failures)\n", failures ? "FAIL" : "PASS", failures);
     return failures != 0;
 }

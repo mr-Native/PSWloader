@@ -54,12 +54,23 @@ function Set-Status([string]$Phase, [string]$Text, [int]$Percent = -1, [hashtabl
 function Compare-PswVersion([string]$A, [string]$B) {
   $re = '^\s*[vV]?(\d+(?:\.\d+)*)(?:-(\S+))?\s*$'
   if ($A -notmatch $re -or $B -notmatch $re) { return $null }
-  $p = foreach ($v in $A, $B) { [void]($v -match $re); $n = @($Matches[1].Split('.') | ForEach-Object { [int]$_ }); while ($n.Count -lt 3) { $n += 0 }; , @($n, $Matches[2]) }
+  $p = foreach ($v in $A, $B) { [void]($v -match $re); $n = @($Matches[1].Split('.') | ForEach-Object { [int]$_ }); while ($n.Count -lt 3) { $n += 0 }; if ($n.Count -eq 3 -and $n[0] -eq 1 -and $n[1] -eq 3 -and $n[2] -eq 31) { $n = @(1, 3, 3, 1) }; , @($n, $Matches[2]) }
   for ($i = 0; $i -lt [Math]::Max($p[0][0].Count, $p[1][0].Count); $i++) {
     $x = if ($i -lt $p[0][0].Count) { $p[0][0][$i] } else { 0 }; $y = if ($i -lt $p[1][0].Count) { $p[1][0][$i] } else { 0 }
     if ($x -ne $y) { return [Math]::Sign($x - $y) } }
-  if ($p[0][1] -eq $p[1][1]) { return 0 }; if (-not $p[0][1]) { return 1 }; if (-not $p[1][1]) { return -1 }
-  return [Math]::Sign([string]::CompareOrdinal($p[0][1], $p[1][1]))
+  if ($p[0][1] -eq $p[1][1]) { return 0 }
+  if ($A -eq 'v1.4-PRE1' -and $B -match '^v1\.4-PRE1-rev\d+$') { return 1 }
+  if ($B -eq 'v1.4-PRE1' -and $A -match '^v1\.4-PRE1-rev\d+$') { return -1 }
+  if (-not $p[0][1]) { return 1 }; if (-not $p[1][1]) { return -1 }
+  # rev1: natural pre-release ordering (beta-r10 > beta-r9, beta-rev2 > beta-rev1)
+  $ma = [regex]::Matches($p[0][1], '\d+|\D+'); $mb = [regex]::Matches($p[1][1], '\d+|\D+')
+  for ($i = 0; $i -lt [Math]::Max($ma.Count, $mb.Count); $i++) {
+    if ($i -ge $ma.Count) { return -1 }; if ($i -ge $mb.Count) { return 1 }
+    $ta = $ma[$i].Value; $tb = $mb[$i].Value
+    if ($ta -match '^\d+$' -and $tb -match '^\d+$') { $na = [int64]$ta; $nb = [int64]$tb; if ($na -ne $nb) { return [Math]::Sign($na - $nb) } }
+    elseif ($ta -ne $tb) { return [Math]::Sign([string]::Compare($ta, $tb, [StringComparison]::OrdinalIgnoreCase)) }
+  }
+  return 0
 }
 # Hardening: users may write request.json, so a user must not be able to point this SYSTEM task at other files. No folder on the
 # way may be a reparse point (junction to \RPC Control + object-manager link), and the folders get their rights at every run:
@@ -181,7 +192,12 @@ try {
     $pv = Read-Json (Join-Path $PkgDir 'payload\version.json')
     if (-not (Test-Path -LiteralPath (Join-Path $PkgDir 'engine\PSWUpdate.ps1')) -or -not $pv) { Fail 'The package is not a PSWloader Updater package.' }
     if ([string]$pv.version -ne $tag) { Fail "The package is PSWloader $($pv.version), not $tag." }
-    Set-Status 'ready' "PSWloader $tag is ready to install." 100 @{ version = $tag; payloadChanged = [bool]$pv.payloadChanged }
+    $instPrep = [string](Read-Json "$Data\version.json").version
+    if ($pv.minInstalled -and $instPrep) {
+      $bcPrep = Compare-PswVersion $instPrep ([string]$pv.minInstalled)
+      if ($null -eq $bcPrep -or $bcPrep -lt 0) { Remove-Item -LiteralPath $PkgDir -Recurse -Force -ErrorAction SilentlyContinue; Fail "This updater updates PSWloader $($pv.minInstalled) or newer; installed is $instPrep. Install PSWloader $tag anew with the install files." }
+    }
+    Set-Status 'ready' "PSWloader $tag is ready to install." 100 @{ version = $tag; payloadChanged = [bool]$pv.payloadChanged; elfRequiredRev = [string]$pv.elfRequiredRev }
     Log "ready: $tag"; exit 0
   }
 
@@ -193,6 +209,10 @@ try {
     $inst = [string](Read-Json "$Data\version.json").version
     $cmp = Compare-PswVersion $tag $inst
     if ($inst -and ($null -eq $cmp -or $cmp -lt 0)) { Remove-Item -LiteralPath $PkgDir -Recurse -Force -ErrorAction SilentlyContinue; Fail "PSWloader $tag is older than the installed $inst." }
+    if ($pv.minInstalled -and $inst) {
+      $bcStart = Compare-PswVersion $inst ([string]$pv.minInstalled)
+      if ($null -eq $bcStart -or $bcStart -lt 0) { Remove-Item -LiteralPath $PkgDir -Recurse -Force -ErrorAction SilentlyContinue; Fail "This updater updates PSWloader $($pv.minInstalled) or newer; installed is $inst. Install PSWloader $tag anew with the install files." }
+    }
     $prev = [string](Read-Json "$Data\version.json").version
     Set-Status 'installing' "Installing PSWloader $tag ..." 0 @{ version = $tag }
     New-Item -ItemType Directory -Force "$SetupDir\Update" | Out-Null
@@ -204,8 +224,8 @@ try {
     $lr = try { [string](Get-Content -LiteralPath "$SetupDir\Update\last-result.txt" -Raw -ErrorAction Stop).Trim() } catch { '' }
     $status = ($lr -split '\|')[0]
     if (-not $status) { $status = if ($code -eq 0) { 'OK' } elseif ($code -eq 3) { 'BLOCKED' } else { 'FAIL' } }
-    $warn = @(try { Get-Content -LiteralPath "$SetupDir\Update\last-warnings.txt" -Encoding UTF8 -ErrorAction Stop | Where-Object { $_ } } catch { })
-    $res = [ordered]@{ version = $tag; previous = $prev; status = $status; exit = $code; payloadChanged = [bool]$pv.payloadChanged; warnings = $warn; log = ($lr -split '\|')[2]; at = (Get-Date).ToString('o') }
+    $warn = @(try { Get-Content -LiteralPath "$SetupDir\Update\last-warnings.txt" -Encoding UTF8 -ErrorAction Stop | ForEach-Object { [string]$_ } | Where-Object { $_ } } catch { })
+    $res = [ordered]@{ version = $tag; previous = $prev; status = $status; exit = $code; payloadChanged = [bool]$pv.payloadChanged; elfRequiredRev = [string]$pv.elfRequiredRev; warnings = $warn; log = ($lr -split '\|')[2]; at = (Get-Date).ToString('o') }
     ($res | ConvertTo-Json -Depth 3) | Set-Content -LiteralPath $ResultFile -Encoding UTF8
     Log "PSWUpdate exit $code ($status)"
     if ($status -eq 'FAIL' -or $status -eq 'BLOCKED') {
@@ -221,6 +241,30 @@ try {
     Add-Content -LiteralPath $ProgressFile -Value "100`tRestarting the console ..." -Encoding UTF8
     Remove-Item -LiteralPath $PkgDir -Recurse -Force -ErrorAction SilentlyContinue
     Set-Status 'restarting' 'The update is installed - the console restarts now.' 100 @{ version = $tag }
+    try {
+      $sv2 = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2'
+      $act = [string](Get-ItemProperty -Path $sv2 -Name Active -ErrorAction SilentlyContinue).Active
+      if ($act -and (Test-Path -LiteralPath "$sv2\Generations\$act\Data")) {
+        $d = "$sv2\Generations\$act\Data"
+        $gpu = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object {
+          ($_.Class -eq 'Display' -and $_.InstanceId -match 'VEN_1002&DEV_13[0-9A-F]{2}') -or
+          ($_.InstanceId -match 'VEN_1002&DEV_13(F[0-9A-F]|D[0-9A-F])')
+        })
+        $srRes = [string](Get-ItemProperty -Path "$d\StartRecord" -Name Result -ErrorAction SilentlyContinue).Result
+        if ($gpu.Count -and $gpu[0].Status -eq 'OK' -and $srRes -notin 'failed', 'guard') {
+          $p = Get-ItemProperty -Path $d -ErrorAction SilentlyContinue
+          if ($p -and $null -ne $p.UnconfirmedStarts -and [int]$p.UnconfirmedStarts -gt 0) {
+            New-ItemProperty -Path $d -Name 'UnconfirmedStarts' -PropertyType DWord -Value 0 -Force | Out-Null
+          }
+          if ($p -and $p.CuMode -eq 40 -and $p.CuModeLastApplied -eq 40 -and $null -ne $p.CuModePending -and [int]$p.CuModePending -gt 0) {
+            $pend = [int]$p.CuModePending
+            Remove-ItemProperty -Path $d -Name 'CuModePending' -ErrorAction SilentlyContinue
+            New-ItemProperty -Path $d -Name 'CuModeConfirmed' -PropertyType DWord -Value $pend -Force | Out-Null
+            Log "cumode: confirmed pending 40 CU request ($pend) before update restart"
+          }
+        }
+      }
+    } catch { }
     Start-Sleep -Seconds 3
     & "$env:SystemRoot\System32\shutdown.exe" /r /t 2 /d p:2:17 /c "PSWloader update to $tag" | Out-Null
     if ($LASTEXITCODE) { Log "shutdown.exe exit $LASTEXITCODE - Restart-Computer"; try { Restart-Computer -Force -ErrorAction Stop } catch { Log "restart refused: $($_.Exception.Message)"; Set-Status 'failed' 'The update is installed, but Windows did not restart. Restart the console from the Start menu.' 100 } }

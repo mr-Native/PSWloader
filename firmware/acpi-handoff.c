@@ -113,3 +113,22 @@ int ps5_acpi_set_pci_windows(uint8_t *arena,size_t size,const uint64_t cut[6]) {
     t[9]=0;{unsigned sum=0;for(size_t i=0;i<len;i++)sum+=t[i];t[9]=(uint8_t)(0x100-(sum&255));}
     return ps5_validate_acpi(arena,size,PS5_ACPI_BASE)?-3:0;
 }
+/* r6.2.21: synchronize DSDT PCI0 _CRS WordIO (compiled 0x1000..0x2FFF, len 0x2000) with the active root-port I/O
+ * window union computed for the PCI root bridge HOB (pci-handoff.c). Leaves 0x1000..0x2FFF byte-identical. */
+int ps5_acpi_set_pci_io_window(uint8_t *arena,size_t size,uint16_t io_lo,uint16_t io_hi) {
+    if(!arena||io_lo<0x1000u||io_hi<io_lo||ps5_validate_acpi(arena,size,PS5_ACPI_BASE))return -1;
+    if(io_lo==0x1000u&&io_hi==0x2fffu)return 0;
+    size_t x=(size_t)(r64(arena+24)-PS5_ACPI_BASE),f=(size_t)(r64(arena+x+36)-PS5_ACPI_BASE);
+    size_t d=(size_t)(r64(arena+f+140)-PS5_ACPI_BASE),len=r32(arena+d+4);
+    uint8_t *t=arena+d;size_t at=0;unsigned found=0;
+    for(size_t i=36;i+16<=len;i++) {
+        if(t[i]==0x88&&t[i+1]==0x0d&&t[i+2]==0x00&&t[i+3]==0x01&&
+           r16(t+i+8)==0x1000u&&r16(t+i+10)==0x2fffu&&r16(t+i+14)==0x2000u){at=i;found++;}
+    }
+    if(found!=1)return -2;
+    uint32_t io_len=(uint32_t)io_hi-(uint32_t)io_lo+1u;
+    if(io_len>0xffffu)return -1;
+    w16(t+at+8,io_lo);w16(t+at+10,io_hi);w16(t+at+14,(uint16_t)io_len);
+    t[9]=0;{unsigned sum=0;for(size_t i=0;i<len;i++)sum+=t[i];t[9]=(uint8_t)(0x100-(sum&255));}
+    return ps5_validate_acpi(arena,size,PS5_ACPI_BASE)?-3:0;
+}

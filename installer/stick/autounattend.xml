@@ -40,8 +40,33 @@
         </RunSynchronousCommand>
         <RunSynchronousCommand wcm:action="add">
           <Order>5</Order>
-          <Path>cmd /c "for %i in (C D E F G H I J K L M N O P Q R S T U V W Y Z) do @if exist %i:\PSW\psw-drivers.cmd call %i:\PSW\psw-drivers.cmd"</Path>
-          <Description>PSWloader: trust the PSWloader certificate and load the PS5 storage drivers, so the internal M.2 is listed</Description>
+          <Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassStorageCheck /t REG_DWORD /d 1 /f</Path>
+          <Description>PSWloader: bypass Windows 11 minimum storage check during Setup</Description>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>6</Order>
+          <Path>reg add HKLM\SYSTEM\Setup\MoSetup /v AllowUpgradesWithUnsupportedTPMOrCPU /t REG_DWORD /d 1 /f</Path>
+          <Description>PSWloader: allow setup with 1-CPU WinPE MADT clamp or unsupported CPU</Description>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>7</Order>
+          <Path>reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\HwReqChk" /v HwReqChkVars /t REG_MULTI_SZ /d SQ_CpuCoreCount=8\0SQ_CpuMhz=3500\0SQ_RamMB=8192\0SQ_SecureBootCapable=TRUE\0SQ_SecureBootEnabled=TRUE\0SQ_TpmVersion=2 /f</Path>
+          <Description>PSWloader: override hwreqchk.dll inventory so 24H2/26H2 Setup passes core check during 1-CPU Pro WinPE</Description>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>8</Order>
+          <Path>cmd /c "del /q X:\psw-drv.ran 2&gt;nul &amp; if not exist X:\PSW md X:\PSW 2&gt;nul"</Path>
+          <Description>PSWloader: prepare RAM staging directory X:\PSW</Description>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>9</Order>
+          <Path>cmd /c "for /l %w in (1,1,30) do @if not exist X:\psw-drv.ran (for %i in (C D E F G H I J K L M N O P Q R S T U V W Y Z) do @if exist %i:\PSW\psw-drivers.cmd echo %i:&gt;X:\psw-drv.ran)&amp;ping -n 2 127.0.0.1&gt;nul"</Path>
+          <Description>PSWloader: wait up to 30s for the USB stick volume</Description>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>10</Order>
+          <Path>cmd /c "if exist X:\psw-drv.ran for /f %s in (X:\psw-drv.ran) do @(copy /y %s\PSW\psw-drivers.cmd X:\PSW\psw-drivers.cmd&gt;nul&amp;call X:\PSW\psw-drivers.cmd %s)"</Path>
+          <Description>PSWloader: stage psw-drivers.cmd to RAM (X:\PSW), trust certificate and load PS5 storage drivers</Description>
         </RunSynchronousCommand>
       </RunSynchronous>
     </component>
@@ -61,6 +86,7 @@
     <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
       <OOBE>
         <HideOnlineAccountScreens>true</HideOnlineAccountScreens>
+        <ProtectYourPC>3</ProtectYourPC>
       </OOBE>
     </component>
   </settings>

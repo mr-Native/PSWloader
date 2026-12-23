@@ -202,8 +202,11 @@ STATIC EFI_STATUS EFIAPI VideoFanQuiet(UINT8 *Original,UINTN OriginalSize,UINT32
   if(!Original || OriginalSize<PS5_FQ_SIZE || !Flags)return EFI_INVALID_PARAMETER;
   if(mVideoBusy)return EFI_ALREADY_STARTED;
   if(!UncachedMmio(MAILBOX) || !UncachedMmio(DOORBELL))return EFI_NOT_READY;
-  unsigned Target=(*Flags>>24)&0xFFu;   /* r5.28.10: servo target in C from the caller (bits 24-31), 50 = PS5 Linux' fallback */
-  if(Target<PS5_FQ_TARGET_MIN || Target>PS5_FQ_TARGET_MAX)Target=PS5_FQ_TARGET_MIN;
+  unsigned Target=(*Flags>>24)&0xFFu;   /* r5.28.10: servo target in C from the caller (bits 24-31), 80 = GameOS-quiet default */
+  unsigned MinPct=(*Flags>>16)&0xFFu;   /* v1.4-PRE1: minimum fan duty in % (bits 16-23, 10..60), 10 = default */
+  if(Target<PS5_FQ_TARGET_MIN || Target>PS5_FQ_TARGET_MAX)Target=80u;
+  if(MinPct<PS5_FQ_MIN_PCT_MIN || MinPct>PS5_FQ_MIN_PCT_MAX)MinPct=PS5_FQ_MIN_PCT_MIN;
+  unsigned WantMinDuty=ps5_fq_min_pct_to_duty(MinPct);
   mVideoBusy=TRUE;*Flags=0;
   struct ps5_icc_io Io={NULL,ReadIcc,WriteIcc,Ticks,Relax,TSC_HZ*12};
   UINT8 Reply[128],Zone[4]={0,0,0,0},Mode[4]={0,PS5_FQ_MODE_AUTO,0,0};unsigned Bytes=0,Duty=0;UINT32 D0=0xFFFF,D1=0xFFFF;INT32 T=-1;int R;
@@ -228,8 +231,8 @@ STATIC EFI_STATUS EFIAPI VideoFanQuiet(UINT8 *Original,UINTN OriginalSize,UINT32
   }
   if(!R && ps5_fq_is_quiet(mFcReply+4)) {                    /* an earlier run left the quiet table: keep it, no original */
     *Flags|=2;
-    if(ps5_fq_target_of(mFcReply+4)!=Target) {                 /* r5.28.10: another target (50 C of ps5pwr's fallback) - set ours */
-      CopyMem(mFcBackup,mFcReply+4,PS5_FQ_SIZE); ps5_fq_set_target(mFcBackup,Target);
+    if(ps5_fq_target_of(mFcReply+4)!=Target || ps5_fq_min_duty_of(mFcReply+4)!=WantMinDuty) {   /* apply active profile's target & min duty */
+      CopyMem(mFcBackup,mFcReply+4,PS5_FQ_SIZE); ps5_fq_set_target(mFcBackup,Target); ps5_fq_set_min_duty(mFcBackup,MinPct);
       ZeroMem(mFcReq,4);CopyMem(mFcReq+4,mFcBackup,PS5_FQ_SIZE);
       R=ps5_icc_query_events(&Io,PS5_FAN_SERVICE,0x0e,mFcReq,sizeof(mFcReq),Reply,sizeof(Reply),&Bytes,ps5_edid_notification,&mEdid);
       if(!R && Bytes>=2 && (Reply[0]|Reply[1]))R=-7;
@@ -238,7 +241,7 @@ STATIC EFI_STATUS EFIAPI VideoFanQuiet(UINT8 *Original,UINTN OriginalSize,UINT32
   }
   else if(!R) {
     CopyMem(Original,mFcReply+4,PS5_FQ_SIZE);*Flags|=1;
-    ps5_fq_prepare(mFcBackup,Original); ps5_fq_set_target(mFcBackup,Target);   /* r5.28.10: preset target */
+    ps5_fq_prepare(mFcBackup,Original); ps5_fq_set_target(mFcBackup,Target); ps5_fq_set_min_duty(mFcBackup,MinPct);
     ZeroMem(mFcReq,4);CopyMem(mFcReq+4,mFcBackup,PS5_FQ_SIZE);
     R=ps5_icc_query_events(&Io,PS5_FAN_SERVICE,0x0e,mFcReq,sizeof(mFcReq),Reply,sizeof(Reply),&Bytes,ps5_edid_notification,&mEdid);
     if(!R && Bytes>=2 && (Reply[0]|Reply[1]))R=-7;
@@ -247,9 +250,18 @@ STATIC EFI_STATUS EFIAPI VideoFanQuiet(UINT8 *Original,UINTN OriginalSize,UINT32
       (void)ps5_icc_query_events(&Io,PS5_FAN_SERVICE,0x0e,mFcReq,sizeof(mFcReq),Reply,sizeof(Reply),&Bytes,ps5_edid_notification,&mEdid);
     } else *Flags|=4;
   }
+  /* #94: always return MainSoC zone 0 to hardware AUTO if an earlier crash left it in MANUAL, even when table update is skipped. */
   if(!R) { R=ps5_icc_query_events(&Io,PS5_FAN_SERVICE,2,Mode,sizeof(Mode),Reply,sizeof(Reply),&Bytes,ps5_edid_notification,&mEdid);
            if(!R && Bytes>=2 && (Reply[0]|Reply[1]))R=-8;
            if(!R)*Flags|=8; }
+  else {
+    UINT8 Z0r[4]={0,0,0,0},Z0m[8];unsigned Z0b=0;
+    if(!ps5_icc_query_events(&Io,PS5_FAN_SERVICE,3,Z0r,sizeof(Z0r),Z0m,sizeof(Z0m),&Z0b,ps5_edid_notification,&mEdid) &&
+       Z0b>=3 && Z0m[2]!=PS5_FQ_MODE_AUTO) {
+      (void)ps5_icc_query_events(&Io,PS5_FAN_SERVICE,2,Mode,sizeof(Mode),Reply,sizeof(Reply),&Bytes,ps5_edid_notification,&mEdid);
+      *Flags|=8;
+    }
+  }
   if(!ps5_icc_query_events(&Io,PS5_FAN_SERVICE,1,NULL,0,Reply,sizeof(Reply),&Bytes,ps5_edid_notification,&mEdid) &&
      !ps5_fan_duty(Reply,Bytes,&Duty))D1=Duty;
   SetInterruptState(Interrupts);gBS->RestoreTPL(OldTpl);mVideoBusy=FALSE;

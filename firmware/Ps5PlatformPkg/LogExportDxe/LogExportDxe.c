@@ -84,28 +84,28 @@ STATIC VOID Snapshot(BOOLEAN Early) {
   EFI_HANDLE *Handles=NULL;
   UINTN Count=0;
   EFI_STATUS Status=gBS->LocateHandleBuffer(ByProtocol,&gEfiSimpleFileSystemProtocolGuid,NULL,&Count,&Handles);
-  /* Rescue: the log of the hung run goes to its own slot \PS5RESCU.LOG, so the next normal start (which
-   * snapshots into \PS5UEFI.LOG) does not overwrite it before it is read */
-  CONST CHAR16 *Name=L"\\PS5UEFI.LOG";
-  /* r5.25.11: after a warm re-entry (cell set by Ps5WarmReadRecord) into \PS5WARM.LOG if a volume has that slot, so a
-   * hung restart's log survives the next normal start */
+  /* v1.3.4: try centralized \PSWLOGS\firmware\ slots first, then legacy root slots for older sticks/ESPs */
+  CONST CHAR16 *Name=L"\\PSWLOGS\\firmware\\PS5UEFI.LOG";
+  CONST CHAR16 *LegacyName=L"\\PS5UEFI.LOG";
   BOOLEAN Warm=*(volatile UINT64 *)(UINTN)PS5_WARM_LOGCELL==0x31474F4C4D524157ULL;
-  if(Warm) Name=L"\\PS5WARM.LOG";
+  if(Warm) { Name=L"\\PSWLOGS\\firmware\\PS5WARM.LOG"; LegacyName=L"\\PS5WARM.LOG"; }
 #ifdef PS5_WARM_RESCUE
-  if(Ps5WarmRescueRun() && *(volatile UINT64 *)(UINTN)PS5_WARM_RESCUE_AREA==PS5_WARM_RESCUE_MAGIC) Name=L"\\PS5RESCU.LOG";
+  if(Ps5WarmRescueRun() && *(volatile UINT64 *)(UINTN)PS5_WARM_RESCUE_AREA==PS5_WARM_RESCUE_MAGIC) {
+    Name=L"\\PSWLOGS\\firmware\\PS5RESCU.LOG"; LegacyName=L"\\PS5RESCU.LOG";
+  }
 #endif
   if(!EFI_ERROR(Status)) {
     Status=EFI_NOT_FOUND;
-    for(UINTN Index=0;Index<Count;Index++) {   /* r5.25.4: every volume with a valid slot; a failing volume (old slot of
-                                                  * another size, write-protected) no longer ends the search */
+    for(UINTN Index=0;Index<Count;Index++) {
       EFI_STATUS Attempt=Export(Handles[Index],Name);
+      if(Attempt==EFI_NOT_FOUND) Attempt=Export(Handles[Index],LegacyName);
       if(!EFI_ERROR(Attempt)) Status=EFI_SUCCESS;
       else if(Attempt!=EFI_NOT_FOUND && Status==EFI_NOT_FOUND) Status=Attempt;
     }
-    if(Warm && Status==EFI_NOT_FOUND) {   /* no \PS5WARM.LOG slot anywhere: the normal slot as before */
-      Name=L"\\PS5UEFI.LOG";
+    if(Warm && Status==EFI_NOT_FOUND) {   /* no WARM slot anywhere: fall back to UEFI slot */
       for(UINTN Index=0;Index<Count;Index++) {
-        EFI_STATUS Attempt=Export(Handles[Index],Name);
+        EFI_STATUS Attempt=Export(Handles[Index],L"\\PSWLOGS\\firmware\\PS5UEFI.LOG");
+        if(Attempt==EFI_NOT_FOUND) Attempt=Export(Handles[Index],L"\\PS5UEFI.LOG");
         if(!EFI_ERROR(Attempt)) Status=EFI_SUCCESS;
         else if(Attempt!=EFI_NOT_FOUND && Status==EFI_NOT_FOUND) Status=Attempt;
       }

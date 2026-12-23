@@ -11,9 +11,27 @@
 #include <Protocol/HiiFont.h>
 #include "ps5-boot-logo-v13.h"
 
-#define PS5_SCREEN_VERSION L"v1.3"
+#define PS5_SCREEN_VERSION L"v1.4-beta-r7"
 
 STATIC EFI_GUID mPs5HiiFontGuid = { 0xe9ca4775, 0x8657, 0x47fc, { 0x97, 0xe7, 0x7e, 0xd6, 0x5a, 0x08, 0x43, 0x24 } };
+
+STATIC BOOLEAN Ps5ScreenStrEq(CONST CHAR16 *A, CONST CHAR16 *B) {
+  if (A == NULL || B == NULL) return (BOOLEAN)(A == B);
+  while (*A && *A == *B) { A++; B++; }
+  return (BOOLEAN)(*A == *B);
+}
+
+STATIC VOID Ps5ScreenStrCopy(CHAR16 *Dst, UINTN Cap, CONST CHAR16 *Src) {
+  UINTN I = 0;
+  if (Dst == NULL || Cap == 0) return;
+  if (Src != NULL) {
+    while (I + 1 < Cap && Src[I] != 0) {
+      Dst[I] = Src[I];
+      I++;
+    }
+  }
+  Dst[I] = 0;
+}
 
 STATIC VOID Ps5ScreenFill(EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop, UINT8 R, UINT8 G, UINT8 B, UINTN X, UINTN Y, UINTN W, UINTN H) {
   EFI_GRAPHICS_OUTPUT_BLT_PIXEL P;
@@ -163,11 +181,42 @@ STATIC VOID Ps5ScreenText(EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop, EFI_HII_FONT_PROTOC
 }
 
 STATIC UINTN mPs5ScreenBarX, mPs5ScreenBarY, mPs5ScreenBarW, mPs5ScreenBarH, mPs5ScreenLastBarW;
+STATIC BOOLEAN mPs5ScreenWaitActive;
+STATIC UINTN mPs5ScreenWaitW, mPs5ScreenWaitH, mPs5ScreenWaitLy;
+STATIC CHAR16 mPs5ScreenWaitLastLine[128];
+STATIC CHAR16 mPs5ScreenWaitLastSub[128];
+STATIC UINTN mPs5ScreenWaitLastPerm = (UINTN)-1;
 
-STATIC BOOLEAN Ps5BootScreenDraw(EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop, BOOLEAN German) {
+/* Pixel-exact partial restore of the ambient blush background (zero flicker, zero box seams). */
+STATIC VOID Ps5ScreenRestoreBlushRect(EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop, UINTN Rx, UINTN Ry, UINTN Rw, UINTN Rh, UINTN W, UINTN H) {
+  if (Gop == NULL || Rw == 0 || Rh == 0 || Rx >= W || Ry >= H) return;
+  if (Rx + Rw > W) Rw = W - Rx;
+  if (Ry + Rh > H) Rh = H - Ry;
+  UINTN StripH = 4;
+  EFI_GRAPHICS_OUTPUT_BLT_PIXEL *Buf = AllocatePool(Rw * StripH * sizeof(EFI_GRAPHICS_OUTPUT_BLT_PIXEL));
+  if (Buf == NULL) {
+    Ps5ScreenFill(Gop, 0x0D, 0x10, 0x16, Rx, Ry, Rw, Rh);
+    return;
+  }
+  for (UINTN Dy = 0; Dy < Rh; Dy += StripH) {
+    UINTN Ch = (Dy + StripH <= Rh) ? StripH : (Rh - Dy);
+    for (UINTN Sy = 0; Sy < Ch; Sy++) {
+      EFI_GRAPHICS_OUTPUT_BLT_PIXEL *Dst = &Buf[Sy * Rw];
+      for (UINTN Dx = 0; Dx < Rw; Dx++) {
+        UINT8 R, G, B;
+        Ps5BlushColor(Rx + Dx, Ry + Dy + Sy, W, H, &R, &G, &B);
+        Dst[Dx].Red = R; Dst[Dx].Green = G; Dst[Dx].Blue = B; Dst[Dx].Reserved = 0;
+      }
+    }
+    Gop->Blt(Gop, Buf, EfiBltBufferToVideo, 0, 0, Rx, Ry + Dy, Rw, Ch, 0);
+  }
+  FreePool(Buf);
+}
+
+/* Shared fullscreen chrome: ambient blush, centered 4x-SSAA PSWloader logo, and active version string. */
+STATIC BOOLEAN Ps5BootScreenDrawChrome(EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop, UINTN *OutW, UINTN *OutH, UINTN *OutLy, EFI_HII_FONT_PROTOCOL **OutFont) {
   EFI_HII_FONT_PROTOCOL *Font = NULL;
   UINTN W, H;
-  CONST CHAR16 *Keys = German ? L"ESC: UEFI-BIOS   \x00b7   ENTF: Bootmen\x00fc" : L"ESC: UEFI BIOS   \x00b7   DEL: Boot Menu";
   if (Gop == NULL || Gop->Mode == NULL || Gop->Mode->Info == NULL) return FALSE;
   W = Gop->Mode->Info->HorizontalResolution;
   H = Gop->Mode->Info->VerticalResolution;
@@ -184,7 +233,7 @@ STATIC BOOLEAN Ps5BootScreenDraw(EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop, BOOLEAN Germ
     Ps5ScreenBlitLogoBlush(Gop, (W - PS5_LOGO_W) / 2, Ly, W, H);
   }
 
-  /* 3. Smart active/last-booted OS version + floating bottom key hints */
+  /* 3. Smart active/last-booted OS version */
   if (!EFI_ERROR(gBS->LocateProtocol(&mPs5HiiFontGuid, NULL, (VOID **)&Font)) && Font != NULL) {
     CHAR16 VerBuf[32];
     CHAR8  VerAsc[24];
@@ -199,8 +248,103 @@ STATIC BOOLEAN Ps5BootScreenDraw(EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop, BOOLEAN Germ
     }
     UINTN VerScale = (H >= 1080) ? 2 : 1;
     UINTN WVer = Ps5ScreenTextWidth(VerStr, VerScale);
-    Ps5ScreenText(Gop, Font, VerStr, (W - WVer) / 2, Ly + PS5_LOGO_H + 8, VerScale, 0xB6, 0xC2, 0xD4);
+    Ps5ScreenText(Gop, Font, VerStr, (W > WVer ? (W - WVer) / 2 : 0), Ly + PS5_LOGO_H + 8, VerScale, 0xB6, 0xC2, 0xD4);
+  }
+  if (OutW != NULL) *OutW = W;
+  if (OutH != NULL) *OutH = H;
+  if (OutLy != NULL) *OutLy = Ly;
+  if (OutFont != NULL) *OutFont = Font;
+  return TRUE;
+}
 
+STATIC VOID Ps5BootScreenResetWait(VOID) {
+  mPs5ScreenWaitActive = FALSE;
+  mPs5ScreenWaitLastLine[0] = 0;
+  mPs5ScreenWaitLastSub[0] = 0;
+  mPs5ScreenWaitLastPerm = (UINTN)-1;
+}
+
+STATIC BOOLEAN Ps5BootScreenIsWaiting(VOID) {
+  return mPs5ScreenWaitActive;
+}
+
+/* Intelligent live UEFI Wait Boot Screen: reuses PSWloader ambient-blush chrome WITHOUT the 15 s countdown bar
+ * and WITHOUT ESC/DEL key hints, showing a flicker-free localized status reason + wait progress bar instead. */
+STATIC VOID Ps5BootScreenWait(EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop, CONST CHAR16 *StatusLine, CONST CHAR16 *SubLine, UINTN ElapsedSec, UINTN TotalSec) {
+  EFI_HII_FONT_PROTOCOL *Font = NULL;
+  if (StatusLine == NULL || StatusLine[0] == 0) return;
+  if (SubLine == NULL) SubLine = L"";
+  UINTN Permille = (TotalSec > 0) ? ((ElapsedSec >= TotalSec) ? 1000 : (ElapsedSec * 1000) / TotalSec) : (UINTN)-2;
+
+  if (!mPs5ScreenWaitActive) {
+    UINTN W = 0, H = 0, Ly = 0;
+    if (!Ps5BootScreenDrawChrome(Gop, &W, &H, &Ly, &Font)) return;
+    mPs5ScreenWaitActive = TRUE;
+    mPs5ScreenWaitW = W;
+    mPs5ScreenWaitH = H;
+    mPs5ScreenWaitLy = Ly;
+    mPs5ScreenWaitLastLine[0] = 0;
+    mPs5ScreenWaitLastSub[0] = 0;
+    mPs5ScreenWaitLastPerm = (UINTN)-1;
+  } else {
+    if (Ps5ScreenStrEq(StatusLine, mPs5ScreenWaitLastLine) &&
+        Ps5ScreenStrEq(SubLine, mPs5ScreenWaitLastSub) &&
+        Permille == mPs5ScreenWaitLastPerm) {
+      return;
+    }
+    if (Gop == NULL || Gop->Mode == NULL || Gop->Mode->Info == NULL) return;
+    if (EFI_ERROR(gBS->LocateProtocol(&mPs5HiiFontGuid, NULL, (VOID **)&Font))) Font = NULL;
+  }
+
+  UINTN W = mPs5ScreenWaitW;
+  UINTN H = mPs5ScreenWaitH;
+  UINTN Ly = mPs5ScreenWaitLy;
+  UINTN Scale = (H >= 1080) ? 2 : 1;
+  UINTN SubScale = (H >= 1440) ? 2 : 1;
+  UINTN BandY = Ly + PS5_LOGO_H + ((H >= 1080) ? 68 : 42);
+  UINTN BarY = BandY + EFI_GLYPH_HEIGHT * Scale + 18;
+  UINTN SubY = BarY + 20;
+  UINTN BandEnd = SubY + EFI_GLYPH_HEIGHT * SubScale + 10;
+  if (BandEnd > H) BandEnd = H;
+  if (BandY < H) {
+    Ps5ScreenRestoreBlushRect(Gop, 0, BandY, W, BandEnd - BandY, W, H);
+  }
+
+  if (Font != NULL) {
+    UINTN WStatus = Ps5ScreenTextWidth(StatusLine, Scale);
+    Ps5ScreenText(Gop, Font, StatusLine, (W > WStatus ? (W - WStatus) / 2 : 0), BandY, Scale, 0xE8, 0xEE, 0xF8);
+  }
+
+  if (TotalSec > 0 && BarY + 5 < H) {
+    UINTN BarW = (W >= 1200) ? 380 : (W / 3);
+    UINTN BarX = (W > BarW) ? (W - BarW) / 2 : 0;
+    UINTN WFill = (BarW * Permille) / 1000;
+    Ps5ScreenRoundedRect(Gop, 0x1F, 0x28, 0x38, BarX, BarY, BarW, 5, 2);
+    if (WFill >= 5) {
+      Ps5ScreenRoundedRect(Gop, 0x3A, 0x86, 0xE0, BarX, BarY, WFill, 5, 2);
+    } else if (WFill > 0) {
+      Ps5ScreenFill(Gop, 0x3A, 0x86, 0xE0, BarX, BarY, WFill, 5);
+    }
+  }
+
+  if (Font != NULL && SubLine[0] != 0 && SubY + EFI_GLYPH_HEIGHT * SubScale < H) {
+    UINTN WSub = Ps5ScreenTextWidth(SubLine, SubScale);
+    Ps5ScreenText(Gop, Font, SubLine, (W > WSub ? (W - WSub) / 2 : 0), SubY, SubScale, 0x8A, 0x98, 0xB0);
+  }
+
+  Ps5ScreenStrCopy(mPs5ScreenWaitLastLine, sizeof(mPs5ScreenWaitLastLine) / sizeof(CHAR16), StatusLine);
+  Ps5ScreenStrCopy(mPs5ScreenWaitLastSub, sizeof(mPs5ScreenWaitLastSub) / sizeof(CHAR16), SubLine);
+  mPs5ScreenWaitLastPerm = Permille;
+}
+
+STATIC BOOLEAN Ps5BootScreenDraw(EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop, BOOLEAN German) {
+  EFI_HII_FONT_PROTOCOL *Font = NULL;
+  UINTN W = 0, H = 0, Ly = 0;
+  CONST CHAR16 *Keys = German ? L"ESC: UEFI-BIOS   \x00b7   ENTF: Bootmen\x00fc" : L"ESC: UEFI BIOS   \x00b7   DEL: Boot Menu";
+  Ps5BootScreenResetWait();
+  if (!Ps5BootScreenDrawChrome(Gop, &W, &H, &Ly, &Font)) return FALSE;
+
+  if (Font != NULL) {
     UINTN HintScale = (H >= 1080) ? 2 : 1;
     UINTN WKeys = Ps5ScreenTextWidth(Keys, HintScale);
     Ps5ScreenText(Gop, Font, Keys, (W > WKeys ? (W - WKeys) / 2 : 0), H - 72, HintScale, 0xD4, 0xDC, 0xE8);

@@ -1,16 +1,42 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="800" viewBox="0 0 1600 800" role="img" aria-labelledby="t">
-  <title id="t">PSWloader - native Windows 11 on the PS5</title>
-  <rect width="1600" height="800" fill="#0d1117"/>
-  <rect x="0" y="0" width="1600" height="10" fill="#3A86E0"/>
-  <g transform="translate(120 112) scale(3.7333)"><circle cx="15" cy="15" r="15" fill="#3A86E0"/><path d="M10,9 L15.5,15 L10,21 M16,9 L21.5,15 L16,21" fill="none" stroke="#151515" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></g>
-  <text x="252" y="192" font-family="Inter, 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="76" font-weight="700" fill="#F2F2F0">PSW<tspan fill="#3A86E0">loader</tspan></text>
-  <text x="120" y="390" font-family="Inter, 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="92" font-weight="800" fill="#F2F2F0" letter-spacing="-2">Native Windows 11</text>
-  <text x="120" y="490" font-family="Inter, 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="92" font-weight="800" fill="#F2F2F0" letter-spacing="-2">on the <tspan fill="#3A86E0">PS5</tspan></text>
-  <text x="124" y="560" font-family="Inter, 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="33" fill="#9da7b3">Runs directly on the hardware, no virtual machine. Secure Boot and TPM 2.0 on.</text>
-  <g transform="translate(120 640)"><rect width="236" height="56" rx="28" fill="#161b22" stroke="#30363d"/><text x="118" y="37" text-anchor="middle" font-family="Inter, 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="24" font-weight="600" fill="#c9d1d9">DirectX 11/12</text></g>
-  <g transform="translate(372 640)"><rect width="156" height="56" rx="28" fill="#161b22" stroke="#30363d"/><text x="78" y="37" text-anchor="middle" font-family="Inter, 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="24" font-weight="600" fill="#c9d1d9">Vulkan</text></g>
-  <g transform="translate(544 640)"><rect width="196" height="56" rx="28" fill="#161b22" stroke="#30363d"/><text x="98" y="37" text-anchor="middle" font-family="Inter, 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="24" font-weight="600" fill="#c9d1d9">OpenGL 4.6</text></g>
-  <g transform="translate(756 640)"><rect width="268" height="56" rx="28" fill="#161b22" stroke="#30363d"/><text x="134" y="37" text-anchor="middle" font-family="Inter, 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="24" font-weight="600" fill="#c9d1d9">Wi-Fi &amp; Bluetooth</text></g>
-  <g transform="translate(1040 640)"><rect width="332" height="56" rx="28" fill="#161b22" stroke="#30363d"/><text x="166" y="37" text-anchor="middle" font-family="Inter, 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="24" font-weight="600" fill="#c9d1d9">Management Dashboard</text></g>
-  <text x="1480" y="740" text-anchor="end" font-family="Inter, 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="24" fill="#6e7681">github.com/mr-Native/PSWloader</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="430" viewBox="0 0 1600 430" role="img" aria-labelledby="title desc">
+  <title id="title">PSWloader - Native Windows 11 on PS5</title>
+  <desc id="desc">Bare-metal UEFI boot for PlayStation 5, Slim and Pro with Secure Boot and TPM 2.0 on.</desc>
+
+  <!-- Flat matte dark canvas (GitHub dark friendly, crisp border on light theme) -->
+  <rect x="0.5" y="0.5" width="1599" height="429" rx="14" fill="#0D1117" stroke="#21262D" stroke-width="1"/>
+  <!-- Top brand rule -->
+  <path d="M14,0.5 L1586,0.5 A13.5,13.5 0 0,1 1599.5,14 L1599.5,6 L0.5,6 L0.5,14 A13.5,13.5 0 0,1 14,0.5 Z" fill="#3A86E0"/>
+
+  <!-- Centered brand row: classic PSWloader circle mark + wordmark -->
+  <g transform="translate(662, 56)">
+    <g transform="scale(1.8667)">
+      <circle cx="15" cy="15" r="15" fill="#3A86E0"/>
+      <path d="M10,9 L15.5,15 L10,21 M16,9 L21.5,15 L16,21" fill="none" stroke="#151515" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+    <text x="74" y="42" font-family="Inter, 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="38" font-weight="700" letter-spacing="-0.6" fill="#F2F2F0">PSW<tspan fill="#3A86E0">loader</tspan></text>
+  </g>
+
+  <!-- Centered headline & concise subtitle -->
+  <text x="800" y="204" text-anchor="middle" font-family="Inter Display, Inter, 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="78" font-weight="800" letter-spacing="-2.2" fill="#F2F2F0">Native Windows 11 on <tspan fill="#3A86E0">PS5</tspan></text>
+  <text x="800" y="262" text-anchor="middle" font-family="Inter, 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="27" font-weight="400" fill="#9DA7B3">Bare-metal UEFI boot for PS5, Slim &amp; Pro - Secure Boot &amp; TPM 2.0 on, no VM.</text>
+
+  <!-- Bottom rule & centered flat capability pills (total width 1138 px, 231 px margins each side) -->
+  <line x1="88" y1="316" x2="1512" y2="316" stroke="#21262D" stroke-width="1"/>
+
+  <g transform="translate(231, 344)" font-family="Inter, 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="18" font-weight="500" fill="#C9D1D9">
+    <rect x="0" y="0" width="218" height="42" rx="8" fill="#161B22" stroke="#30363D"/>
+    <text x="109" y="27" text-anchor="middle">DirectX 12 Ultimate</text>
+
+    <rect x="234" y="0" width="218" height="42" rx="8" fill="#161B22" stroke="#30363D"/>
+    <text x="343" y="27" text-anchor="middle">Vulkan &amp; OpenGL 4.6</text>
+
+    <rect x="468" y="0" width="222" height="42" rx="8" fill="#161B22" stroke="#30363D"/>
+    <text x="579" y="27" text-anchor="middle">HDMI 2.1 · 4K@120Hz</text>
+
+    <rect x="706" y="0" width="160" height="42" rx="8" fill="#161B22" stroke="#30363D"/>
+    <text x="786" y="27" text-anchor="middle">DualSense BT</text>
+
+    <rect x="882" y="0" width="256" height="42" rx="8" fill="#161B22" stroke="#30363D"/>
+    <text x="1010" y="27" text-anchor="middle">Management Dashboard</text>
+  </g>
 </svg>

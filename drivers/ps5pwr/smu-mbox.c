@@ -21,6 +21,10 @@ int ps5_smu_allowed(uint32_t msg, uint32_t arg)
     case PS5_SMU_MSG_UNIVERSAL_EXIT:
     case PS5_SMU_MSG_GET_GFX_FREQ:
         return arg == 0;
+    case PS5_SMU_MSG_REQUEST_CORE_PSTATE:
+        return (arg & 0xffu) != 0u && (arg & 0xff00u) == 0u && (arg >> 20) == 0u && (((arg >> 16) & 0xfu) <= 7u);
+    case PS5_SMU_MSG_QUERY_CORE_PSTATE:
+        return arg < 8u;
     case PS5_SMU_MSG_REQUEST_GFXCLK:
         return arg >= PS5_SMU_GFX_MIN_MHZ && arg <= (g_smu_viola ? PS5PRO_SMU_GFX_MAX_MHZ : PS5_SMU_GFX_MAX_MHZ);
     case PS5_SMU_MSG_GET_GFX_VID:                         /* v0.8 */
@@ -56,6 +60,21 @@ int ps5_smu_send(const struct ps5_smn_ops *o, struct ps5_smu_state *s, uint32_t 
     if (value) *value = 0;
     if (!ps5_smu_allowed(msg, arg)) return -1;
     return send_raw(o, s, msg, arg, resp, value);
+}
+
+int ps5_smu_request_core_pstate(const struct ps5_smn_ops *o, struct ps5_smu_state *s,
+                                uint8_t core_mask, uint8_t pstate, uint32_t *resp)
+{
+    if (!core_mask || pstate > 7u) { if (resp) *resp = 0; return -1; }
+    uint32_t arg = (uint32_t)core_mask | (((uint32_t)pstate & 0xfu) << 16);
+    return ps5_smu_send(o, s, PS5_SMU_MSG_REQUEST_CORE_PSTATE, arg, resp, (uint32_t *)0);
+}
+
+int ps5_smu_query_core_pstate(const struct ps5_smn_ops *o, struct ps5_smu_state *s,
+                              uint8_t core, uint32_t *resp, uint32_t *pstate)
+{
+    if (core >= 8u) { if (resp) *resp = 0; if (pstate) *pstate = 0; return -1; }
+    return ps5_smu_send(o, s, PS5_SMU_MSG_QUERY_CORE_PSTATE, (uint32_t)core, resp, pstate);
 }
 
 /* the mailbox protocol itself; callers have checked msg/arg (allow-list or the v0.6 OC range) */
@@ -331,6 +350,34 @@ int ps5_smu_bapm_weights_scaled(const struct ps5_smn_ops *o, struct ps5_smu_stat
     return 0;
 }
 #undef FAIL
+
+/* Wake an unprimed mailbox (PS5_SMU_RESP == 0 after warm re-entry, matching AMD SMU_FW_INIT send-without-prior-wait)
+ * with one read-only GET_VERSION (0x02). Returns 0 if primed or woken (clears s->poisoned), -7 if blocked,
+ * -6 on SMN error, -5 on non-1 SMU response, -4 if MP1 still does not respond after sending GET_VERSION. */
+int ps5_smu_wake_if_zero(const struct ps5_smn_ops *o, struct ps5_smu_state *s, uint32_t *ver)
+{
+    uint32_t r = 0, v = 0, t;
+    int err = 0;
+    if (ver) *ver = 0;
+    if (g_smu_blocked) return -7;
+    for (t = 0; t < 1000u; t++) {
+        if (o->rd(o->ctx, PS5_SMU_RESP, &r)) { s->poisoned = 1; return -6; }
+        if (r) { s->last_wait_before = t; return 0; }
+        o->stall_us(o->ctx, 10);
+    }
+    s->last_wait_before = t;
+    if (o->wr(o->ctx, PS5_SMU_RESP, 0) || o->wr(o->ctx, PS5_SMU_ARG, 0) || o->wr(o->ctx, PS5_SMU_ARG2, 0) ||
+        o->wr(o->ctx, PS5_SMU_MSG, PS5_SMU_MSG_GET_VERSION)) {
+        s->poisoned = 1;
+        return -6;
+    }
+    if (wait_resp(o, &s->last_wait_after, &err)) { s->poisoned = 1; return err ? -6 : -4; }
+    if (o->rd(o->ctx, PS5_SMU_RESP, &r) || o->rd(o->ctx, PS5_SMU_ARG, &v)) { s->poisoned = 1; return -6; }
+    if ((r & 0xffu) != 1u) return -5;
+    s->poisoned = 0;
+    if (ver) *ver = v;
+    return 0;
+}
 
 /* v0.9: PS5 Pro (Viola firmware running): 30 active WGPs (60 CUs), PS5 Linux mp1_viola_enable_wgps() - query, request when
    fewer, query again. 0 = 30 active (also when they already were), <0 = mailbox error, 1 = the SMU kept fewer */

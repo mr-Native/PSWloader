@@ -1,4 +1,4 @@
-# PSWDisplay.ps1 v1.1 (PSWloader v1.3.31) - the display states of PSWloader and the way back to a picture.
+# PSWDisplay.ps1 v1.1 (PSWloader v1.3.4-beta-r1) - the display states of PSWloader and the way back to a picture.
 # Runs as SYSTEM or as administrator: started by the power-button listener (3x short press within 5 s, ps5-powerbutton 1.3)
 # and by the PSWloader Power task (Dashboard, PSWPowerApply.ps1).
 #
@@ -54,7 +54,7 @@ function Get-DisplayState {
   $gpu = Get-GpuDevice
   $off = $gpu -and ($gpu.ConfigManagerErrorCode -eq 'CM_PROB_DISABLED' -or $gpu.Problem -eq 'CM_PROB_DISABLED')
   $name = if ($off) { 'basic' }
-          elseif ($hms -eq 0 -and $hm -eq 0) { 'keep' }
+          elseif ($hms -eq 0 -or $hm -eq 0) { 'keep' }
           elseif ($null -ne $hms -and ([int]$hms -band 8) -and $hm -eq 4) { 'test' }
           else { 'normal' }
   $conv = Get-RegValue $PwrKey 'HdmiConverter'
@@ -99,6 +99,7 @@ function Set-DisplayState([string]$To, [string]$Who) {
   $from = (Get-DisplayState).state
   switch ($To) {
     'normal' { Set-RegDword $KmdKey 'EnableHotplugModeSet' 7
+               Set-RegDword $KmdKey 'Ps5EdidDescriptor' 1
                if ($null -ne (Get-RegValue $PwrKey 'HotplugMode')) { Remove-ItemProperty -Path $PwrKey -Name 'HotplugMode' -Force }
                Reset-GpuBootLoopGuard; Set-GpuEnabled $true }
     'keep'   { Set-RegDword $KmdKey 'EnableHotplugModeSet' 0; Set-RegDword $PwrKey 'HotplugMode' 0; Reset-GpuBootLoopGuard; Set-GpuEnabled $true }
@@ -119,6 +120,33 @@ function Reset-FirmwareResolution {
     Write-RescueLog ("resolution: automatic (exit {0}): {1}" -f $LASTEXITCODE, (($out -replace '\s+', ' ').Trim()))
   } catch { Write-RescueLog "resolution: $($_.Exception.Message)" }
 }
+function Confirm-HealthyGpuCuMode {
+  try {
+    $st = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2'
+    $a = [string](Get-ItemProperty -Path $st -Name Active -ErrorAction SilentlyContinue).Active
+    if (-not $a) { return }
+    $d = "$st\Generations\$a\Data"
+    if (-not (Test-Path -LiteralPath $d)) { return }
+    $gpu = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object {
+      ($_.Class -eq 'Display' -and $_.InstanceId -match 'VEN_1002&DEV_13[0-9A-F]{2}') -or
+      ($_.InstanceId -match 'VEN_1002&DEV_13(F[0-9A-F]|D[0-9A-F])')
+    })
+    if (-not $gpu.Count -or $gpu[0].Status -ne 'OK') { return }
+    $srRes = [string](Get-ItemProperty -Path "$d\StartRecord" -Name Result -ErrorAction SilentlyContinue).Result
+    if ($srRes -in 'failed', 'guard') { return }
+    $p = Get-ItemProperty -Path $d -ErrorAction SilentlyContinue
+    if (-not $p) { return }
+    if ($null -ne $p.UnconfirmedStarts -and [int]$p.UnconfirmedStarts -gt 0) {
+      New-ItemProperty -Path $d -Name 'UnconfirmedStarts' -PropertyType DWord -Value 0 -Force | Out-Null
+    }
+    if ($p.CuMode -eq 40 -and $p.CuModeLastApplied -eq 40 -and $null -ne $p.CuModePending -and [int]$p.CuModePending -gt 0) {
+      $pend = [int]$p.CuModePending
+      Remove-ItemProperty -Path $d -Name 'CuModePending' -ErrorAction SilentlyContinue
+      New-ItemProperty -Path $d -Name 'CuModeConfirmed' -PropertyType DWord -Value $pend -Force | Out-Null
+      Write-RescueLog "cumode: confirmed pending 40 CU request ($pend) before display restart"
+    }
+  } catch { }
+}
 function Restart-Console([string]$Why) {
   Write-RescueLog "restart in 5 s ($Why)"
   Start-Process -FilePath "$env:SystemRoot\System32\shutdown.exe" -ArgumentList '/r', '/t', '5', '/c', "`"PSWloader: $Why`"" -WindowStyle Hidden
@@ -128,6 +156,7 @@ if ($Mode -eq 'Status') { Get-DisplayState | ConvertTo-Json; exit 0 }
 if ($Mode -eq 'Set') {
   Set-DisplayState $State $By
   if ($ResetResolution) { Reset-FirmwareResolution }
+  Confirm-HealthyGpuCuMode
   if ($Restart) { Restart-Console "display: $State" }
   Get-DisplayState | ConvertTo-Json; exit 0
 }

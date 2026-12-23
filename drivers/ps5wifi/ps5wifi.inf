@@ -6,7 +6,8 @@ Class       = Net
 ClassGUID   = {4d36e972-e325-11ce-bfc1-08002be10318}
 Provider    = %Mfg%
 CatalogFile = ps5wifi.cat
-DriverVer   = 11/30/2026,1.0.30.0
+; v1.3.4: strict AP HE->VHT->HT fallback + DriverVer bumped for PnP upgrade
+DriverVer   = 12/11/2026,1.0.38.0
 PnpLockdown = 1
 
 [Manufacturer]

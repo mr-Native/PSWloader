@@ -6,7 +6,7 @@ PSWloader v1.3: Generate pixel-perfect 4x-SSAA UI assets for:
   2. LVGL v9 UEFI Boot Manager header icon (lvgl-psw-icon-v13.h, 28x28 ARGB8888)
   3. Optional 1920x1080 preview PNG for visual inspection.
 """
-import math, sys
+import math, os, sys
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
@@ -180,7 +180,7 @@ if PREVIEW:
     d = ImageDraw.Draw(img)
     f_ver = ImageFont.truetype(FONT_REG, 24)
     f_key = ImageFont.truetype(FONT_REG, 24)
-    d.text((W // 2, ly + lockup.height + 16), "v1.3", font=f_ver, fill=(0xB6, 0xC2, 0xD4), anchor="mm")
+    d.text((W // 2, ly + lockup.height + 16), os.environ.get("RELEASE_VERSION", "v1.4"), font=f_ver, fill=(0xB6, 0xC2, 0xD4), anchor="mm")
     bw, bh = 380, 5
     bx, by = (W - bw) // 2, ly + lockup.height + 54
     d.rounded_rectangle((bx, by, bx + bw, by + bh), radius=3, fill=(0x1F, 0x28, 0x38))

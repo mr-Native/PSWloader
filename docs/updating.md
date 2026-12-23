@@ -43,9 +43,9 @@ Starting with v1.0.3, PSWloader installs a lightweight background task (`PSWload
 
 - If you are offline or already on the latest version, nothing pops up.
 - If a newer release is published on GitHub, a window offers three choices:
-  - **Update now** — downloads the new `pswloader-vX.Y.Z-Updater.zip`, extracts it, and starts the updater.
-  - **Not now** — skips for now and checks again at the next sign-in.
-  - **Turn off update checks** — turns off automatic checks permanently.
+  - **Update now** - downloads the new `pswloader-vX.Y.Z-Updater.zip`, extracts it, and starts the updater.
+  - **Not now** - skips for now and checks again at the next sign-in.
+  - **Turn off update checks** - turns off automatic checks permanently.
 - With *Beta versions* switched on in the Dashboard, the check also offers pre-releases; the window then says *(beta)*.
 
 Checker logs are written to `C:\PSWSetup\Update\PSWUpdateCheck.log`.

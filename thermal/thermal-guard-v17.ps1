@@ -57,8 +57,16 @@ public static class Ps5ThermalGuardV17 {
 
 function Get-3DMarkProcesses {
     # v18.4: fast Win32 pre-filter avoids calling Get-CimInstance Win32_Process (WmiPrvSE) twice per second while idle/gaming
-    $cand = @([System.Diagnostics.Process]::GetProcesses() | Where-Object { $_.ProcessName -match '^(3DMark|TimeSpyDemo|javaw?|Futuremark)' })
-    if ($cand.Count -eq 0) { return @() }
+    $procs = [System.Diagnostics.Process]::GetProcesses()
+    $hasCand = $false
+    try {
+        foreach ($pr in $procs) {
+            if ($pr.ProcessName -match '^(3DMark|TimeSpyDemo|javaw?|Futuremark)') { $hasCand = $true; break }
+        }
+    } finally {
+        foreach ($pr in $procs) { try { $pr.Dispose() } catch { } }
+    }
+    if (-not $hasCand) { return @() }
     $items = @(Get-CimInstance Win32_Process -ErrorAction Stop)
     @($items | Where-Object {
         ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($script:AppRoot, [StringComparison]::OrdinalIgnoreCase)) -or
@@ -170,6 +178,15 @@ while ($true) {
         if ($seenBenchmark) {
             if ($null -eq $idleSince) { $idleSince = Get-Date }
             elseif (((Get-Date) - $idleSince).TotalSeconds -ge $IdleExitSeconds) { break }
+            if ((++$script:tgTrim) % 40 -eq 1) {
+                try {
+                    [System.GC]::Collect()
+                    if (-not ('PswTgTrim.Native' -as [type])) {
+                        Add-Type -Namespace PswTgTrim -Name Native -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool SetProcessWorkingSetSize(System.IntPtr h, System.IntPtr min, System.IntPtr max);'
+                    }
+                    [void][PswTgTrim.Native]::SetProcessWorkingSetSize([System.Diagnostics.Process]::GetCurrentProcess().Handle, [IntPtr](-1), [IntPtr](-1))
+                } catch { }
+            }
             Start-Sleep -Milliseconds $PollMilliseconds
         } else {
             Start-Sleep -Milliseconds ([Math]::Max($PollMilliseconds, 2000))
@@ -229,6 +246,15 @@ while ($true) {
             try { Stop-3DMarkProcessTree | Out-Null } catch { try { Get-Process 3DMark*, TimeSpy* -ErrorAction SilentlyContinue | Stop-Process -Force } catch { } }
             exit 2
         }
+    }
+    if ((++$script:tgTrim) % 40 -eq 1) {
+        try {
+            [System.GC]::Collect()
+            if (-not ('PswTgTrim.Native' -as [type])) {
+                Add-Type -Namespace PswTgTrim -Name Native -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool SetProcessWorkingSetSize(System.IntPtr h, System.IntPtr min, System.IntPtr max);'
+            }
+            [void][PswTgTrim.Native]::SetProcessWorkingSetSize([System.Diagnostics.Process]::GetCurrentProcess().Handle, [IntPtr](-1), [IntPtr](-1))
+        } catch { }
     }
     Start-Sleep -Milliseconds $PollMilliseconds
 }

@@ -181,8 +181,19 @@ int ps5_edid_parse(const uint8_t *edid, unsigned bytes, struct ps5_edid_info *ou
     for (unsigned i = 0; i < 3; i++) out->est_timings[i] = b0[35 + i];
     for (unsigned i = 0; i < 16; i++) out->std_timings[i] = b0[38 + i];
     for (unsigned off = 54; off <= 108; off += 18) {
+        const uint8_t *d = b0 + off;
+        if (!d[0] && !d[1] && !d[2] && d[3] == 0xfdu) {
+            /* EDID Monitor Range Limits descriptor (0xFD): max vertical rate + max pixel clock (10 MHz steps) */
+            unsigned vmax = (unsigned)d[6] + ((d[4] & 0x02u) ? 255u : 0u);
+            if (vmax > out->range_max_vrate) out->range_max_vrate = (uint16_t)vmax;
+            if (d[9] && d[9] != 0xffu) {
+                uint32_t pclk = (uint32_t)d[9] * 10000u;
+                if (pclk > out->range_max_pclk_khz) out->range_max_pclk_khz = pclk;
+            }
+            continue;
+        }
         unsigned before = out->dtd_count;
-        add_dtd(out, b0 + off);
+        add_dtd(out, d);
         if (off == 54 && out->dtd_count > before) out->has_preferred = 1;
     }
     for (unsigned blk = 1; blk < out->blocks; blk++) {
@@ -197,18 +208,32 @@ int ps5_edid_parse(const uint8_t *edid, unsigned bytes, struct ps5_edid_info *ou
 }
 
 /* ---- selection ----------------------------------------------------------------------- */
+static uint32_t sink_tmds_limit(const struct ps5_edid_info *e) {
+    /* ref linux.patch:12521-12526: 165 MHz without HDMI VSDB; above 340 MHz SCDC + scrambling.
+     * HDMI 1.4b §8.3.2: an HDMI VSDB that omits optional Max_TMDS_Clock (0, e.g. LG 27MR400-B #84)
+     * must not cap the sink's own explicit DTDs or Monitor Range Limits (0xFD) below 340 MHz. */
+    uint32_t limit = e->hdmi_vsdb && e->max_tmds_khz ? e->max_tmds_khz : 165000u;
+    if (e->hdmi_vsdb && !e->max_tmds_khz) {
+        uint32_t adv = e->range_max_pclk_khz;
+        for (unsigned i = 0; i < e->dtd_count; i++)
+            if (e->dtd[i].clock_khz > adv) adv = e->dtd[i].clock_khz;
+        if (adv > 340000u) adv = 340000u;
+        if (adv > limit) limit = adv;
+    }
+    if (e->hf_vsdb && e->hf_max_tmds_khz > limit) limit = e->hf_max_tmds_khz;
+    return limit;
+}
+
 int ps5_display_offered(const struct ps5_edid_info *e, enum ps5_mode_id id) {
     if (!e || !e->valid || (unsigned)id >= PS5_MODE_COUNT) return 0;
     const struct ps5_mode_entry *m = &ps5_display_modes[id];
     int offered = 0;
     for (unsigned i = 0; i < e->dtd_count && !offered; i++)
-        offered = same_timing(&e->dtd[i], &m->t) || (m->recipe == PS5_BRIDGE_1440_STOCK && stock_1440(&e->dtd[i]));
+        offered = same_timing(&e->dtd[i], &m->t) ||
+                  (id == PS5_MODE_1440P60 && stock_1440(&e->dtd[i]) && e->dtd[i].clock_khz == 241500u);
     for (unsigned i = 0; i < e->vic_count && !offered && m->vic; i++) offered = e->vic[i] == m->vic;
     if (!offered) return 0;
-    /* ref linux.patch:12521-12526: 165 MHz without HDMI VSDB; above 340 MHz SCDC + scrambling. */
-    uint32_t limit = e->hdmi_vsdb && e->max_tmds_khz ? e->max_tmds_khz : 165000u;
-    if (e->hf_vsdb && e->hf_max_tmds_khz > limit) limit = e->hf_max_tmds_khz;
-    if (m->t.clock_khz > limit) return 0;
+    if (m->t.clock_khz > sink_tmds_limit(e)) return 0;
     if (m->t.clock_khz > 340000u && !(e->hf_vsdb && e->scdc)) return 0;
     return 1;
 }
@@ -566,9 +591,7 @@ int ps5_flava3_modex_for_timing(const struct ps5_timing *t, struct ps5_flava3_mo
 }
 
 static int sink_allows(const struct ps5_edid_info *e, uint32_t khz) {   /* the TMDS rule of ps5_display_offered */
-    uint32_t limit = e->hdmi_vsdb && e->max_tmds_khz ? e->max_tmds_khz : 165000u;
-    if (e->hf_vsdb && e->hf_max_tmds_khz > limit) limit = e->hf_max_tmds_khz;
-    return khz <= limit && (khz <= 340000u || (e->hf_vsdb && e->scdc));
+    return khz <= sink_tmds_limit(e) && (khz <= 340000u || (e->hf_vsdb && e->scdc));
 }
 
 unsigned ps5_edid_candidates_ex(const struct ps5_edid_info *e, struct ps5_mode_candidate *out, unsigned max,
@@ -599,13 +622,54 @@ unsigned ps5_edid_candidates_ex(const struct ps5_edid_info *e, struct ps5_mode_c
         const struct ps5_timing *ct;
         if ((vic == 117 || vic == 118 || vic == 119 || vic == 120) && !frl_ok) continue;
         ct = cea_timing_for_vic(vic);
-        if (ct) { src[ns] = *ct; src_synth[ns] = 0; ns++; }
+        if (ct) {
+            /* Enforce EDID Monitor Range Limits V-max on synthetic CTA VICs (e.g. 60 Hz Philips 4K TV
+             * with 0xFD max_vrate=62 Hz listing bogus CTA VIC 63 1080p120 -> black screen, GitHub #82). */
+            if (e->range_max_vrate >= 50u) {
+                uint64_t pixels = (uint64_t)ct->ht * ct->vt;
+                uint32_t hz = pixels ? (uint32_t)(((uint64_t)ct->clock_khz * 1000ull + pixels / 2ull) / pixels) : 0u;
+                if (hz > (uint32_t)e->range_max_vrate + 2u) continue;
+            }
+            src[ns] = *ct; src_synth[ns] = 0; ns++;
+        }
     }
-    /* 3) EDID Base Standard Timings (bytes 38..53 -> VESA CVT-RB, matching Linux drm_edid.c) */
+    /* Standard VESA DMT table matching Linux drm_edid.c drm_dmt_modes[] so EDID Standard Timings (bytes 38..53)
+     * resolve to standard VESA DMT timings before falling back to CVT-RB (prevents non-standard 56 MHz 1024x768 etc.). */
+    static const struct { uint16_t hz; struct ps5_timing t; } std_dmt[] = {
+        {60, { 25175,  640,  656,  752,  800,  480,  490,  492,  525, 0, 0}},
+        {72, { 31500,  640,  664,  704,  832,  480,  489,  492,  520, 0, 0}},
+        {75, { 31500,  640,  656,  720,  840,  480,  481,  484,  500, 0, 0}},
+        {85, { 36000,  640,  696,  752,  832,  480,  481,  484,  509, 0, 0}},
+        {60, { 40000,  800,  840,  968, 1056,  600,  601,  605,  628, 1, 1}},
+        {72, { 50000,  800,  856,  976, 1040,  600,  637,  643,  666, 1, 1}},
+        {75, { 49500,  800,  816,  896, 1056,  600,  601,  604,  625, 1, 1}},
+        {85, { 56250,  800,  832,  896, 1048,  600,  601,  604,  631, 1, 1}},
+        {60, { 65000, 1024, 1048, 1184, 1344,  768,  771,  777,  806, 0, 0}},
+        {70, { 75000, 1024, 1048, 1184, 1328,  768,  771,  777,  806, 0, 0}},
+        {75, { 78750, 1024, 1040, 1136, 1312,  768,  769,  772,  800, 1, 1}},
+        {85, { 94500, 1024, 1072, 1168, 1376,  768,  769,  772,  808, 1, 1}},
+        {75, {108000, 1152, 1216, 1344, 1600,  864,  865,  868,  900, 1, 1}},
+        {60, { 74250, 1280, 1390, 1430, 1650,  720,  725,  730,  750, 1, 1}},
+        {60, { 83500, 1280, 1352, 1480, 1680,  800,  803,  809,  831, 0, 1}},
+        {60, {108000, 1280, 1376, 1488, 1800,  960,  961,  964, 1000, 1, 1}},
+        {60, {108000, 1280, 1328, 1440, 1688, 1024, 1025, 1028, 1066, 1, 1}},
+        {75, {135000, 1280, 1296, 1440, 1688, 1024, 1025, 1028, 1066, 1, 1}},
+        {60, { 85500, 1360, 1424, 1536, 1792,  768,  771,  777,  795, 1, 1}},
+        {60, { 85500, 1366, 1436, 1579, 1792,  768,  771,  774,  798, 1, 1}},
+        {60, {121750, 1400, 1488, 1632, 1864, 1050, 1053, 1057, 1089, 0, 1}},
+        {60, {106500, 1440, 1520, 1672, 1904,  900,  903,  909,  934, 0, 1}},
+        {60, {108000, 1600, 1624, 1704, 1800,  900,  901,  904, 1000, 1, 1}},
+        {60, {162000, 1600, 1664, 1856, 2160, 1200, 1201, 1204, 1250, 1, 1}},
+        {60, {146250, 1680, 1784, 1960, 2240, 1050, 1053, 1059, 1089, 0, 1}},
+        {60, {148500, 1920, 2008, 2052, 2200, 1080, 1084, 1089, 1125, 1, 1}},
+        {60, {154000, 1920, 1968, 2000, 2080, 1200, 1203, 1209, 1235, 1, 0}},
+    };
+    /* 3) EDID Base Standard Timings (bytes 38..53 -> VESA DMT first, then CVT-RB, matching Linux drm_edid.c) */
     for (unsigned i = 0; i < 8u && ns < 64u; i++) {
         uint8_t b0 = e->std_timings[i * 2u], b1 = e->std_timings[i * 2u + 1u];
         uint16_t h, v, hz;
         struct ps5_timing st;
+        int found_dmt = 0;
         if ((b0 == 0x01 && b1 == 0x01) || (b0 == 0x00 && b1 == 0x00) || (b0 == 0x20 && b1 == 0x20)) continue;
         h = (uint16_t)(((unsigned)b0 + 31u) * 8u);
         hz = (uint16_t)((b1 & 0x3fu) + 60u);
@@ -615,7 +679,12 @@ unsigned ps5_edid_candidates_ex(const struct ps5_edid_info *e, struct ps5_mode_c
         case 2: v = (uint16_t)((h * 4u) / 5u); break;              /* 5:4 */
         default: v = (uint16_t)((h * 9u) / 16u); break;            /* 16:9 */
         }
-        if (cvt_rb_timing(h, v, hz, &st)) { src[ns] = st; src_synth[ns] = 1; ns++; }
+        for (unsigned d = 0; d < sizeof(std_dmt) / sizeof(std_dmt[0]); d++) {
+            if (std_dmt[d].t.h == h && std_dmt[d].t.v == v && std_dmt[d].hz == hz) {
+                src[ns] = std_dmt[d].t; src_synth[ns] = 1; ns++; found_dmt = 1; break;
+            }
+        }
+        if (!found_dmt && cvt_rb_timing(h, v, hz, &st)) { src[ns] = st; src_synth[ns] = 1; ns++; }
     }
     /* 4) EDID Base Established Timings (bytes 35..36 -> standard VESA DMT) */
     for (unsigned i = 0; i < sizeof(est_dmt) / sizeof(est_dmt[0]) && ns < 64u; i++) {
@@ -659,6 +728,26 @@ unsigned ps5_edid_candidates_ex(const struct ps5_edid_info *e, struct ps5_mode_c
             else if (out[j].refresh_hz != out[i].refresh_hz) swap = out[j].refresh_hz > out[i].refresh_hz;
             if (swap) { struct ps5_mode_candidate tmp = out[i]; out[i] = out[j]; out[j] = tmp; }
         }
+    }
+    /* Drop sub-60 Hz TV broadcast/cinema modes (50/30/25/24 Hz) when the same resolution already has
+     * a >= 59 Hz mode: prevents Windows Display Settings from dropping to 50 Hz PAL overscan when
+     * switching from a 59.95 Hz CVT-RB mode like 1440p60 to 1080p (GitHub #78) and frees generic
+     * mode slots, while still preserving 4K@30Hz / 50Hz-only displays that lack a >= 59 Hz sibling. */
+    {
+        unsigned w = 0;
+        for (unsigned i = 0; i < n; i++) {
+            int drop = 0;
+            if (out[i].refresh_hz < 59u) {
+                for (unsigned j = 0; j < w; j++) {
+                    if (out[j].t.h == out[i].t.h && out[j].t.v == out[i].t.v && out[j].refresh_hz >= 59u) {
+                        drop = 1;
+                        break;
+                    }
+                }
+            }
+            if (!drop) out[w++] = out[i];
+        }
+        n = w;
     }
     if (n) out[best].preferred = 1;
     return n;

@@ -78,7 +78,7 @@ Ps5Tpm2AcpiEntry (
   ZeroMem (Crb, 0x1000);
 
   /* Initialize TCG PC Client CRB register block (Locality 0 granted, ready for tpm.sys + ps5tpm.sys) */
-  *(volatile UINT32 *)(Crb + 0x00) = 0x0000008F;               /* LOC_STATE: tpmEstablished|locAssigned|tpmRegValidSts */
+  *(volatile UINT32 *)(Crb + 0x00) = 0x00000083;               /* LOC_STATE: tpmEstablished|locAssigned|tpmRegValidSts (activeLocality=0) */
   *(volatile UINT32 *)(Crb + 0x08) = 0x00000000;               /* LOC_CTRL */
   *(volatile UINT32 *)(Crb + 0x0C) = 0x00000001;               /* LOC_STS: Granted */
   *(volatile UINT32 *)(Crb + 0x30) = 0x00000001;               /* INTF_ID: CRB, 64-bit, Rev 1 */

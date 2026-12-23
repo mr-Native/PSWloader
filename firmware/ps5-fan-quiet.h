@@ -13,7 +13,7 @@
 #define PS5_FQ_TEMP_SERVICE 0x0bu
 #define PS5_FQ_MODE_AUTO   1u
 static const unsigned ps5_fq_fields[][2] = {   /* {offset in the block's servo record, value} */
-  { 0, 50u * 256u }, { 4, 5243u }, { 8, 0u }, { 12, 0u }, { 16, 64u }, { 20, 16u },
+  { 0, 80u * 256u }, { 4, 5243u }, { 8, 0u }, { 12, 0u }, { 16, 64u }, { 20, 16u },
   { 24, 0x0fffffffu }, { 28, 0x0fffffffu }, { 32, 0x0fffffffu }, { 36, 0x0fffffffu },
   { 40, 0u }, { 56, 70u * 256u }, { 60, 0u }, { 64, 2621u }, { 68, 0u },
 };
@@ -22,12 +22,20 @@ static inline unsigned ps5_fq_get16(const unsigned char *p) { return (unsigned)p
 static inline void ps5_fq_put16(unsigned char *p, unsigned v) { p[0] = (unsigned char)v; p[1] = (unsigned char)(v >> 8); }
 static inline unsigned ps5_fq_get32(const unsigned char *p) { return ps5_fq_get16(p) | ps5_fq_get16(p + 2) << 16; }
 static inline void ps5_fq_put32(unsigned char *p, unsigned v) { ps5_fq_put16(p, v & 0xffffu); ps5_fq_put16(p + 2, v >> 16); }
-/* v1.1 (r5.28.10): the servo target (field 0) of the quiet table may be any whole degree from 50 to 80 C - the firmware puts up
- * the target of the power preset (ps5_fan_target_for_preset, 72/70/66 C, the FanTargetC of ThermalManager) instead of PS5
- * Linux' 50 C fallback, which drove the fan up hard at the 60-75 C a console has after a restart; ps5pwr 1.18.4 knows both. */
+/* v1.1 (r5.28.10): the servo target (field 0) of the quiet table may be any whole degree from 50 to 85 C - the firmware puts up
+ * the active fan profile target (50..85 C, default 80 C) and minimum duty (10..60 %, default 10 % = 103/1024). */
 #define PS5_FQ_TARGET_MIN 50u
-#define PS5_FQ_TARGET_MAX 80u
+#define PS5_FQ_TARGET_MAX 85u
+#define PS5_FQ_MIN_PCT_MIN 10u
+#define PS5_FQ_MIN_PCT_MAX 60u
 static inline int ps5_fq_target_ok(unsigned v) { return (v & 0xffu) == 0 && v >= PS5_FQ_TARGET_MIN * 256u && v <= PS5_FQ_TARGET_MAX * 256u; }
+static inline unsigned ps5_fq_min_pct_to_duty(unsigned pct)
+{
+  if (pct < PS5_FQ_MIN_PCT_MIN) pct = PS5_FQ_MIN_PCT_MIN;
+  if (pct > PS5_FQ_MIN_PCT_MAX) pct = PS5_FQ_MIN_PCT_MAX;
+  unsigned d = (pct * 1024u + 50u) / 100u;
+  return d < 103u ? 103u : d;
+}
 /* 1 = the table already carries the quiet servo values (an earlier boot left it), 0 = not */
 static inline int ps5_fq_is_quiet(const unsigned char *t)
 {
@@ -38,14 +46,21 @@ static inline int ps5_fq_is_quiet(const unsigned char *t)
     }
   return 1;
 }
-/* the servo target of a quiet table in whole degrees C (block 0) */
+/* the servo target of a quiet table in whole degrees C (block 0) and minimum duty /1024 (block 0) */
 static inline unsigned ps5_fq_target_of(const unsigned char *t) { return ps5_fq_get32(t + PS5_FQ_RECORD) / 256u; }
-/* set the servo target of every block of a (quiet) table, target clamped to 50..80 C */
+static inline unsigned ps5_fq_min_duty_of(const unsigned char *t) { return ps5_fq_get16(t + 2u); }
+/* set the servo target of every block of a (quiet) table, target clamped to 50..85 C */
 static inline void ps5_fq_set_target(unsigned char *q, unsigned target_c)
 {
   if (target_c < PS5_FQ_TARGET_MIN) target_c = PS5_FQ_TARGET_MIN;
   if (target_c > PS5_FQ_TARGET_MAX) target_c = PS5_FQ_TARGET_MAX;
   for (unsigned b = 0; b < PS5_FQ_BLOCKS; b++) ps5_fq_put32(q + b * PS5_FQ_BLOCK + PS5_FQ_RECORD, target_c * 256u);
+}
+/* set the minimum duty of every block of a (quiet) table, pct clamped to 10..60 % */
+static inline void ps5_fq_set_min_duty(unsigned char *q, unsigned min_pct)
+{
+  unsigned d = ps5_fq_min_pct_to_duty(min_pct);
+  for (unsigned b = 0; b < PS5_FQ_BLOCKS; b++) ps5_fq_put16(q + b * PS5_FQ_BLOCK + 2u, d);
 }
 static inline void ps5_fq_prepare(unsigned char *q, const unsigned char *orig)
 {

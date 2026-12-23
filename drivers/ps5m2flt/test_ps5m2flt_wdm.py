@@ -545,7 +545,7 @@ int32_t h_ioctl(uint32_t code, const uint8_t *in_buf, uint32_t in_len, uint64_t 
             self.assertEqual(lower_calls.value, 1)
 
         # 7. Hardening #1: Destructive / passthrough IOCTLs blocked, safe TRIM allowed, overlapping TRIM blocked
-        for blocked_ioctl in (0x0004D004, 0x0004D014, 0x0004D02C, 0x002DD3C0, 0x002D5190, 0x0007C054, 0x0007C058):
+        for blocked_ioctl in (0x0004D004, 0x0004D014, 0x0004D02C, 0x002DD3C0, 0x002D5190, 0x0007C054, 0x0007C058, 0x0007C100):
             st = self.lib.h_ioctl(blocked_ioctl, None, 0, ctypes.byref(lower_calls))
             self.assertEqual(st, STATUS_MEDIA_WRITE_PROTECTED)
             self.assertEqual(lower_calls.value, 0)

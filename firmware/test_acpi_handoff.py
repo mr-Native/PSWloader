@@ -129,5 +129,29 @@ class AcpiHandoffTests(unittest.TestCase):
         for cut in ((0xc4400000,0x80000000,0xd0000000,0xe0700000,0x980000000,0x9a0000000),
                     (0x80000000,0xc4400000,0xd0000000,0x100100000,0x980000000,0x9a0000000)):
             self.assertEqual(self.set_windows(good,cut)[0],-1)
+    def test_io_window_widens_for_ps5_pro_and_stays_identical_on_13_60(self):
+        from test_acpi_candidate import m
+        body=bytearray()
+        body+=bytes([0x88,0x0d,0x00,0x01,0x0c,0x03])+struct.pack('<HHHHH',0,0x1000,0x2fff,0,0x2000)
+        body+=bytes([0x79,0])
+        dsdt=m.header(b'DSDT',36+len(body)+16,2);dsdt[36:36+len(body)]=body
+        tables={n:m.header(n.encode(),sz,r) for n,sz,r in [('FACP',276,6),('APIC',52,3),('MCFG',60,1)]}
+        tables['DSDT']=dsdt
+        struct.pack_into('<I',tables['FACP'],112,1<<20)
+        struct.pack_into('<I',tables['APIC'],36,0xfee00000)
+        tables['APIC'][44:52]=b'\0\x08\0\0\x01\0\0\0'
+        struct.pack_into('<QHBBI',tables['MCFG'],44,0xf0000000,0,0,127,0)
+        arena,layout=m.assemble({n:bytes(m.checksum(t)) for n,t in tables.items()},0x40200000)
+        d=layout['addresses']['DSDT']-0x40200000
+        f=self.lib.ps5_acpi_set_pci_io_window;f.argtypes=[C.c_void_p,C.c_size_t,C.c_uint16,C.c_uint16]
+        buf=C.create_string_buffer(arena,len(arena))
+        self.assertEqual(f(buf,len(arena),0x1000,0x2fff),0)
+        self.assertEqual(buf.raw[:len(arena)],arena)
+        self.assertEqual(f(buf,len(arena),0x1000,0x5fff),0)
+        out=buf.raw[:len(arena)]
+        self.assertEqual(struct.unpack_from('<HHH',out,d+36+8),(0x1000,0x5fff,0))
+        self.assertEqual(struct.unpack_from('<H',out,d+36+14)[0],0x5000)
+        v=self.lib.ps5_validate_acpi;v.argtypes=[C.c_void_p,C.c_size_t,C.c_uint64]
+        self.assertEqual(v(C.create_string_buffer(out),len(out),0x40200000),0)
 
 if __name__=='__main__':unittest.main()

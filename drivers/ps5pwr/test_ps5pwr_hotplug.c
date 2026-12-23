@@ -723,6 +723,27 @@ static void test_program_timing(void)
         mock_reset(); verde_setup(PS5_HP_PICK);
         CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &t, 0, 0, st, res, &n) == 0 && M.submits > 0 && HP.generic == 1);
     }
+    {   /* v1.36.4 (#90): FLAVA3 native HDMI 2.1 FRL 4K@120Hz (VIC 118) & 4K@100Hz (VIC 117) must pass all 27 steps incl. step 21 msg_frl_start (event 5/3 val=2) */
+        struct ps5_timing k120 = { 1188000, 3840, 4016, 4104, 4400, 2160, 2168, 2178, 2250, 1, 1 };  /* VIC 118, sel 11 */
+        struct ps5_timing k100 = { 1188000, 3840, 4896, 4984, 5280, 2160, 2168, 2178, 2250, 1, 1 };  /* VIC 117, sel 10 */
+        struct ps5_timing k60  = {  594000, 3840, 4016, 4104, 4400, 2160, 2168, 2178, 2250, 1, 1 };  /* VIC 97 TMDS */
+        mock_reset(); hp_setup(PS5_HP_REPLAY_BOOT, 0);
+        M.regs[0x7c00] = 0x03; M.regs[0x7019] = 0x40; M.regs[0x705f] = 0x00;
+        CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &k120, 0, 0, st, res, &n) == 0 && HP.frl_active == 1 && M.submits >= 22);
+        /* Verify step 21 msg_frl_start (0x05,0x05,0x03,0x01,0x02) actually reached the EMC */
+        int saw_frl_start = 0;
+        for (unsigned i = 0; i < M.submits && i < 64; i++) {
+            if (M.sub_len[i] == 0x3d && M.sub[i][0x38] == 0x05 && M.sub[i][0x3a] == 0x03 && M.sub[i][0x3c] == 0x02)
+                saw_frl_start = 1;
+        }
+        CHECK(saw_frl_start == 1);
+        /* 4K@100Hz FRL also passes end-to-end */
+        mock_reset(); hp_setup(PS5_HP_REPLAY_BOOT, 0);
+        M.regs[0x7c00] = 0x00; M.regs[0x7019] = 0x40; M.regs[0x705f] = 0x00;
+        CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &k100, 0, 0, st, res, &n) == 0 && HP.frl_active == 1);
+        /* Switching back from FRL to TMDS 4K@60Hz runs FRL cleanup and clears frl_active */
+        CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &k60, 0, 0, st, res, &n) == 0 && HP.frl_active == 0);
+    }
     {   /* v1.32 VERDE (PS5 Slim): every timing up to 600 MHz programs (4K30, 1080p240 594.27 MHz of PS5 Linux), 4K120 not */
         struct ps5_timing k30 = { 297000, 3840, 4016, 4104, 4400, 2160, 2168, 2178, 2250, 1, 1 };   /* VIC 95 */
         struct ps5_timing f240 = { 594270, 1920, 1948, 1980, 2040, 1080, 1137, 1145, 1215, 1, 0 };
@@ -960,6 +981,142 @@ static void test_flava3_scdc_clear(void)
     CHECK(found_no_scdc == 0);
 }
 
+static void test_verde_hdr_and_linkup(void)
+{
+    uint8_t dell[256], raw[256];
+    CHECK(load("dell-s3422dwg-edid.bin", dell, 256) == 256);
+
+    /* 1. VERDE with verde_hide_hdr = 1 strips CTA HDR static metadata block & counts event 3 */
+    mock_reset(); verde_setup(PS5_HP_PICK);
+    HP.verde_hide_hdr = 1;
+    uint8_t ev3[4] = { 0, PS5_HP_EV_LINK_UP, 0, 0 };
+    ps5_hp_note(&HP, PS5_HP_SERVICE_HDMI, 0x8000, ev3, sizeof(ev3));
+    CHECK(HP.verde_link_up == 1);
+    raw_edid(dell, raw); queue_edid(raw, 256, 256); tick(1200);
+    /* Dell S3422DWG EDID has CTA HDR static metadata block (tag 7 ext 6): must be stripped & valid checksum */
+    CHECK(HP.verde_hdr_stripped == 1);
+    uint8_t sum = 0; for (unsigned i = 0; i < 128; i++) sum = (uint8_t)(sum + HP.pub_edid[128 + i]);
+    CHECK(sum == 0);
+
+    /* 2. FLAVA3 never strips HDR even if verde_hide_hdr = 1, and never increments verde_link_up */
+    mock_reset(); hp_setup(PS5_HP_PICK, 0);
+    HP.verde_hide_hdr = 1;
+    ps5_hp_note(&HP, PS5_HP_SERVICE_HDMI, 0x8000, ev3, sizeof(ev3));
+    CHECK(HP.verde_link_up == 0);
+    raw_edid(dell, raw); queue_edid(raw, 256, 256); tick(1200);
+    CHECK(HP.verde_hdr_stripped == 0);
+}
+
+static void test_verde_hotplug_storm_guard(void)
+{
+    uint8_t raw[256], other[256];
+    raw_edid(EDID_A, raw); raw_edid(EDID_B, other);
+
+    /* 1. VERDE with verde_hotplug_guard = 1: 4 identical-EDID hotplugs in 120 s allowed (spaced >30 s so 60 s rate hold does not trip),
+     * 5th and 6th suppressed even after 120 s until a physical unplug or a different sink's EDID arrives */
+    mock_reset(); verde_arm(PS5_HP_PICK, 1000);
+    HP.verde_hotplug_guard = 1;
+    uint64_t t = 20000;
+    for (unsigned i = 0; i < 4; i++, t += 32000) {
+        queue_edid(raw, 256, 256); tick(t);
+        CHECK(HP.pending && run_due(t + 500));
+        CHECK(HP.verde_hp_suppressed == 0);
+    }
+    CHECK(HP.c.replay_ok == 4 && HP.verde_same_edids == 4 && !HP.held);
+    /* 5th identical EDID at 20000 + 4*32000 - 10000 = 138000 (118 s <= 120 s from 20000): suppressed */
+    queue_edid(raw, 256, 256); tick(138000);
+    CHECK(!HP.pending && HP.verde_hp_suppressed == 1 && HP.verde_same_edids == 5);
+    /* 6th identical EDID even much later (still latched until real replug or EDID change) */
+    queue_edid(raw, 256, 256); tick(300000);
+    CHECK(!HP.pending && HP.verde_hp_suppressed == 2);
+    /* Real unplug resets latch -> next EDID schedules replay normally */
+    queue_unplug(); tick(310000);
+    CHECK(HP.verde_same_edids == 0);
+    queue_edid(raw, 256, 256); tick(311000);
+    CHECK(HP.pending && run_due(311500) && HP.c.replay_ok == 5);
+
+    /* 2. Different sink EDID resets latch too */
+    mock_reset(); verde_arm(PS5_HP_PICK, 1000);
+    HP.verde_hotplug_guard = 1;
+    t = 20000;
+    for (unsigned i = 0; i < 4; i++, t += 32000) { queue_edid(raw, 256, 256); tick(t); CHECK(run_due(t + 500)); }
+    queue_edid(raw, 256, 256); tick(138000);
+    CHECK(!HP.pending && HP.verde_hp_suppressed == 1);
+    queue_edid(other, 256, 256); tick(145000);
+    CHECK(HP.pending && HP.verde_same_edids == 0 && HP.pick.seq == 1);
+
+    /* 3. After >120 s without hitting 5, the window resets and the 5th is allowed */
+    mock_reset(); verde_arm(PS5_HP_PICK, 1000);
+    HP.verde_hotplug_guard = 1;
+    t = 20000;
+    for (unsigned i = 0; i < 4; i++, t += 32000) { queue_edid(raw, 256, 256); tick(t); CHECK(run_due(t + 500)); }
+    queue_edid(raw, 256, 256); tick(20000 + PS5_HP_VERDE_STORM_WINDOW_MS + 1000);
+    CHECK(HP.pending && HP.verde_hp_suppressed == 0 && HP.verde_same_edids == 1);
+
+    /* 4. FLAVA3 is never gated by VERDE storm guard even when verde_hotplug_guard = 1 */
+    mock_reset(); hp_setup(PS5_HP_PICK, 0);
+    HP.verde_hotplug_guard = 1;
+    t = 20000;
+    for (unsigned i = 0; i < 4; i++, t += 32000) { queue_edid(raw, 256, 256); tick(t); CHECK(run_due(t + 500)); }
+    queue_edid(raw, 256, 256); tick(138000);
+    CHECK(HP.pending && HP.verde_hp_suppressed == 0);
+}
+
+static void test_flava3_frl_failure_cleanup(void)
+{
+    /* v1.36.10 (GitHub #122): if FLAVA3 FRL training times out at step 23 (-110, 0x7019 bit 6 = 0),
+     * ps5_hp_program_timing must run ps5_flava3_frl_cleanup (disable_encode + SCDC 0x31=0x00)
+     * before returning to TMDS so the sink/bridge is not left in broken FRL state. */
+    struct ps5_timing t4k120 = { 1188000, 3840, 3840 + 176, 3840 + 264, 4400, 2160, 2160 + 8, 2160 + 18, 2250, 1, 1 };
+    unsigned st[PS5_HP_MAX_STAGES], n = 0;
+    int res[PS5_HP_MAX_STAGES];
+    static const uint8_t scdc_frl_clr[6] = { 0x7a, 0x80, 0xa8, 0x31, 0x00, 0x80 };
+    int found_scdc_clr = 0;
+
+    mock_reset(); hp_setup(PS5_HP_PICK, 0);
+    M.regs[0x7019] = 0x00;                                  /* bit 6 never rises -> step 22 (with 0x7c00=0) returns -110 */
+    int rc = ps5_hp_program_timing(&HP, &IO, &PKT, &t4k120, 0, 0, st, res, &n);
+    CHECK(rc == -110 && n == 1 && st[0] == 22 && res[0] == -110);
+    CHECK(!HP.frl_active && HP.last_stage == 22);
+    for (unsigned i = 0; i < M.submits; i++)
+        for (unsigned j = 0; j + sizeof scdc_frl_clr <= M.sub_len[i]; j++)
+            if (!memcmp(M.sub[i] + j, scdc_frl_clr, sizeof scdc_frl_clr)) found_scdc_clr = 1;
+    CHECK(found_scdc_clr == 1);
+}
+
+struct audio_cap { unsigned st[4]; unsigned n; };
+static int audio_cap_gate(void *ctx, unsigned idx, unsigned stage, int after) {
+    struct audio_cap *cap = (struct audio_cap *)ctx;
+    (void)idx;
+    if (!after && cap && cap->n < 4) cap->st[cap->n++] = stage;
+    return 0;
+}
+
+static void test_hp_audio_refresh(void)
+{
+    struct audio_cap cap;
+    memset(&cap, 0, sizeof cap);
+    mock_reset(); hp_setup(PS5_HP_PICK, 0);
+    CHECK(ps5_hp_audio_refresh(&HP, &IO, &PKT, audio_cap_gate, &cap) == 0);
+    /* v1.36.22 (#145): quiesce (mute 0x70a8[2]=1, clear 0x7203[4]) + stage 12 + stage 13 */
+    CHECK(cap.n == 3 && cap.st[0] == 12 && cap.st[1] == 12 && cap.st[2] == 13);
+    CHECK(M.submits == 3);
+    static const uint8_t mute_70a8[4] = { 0x70, 0xa8, 0x04, 0x04 };
+    static const uint8_t clr_7203[4]  = { 0x72, 0x03, 0x00, 0x10 };
+    int saw_mute = 0, saw_clr = 0;
+    for (unsigned j = 0; j + 4 <= M.sub_len[0]; j++) {
+        if (!memcmp(M.sub[0] + j, mute_70a8, 4)) saw_mute = 1;
+        if (!memcmp(M.sub[0] + j, clr_7203, 4)) saw_clr = 1;
+    }
+    CHECK(saw_mute && saw_clr);
+    /* VERDE: no-op returning 0 with zero stages */
+    mock_reset(); hp_setup(PS5_HP_PICK, 0);
+    HP.cfg.converter = PS5_HP_CONVERTER_VERDE;
+    memset(&cap, 0, sizeof cap);
+    CHECK(ps5_hp_audio_refresh(&HP, &IO, &PKT, audio_cap_gate, &cap) == 0);
+    CHECK(cap.n == 0);
+}
+
 int main(int argc, char **argv)
 {
     verbose = argc > 1 && !strcmp(argv[1], "-v");
@@ -989,6 +1146,10 @@ int main(int argc, char **argv)
         { "v1.31 verdict: echoes since the last program (4K60 the sink drops)", test_program_verdict },
         { "v1.33 VERDE re-detection after our own start: no replay, no echo, no verdict (field trace)", test_verde_redetect },
         { "v1.33 FLAVA3 SCDC clear on <=340 MHz for SCDC sinks only (#42)", test_flava3_scdc_clear },
+        { "v1.36 VERDE CTA HDR EDID strip and event 3 link-up tracking (c8fe83a4)", test_verde_hdr_and_linkup },
+        { "v1.36 VERDE identical-EDID hotplug storm guard (ps5-linux)", test_verde_hotplug_storm_guard },
+        { "v1.36.10 FLAVA3 FRL failure SCDC/encode cleanup (#122)", test_flava3_frl_failure_cleanup },
+        { "v1.36.21 FLAVA3 audio refresh sends stages 12+13 (no-op on VERDE)", test_hp_audio_refresh },
     };
     for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
         int before = failures;

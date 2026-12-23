@@ -2,38 +2,124 @@
 # 0.6.2), "Retry installation" (PSWSetup.exe as administrator, then the result again) and "Create support zip" (PSWSelfCheck, then
 # the folder with the zip); v1.2: same look as the welcome window; v1.1: support zip hint) - shown once on the first Desktop
 # sign-in after SetupComplete.cmd (RunOnce PSWSetupStatus). -Preview <png> renders the window into a picture (layout check).
-param([int]$ExitCode = 0, [string]$Preview = '')
+param([int]$ExitCode = 0, [string]$Preview = '', [string]$Lang = '')
+foreach ($lp in @("$env:ProgramFiles\PSWloader\PSWLang.ps1", "$env:ProgramData\PSWloader\PSWLang.ps1", "$env:SystemDrive\PSWSetup\payload\tools\dashboard\PSWLang.ps1", (Join-Path $PSScriptRoot '..\..\..\..\..\..\dashboard\PSWLang.ps1'))) {
+  if ($lp -and (Test-Path -LiteralPath $lp)) { try { . $lp; Initialize-PswLang $Lang; break } catch { } }
+}
+if (-not (Get-Command L -ErrorAction SilentlyContinue)) { function L([string]$s) { $s } }
 $logDir = "$env:SystemDrive\PSWSetup\logs"
 $resultFile = "$env:ProgramData\PSWloader\setup-result.json"
 $setupExe = "$env:SystemDrive\PSWSetup\PSWSetup.exe"
 $zipDir = 'C:\PSWloader\selfcheck\results'
 $issues = 'https://github.com/mr-Native/PSWloader/issues'
 $names = @{ Gpu = 'GPU driver'; Power = 'Power and fan driver'; Network = 'Ethernet driver'; WiFi = 'Wi-Fi driver'; Bluetooth = 'Bluetooth driver'
-            Storage = 'M.2 storage drivers'; Boot = 'Boot settings'; Cmos = 'Clock driver'; Tpm = 'TPM 2.0'; NetMsi = 'Wi-Fi interrupts'; PowerButton = 'Power button'; Thermal = 'Fan and power manager'
+            Storage = 'M.2 storage drivers'; Boot = 'Boot settings'; Cmos = 'Clock driver'; Tpm = 'TPM 2.0'; NetMsi = 'Wi-Fi interrupts'; UsbMsi = 'USB 3 interrupts'; PowerButton = 'Power button'; Thermal = 'Fan and power manager'
             VCRedist = 'Visual C++ runtime'; SelfCheck = 'Support tool'; Tasks = 'Start tasks'; System = 'System settings'; PowerPlan = 'Power plan'
             Names = 'Device names'; Watermark = 'Desktop text'; BootMenu = 'Boot Manager shortcut'; Display = 'PSWloader Display'; Signing = 'Driver signing' }
-function Get-Name([string]$c) { if ($names.ContainsKey($c)) { $names[$c] } else { $c } }
+function Get-Name([string]$c) { if ($names.ContainsKey($c)) { L $names[$c] } else { $c } }
 function Get-Short([string]$t) { $t = ($t -replace '\s+', ' ').Trim(); if ($t.Length -gt 150) { $t.Substring(0, 147) + '...' } else { $t } }
 
 function Get-Page([int]$rc) {
   $r = $null; try { $r = Get-Content -LiteralPath $resultFile -Raw -ErrorAction Stop | ConvertFrom-Json } catch { }
   $latest = Get-ChildItem -LiteralPath $logDir -Filter 'setup_psw*.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
   $log = if ($r -and $r.log) { $r.log } elseif ($latest) { $latest.FullName } else { $logDir }
+  $logLbl = L 'Log:'
   if ($rc -eq 0 -or $rc -eq 3010) {
-    return @{ ok = $true; head = 'PSWloader installed and set up successfully'
-      body = "All drivers and tools were installed successfully.`n`nRestart now so they start working.`n`nLog: $log" }
+    return @{ ok = $true; head = (L 'PSWloader installed and set up successfully')
+      body = "$(L 'All drivers and tools were installed successfully.')`n`n$(L 'Restart now so they start working.')`n`n$logLbl $log" }
   }
   $why = @()
-  if ($r -and $r.failed) { foreach ($p in $r.failed.PSObject.Properties) { $why += "$(Get-Name $p.Name) could not be installed: $(Get-Short $p.Value)" } }
-  if (-not $why.Count -and $rc -eq 1460) { $why += $(if ($r -and $r.current) { "it stopped while installing the $(Get-Name $r.current)" } else { 'it took longer than 20 minutes' }) }
+  if ($r -and $r.failed) { foreach ($p in $r.failed.PSObject.Properties) { $why += "$(Get-Name $p.Name): $(Get-Short $p.Value)" } }
+  if (-not $why.Count -and $rc -eq 1460) { $why += $(if ($r -and $r.current) { "$(Get-Name $r.current)" } else { '> 20 min' }) }
   if (-not $why.Count -and $r -and $r.error) { $why += (Get-Short $r.error) }
-  if ($r -and $r.incomplete) { foreach ($p in $r.incomplete.PSObject.Properties) { if (-not ($r.failed -and $r.failed.PSObject.Properties[$p.Name])) { $why += "$(Get-Name $p.Name) is incomplete" } } }
+  if ($r -and $r.incomplete) { foreach ($p in $r.incomplete.PSObject.Properties) { if (-not ($r.failed -and $r.failed.PSObject.Properties[$p.Name])) { $why += "$(Get-Name $p.Name)" } } }
   if (-not $why.Count) { $why += "exit code $rc" }
-  $what = if ($rc -eq 1460) { 'did not finish within 20 minutes' } else { 'did not finish because of an error' }
-  @{ ok = $false; head = 'PSWloader installation needs a look'
-     body = "The automatic driver installation $what.`n`nReason: $(($why | Select-Object -First 4) -join "`n")`n`n" +
-            "Retry the installation with the button below, or create a support zip and attach it to an issue on GitHub.`n`nLog: $log" }
+  $lead = if ($rc -eq 1460) { L 'The automatic driver installation did not finish within 20 minutes.' } else { L 'The automatic driver installation did not finish because of an error.' }
+  @{ ok = $false; head = (L 'PSWloader installation needs a look')
+     body = "$lead`n`n$(L 'Reason:') $(($why | Select-Object -First 4) -join "`n")`n`n" +
+            "$(L 'Retry the installation with the button below, or create a support zip and attach it to an issue on GitHub.')`n`n$logLbl $log" }
 }
+
+function Initialize-Ps5DisplayScaling {
+  $flag = "$env:ProgramData\PSWloader\dpi-initialized.flag"
+  if (Test-Path -LiteralPath $flag) { return }
+  try {
+    $gpuReal = @(Get-PnpDevice -Class Display -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -match 'VEN_1002&DEV_13' -and $_.Status -eq 'OK' }).Count -gt 0
+    if (-not ('PswDpiInit.Scaler' -as [type])) {
+      Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+namespace PswDpiInit {
+  [StructLayout(LayoutKind.Sequential)] public struct LUID { public uint LowPart; public int HighPart; }
+  [StructLayout(LayoutKind.Sequential)] public struct RATIONAL { public uint Numerator; public uint Denominator; }
+  [StructLayout(LayoutKind.Sequential)] public struct PATH_SOURCE { public LUID adapterId; public uint id; public uint modeInfoIdx; public uint statusFlags; }
+  [StructLayout(LayoutKind.Sequential)] public struct PATH_TARGET { public LUID adapterId; public uint id; public uint modeInfoIdx; public uint outputTechnology; public uint rotation; public uint scaling; public RATIONAL refreshRate; public uint scanLineOrdering; public int targetAvailable; public uint statusFlags; }
+  [StructLayout(LayoutKind.Sequential)] public struct PATH_INFO { public PATH_SOURCE sourceInfo; public PATH_TARGET targetInfo; public uint flags; }
+  [StructLayout(LayoutKind.Sequential)] public struct MODE_INFO { public uint infoType; public uint id; public LUID adapterId; public uint w; public uint h; [MarshalAs(UnmanagedType.ByValArray, SizeConst = 10)] public uint[] pad; }
+  [StructLayout(LayoutKind.Sequential)] public struct DEV_HDR { public int type; public uint size; public LUID adapterId; public uint id; }
+  [StructLayout(LayoutKind.Sequential)] public struct DPI_GET { public DEV_HDR hdr; public int minRel; public int curRel; public int maxRel; }
+  [StructLayout(LayoutKind.Sequential)] public struct DPI_SET { public DEV_HDR hdr; public int scaleRel; }
+  public static class Scaler {
+    [DllImport("user32.dll")] public static extern int GetDisplayConfigBufferSizes(uint flags, out uint numPath, out uint numMode);
+    [DllImport("user32.dll")] public static extern int QueryDisplayConfig(uint flags, ref uint numPath, [Out] PATH_INFO[] paths, ref uint numMode, [Out] MODE_INFO[] modes, IntPtr top);
+    [DllImport("user32.dll")] public static extern int DisplayConfigGetDeviceInfo(ref DPI_GET pkt);
+    [DllImport("user32.dll")] public static extern int DisplayConfigSetDeviceInfo(ref DPI_SET pkt);
+    public static string Apply() {
+      int[] scales = new int[] { 100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500 };
+      uint np = 0, nm = 0;
+      int rc = GetDisplayConfigBufferSizes(2, out np, out nm);
+      if (rc != 0 || np == 0) return "sizes rc=" + rc + " np=" + np;
+      PATH_INFO[] paths = new PATH_INFO[np];
+      MODE_INFO[] modes = new MODE_INFO[nm];
+      rc = QueryDisplayConfig(2, ref np, paths, ref nm, modes, IntPtr.Zero);
+      if (rc != 0) return "query rc=" + rc;
+      List<string> notes = new List<string>();
+      for (int i = 0; i < np; i++) {
+        uint mid = paths[i].sourceInfo.modeInfoIdx;
+        if (mid >= nm || modes[mid].infoType != 1) continue;
+        uint w = modes[mid].w, h = modes[mid].h;
+        if (w == 0 || h == 0) continue;
+        DPI_GET g = new DPI_GET();
+        g.hdr.type = -3; g.hdr.size = (uint)Marshal.SizeOf(typeof(DPI_GET));
+        g.hdr.adapterId = paths[i].sourceInfo.adapterId; g.hdr.id = paths[i].sourceInfo.id;
+        int grc = DisplayConfigGetDeviceInfo(ref g);
+        if (grc != 0) { notes.Add("p" + i + ":get=" + grc); continue; }
+        int recIdx = -g.minRel;
+        if (recIdx < 0 || recIdx >= scales.Length) { notes.Add("p" + i + ":recIdx=" + recIdx); continue; }
+        if (g.curRel != 0) { notes.Add("p" + i + ":manual curRel=" + g.curRel); continue; }
+        int curPct = scales[recIdx];
+        if ((h * 100) / (uint)curPct >= 900) { notes.Add("p" + i + ":" + w + "x" + h + "@" + curPct + "% ok"); continue; }
+        int wantPct = (w >= 3840) ? 150 : (w >= 2560) ? 125 : (w >= 1920) ? 100 : curPct;
+        int wantIdx = Array.IndexOf(scales, wantPct);
+        if (wantIdx < 0) continue;
+        int targetRel = wantIdx - recIdx;
+        if (targetRel < g.minRel) targetRel = g.minRel;
+        if (targetRel > 0) targetRel = 0;
+        if (targetRel < g.curRel) {
+          DPI_SET sp = new DPI_SET();
+          sp.hdr.type = -4; sp.hdr.size = (uint)Marshal.SizeOf(typeof(DPI_SET));
+          sp.hdr.adapterId = paths[i].sourceInfo.adapterId; sp.hdr.id = paths[i].sourceInfo.id;
+          sp.scaleRel = targetRel;
+          int src = DisplayConfigSetDeviceInfo(ref sp);
+          notes.Add("p" + i + ":" + w + "x" + h + " " + curPct + "%->" + scales[recIdx + targetRel] + "% rc=" + src);
+        }
+      }
+      return string.Join("; ", notes.ToArray());
+    }
+  }
+}
+'@ -ErrorAction Stop
+    }
+    $res = [PswDpiInit.Scaler]::Apply()
+    try {
+      New-Item -ItemType Directory -Force "$env:ProgramData\PSWloader\logs" -ErrorAction SilentlyContinue | Out-Null
+      Add-Content -LiteralPath "$env:ProgramData\PSWloader\logs\dpi-init.log" -Value ("{0:s} firstlogin gpu={1} {2}" -f (Get-Date), $gpuReal, $res) -Encoding UTF8
+      if ($gpuReal) { Set-Content -LiteralPath $flag -Value (Get-Date).ToString('s') -Encoding ASCII }
+    } catch { }
+  } catch { }
+}
+if (-not $Preview) { Initialize-Ps5DisplayScaling }
 
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
 try { [System.Windows.Media.RenderOptions]::ProcessRenderMode = [System.Windows.Interop.RenderMode]::SoftwareOnly } catch { }   # v1.2: software rendering, independent of the GPU driver
@@ -63,10 +149,10 @@ function Set-PswDarkTitle($Window) {   # v1.2: PSWloader windows have no Windows
     $bar = New-Object System.Windows.Controls.StackPanel; $bar.Orientation = 'Horizontal'; $bar.HorizontalAlignment = 'Right'; $bar.VerticalAlignment = 'Top'
     foreach ($d in @(@('min', 0xE921), @('close', 0xE8BB))) {
       if ($d[0] -eq 'min' -and -not $min) { continue }
-      $b = New-Object System.Windows.Controls.Border; $b.Width = 46; $b.Height = 32; $b.Background = [System.Windows.Media.Brushes]::Transparent; $b.Tag = $d[0]
+      $b = New-Object System.Windows.Controls.Border; $b.Width = 44; $b.Height = 30; $b.Background = [System.Windows.Media.Brushes]::Transparent; $b.Tag = $d[0]
       $t = New-Object System.Windows.Controls.TextBlock; $t.Text = [string][char]$d[1]; $t.FontFamily = 'Segoe MDL2 Assets'; $t.FontSize = 10
-      $t.Foreground = [System.Windows.Media.Brushes]::Gainsboro; $t.HorizontalAlignment = 'Center'; $t.VerticalAlignment = 'Center'; $b.Child = $t
-      $b.Add_MouseEnter({ $this.Background = (New-Object System.Windows.Media.BrushConverter).ConvertFromString($(if ($this.Tag -eq 'close') { '#C42B1C' } else { '#353535' })) })
+      $t.Foreground = (New-Object System.Windows.Media.BrushConverter).ConvertFromString('#C8CFD9'); $t.HorizontalAlignment = 'Center'; $t.VerticalAlignment = 'Center'; $b.Child = $t
+      $b.Add_MouseEnter({ $this.Background = (New-Object System.Windows.Media.BrushConverter).ConvertFromString($(if ($this.Tag -eq 'close') { '#C42B1C' } else { '#2E2E2E' })) })
       $b.Add_MouseLeave({ $this.Background = [System.Windows.Media.Brushes]::Transparent })
       $b.Add_MouseLeftButtonDown({ $_.Handled = $true })
       $b.Add_MouseLeftButtonUp({ $pw = [System.Windows.Window]::GetWindow($this); if ($this.Tag -eq 'min') { $pw.WindowState = 'Minimized' } else { $pw.Close() } })
@@ -74,9 +160,9 @@ function Set-PswDarkTitle($Window) {   # v1.2: PSWloader windows have no Windows
     [void]$g.Children.Add($bar); $Window.Content = $g
     $Window.Add_MouseLeftButtonDown({ try { $this.DragMove() } catch { } })
     $h = (New-Object System.Windows.Interop.WindowInteropHelper $Window).EnsureHandle()
-    $v = 1; [void][PswDwm.Native]::DwmSetWindowAttribute($h, 20, [ref]$v, 4)            # dark frame
-    $v = 2; [void][PswDwm.Native]::DwmSetWindowAttribute($h, 33, [ref]$v, 4)            # Windows 11: rounded corners (with its shadow)
-    $v = 0x00383838; [void][PswDwm.Native]::DwmSetWindowAttribute($h, 34, [ref]$v, 4)   # Windows 11: thin grey edge
+    $v = 1; [void][PswDwm.Native]::DwmSetWindowAttribute($h, 20, [ref]$v, 4)
+    $v = 2; [void][PswDwm.Native]::DwmSetWindowAttribute($h, 33, [ref]$v, 4)
+    $v = 0x002C2C2C; [void][PswDwm.Native]::DwmSetWindowAttribute($h, 34, [ref]$v, 4)
   } catch { }
   $Window.Add_ContentRendered({
     try { $h = (New-Object System.Windows.Interop.WindowInteropHelper $this).Handle
@@ -87,31 +173,48 @@ function Set-PswDarkTitle($Window) {   # v1.2: PSWloader windows have no Windows
 $esc = { param($t) [Security.SecurityElement]::Escape($t) -replace "`n", '&#x0a;' }
 function New-Page($pg) {
   $btns = if ($pg.ok) {
-    '<Button x:Name="A" Style="{StaticResource Btn}" Content="Restart now" Background="#3A86E0" Foreground="#FFFFFF" BorderBrush="#3A86E0" BorderThickness="1" IsDefault="True"/>' +
-    '<Button x:Name="C" Style="{StaticResource Btn}" Content="Later" Background="#262626" Foreground="#F2F2F0" BorderBrush="#454545" BorderThickness="1" Margin="12,0,0,0" IsCancel="True" MinWidth="110"/>'
+    "<Button x:Name=`"A`" Style=`"{StaticResource PrimBtn}`" Content=`"$(& $esc (L 'Restart now'))`" Background=`"#3B86E0`" Foreground=`"#FFFFFF`" BorderBrush=`"#3B86E0`" BorderThickness=`"1`" IsDefault=`"True`"/>" +
+    "<Button x:Name=`"C`" Style=`"{StaticResource Btn}`" Content=`"$(& $esc (L 'Later'))`" Background=`"#2B2B2B`" Foreground=`"#F3F3F3`" BorderBrush=`"#3A3A3A`" BorderThickness=`"1`" Margin=`"10,0,0,0`" IsCancel=`"True`" MinWidth=`"108`"/>"
   } else {
-    '<Button x:Name="A" Style="{StaticResource Btn}" Content="Retry installation" Background="#3A86E0" Foreground="#FFFFFF" BorderBrush="#3A86E0" BorderThickness="1" IsDefault="True"/>' +
-    '<Button x:Name="B" Style="{StaticResource Btn}" Content="Create support zip" Background="#262626" Foreground="#F2F2F0" BorderBrush="#454545" BorderThickness="1" Margin="12,0,0,0"/>' +
-    '<Button x:Name="C" Style="{StaticResource Btn}" Content="Close" Background="#262626" Foreground="#F2F2F0" BorderBrush="#454545" BorderThickness="1" Margin="12,0,0,0" IsCancel="True" MinWidth="110"/>'
+    "<Button x:Name=`"A`" Style=`"{StaticResource PrimBtn}`" Content=`"$(& $esc (L 'Retry installation'))`" Background=`"#3B86E0`" Foreground=`"#FFFFFF`" BorderBrush=`"#3B86E0`" BorderThickness=`"1`" IsDefault=`"True`"/>" +
+    "<Button x:Name=`"B`" Style=`"{StaticResource Btn}`" Content=`"$(& $esc (L 'Create support zip'))`" Background=`"#2B2B2B`" Foreground=`"#F3F3F3`" BorderBrush=`"#3A3A3A`" BorderThickness=`"1`" Margin=`"10,0,0,0`"/>" +
+    "<Button x:Name=`"C`" Style=`"{StaticResource Btn}`" Content=`"$(& $esc (L 'Close'))`" Background=`"#2B2B2B`" Foreground=`"#F3F3F3`" BorderBrush=`"#3A3A3A`" BorderThickness=`"1`" Margin=`"10,0,0,0`" IsCancel=`"True`" MinWidth=`"108`"/>"
   }
-  # same look as psw-welcome.ps1 (800 wide, title, text, grey footer, buttons on the left)
+  $dotCol = if ($pg.ok) { '#6CC27A' } else { '#E0A346' }
   [Windows.Markup.XamlReader]::Parse(@"
-<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Background="#1B1B1B" Width="800" TextOptions.TextFormattingMode="Display" UseLayoutRounding="True" SnapsToDevicePixels="True">
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Background="#1E1E1E" Width="740" TextOptions.TextFormattingMode="Display" UseLayoutRounding="True" SnapsToDevicePixels="True">
   <Grid.Resources>
     <Style x:Key="Btn" TargetType="Button">
-      <Setter Property="FontFamily" Value="Segoe UI Semibold"/><Setter Property="FontSize" Value="14"/>
-      <Setter Property="Height" Value="40"/><Setter Property="Cursor" Value="Hand"/><Setter Property="Padding" Value="22,0"/>
+      <Setter Property="FontFamily" Value="Segoe UI Semibold, Microsoft YaHei UI"/><Setter Property="FontSize" Value="13.5"/>
+      <Setter Property="Height" Value="36"/><Setter Property="Cursor" Value="Hand"/><Setter Property="Padding" Value="20,0"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Button">
-            <Border x:Name="B" CornerRadius="8" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+            <Border x:Name="B" CornerRadius="6" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
                     BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}">
               <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
             <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Opacity" Value="0.88"/></Trigger>
-              <Trigger Property="IsPressed" Value="True"><Setter TargetName="B" Property="Opacity" Value="0.75"/></Trigger>
-              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="B" Property="BorderBrush" Value="#F2F2F0"/></Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="#333333"/><Setter TargetName="B" Property="BorderBrush" Value="#444444"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="B" Property="Opacity" Value="0.82"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="B" Property="BorderBrush" Value="#F3F3F3"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="PrimBtn" TargetType="Button" BasedOn="{StaticResource Btn}">
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="B" CornerRadius="6" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="#4D94E8"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="B" Property="Background" Value="#2F75CC"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="B" Property="BorderBrush" Value="#FFFFFF"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
@@ -119,12 +222,16 @@ function New-Page($pg) {
     </Style>
   </Grid.Resources>
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-  <StackPanel Grid.Row="0" Margin="36,30,36,28">
-    <StackPanel Orientation="Horizontal" Margin="0,0,0,18"><Grid Width="30" Height="30"><Ellipse Fill="#3A86E0"/><Path Data="M10,9 L15.5,15 L10,21 M16,9 L21.5,15 L16,21" Stroke="#1B1B1B" StrokeThickness="3.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/></Grid><TextBlock Margin="10,0,0,0" VerticalAlignment="Center" FontFamily="Segoe UI" FontWeight="Bold" FontSize="20"><Run Text="PSW" Foreground="#F2F2F0"/><Run Text="loader" Foreground="#3A86E0"/></TextBlock></StackPanel>
-    <TextBlock Text="$(& $esc $pg.head)" FontFamily="Segoe UI Semibold" FontSize="24" Foreground="#F2F2F0" Margin="0,0,0,16" TextWrapping="Wrap"/>
-    <TextBlock Text="$(& $esc $pg.body)" FontFamily="Segoe UI" FontSize="14" LineHeight="21" Foreground="#DADAD5" TextWrapping="Wrap"/>
+  <StackPanel Grid.Row="0" Margin="34,28,34,26">
+    <StackPanel Orientation="Horizontal" Margin="0,0,0,18">
+      <Grid Width="28" Height="28"><Border CornerRadius="14" Background="#3B86E0"/><Path Data="M9.2,8.4 L14.5,14 L9.2,19.6 M15.0,8.4 L20.3,14 L15.0,19.6" Stroke="#1E1E1E" StrokeThickness="2.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/></Grid>
+      <TextBlock Margin="10,0,0,0" VerticalAlignment="Center" FontFamily="Segoe UI, Microsoft YaHei UI" FontWeight="SemiBold" FontSize="18"><Run Text="PSW" Foreground="#F3F3F3"/><Run Text="loader" Foreground="#3B86E0"/></TextBlock>
+      <Ellipse Width="7" Height="7" Fill="$dotCol" VerticalAlignment="Center" Margin="14,1,0,0"/>
+    </StackPanel>
+    <TextBlock Text="$(& $esc $pg.head)" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="22" Foreground="#F3F3F3" Margin="0,0,0,12" TextWrapping="Wrap"/>
+    <TextBlock Text="$(& $esc $pg.body)" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="14" LineHeight="21" Foreground="#C6C6C6" TextWrapping="Wrap"/>
   </StackPanel>
-  <Border Grid.Row="1" Background="#151515" BorderBrush="#2C2C2C" BorderThickness="0,1,0,0" Padding="36,18,36,20">
+  <Border Grid.Row="1" Background="#171717" BorderBrush="#2A2A2A" BorderThickness="0,1,0,0" Padding="34,15,34,17">
     <StackPanel Orientation="Horizontal">$btns</StackPanel>
   </Border>
 </Grid>
@@ -145,14 +252,16 @@ $rc = $ExitCode
 while ($true) {
   $pg = Get-Page $rc; $root = New-Page $pg
   $w = New-Object System.Windows.Window
-  $w.Title = 'PSWloader Setup'; $w.Content = $root; $w.SizeToContent = 'WidthAndHeight'; $w.ResizeMode = 'NoResize'
+  $w.Title = L 'PSWloader Setup'; $w.Content = $root; $w.SizeToContent = 'WidthAndHeight'; $w.ResizeMode = 'NoResize'
   $w.WindowStartupLocation = 'CenterScreen'; $w.Topmost = $true; $w.ShowInTaskbar = $true
   $script:act = ''
   $root.FindName('A').Add_Click({ $script:act = 'A'; $w.Close() })
   $b = $root.FindName('B'); if ($b) { $b.Add_Click({ $script:act = 'B'; $w.Close() }) }
   $root.FindName('C').Add_Click({ $w.Close() })
-  Set-PswDarkTitle $w; [void]$w.ShowDialog()
-  if ($script:act -eq 'A' -and $pg.ok) { Start-Process "$env:SystemRoot\System32\shutdown.exe" -ArgumentList '/r /t 3' -WindowStyle Hidden; break }
+  Set-PswDarkTitle $w
+  $w.Add_ContentRendered({ try { $a = $root.FindName('A'); if ($a) { [void][System.Windows.Input.Keyboard]::Focus($a) } } catch { } })
+  [void]$w.ShowDialog()
+  if ($script:act -eq 'A' -and $pg.ok) { Start-Process "$env:SystemRoot\System32\shutdown.exe" -ArgumentList '/r /t 0' -WindowStyle Hidden; break }
   if ($script:act -eq 'A') {   # retry: PSWSetup as administrator (UAC), its own window shows the progress
     try { $p = Start-Process $setupExe -ArgumentList '-NoRestart' -Verb RunAs -Wait -PassThru; $rc = $p.ExitCode } catch { }
     continue

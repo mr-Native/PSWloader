@@ -864,6 +864,63 @@ STATIC VOID Ps5WarmBar (UINTN N, UINT32 Color) {
             ('  gBS->SetTimer (Xhc->PollTimer, TimerCancel, 0);\n  XhcHaltHC (Xhc, XHC_GENERIC_TIMEOUT);\n', '  Ps5WarmSq (5, 0x00A000FF);\n', True),
             ('  XhcHaltHC (Xhc, XHC_GENERIC_TIMEOUT);\n\n  if (Xhc->PollTimer != NULL) {\n', '  Ps5WarmSq (6, 0x00808080);\n', False),
             ('  XhcClearBiosOwnership (Xhc);\n\n  //\n  // Restore original PCI attributes\n', '  Ps5WarmSq (7, 0x00FF80C0);\n', False)])
+    # PSWloader (#147 + USB3 warm-handoff): record active SS ports, reset xHCI (HCRST) + CNR=0,
+    # issue USB 3.0 Warm Port Reset (PORTSC.WPR) on those SS ports (keeping PP=1), and quiesce
+    # interrupts so live UEFI USB3 links retrain cleanly in Windows USBXHCI.SYS instead of dropping
+    # to USB 2.0 (~38 MB/s) or triggering 0x7B.
+    xhci_p = root / 'MdeModulePkg/Bus/Pci/XhciDxe/Xhci.c'
+    xhci_t = xhci_p.read_text()
+    xhci_a = '  gBS->SetTimer (Xhc->PollTimer, TimerCancel, 0);\n  XhcHaltHC (Xhc, XHC_GENERIC_TIMEOUT);\n'
+    xhci_q = (
+        '  // PSWloader (#147 + USB3 warm-handoff): capture connected SS ports, HCRST + CNR=0, WPR SS ports, quiesce IRQs.\n'
+        '  {\n'
+        '    UINT32  SsMask   = 0;\n'
+        '    UINT8   MaxPorts = (UINT8)(Xhc->HcSParams1.Data.MaxPorts);\n'
+        '    UINT8   PIdx;\n'
+        '    if (MaxPorts > 32) { MaxPorts = 32; }\n'
+        '    for (PIdx = 0; PIdx < MaxPorts; PIdx++) {\n'
+        '      UINT32  Ps = XhcReadOpReg (Xhc, XHC_PORTSC_OFFSET + (PIdx * 0x10U));\n'
+        '      if (((Ps & XHC_PORTSC_CCS) != 0) && (((Ps & XHC_PORTSC_PS) >> 10) >= 4U)) {\n'
+        '        SsMask |= (1U << PIdx);\n'
+        '      }\n'
+        '    }\n'
+        '    XhcResetHC (Xhc, XHC_RESET_TIMEOUT);\n'
+        '    XhcWaitOpRegBit (Xhc, XHC_USBSTS_OFFSET, XHC_USBSTS_CNR, FALSE, XHC_RESET_TIMEOUT);\n'
+        '    if (SsMask != 0) {\n'
+        '      for (PIdx = 0; PIdx < MaxPorts; PIdx++) {\n'
+        '        if ((SsMask & (1U << PIdx)) != 0) {\n'
+        '          UINT32  Off = XHC_PORTSC_OFFSET + (PIdx * 0x10U);\n'
+        '          UINT32  Ps  = XhcReadOpReg (Xhc, Off);\n'
+        '          if ((Ps & XHC_PORTSC_PP) != 0) {\n'
+        '            XhcWriteOpReg (Xhc, Off, (Ps & 0x4E00FFE9U) | BIT31);\n'
+        '          }\n'
+        '        }\n'
+        '      }\n'
+        '      gBS->Stall (120000);\n'
+        '      for (PIdx = 0; PIdx < MaxPorts; PIdx++) {\n'
+        '        if ((SsMask & (1U << PIdx)) != 0) {\n'
+        '          UINT32  Off = XHC_PORTSC_OFFSET + (PIdx * 0x10U);\n'
+        '          UINT32  Ps  = XhcReadOpReg (Xhc, Off);\n'
+        '          XhcWriteOpReg (Xhc, Off, (Ps & 0x4E00FFE9U) | XHC_PORTSC_CSC | XHC_PORTSC_PEC | XHC_PORTSC_WRC | XHC_PORTSC_PRC | XHC_PORTSC_PLC);\n'
+        '        }\n'
+        '      }\n'
+        '    }\n'
+        '  }\n'
+        '  XhcClearOpRegBit (Xhc, XHC_USBCMD_OFFSET, XHC_USBCMD_INTE | XHC_USBCMD_HSEE);\n'
+        '  XhcWriteOpReg (Xhc, XHC_USBSTS_OFFSET, XHC_USBSTS_HSE | XHC_USBSTS_EINT | XHC_USBSTS_PCD);\n'
+        '  if (Xhc->RTSOff != 0) {\n'
+        '    UINT16 MaxIntrs = (UINT16)(Xhc->HcSParams1.Data.MaxIntrs);\n'
+        '    UINT16 Index;\n'
+        '    for (Index = 0; Index < MaxIntrs; Index++) {\n'
+        '      UINT32 Iman = XhcReadRuntimeReg (Xhc, XHC_IMAN_OFFSET + (Index * 32));\n'
+        '      Iman = (Iman & ~XHC_IMAN_IE) | XHC_IMAN_IP;\n'
+        '      XhcWriteRuntimeReg (Xhc, XHC_IMAN_OFFSET + (Index * 32), Iman);\n'
+        '    }\n'
+        '  }\n'
+    )
+    if xhci_t.count(xhci_a) != 1:
+        raise RuntimeError('Xhci.c XhcExitBootService anchor missing')
+    xhci_p.write_text(xhci_t.replace(xhci_a, xhci_a + xhci_q, 1))
     mp = root / 'UefiCpuPkg/Library/MpInitLib/MpLib.c'
     mp.write_text(subprocess.check_output(['git', 'show', 'HEAD:UefiCpuPkg/Library/MpInitLib/MpLib.c'], cwd=root, text=True))
     if args.warm_probe in (75, 76):   # debug: winload's StartupAllAPs (wbinvd on all APs, blocking, no timeout)
@@ -1249,7 +1306,7 @@ STATIC VOID Ps5ProbeOffNow (VOID) { *(volatile UINT64 *)(UINTN)0x111806040ULL = 
                     nvme_preinit_hash=hashlib.sha256((HERE / 'ps5-nvme-msix-preinit.h').read_bytes()).hexdigest() if args.nvme_preinit else None,
                     m2_overlay_hash=hashlib.sha256((HERE / 'ps5-m2-overlay.h').read_bytes()).hexdigest() if args.m2_overlay else None,
                     boot_path_hashes={name: hashlib.sha256((HERE / name).read_bytes()).hexdigest()
-                                      for name in ('Ps5BootWindows.c','ps5-native-gpu-probe.h','dcn201-scanout.c','dcn201-scanout.h','dcn201-memory.c','dcn201-memory.h','ps5-native-framebuffer.h','ps5-gpu-aperture.h','framebuffer-page-map.c','framebuffer-page-map.h','ps5-native-page-map.h','ps5-vbios-export.h','ps5-wifi-fw-export.h','ps5-rescue-log.h','ps5-native-setup.h','ps5-post-wim.h','ps5-extapic.h','ps5_boot_manager.py','ps5_boot_reads.py')},
+                                      for name in ('Ps5BootWindows.c','ps5-native-gpu-probe.h','dcn201-scanout.c','dcn201-scanout.h','dcn201-memory.c','dcn201-memory.h','ps5-native-framebuffer.h','ps5-gpu-aperture.h','framebuffer-page-map.c','framebuffer-page-map.h','ps5-native-page-map.h','ps5-vbios-export.h','ps5-wifi-fw-export.h','ps5-viola-fw-export.h','ps5-bt-handoff.h','ps5-rescue-log.h','ps5-native-setup.h','ps5-post-wim.h','ps5-extapic.h','ps5_boot_manager.py','ps5_boot_reads.py')},
                     source_hashes={str(p.relative_to(HERE)): hashlib.sha256(p.read_bytes()).hexdigest()
                                    for p in (HERE / 'Ps5PlatformPkg').rglob('*') if p.is_file()})
     display_sources = (

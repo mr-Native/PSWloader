@@ -21,31 +21,17 @@ typedef char ps5_fc_size_check[sizeof(autoservo_param_sancarlo) == PS5_FC_SERVO_
 #define BOARD_D_EIGER_DENALI_1 0x3002040101000400ull
 #define BOARD_D_EIGER_DENALI_2 0x3002040101000500ull
 
-/* v1.34.0: benchmark-tuned, rock-steady GameOS-like fan curves for PS5 native Windows.
- * The PS5 SoC operates completely stably at 82..89 C without throttling; old v1.20.0 curves had a steep
- * +16%/C cliff at 84..89 C and zero spin-down hysteresis, causing constant low->high->low->high pumping.
- * New curves use a gentle ~2.5..3.5%/C slope across the 76..90 C gaming band so every profile settles onto
- * one steady, pleasant RPM and holds it cleanly:
- *   Silent (Efficiency): whisper-quiet 10% up to 70 C, 24..46% in 81..89 C gaming band, 100% at 95 C
- *   Balanced (Standard): quiet 10..12% idle, 28..54% in 79..88 C gaming band, 100% at 94 C
- *   Performance (OC):    steady 34..58% in 78..87 C gaming band (full 2219 MHz 40-CU load, zero throttling), 100% at 94 C */
-static const struct ps5_fc_curve curve_efficiency = {
-    { 55000, 70000, 76000, 81000, 85000, 89000, 92000, 95000 },
-    { 26,    26,    46,    71,    97,    133,   189,   255 },   /* 10, 10, 18, 28, 38, 52, 74, 100 % */
-    45000,
-};
-static const struct ps5_fc_curve curve_standard = {
-    { 55000, 68000, 74000, 79000, 84000, 88000, 91000, 94000 },
-    { 26,    36,    56,    82,    112,   153,   204,   255 },   /* 10, 14, 22, 32, 44, 60, 80, 100 % */
-    45000,
-};
-static const struct ps5_fc_curve curve_oc = {
-    { 55000, 66000, 72000, 78000, 83000, 87000, 91000, 94000 },
-    { 31,    46,    66,    97,    128,   168,   214,   255 },   /* 12, 18, 26, 38, 50, 66, 84, 100 % */
+/* v1.36.20: whisper-quiet GameOS-like fan curve below 84 C ("Default") with stronger 88..96 C thermal ceiling
+ * to hold 2219 MHz sustained without throttling (baseline hit 94.5-99.7 C / 2083 MHz at 38%@91 C).
+ * 10% up to 72 C, 14% at 79 C, 20% at 84 C, 42% at 88 C, 68% at 91 C, 88% at 93 C, 100% at 96 C;
+ * paired with +3/-3(-5) slew, 5 s / 6 s hold timers, and 93.5 C fast-EMA threshold. */
+static const struct ps5_fc_curve curve_default = {
+    { 55000, 72000, 79000, 84000, 88000, 91000, 93000, 96000 },
+    { 26,    26,    36,    51,    107,   173,   224,   255 },   /* 10, 10, 14, 20, 42, 68, 88, 100 % */
     45000,
 };
 static const struct { unsigned offset, value; } quiet_servo[] = {
-    { 0, 50 * 256 }, { 4, 5243 }, { 8, 0 }, { 12, 0 }, { 16, 64 }, { 20, 16 },
+    { 0, 80 * 256 }, { 4, 5243 }, { 8, 0 }, { 12, 0 }, { 16, 64 }, { 20, 16 },
     { 24, 0x0fffffff }, { 28, 0x0fffffff }, { 32, 0x0fffffff }, { 36, 0x0fffffff },
     { 40, 0 }, { 56, 70 * 256 }, { 60, 0 }, { 64, 2621 }, { 68, 0 },
 };
@@ -100,17 +86,17 @@ const uint8_t *ps5_fc_board_table(uint64_t board_id_raw, uint16_t gddr6_id, cons
 
 void ps5_fc_preset_curve(struct ps5_fc_curve *c, unsigned preset, unsigned minimum_pwm)
 {
-    if (preset == PS5_FC_PRESET_EFFICIENCY) *c = curve_efficiency;
-    else if (preset == PS5_FC_PRESET_OC) *c = curve_oc;
-    else *c = curve_standard;
+    (void)preset;
+    *c = curve_default;
     if (minimum_pwm > 255) minimum_pwm = 255;
     for (int i = 0; i < PS5_FC_POINTS; i++)
         if (c->pwm[i] < minimum_pwm) c->pwm[i] = minimum_pwm;
+    c->pwm[PS5_FC_POINTS - 1] = 255;
 }
 
 void ps5_fc_board_curve(struct ps5_fc_curve *c, unsigned minimum_pwm)
 {
-    ps5_fc_preset_curve(c, PS5_FC_PRESET_STANDARD, minimum_pwm);
+    ps5_fc_preset_curve(c, PS5_FC_PRESET_DEFAULT, minimum_pwm);
 }
 
 unsigned ps5_fc_interpolate(const struct ps5_fc_curve *c, int temp)
@@ -136,27 +122,44 @@ unsigned ps5_fc_auto_pwm(const struct ps5_fc_curve *c, int raw_temp, int filtere
 
 unsigned ps5_fc_slew(unsigned wanted, unsigned previous)
 {
-    /* v1.34.0: ultra-smooth acoustic ramp (+4 / -2 per 500 ms = ~3.1%/s up, ~1.6%/s down) eliminates audible revving */
-    if (wanted > previous && wanted - previous > 4) return previous + 4;
-    if (wanted < previous && previous - wanted > 2) return previous - 2;
+    /* v1.36.18: silky quiet +3 up (~2.3%/s), -3 down (or -5 if far above target) per 500 ms */
+    if (wanted > previous && wanted - previous > 3) return previous + 3;
+    if (wanted < previous) {
+        unsigned step = (previous - wanted > 25) ? 5u : 3u;
+        if (previous - wanted > step) return previous - step;
+    }
     return wanted;
 }
 
 unsigned ps5_fc_pwm_to_duty(unsigned pwm) { return (pwm * 1024 + 127) / 255; }
 unsigned ps5_fc_duty_to_pwm(unsigned duty) { return (duty * 255 + 512) / 1024; }
 
-void ps5_fc_prepare_backup(uint8_t backup[PS5_FC_SERVO_SIZE], const uint8_t original[PS5_FC_SERVO_SIZE])
+void ps5_fc_prepare_backup_ex(uint8_t backup[PS5_FC_SERVO_SIZE], const uint8_t original[PS5_FC_SERVO_SIZE], unsigned target_c, unsigned min_pct)
 {
+    if (target_c < 50u) target_c = 50u;
+    if (target_c > 85u) target_c = 85u;
+    if (min_pct < 10u) min_pct = 10u;
+    if (min_pct > 60u) min_pct = 60u;
+    unsigned min_duty = (min_pct * 1024u + 50u) / 100u;
+    if (min_duty < 103u) min_duty = 103u;
     for (unsigned i = 0; i < PS5_FC_SERVO_SIZE; i++) backup[i] = original[i];
     for (int block = 0; block < 4; block++) {
         uint8_t *head = backup + block * 0x160, *record = head + 0x20;
         for (int zone = 1; zone < 4; zone++) put16(head + zone * 4 + 2, 0);
         put16(head, 1024);
-        if (get16(head + 2) < 103) put16(head + 2, 103);
+        put16(head + 2, (uint16_t)(get16(head + 2) > min_duty ? get16(head + 2) : min_duty));
         put16(head + 0x10, 1024);
-        for (unsigned f = 0; f < QUIET_FIELDS; f++) put32(record + quiet_servo[f].offset, quiet_servo[f].value);
+        for (unsigned f = 0; f < QUIET_FIELDS; f++) {
+            uint32_t val = (quiet_servo[f].offset == 0) ? (uint32_t)(target_c * 256u) : quiet_servo[f].value;
+            put32(record + quiet_servo[f].offset, val);
+        }
     }
     put16(backup + 0x583, 0);
+}
+
+void ps5_fc_prepare_backup(uint8_t backup[PS5_FC_SERVO_SIZE], const uint8_t original[PS5_FC_SERVO_SIZE])
+{
+    ps5_fc_prepare_backup_ex(backup, original, 80u, 10u);
 }
 
 int ps5_fc_quiet_left(const uint8_t table[PS5_FC_SERVO_SIZE])
@@ -165,9 +168,8 @@ int ps5_fc_quiet_left(const uint8_t table[PS5_FC_SERVO_SIZE])
         const uint8_t *record = table + block * 0x160 + 0x20;
         for (unsigned f = 0; f < QUIET_FIELDS; f++) {
             uint32_t v = get32(record + quiet_servo[f].offset);
-            /* v1.18.4: the firmware (r5.28.10) puts up the quiet table with the power preset's target (50..80 C, whole
-             * degrees) instead of 50 C - still the quiet table, not GameOS' own (that comes from PswFanOriginal) */
-            if (quiet_servo[f].offset == 0 ? ((v & 0xff) != 0 || v < 50 * 256 || v > 80 * 256) : v != quiet_servo[f].value) return 0;
+            /* v1.18.4 / v1.4-PRE1: quiet table carries active profile's target (50..85 C, whole degrees) */
+            if (quiet_servo[f].offset == 0 ? ((v & 0xff) != 0 || v < 50 * 256 || v > 85 * 256) : v != quiet_servo[f].value) return 0;
         }
     }
     return 1;
@@ -183,11 +185,11 @@ int ps5_fc_decode_temp(const uint8_t reply[4], int *milli)
 
 void ps5_fc_set_preset(struct ps5_fc_state *s, unsigned preset)
 {
-    if (preset > PS5_FC_PRESET_OC) preset = PS5_FC_PRESET_STANDARD;
-    s->preset = preset;
-    s->rise_now_mc = (preset == PS5_FC_PRESET_OC) ? PS5_FC_RISE_NOW_OC_MC : PS5_FC_RISE_NOW_MC;
-    s->emergency_mc = (preset == PS5_FC_PRESET_OC) ? PS5_FC_EMERGENCY_OC_MC : PS5_FC_EMERGENCY_MC;
-    ps5_fc_preset_curve(&s->curve, preset, s->min_pwm);
+    (void)preset;
+    s->preset = PS5_FC_PRESET_DEFAULT;
+    s->rise_now_mc = PS5_FC_RISE_NOW_MC;
+    s->emergency_mc = PS5_FC_EMERGENCY_MC;
+    ps5_fc_preset_curve(&s->curve, PS5_FC_PRESET_DEFAULT, s->min_pwm);
 }
 
 void ps5_fc_set_custom(struct ps5_fc_state *s, const uint8_t raw[PS5_FC_CUSTOM_BYTES])
@@ -199,7 +201,7 @@ void ps5_fc_set_custom(struct ps5_fc_state *s, const uint8_t raw[PS5_FC_CUSTOM_B
     for (int i = 0; i < PS5_FC_POINTS; i++) {
         int tc = raw[i];
         if (tc < 40) tc = 40;
-        if (tc > 95) tc = 95;
+        if (tc > 96) tc = 96;
         if (tc < prev_t) tc = prev_t;
         prev_t = tc;
         c.temp[i] = tc * 1000;
@@ -211,7 +213,7 @@ void ps5_fc_set_custom(struct ps5_fc_state *s, const uint8_t raw[PS5_FC_CUSTOM_B
         prev_p = pwm;
         c.pwm[i] = pwm;
     }
-    /* Hard thermal safety: last point always reaches 100% by <= 95 C, sustained emergency at 95 C always active */
+    /* Hard thermal safety: last point always reaches 100% by <= 96 C, sustained emergency at 96 C always active */
     c.pwm[PS5_FC_POINTS - 1] = 255;
     c.stop_temp = (c.temp[0] > 5000) ? c.temp[0] - 10000 : 35000;
     if (c.stop_temp > 45000) c.stop_temp = 45000;
@@ -224,7 +226,7 @@ void ps5_fc_set_custom(struct ps5_fc_state *s, const uint8_t raw[PS5_FC_CUSTOM_B
 void ps5_fc_init(struct ps5_fc_state *s, unsigned minimum_pwm, unsigned current_pwm)
 {
     s->min_pwm = minimum_pwm;
-    ps5_fc_set_preset(s, PS5_FC_PRESET_STANDARD);
+    ps5_fc_set_preset(s, PS5_FC_PRESET_DEFAULT);
     s->filtered_temp = 0; s->filtered_valid = 0; s->running = 0; s->emergency = 0;
     s->rise_steps = 0; s->fall_steps = 0; s->emergency_steps = 0;
     s->requested_pwm = current_pwm;
@@ -232,14 +234,13 @@ void ps5_fc_init(struct ps5_fc_state *s, unsigned minimum_pwm, unsigned current_
 
 int ps5_fc_step(struct ps5_fc_state *s, int temp, unsigned *pwm)
 {
-    /* v1.34.1: asymmetric EMA — 8-sample (~4 s) smoothing for cooling and normal gaming temps (< 89 C) prevents any
-     * pumping/oscillation; fast 2-sample upward tracking above 89 C catches sudden 200 W 40-CU load steps
-     * before Tctl can spike to 98..100 C. */
+    /* v1.36.18: asymmetric EMA — 8-sample (~4 s) smoothing below 93.5 C filters brief shader-compile/app-launch
+     * bursts cleanly; fast 2-sample upward tracking >= 93.5 C protects against true sustained thermal saturation. */
     if (!s->filtered_valid) { s->filtered_temp = temp; s->filtered_valid = 1; }
-    else if (temp >= 89000 && temp > s->filtered_temp) s->filtered_temp = (s->filtered_temp + temp + 1) / 2;
+    else if (temp >= 93500 && temp > s->filtered_temp) s->filtered_temp = (s->filtered_temp + temp + 1) / 2;
     else s->filtered_temp = (7 * s->filtered_temp + temp + 4) / 8;
 
-    /* Sustained emergency: requires 2 s (4 consecutive ticks) >= emergency_mc (95 C); clears at < 88 C (7 C hysteresis) */
+    /* Sustained emergency: requires 2 s (4 consecutive ticks) >= emergency_mc (96 C); clears at < 89 C (7 C hysteresis) */
     if (temp >= s->emergency_mc) {
         if (++s->emergency_steps >= PS5_FC_EMERGENCY_HOLD_STEPS) s->emergency = 1;
     } else {
@@ -251,8 +252,8 @@ int ps5_fc_step(struct ps5_fc_state *s, int temp, unsigned *pwm)
     unsigned p = ps5_fc_auto_pwm(&s->curve, s->filtered_temp, s->filtered_temp, &s->running);
     unsigned cur = s->requested_pwm;
 
-    /* Deadband (+-5 PWM = +-2% duty) below 90 C prevents micro-hunting */
-    if (s->filtered_temp < 90000 && temp < 90000) {
+    /* Deadband (+-5 PWM = +-2% duty) below 93 C prevents micro-hunting */
+    if (s->filtered_temp < 93000 && temp < 93000) {
         unsigned diff = (p > cur) ? (p - cur) : (cur - p);
         if (diff <= PS5_FC_DEADBAND_PWM) {
             s->rise_steps = 0;
@@ -262,7 +263,7 @@ int ps5_fc_step(struct ps5_fc_state *s, int temp, unsigned *pwm)
         }
     }
 
-    /* Asymmetric hold timers: 4 s hold on spin-up (instant when raw or filtered >= rise_now_mc), 10 s hold on spin-down */
+    /* Asymmetric hold timers: 5 s hold on spin-up (instant when raw or filtered >= rise_now_mc), 6 s hold on spin-down */
     if (p > cur) {
         s->fall_steps = 0;
         if (s->filtered_temp < s->rise_now_mc && temp < s->rise_now_mc && s->rise_steps < PS5_FC_RISE_HOLD_STEPS) {
@@ -280,10 +281,10 @@ int ps5_fc_step(struct ps5_fc_state *s, int temp, unsigned *pwm)
         s->fall_steps = 0;
     }
 
-    /* Fast upward protection (+18/500ms = +14%/s) when approaching high thermal load (>= 90 C raw or filtered);
-     * otherwise silky +4 / -2 per 500 ms so normal gaming and spin-down never oscillate. */
-    if ((temp >= 90000 || s->filtered_temp >= 90000) && p > cur && p - cur > 18) *pwm = cur + 18;
-    else if ((temp >= 90000 || s->filtered_temp >= 90000) && p > cur) *pwm = p;
+    /* Fast upward protection (+14/500ms) only at high sustained thermal load (>= 94 C);
+     * otherwise silky +3 / -3(-5) per 500 ms so game starts, normal gaming and spin-down stay whisper quiet. */
+    if ((temp >= 94000 || s->filtered_temp >= 94000) && p > cur && p - cur > 14) *pwm = cur + 14;
+    else if ((temp >= 94000 || s->filtered_temp >= 94000) && p > cur) *pwm = p;
     else *pwm = ps5_fc_slew(p, cur);
     return PS5_FC_MODE_MANUAL;
 }

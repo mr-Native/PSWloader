@@ -21,7 +21,7 @@ rem   /edition "NAME"             image name, default "Windows 11 Pro"
 rem   /from-setup                 started by autounattend.xml on this stick (no Shift+F10 needed); otherwise like by hand
 rem   /force-wipe                 by hand only: allow a disk that already has partitions (Linux, Windows, data) to be erased.
 rem                               Without it the script refuses every disk that is not empty. Never used with /auto.
-rem Log: X:\psw-install.log, copied to the stick as PSW\psw-install.log
+rem Log: X:\psw-install.log, copied to PSWLOGS\run-N\psw-install.log on the stick
 setlocal enabledelayedexpansion
 set "SRC=%~d0"
 set "LOG=X:\psw-install.log"
@@ -66,14 +66,17 @@ for /f "usebackq tokens=1,* delims=:" %%a in ("X:\psw-wiminfo.txt") do (
   if defined V for /f "tokens=*" %%v in ("!V!") do set "V=%%v"
   if /i "!K!"=="Index" set "CUR=!V!"
   if /i "!K!"=="Name" (
-    if not defined FIRST_IDX ( set "FIRST_IDX=!CUR!" & set "FIRST_NAME=!V!" )
+    set "IS_HOME="
+    if not "!V: Home=!"=="!V!" set "IS_HOME=1"
+    if not "!V:Core=!"=="!V!" set "IS_HOME=1"
+    if not defined IS_HOME if not defined FIRST_IDX ( set "FIRST_IDX=!CUR!" & set "FIRST_NAME=!V!" )
     if /i "!V!"=="%EDITION%" if not defined INDEX set "INDEX=!CUR!"
   )
 )
 if not defined INDEX if "%CUSTOM_ED%"=="0" if defined FIRST_IDX (
   set "INDEX=!FIRST_IDX!"
   set "EDITION=!FIRST_NAME!"
-  echo Default edition not in WIM; falling back to index !INDEX! ("!EDITION!") >> %LOG%
+  echo Default edition not in WIM; falling back to index !INDEX! ^("!EDITION!"^) >> %LOG%
 )
 if not defined INDEX ( echo Image "%EDITION%" not found in %IMG% - see X:\psw-wiminfo.txt & goto fail )
 echo edition "%EDITION%" = index %INDEX% >> %LOG%
@@ -191,6 +194,7 @@ echo format quick fs=ntfs label=Windows
 echo assign letter=%W%
 ) > X:\psw-part.txt
 type X:\psw-part.txt >> %LOG%
+if "!TUSB!"=="1" fsutil behavior set DisableDeleteNotify 1 >> %LOG% 2>&1
 echo Partitioning disk %TARGET% ...
 diskpart /s X:\psw-part.txt >> %LOG% 2>&1 || ( echo diskpart failed & goto fail_auto )
 
@@ -217,7 +221,17 @@ if "!TUSB!"=="1" call :bootcritical_usb %W% || ( echo USB boot-critical driver s
 bcdboot %W%:\Windows /s %S%: /f UEFI >> %LOG% 2>&1 || ( echo bcdboot failed & goto fail_auto )
 rem PS5 boot options (same values PSWSetup sets): test signing for our drivers, no dynamic tick (freeze ~9 min after start otherwise)
 set "BCD=%S%:\EFI\Microsoft\Boot\BCD"
-bcdedit /store %BCD% /set {default} testsigning on >> %LOG% 2>&1 || ( echo bcdedit testsigning failed & goto fail_auto )
+rem v1.3 CKS (#108): testsigning stays OFF for CKS-eligible builds; pswcks --deploy checks target OS build/edition
+rem (requires April 2026 KB5083631 / 26100.8328+ and non-Home) and defers .cip to PSWloader\cks-pending\ if ineligible
+if exist "%SRC%\PSW\pswcks.exe" (
+  "%SRC%\PSW\pswcks.exe" --deploy "%SRC%" "%W%:" "%S%:" >> %LOG% 2>&1
+  echo v1.3 pswcks --deploy finished for %W%: -> %S%: >> %LOG%
+) else if exist "%SRC%\PSW\cks\{C8424424-16CB-4E5F-A0D9-4B7DDF387BFE}.cip" (
+  mkdir %S%:\EFI\Microsoft\Boot\CiPolicies\Active 2> nul
+  del /a /f %S%:\EFI\Microsoft\Boot\CiPolicies\Active\._*.cip > nul 2>&1
+  copy /y "%SRC%\PSW\cks\{C8424424-16CB-4E5F-A0D9-4B7DDF387BFE}.cip" %S%:\EFI\Microsoft\Boot\CiPolicies\Active\ >> %LOG% 2>&1
+  echo v1.3 CKS policy copied to %S%:\EFI\Microsoft\Boot\CiPolicies\Active\ >> %LOG%
+)
 bcdedit /store %BCD% /set {default} disabledynamictick yes >> %LOG% 2>&1 || ( echo bcdedit disabledynamictick failed & goto fail_auto )
 bcdedit /store %BCD% /set {default} bootstatuspolicy IgnoreAllFailures >> %LOG% 2>&1 || ( echo bcdedit bootstatuspolicy failed & goto fail_auto )
 bcdedit /store %BCD% /enum {default} >> %LOG% 2>&1
@@ -249,15 +263,42 @@ if defined UNATTEND (
   copy /y "%UNATTEND%" %W%:\Windows\Panther\unattend.xml >> %LOG% 2>&1 || goto fail_auto
   echo unattend copied >> %LOG%
 )
+if exist "X:\PSW\language.txt" (
+  mkdir %W%:\ProgramData\PSWloader 2> nul
+  copy /y "X:\PSW\language.txt" %W%:\ProgramData\PSWloader\language.txt >> %LOG% 2>&1
+) else if exist "%SRC%\PSW\winpe-language.txt" (
+  mkdir %W%:\ProgramData\PSWloader 2> nul
+  copy /y "%SRC%\PSW\winpe-language.txt" %W%:\ProgramData\PSWloader\language.txt >> %LOG% 2>&1
+)
+if exist "X:\PSW\diagnostics.txt" (
+  mkdir %W%:\ProgramData\PSWloader 2> nul
+  copy /y "X:\PSW\diagnostics.txt" %W%:\ProgramData\PSWloader\diagnostics.txt >> %LOG% 2>&1
+) else if exist "%SRC%\PSW\winpe-diagnostics.txt" (
+  mkdir %W%:\ProgramData\PSWloader 2> nul
+  copy /y "%SRC%\PSW\winpe-diagnostics.txt" %W%:\ProgramData\PSWloader\diagnostics.txt >> %LOG% 2>&1
+)
+mkdir %W%:\ProgramData\PSWloader\install 2> nul
+for %%F in ("X:\PSW\winpe-telemetry.json" "X:\PSW\drives.json" "X:\PSW\sysinfo.json" "X:\PSW\install-monitor.log" "X:\PSW\install-timeline.csv") do (
+  if exist %%F copy /y %%F %W%:\ProgramData\PSWloader\install\ > nul 2>&1
+)
+if exist "X:\PSW\drives.json" copy /y "X:\PSW\drives.json" %W%:\ProgramData\PSWloader\install\winpe-drives.json > nul 2>&1
+if exist "X:\PSW\sysinfo.json" copy /y "X:\PSW\sysinfo.json" %W%:\ProgramData\PSWloader\install\winpe-sysinfo.json > nul 2>&1
 echo DONE >> %LOG%
-copy /y %LOG% "%SRC%\PSW\psw-install.log" > nul 2>&1
+set "RUNDIR=%SRC%\PSWLOGS"
+if exist "X:\PSW\run-dir.txt" set /p RUNDIR=<"X:\PSW\run-dir.txt"
+if not exist "!RUNDIR!" md "!RUNDIR!" > nul 2>&1
+copy /y %LOG% "!RUNDIR!\psw-install.log" > nul 2>&1
+copy /y %LOG% %W%:\ProgramData\PSWloader\install\psw-install.log > nul 2>&1
 echo.
 if defined AUTO ( echo Done. Windows restarts now and installs the PSWloader drivers and tools by itself.
 ) else echo Done. Windows restarts now. After the first sign-in run C:\PSWSetup\PSWSetup.exe.
 if "%AUTO%"=="1" exit /b 0
 rem /auto: the answer file restarts after checking DONE in the log (no reboot/shutdown race here)
 pause
-wpeutil reboot
+start "" /b wpeutil reboot
+ping -n 6 127.0.0.1 > nul 2>&1
+if exist "%SRC%\PSW\pswsvc.exe" "%SRC%\PSW\pswsvc.exe" reboot >> %LOG% 2>&1
+ping -n 11 127.0.0.1 > nul 2>&1
 exit /b 0
 
 :loaddrivers
@@ -370,7 +411,7 @@ for %%S in (USBXHCI UCX01000 USBHUB3 USBSTOR UASPStor) do (
 if exist "%DW%:\Windows\System32\drivers\pswbot.sys" (
   reg query "%OFF%\Services\UASPStor" > nul 2>&1 && (
     reg add "%OFF%\Services\UASPStor" /v ImagePath /t REG_EXPAND_SZ /d "\SystemRoot\System32\drivers\pswbot.sys" /f >> %LOG% 2>&1
-    echo bootcritical_usb: UASPStor -> pswbot.sys (BOT mode) >> %LOG%
+    echo bootcritical_usb: UASPStor -> pswbot.sys ^(BOT mode^) >> %LOG%
   )
 )
 reg unload HKLM\PSWOFFSYS >> %LOG% 2>&1 || exit /b 1

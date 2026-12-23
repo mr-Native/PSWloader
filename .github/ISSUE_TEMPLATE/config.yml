@@ -2,4 +2,4 @@ blank_issues_enabled: false
 contact_links:
   - name: Troubleshooting & Logs Guide
     url: https://github.com/mr-Native/PSWloader/blob/main/docs/troubleshooting.md
-    about: Check common fixes and how to collect Support zip or pswloader.txt logs
+    about: Check common fixes and how to send encrypted diagnostics or collect pswloader.txt

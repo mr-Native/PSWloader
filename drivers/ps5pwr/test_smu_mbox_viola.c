@@ -7,13 +7,18 @@
 static uint32_t g_last_msg = 0, g_last_arg = 0, g_last_extra = 0;
 static int g_saw_query_wgp = 0, g_saw_req_wgp = 0;
 static uint32_t g_req_wgp_arg = 0;
+static uint32_t g_mock_resp = 1u;
+static int g_mock_wake_answers = 0;
+static int g_saw_get_version = 0;
+static uint32_t g_mock_wgp_val = 0x12u;
 
 static int mock_rd(void *ctx, uint32_t addr, uint32_t *val)
 {
     (void)ctx;
-    if (addr == PS5_SMU_RESP) { *val = 1u; return 0; }
+    if (addr == PS5_SMU_RESP) { *val = g_mock_resp; return 0; }
     if (addr == PS5_SMU_ARG) {
-        if (g_last_msg == PS5_SMU_MSG_QUERY_ACTIVE_WGP) *val = 0x12u; /* 18 WGPs before enable */
+        if (g_last_msg == PS5_SMU_MSG_QUERY_ACTIVE_WGP) *val = g_mock_wgp_val;
+        else if (g_last_msg == PS5_SMU_MSG_GET_VERSION) *val = 0x004a1400u;
         else *val = g_last_arg;
         return 0;
     }
@@ -24,10 +29,17 @@ static int mock_rd(void *ctx, uint32_t addr, uint32_t *val)
 static int mock_wr(void *ctx, uint32_t addr, uint32_t val)
 {
     (void)ctx;
-    if (addr == PS5_SMU_ARG) g_last_arg = val;
+    if (addr == PS5_SMU_RESP) { g_mock_resp = val; }
+    else if (addr == PS5_SMU_ARG) g_last_arg = val;
     else if (addr == PS5_SMU_ARG2) g_last_extra = val;
     else if (addr == PS5_SMU_MSG) {
         g_last_msg = val;
+        if (val == PS5_SMU_MSG_GET_VERSION) {
+            g_saw_get_version++;
+            if (g_mock_wake_answers) g_mock_resp = 1u;
+        } else if (g_mock_resp == 0u) {
+            g_mock_resp = 1u;
+        }
         if (val == PS5_SMU_MSG_QUERY_ACTIVE_WGP) g_saw_query_wgp++;
         if (val == PS5_SMU_MSG_REQUEST_ACTIVE_WGP) { g_saw_req_wgp++; g_req_wgp_arg = g_last_arg; }
     }
@@ -87,5 +99,42 @@ int main(void)
         assert(ps5_smu_send(&ops, &st, PS5_SMU_MSG_QUERY_GFXCLK, 0, &r2, &v2) == 0);
     }
     printf("viola v0.9: wgp enable + block ok\n");
+
+    /* 5) ps5_smu_wake_if_zero: already primed, unprimed->woken, wedged (-4), blocked (-7) */
+    {
+        uint32_t ver = 0xdeadbeefu, before = 0, after = 0;
+        ps5_smu_set_blocked(0);
+        ps5_smu_set_viola(1);
+
+        /* Case 1: RESP == 1 already -> returns 0 without sending GET_VERSION */
+        memset(&st, 0, sizeof(st));
+        g_mock_resp = 1u; g_saw_get_version = 0; g_last_msg = 0;
+        assert(ps5_smu_wake_if_zero(&ops, &st, &ver) == 0);
+        assert(ver == 0u && g_saw_get_version == 0 && st.poisoned == 0);
+
+        /* Case 2: RESP == 0 initially, GET_VERSION wakes it -> returns 0, ver == 0x004a1400, WGP enable works */
+        memset(&st, 0, sizeof(st));
+        st.poisoned = 1;
+        g_mock_resp = 0u; g_mock_wake_answers = 1; g_saw_get_version = 0; g_last_msg = 0;
+        g_mock_wgp_val = PS5PRO_ACTIVE_WGP_COUNT;
+        assert(ps5_smu_wake_if_zero(&ops, &st, &ver) == 0);
+        assert(ver == 0x004a1400u && g_saw_get_version == 1 && st.poisoned == 0);
+        assert(ps5_smu_viola_enable_wgps(&ops, &st, &before, &after) == 0);
+        assert(before == PS5PRO_ACTIVE_WGP_COUNT && after == PS5PRO_ACTIVE_WGP_COUNT);
+
+        /* Case 3: RESP == 0 stays 0 even after GET_VERSION (wedged MP1) -> returns -4, st.poisoned == 1 */
+        memset(&st, 0, sizeof(st));
+        g_mock_resp = 0u; g_mock_wake_answers = 0; g_saw_get_version = 0; g_last_msg = 0;
+        assert(ps5_smu_wake_if_zero(&ops, &st, &ver) == -4);
+        assert(ver == 0u && g_saw_get_version == 1 && st.poisoned == 1);
+
+        /* Case 4: blocked -> returns -7 without touching RESP/MSG */
+        ps5_smu_set_blocked(1);
+        g_saw_get_version = 0; g_last_msg = 0; ver = 123u;
+        assert(ps5_smu_wake_if_zero(&ops, &st, &ver) == -7);
+        assert(ver == 0u && g_saw_get_version == 0 && g_last_msg == 0);
+        ps5_smu_set_blocked(0);
+    }
+    printf("viola wake_if_zero: all ok\n");
     return 0;
 }

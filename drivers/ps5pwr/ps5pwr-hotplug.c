@@ -5,6 +5,7 @@
  * 2560x1440 link setting depend on the mode, so every mode the DCN runs can be replayed/programmed there. FLAVA3
  * manual-timing modes (720p144) are replayed with the firmware's own manual bytes (ps5_flava3_modex_for). */
 #include "ps5pwr-hotplug.h"
+#include "../../firmware/edid-hdr-strip.h"
 #include "../../firmware/flava3-prepare.h"
 #include "../../firmware/flava3-video.h"
 #include "../../firmware/flava3-frl.h"
@@ -136,6 +137,7 @@ void ps5_hp_note(void *context, uint8_t service, uint16_t type, const uint8_t *p
     if (bytes < 4 || !payload) { hp->c.short_note++; return; }   /* Linux: length < sizeof(msg) + 4 */
     ev.event = payload[1];
     if (ev.event == PS5_HP_EV_UNPLUG) hp->unplug_seq++;
+    if (ev.event == PS5_HP_EV_LINK_UP && verde(hp)) hp->verde_link_up++;
     if (ev.event == PS5_HP_EV_EDID) {
         unsigned size = payload[2] | (unsigned)payload[3] << 8;
         ev.size = (uint16_t)size;
@@ -159,6 +161,7 @@ void ps5_hp_arm_reset(struct ps5_hp *hp, uint64_t now_ms)
     hp->armed_ms = hp->window_ms = now_ms;
     hp->last_result = 0; hp->last_stage = 0;
     hp->echo_ref_ms = 0; hp->echo_n = 0; hp->short_next = 0;   /* v1.30 */
+    hp->verde_same_edids = 0; hp->verde_same_since_ms = 0;     /* v1.36 (ps5-linux) */
     hp->redetect_until_ms = 0;
     redetect_open(hp, now_ms, PS5_HP_ARM_MS);                  /* v1.33: events-on makes the converter report too */
 }
@@ -192,27 +195,59 @@ int ps5_hp_poll(struct ps5_hp *hp, const struct ps5_icc_io *io, uint64_t now_ms)
     return (int)n;
 }
 
+/* v1.36 (ps5-linux drivers/ps5/hdmi.c verde_hotplug_limited): at most 4 hotplugs for an unchanged EDID in 120 s on
+ * VERDE, then suppress until a real unplug or a different sink's EDID arrives. */
+static int verde_hotplug_limited(struct ps5_hp *hp, int same_sink, uint64_t now)
+{
+    if (!verde(hp) || !hp->verde_hotplug_guard || !same_sink) {
+        hp->verde_same_edids = 0;
+        return 0;
+    }
+    if (hp->verde_same_edids > PS5_HP_VERDE_STORM_MAX) {
+        hp->verde_hp_suppressed++;
+        return 1;
+    }
+    if (!hp->verde_same_edids || now - hp->verde_same_since_ms > PS5_HP_VERDE_STORM_WINDOW_MS) {
+        hp->verde_same_since_ms = now;
+        hp->verde_same_edids = 0;
+    }
+    if (++hp->verde_same_edids <= PS5_HP_VERDE_STORM_MAX)
+        return 0;
+    hp->verde_hp_suppressed++;
+    ps5_hp_log(hp->log_ctx, "hotplug: VERDE: same EDID %u times in %u s; no hotplug until a replug",
+               PS5_HP_VERDE_STORM_MAX + 1u, PS5_HP_VERDE_STORM_WINDOW_MS / 1000u);
+    return 1;
+}
+
 /* ------------------------------------------------------------------ state machine */
 static void edid_event(struct ps5_hp *hp, const struct ps5_hp_event *ev, uint64_t now)
 {
     unsigned size = ev->size, keep = size < PS5_HP_EDID_MAX ? size : PS5_HP_EDID_MAX;
+    unsigned prev_bytes = hp->pub_bytes;
+    uint32_t prev_crc = prev_bytes >= 128u ? ps5_hdmi_mode_crc32(hp->pub_edid, prev_bytes) : 0u;
     uint8_t raw0 = hp->edid[0];
     hp->frl_rate = (uint8_t)((raw0 >> 1) & 0x07u);
     copy(hp->pub_edid, hp->edid, keep);
     ps5_hp_edid_fix(hp->pub_edid);
+    if (verde(hp) && hp->verde_hide_hdr && ps5_edid_strip_cta_hdr(hp->pub_edid, keep) > 0u) {
+        hp->verde_hdr_stripped++;
+        ps5_hp_log(hp->log_ctx, "hotplug: VERDE: stripped CTA HDR static metadata block from EDID");
+    }
     int same = hp->boot_edid_bytes && size == hp->boot_edid_bytes && size <= PS5_HP_EDID_MAX &&
                same_bytes(hp->pub_edid, hp->boot_edid, size);
+    uint32_t cur_crc = ps5_hdmi_mode_crc32(hp->pub_edid, keep);
     unsigned v = (unsigned)hp->pub_edid[8] << 8 | hp->pub_edid[9];
     hp->pub_bytes = keep; hp->pub_same = same; hp->pub_new = 1;
     /* v1.29: the sink of the last pick sending its EDID again is no new sink - every pick makes the KMD replug Windows and
      * change the mode; with a sink that pulses HPD that was a pick (and a Windows mode change) every few seconds */
     int same_pick = hp->pick.seq && hp->pick.edid_bytes == keep && same_bytes(hp->pub_edid, hp->pick.edid, keep);
+    int same_sink = (hp->pick.seq ? same_pick : same) || (prev_bytes == keep && prev_bytes >= 128u && prev_crc == cur_crc);
     hp->c.edid++;
     if (same) hp->c.edid_same++; else hp->c.edid_diff++;
     ps5_hp_log(hp->log_ctx, "hotplug: EDID %u B %c%c%c/%04x byte0=%02x crc=%08x: %s", size,
                '@' + ((v >> 10) & 31), '@' + ((v >> 5) & 31), '@' + (v & 31),
                hp->pub_edid[10] | (unsigned)hp->pub_edid[11] << 8, raw0,
-               ps5_hdmi_mode_crc32(hp->pub_edid, keep),
+               cur_crc,
                same ? "same as boot" : (hp->boot_edid_bytes ? "DIFFERENT from boot" : "no boot EDID"));
     /* v1.13: pick + publish; the replay below still restores the current mode. v1.13.1: after a first pick the boot sink
      * is picked too, so the KMD gets its EDID back (Windows otherwise keeps the other monitor's descriptor). */
@@ -260,12 +295,16 @@ static void edid_event(struct ps5_hp *hp, const struct ps5_hp_event *ev, uint64_
                    (unsigned)(now - hp->armed_ms));
         return;
     }
+    if (verde_hotplug_limited(hp, same_sink, now)) {
+        hp->baseline_done = 1;
+        return;
+    }
     hp->baseline_done = 1;
     if (!hp->pending) hp->c.scheduled++;
     /* v1.18.1 (sink change): the old mode was replayed 500 ms after the new sink's EDID and the KMD's mode change
      * came ~5 s later - the new monitor showed the old mode in between. With a fresh pick the KMD gets PS5_HP_PICK_GRACE_MS;
      * its program cancels this replay, and without a KMD mode change the old mode still comes back afterwards. */
-    unsigned delay = (hp->mode == PS5_HP_PICK && !same && hp->pick_new) ? PS5_HP_PICK_GRACE_MS : PS5_HP_DEBOUNCE_MS;
+    unsigned delay = (hp->mode == PS5_HP_PICK && hp->pick_new) ? PS5_HP_PICK_GRACE_MS : PS5_HP_DEBOUNCE_MS;
     hp->pending = 1; hp->attempt = 0; hp->due_ms = now + delay;
     ps5_hp_log(hp->log_ctx, "hotplug: replay scheduled in %u ms", delay);
 }
@@ -311,6 +350,7 @@ void ps5_hp_process(struct ps5_hp *hp, uint64_t now_ms)
                 continue;
             }
             hp->redetect_until_ms = 0;                           /* a real unplug ends the window */
+            hp->verde_same_edids = 0;                            /* v1.36 (ps5-linux): real unplug clears VERDE storm latch */
             if (echo_check(hp, now_ms)) { hp->c.unplug++; hp->unplugged = 1; continue; }   /* v1.30: echo hold */
             hp->c.unplug++; hp->unplugged = 1; hp->held = 0;
             ps5_hp_log(hp->log_ctx, "hotplug: unplug (event 01, %u B)%s", ev.bytes,
@@ -359,9 +399,9 @@ int ps5_hp_replay(struct ps5_hp *hp, const struct ps5_icc_io *io, struct ps5_hdm
         hp->c.replays++; hp->last_stage = 0;
         ps5_hp_log(hp->log_ctx, "hotplug: replay %u (attempt %u/%u, FLAVA3 FRL %ux%u %u kHz)",
                    hp->c.replays, hp->attempt + 1, PS5_HP_MAX_ATTEMPTS, hp->gen_t.h, hp->gen_t.v, hp->gen_t.clock_khz);
-        if (gate && gate(ctx, 0, 0, 0)) return PS5_HP_ABORT_STOP;
-        result = ps5_flava3_frl_program(&hp->cfg, io, packet, &hp->gen_t, ps5_hp_note, hp, hp->sleep_ms, hp->sleep_ctx, &step);
-        if (gate) gate(ctx, 0, 0, 1);
+        result = ps5_flava3_frl_program_gated(&hp->cfg, io, packet, &hp->gen_t, ps5_hp_note, hp,
+                                              hp->sleep_ms, hp->sleep_ctx, gate, ctx, &step);
+        if (result == -125) result = PS5_HP_ABORT_STOP;
         hp->frl_active = (result == 0);
         if (result) hp->last_stage = step;
         return result;
@@ -519,6 +559,43 @@ int ps5_hp_program_mode(struct ps5_hp *hp, const struct ps5_icc_io *io, struct p
     return result;
 }
 
+int ps5_hp_audio_refresh(struct ps5_hp *hp, const struct ps5_icc_io *io, struct ps5_hdmi_commands *packet,
+                         ps5_hp_gate gate, void *ctx)
+{
+    static const unsigned audio_stages[2] = { 12u, 13u };
+    uint32_t seq;
+    int result = 0;
+    if (!hp || !io || !packet) return PS5_HP_BUILD_FAIL;
+    if (verde(hp)) return 0;   /* VERDE does not use FLAVA3 stage 12/13 audio config */
+    seq = hp->unplug_seq;
+    /* v1.36.22 (#145): quiesce FLAVA3 audio (mute 0x70a8[2]=1, disable Audio InfoFrame 0x7203[4]=0)
+     * before re-running stages 12+13 so runtime mode switches (e.g. 1080p60 -> 1440p120) always get
+     * a clean mute -> reconfig -> latch -> unmute edge. Leaves flava3-video.c stage 12 untouched. */
+    if (!ps5_hdmi_commands_init(packet, 2) &&
+        !ps5_hdmi_commands_mask(packet, 0x70a8, 0x04, 0x04) &&
+        !ps5_hdmi_commands_mask(packet, 0x7203, 0x00, 0x10)) {
+        if (gate && gate(ctx, 0, 12u, 0)) return PS5_HP_ABORT_STOP;
+        int qr = ps5_hdmi_commands_submit(io, packet, ps5_hp_note, hp);
+        int unplug = hp->unplug_seq != seq;
+        if (gate) gate(ctx, 0, 12u, 1);
+        ps5_hp_log(hp->log_ctx, "hotplug: audio refresh quiesce result %d", qr);
+        if (unplug) return PS5_HP_ABORT_UNPLUG;
+        /* Ignore non-fatal quiesce failure and still attempt Linux stage 12+13 below. */
+    }
+    for (unsigned i = 0; i < 2u; i++) {
+        unsigned stage = audio_stages[i];
+        int r, unplug;
+        if (gate && gate(ctx, i + 1u, stage, 0)) { result = PS5_HP_ABORT_STOP; break; }
+        r = send_stage(hp, io, stage, packet, 0, 0, 0);
+        unplug = hp->unplug_seq != seq;
+        if (gate) gate(ctx, i + 1u, stage, 1);
+        ps5_hp_log(hp->log_ctx, "hotplug: audio refresh stage %u result %d", stage, r);
+        if (r) { result = r; break; }
+        if (unplug) { result = PS5_HP_ABORT_UNPLUG; break; }
+    }
+    return result;
+}
+
 int ps5_hp_program_timing(struct ps5_hp *hp, const struct ps5_icc_io *io, struct ps5_hdmi_commands *packet,
                           const struct ps5_timing *t, ps5_hp_gate gate, void *ctx, unsigned stages[PS5_HP_MAX_STAGES],
                           int results[PS5_HP_MAX_STAGES], unsigned *n)
@@ -541,9 +618,9 @@ int ps5_hp_program_timing(struct ps5_hp *hp, const struct ps5_icc_io *io, struct
         hp->pending = 0;
         ps5_hp_log(hp->log_ctx, "hotplug: program FLAVA3 FRL for %ux%u %u kHz (VIC %u, sel %u)",
                    t->h, t->v, t->clock_khz, ps5_cea_vic_of(t), ps5_hdmi_frl_selector(t));
-        if (gate && gate(ctx, 0, 0, 0)) return PS5_HP_ABORT_STOP;
-        result = ps5_flava3_frl_program(&hp->cfg, io, packet, t, ps5_hp_note, hp, hp->sleep_ms, hp->sleep_ctx, &step);
-        if (gate) gate(ctx, 0, 0, 1);
+        result = ps5_flava3_frl_program_gated(&hp->cfg, io, packet, t, ps5_hp_note, hp,
+                                              hp->sleep_ms, hp->sleep_ctx, gate, ctx, &step);
+        if (result == -125) result = PS5_HP_ABORT_STOP;
         stages[0] = step; results[0] = result; *n = 1;
         if (!result) {
             hp->frl_active = 1; hp->generic = 1; hp->gen_t = *t; zero(&hp->gen_x, sizeof(hp->gen_x));

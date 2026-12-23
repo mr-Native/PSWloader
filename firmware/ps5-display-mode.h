@@ -81,6 +81,8 @@ struct ps5_edid_info {
     uint8_t cta_ycbcr422;          /* 1 if any CTA extension block advertises YCbCr 4:2:2           */
     uint8_t est_timings[3];        /* Base block bytes 35..37 (Established Timings I/II/III)        */
     uint8_t std_timings[16];       /* Base block bytes 38..53 (8 x 2-byte Standard Timings)         */
+    uint16_t range_max_vrate;      /* EDID Monitor Range Limits (0xFD) max V-rate Hz, 0 = absent    */
+    uint32_t range_max_pclk_khz;   /* EDID Monitor Range Limits (0xFD) max pixel clock kHz, 0 = none*/
 };
 
 /* Parse a raw EDID as delivered by ICC (byte 0 may be 0x01, PS5 quirk: Linux fix_edid sets it

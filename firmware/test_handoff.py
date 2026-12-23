@@ -111,6 +111,40 @@ class HandoffTests(unittest.TestCase):
         self.assertIn((0x1000000,0x3f000000),reserved)
         self.assertIn((0x100000000,0x12000000),reserved)
 
+    def test_ps5_pro_low_1gb_and_mp4_ram_forced_reserved(self):
+        # PS5 Pro (Viola) boot_linux.c marks 0x01000000..0x40000000 and 0x60000000..0x60800000
+        # as E820 RAM for Linux; handoff.c must generically override both to non-promotable
+        # EfiReservedMemoryType so Windows bootmgfw/winload/ntoskrnl/32-bit DMA never land there.
+        regions=[(0x1000,0x6f000,1),(0x100000,0xf00000,1),
+                 (0x1000000,0x3f000000,1),(0x40000000,0x20800000,1),
+                 (0x60800000,0x400000,2),(0x60c00000,0x3400000,1),
+                 (0x64000000,0x829000,2),(0x64829000,0x1b1a7000,1),
+                 (0x7fd6f000,0x20000,3),(0x100000000,0x1f0000000,1),
+                 (0x2f0000000,0x180000000,2),(0x470000000,0xf300000,1),
+                 (0x47f300000,0x480d00000,2)]
+        code,raw,result=self.prepare(regions)
+        self.assertEqual(code,0)
+        offset=0;ram=[];reserved=[]
+        while offset<result.hob_bytes:
+            kind,size,_=struct.unpack_from('<HHI',raw,offset)
+            if kind==3:
+                typ,attr,base,length=struct.unpack_from('<IIQQ',raw,offset+24)
+                if typ==0:
+                    self.assertEqual(attr & 7,7)
+                    ram.append((base,length))
+                elif typ==5:
+                    self.assertFalse(attr & 2)
+                    reserved.append((base,length))
+            offset+=size
+        self.assertIn((0x1000000,0x3f000000),reserved)
+        self.assertIn((0x60000000,0xc00000),reserved)  # 0x60000000..0x60800000 merged with VCN FW 0x60800000..0x60c00000
+        self.assertIn((0x40000000,0x20000000),ram)
+        self.assertIn((0x60c00000,0x3400000),ram)
+        for base,length in ram:
+            end=base+length
+            self.assertFalse(base<0x40000000 and end>0x1000000)
+            self.assertFalse(base<0x60800000 and end>0x60000000)
+
     def test_overlapping_tmr_blocks_workspace(self):
         code, _, _ = self.prepare([(0x40000000, 0x20000000, 1), (0x42000000, 4096, 2)])
         self.assertEqual(code, -6)

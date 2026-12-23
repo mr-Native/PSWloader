@@ -103,17 +103,55 @@ STATIC VOID Ps5RescueDumpCpuAndMemory(EFI_FILE_PROTOCOL *Out) {
         }
         Ps5RescuePrintf(Out, "  Memory Map    : %u entries, Usable=%Lu MiB, Reserved/Other=%Lu MiB\n",
                         (UINT32)Count, (UsablePages * 4096ULL) >> 20, (ReservedPages * 4096ULL) >> 20);
-        Ps5RescueAppendStr(Out, "  Large Reserved/MMIO Regions (>= 64 MiB):\n");
+        Ps5RescueAppendStr(Out, "  Usable RAM Regions (>= 1 MiB):\n");
         for (UINTN I = 0; I < Count; I++) {
           EFI_MEMORY_DESCRIPTOR *D = (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)Map + I * DescSize);
           UINT64 Bytes = D->NumberOfPages * 4096ULL;
-          if (D->Type != EfiConventionalMemory && Bytes >= (64ULL << 20)) {
+          if ((D->Type == EfiConventionalMemory || D->Type == EfiBootServicesData || D->Type == EfiBootServicesCode) &&
+              Bytes >= (1ULL << 20)) {
+            Ps5RescuePrintf(Out, "    type=%2u  0x%012Lx - 0x%012Lx  (%Lu MiB)\n",
+                            D->Type, D->PhysicalStart, D->PhysicalStart + Bytes - 1, Bytes >> 20);
+          }
+        }
+        Ps5RescueAppendStr(Out, "  Reserved/MMIO Regions (>= 1 MiB):\n");
+        for (UINTN I = 0; I < Count; I++) {
+          EFI_MEMORY_DESCRIPTOR *D = (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)Map + I * DescSize);
+          UINT64 Bytes = D->NumberOfPages * 4096ULL;
+          if (D->Type != EfiConventionalMemory && D->Type != EfiBootServicesData && D->Type != EfiBootServicesCode &&
+              Bytes >= (1ULL << 20)) {
             Ps5RescuePrintf(Out, "    type=%2u  0x%012Lx - 0x%012Lx  (%Lu MiB)\n",
                             D->Type, D->PhysicalStart, D->PhysicalStart + Bytes - 1, Bytes >> 20);
           }
         }
       }
       FreePool(Map);
+    }
+  }
+  {
+    UINT64 Pat = AsmReadMsr64(0x277), Cap = AsmReadMsr64(0xFE), Def = AsmReadMsr64(0x2FF);
+    UINTN Vc = (UINTN)(Cap & 0xFF);
+    Ps5RescuePrintf(Out, "  PAT / MTRR    : PAT=0x%016Lx MTRRcap=0x%Lx MTRRdef=0x%Lx\n", Pat, Cap, Def);
+    for (UINTN V = 0; V < Vc && V < 16; V++) {
+      UINT64 B = AsmReadMsr64(0x200 + 2 * V), M = AsmReadMsr64(0x201 + 2 * V);
+      if (M & BIT11)
+        Ps5RescuePrintf(Out, "    MTRR[%2u]    : base=0x%012Lx mask=0x%012Lx\n", (UINT32)V, B, M);
+    }
+    Ps5RescuePrintf(Out, "  CPU MSRs      : APICBASE=0x%Lx EFER=0x%Lx CR0=0x%Lx CR4=0x%Lx\n",
+                    AsmReadMsr64(0x1B), AsmReadMsr64(0xC0000080), (UINT64)AsmReadCr0(), (UINT64)AsmReadCr4());
+    if (Family == 0x17) {
+      Ps5RescuePrintf(Out, "  AMD Mem MSRs  : SYSCFG=0x%Lx TOP_MEM=0x%Lx TOP_MEM2=0x%Lx HWCR=0x%Lx\n",
+                      AsmReadMsr64(0xC0010010), AsmReadMsr64(0xC001001A),
+                      AsmReadMsr64(0xC001001D), AsmReadMsr64(0xC0010015));
+    }
+    volatile UINT64 *TrampDiag = (volatile UINT64 *)(UINTN)0x111806680ULL;
+    if (TrampDiag[0] == 0x31504D5254575350ULL) {
+      Ps5RescuePrintf(Out, "  Warm Trampoline: stage=0x%Lx gp_skip=%Lu last_msr=0x%Lx xhci_halted=%Lu fault=0x%Lx\n",
+                      TrampDiag[1], TrampDiag[2], TrampDiag[3], TrampDiag[4], TrampDiag[5]);
+    }
+    volatile UINT64 *BootCell = (volatile UINT64 *)(UINTN)0x111000000ULL;
+    if (BootCell[0] == 0x31544F4F42575350ULL) {
+      Ps5RescuePrintf(Out, "  PSWBOOT1 Cell  : code=0x%Lx arg=0x%Lx rip=0x%Lx cr2=0x%Lx\n",
+                      BootCell[1], BootCell[2], BootCell[3], BootCell[4]);
     }
   }
 }
@@ -149,8 +187,19 @@ STATIC VOID Ps5RescueDumpPcie(EFI_FILE_PROTOCOL *Out) {
     UINT8 Sub  = (UINT8)((ClassRev >> 16) & 0xFF);
     UINT8 Cls  = (UINT8)((ClassRev >> 24) & 0xFF);
     CONST CHAR8 *Tag = Ps5RescuePciTag(Vid, Did, Cls, Sub);
-    Ps5RescuePrintf(Out, "  %02x:%02x.%x  %04x:%04x (rev %02x)  class=%02x/%02x/%02x  cmd=%04x  BAR0=%08x BAR2=%08x BAR5=%08x  %a\n",
-                    (UINT32)Bus, (UINT32)Dev, (UINT32)Func, Vid, Did, Rev, Cls, Sub, Prog, Cmd, Bar0, Bar2, Bar5, Tag);
+    if (Cls == 0x06 && Sub == 0x04) {
+      UINT32 IoReg = 0, MemReg = 0, PfHiB = 0, PfHiL = 0, IoHi = 0;
+      Pci->Pci.Read(Pci, EfiPciIoWidthUint32, 0x1C, 1, &IoReg);
+      Pci->Pci.Read(Pci, EfiPciIoWidthUint32, 0x20, 1, &MemReg);
+      Pci->Pci.Read(Pci, EfiPciIoWidthUint32, 0x28, 1, &PfHiB);
+      Pci->Pci.Read(Pci, EfiPciIoWidthUint32, 0x2C, 1, &PfHiL);
+      Pci->Pci.Read(Pci, EfiPciIoWidthUint32, 0x30, 1, &IoHi);
+      Ps5RescuePrintf(Out, "  %02x:%02x.%x  %04x:%04x (rev %02x)  class=%02x/%02x/%02x  cmd=%04x  BUS=%08x IO=%04x/%08x MEM=%08x PF=%08x/%08x:%08x  %a\n",
+                      (UINT32)Bus, (UINT32)Dev, (UINT32)Func, Vid, Did, Rev, Cls, Sub, Prog, Cmd, Bar2, IoReg & 0xFFFF, IoHi, MemReg, Bar5, PfHiB, PfHiL, Tag);
+    } else {
+      Ps5RescuePrintf(Out, "  %02x:%02x.%x  %04x:%04x (rev %02x)  class=%02x/%02x/%02x  cmd=%04x  BAR0=%08x BAR2=%08x BAR5=%08x  %a\n",
+                      (UINT32)Bus, (UINT32)Dev, (UINT32)Func, Vid, Did, Rev, Cls, Sub, Prog, Cmd, Bar0, Bar2, Bar5, Tag);
+    }
   }
   FreePool(Handles);
 }
@@ -322,7 +371,7 @@ STATIC VOID Ps5RescueDumpDisksAndVolumes(EFI_FILE_PROTOCOL *Out, EFI_HANDLE Sele
         }
       }
 
-      Ps5RescueCheckEfiFile(Out, Root, L"\\pswloader.txt", "pswloader.txt (rescue trigger)");
+      Ps5RescueCheckEfiFile(Out, Root, L"\\PSWLOGS\\pswloader.txt", "PSWLOGS\\pswloader.txt (rescue log)");
       Ps5RescueCheckEfiFile(Out, Root, L"\\PSW\\pswloader-upl.bin", "PSW\\pswloader-upl.bin");
       Ps5RescueCheckEfiFile(Out, Root, L"\\PSW\\pswloader-kernel.bin", "PSW\\pswloader-kernel.bin");
       Ps5RescueCheckEfiFile(Out, Root, L"\\PSW\\lib\\firmware\\amdgpu\\viola_rlc.bin", "PSW\\lib\\firmware\\amdgpu\\viola_rlc.bin");
@@ -333,9 +382,10 @@ STATIC VOID Ps5RescueDumpDisksAndVolumes(EFI_FILE_PROTOCOL *Out, EFI_HANDLE Sele
       Ps5RescueCheckEfiFile(Out, Root, L"\\PS5UEFI.CFG", "PS5UEFI.CFG");
       Ps5RescueCheckEfiFile(Out, Root, L"\\autounattend.xml", "autounattend.xml");
 
-      /* List root directory entries on volumes carrying \pswloader.txt */
+      /* List root directory entries on volumes carrying \PSWLOGS\pswloader.txt or legacy \pswloader.txt */
       EFI_FILE_PROTOCOL *Probe = NULL;
-      if (!EFI_ERROR(Root->Open(Root, &Probe, L"\\pswloader.txt", EFI_FILE_MODE_READ, 0)) && Probe != NULL) {
+      if ((!EFI_ERROR(Root->Open(Root, &Probe, L"\\PSWLOGS\\pswloader.txt", EFI_FILE_MODE_READ, 0)) ||
+           !EFI_ERROR(Root->Open(Root, &Probe, L"\\pswloader.txt", EFI_FILE_MODE_READ, 0))) && Probe != NULL) {
         Probe->Close(Probe);
         Ps5RescueAppendStr(Out, "    Root directory entries:\n");
         Root->SetPosition(Root, 0);
@@ -408,8 +458,9 @@ STATIC VOID Ps5RescueLogWrite(CONST CHAR8 *Stage, EFI_HANDLE Selected, CONST CHA
       continue;
     if (EFI_ERROR(Fs->OpenVolume(Fs, &Root)) || Root == NULL)
       continue;
-    /* Strictly opt-in: NEVER create \pswloader.txt, only open if it already exists in root */
-    if (EFI_ERROR(Root->Open(Root, &File, L"\\pswloader.txt", EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, 0)) || File == NULL) {
+    /* Strictly opt-in: try \PSWLOGS\pswloader.txt first, fall back to legacy \pswloader.txt */
+    if ((EFI_ERROR(Root->Open(Root, &File, L"\\PSWLOGS\\pswloader.txt", EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, 0)) &&
+         EFI_ERROR(Root->Open(Root, &File, L"\\pswloader.txt", EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, 0))) || File == NULL) {
       Root->Close(Root);
       continue;
     }

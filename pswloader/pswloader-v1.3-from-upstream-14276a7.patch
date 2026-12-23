@@ -1,14 +1,203 @@
-diff --git a/include/firmware.h b/include/firmware.h
-index fa79670..b9c7595 100644
---- a/include/firmware.h
-+++ b/include/firmware.h
-@@ -2,5 +2,6 @@
- #define FIRMWARE_H
+diff --git a/include/bluetooth.h b/include/bluetooth.h
+index f6a71fc..efcd796 100644
+--- a/include/bluetooth.h
++++ b/include/bluetooth.h
+@@ -1,6 +1,10 @@
+ #ifndef BLUETOOTH_H
+ #define BLUETOOTH_H
  
- int dump_device_firmwares(const char *boot_file_path);
-+int dump_ps5_pro_gpu_firmware(const char *boot_file_path);
++#include <stdint.h>
++
+ int dump_bluetooth_pairings(const char *boot_file_path);
++int build_bluetooth_handoff_page(unsigned char page[4096]);
++int stage_bluetooth_pairings_ram(uint64_t dmap_base);
  
  #endif
+diff --git a/include/firmware.h b/include/firmware.h
+index fa79670..a9f5374 100644
+--- a/include/firmware.h
++++ b/include/firmware.h
+@@ -1,6 +1,11 @@
+ #ifndef FIRMWARE_H
+ #define FIRMWARE_H
+ 
++#include <stddef.h>
++#include <stdint.h>
++
+ int dump_device_firmwares(const char *boot_file_path);
++int dump_ps5_pro_gpu_firmware(const char *boot_file_path);
++int pack_ps5_pro_gpu_firmware(uint8_t **out_buf, size_t *out_size);
+ 
+ #endif
+diff --git a/include/ps5-bt-handoff.h b/include/ps5-bt-handoff.h
+new file mode 100644
+index 0000000..581cd33
+--- /dev/null
++++ b/include/ps5-bt-handoff.h
+@@ -0,0 +1,163 @@
++/* SPDX-License-Identifier: GPL-2.0-only
++ * ps5-bt-handoff.h - Compact GameOS -> UEFI -> Windows Bluetooth BR/EDR pairing handoff.
++ *
++ * Ports GameOS Bluetooth pairing export (ps5-linux-loader source/bluetooth.c, commits
++ * 5d3b11e6 / 14276a7b) to PSWloader without requiring a writable FAT32 USB stick:
++ *   1. PSWloader.elf reads active GameOS Bluetooth bonds from sceRegMgrGetBin(0x12010100 + i*0x10000),
++ *      packs validated entries into struct ps5_bt_handoff (2968 bytes <= 4096) with IEEE CRC32,
++ *      and writes it to PS5_BT_HANDOFF_PHYS (0x111020000) inside the reserved loader arena.
++ *   2. UEFI (Ps5BootWindows.c) verifies magic + CRC32, publishes volatile runtime variable
++ *      "PswBtPairings" (trimmed to 24 + count*92 bytes), and immediately wipes the 4 KiB RAM page.
++ *   3. Windows (PSWBluetoothSync.ps1 running as SYSTEM) imports active BR/EDR link keys into
++ *      HKLM\SYSTEM\CurrentControlSet\Services\BTHPORT\Parameters\Keys\<AdapterMac>\<PeerMac>
++ *      (identical byte order to GameOS/BlueZ; no reversal) and clears the volatile variable.
++ *
++ * Header-free freestanding pure C: compiles identically in PS5 payload SDK, EDK2 UEFI, and host tests.
++ */
++#ifndef PS5_BT_HANDOFF_H
++#define PS5_BT_HANDOFF_H
++
++#define PS5_BT_HANDOFF_PHYS   0x111020000ULL
++#define PS5_BT_HANDOFF_MAGIC  0x0031305442575350ULL /* "PSWBT01\0" LE */
++#define PS5_BT_HANDOFF_VER    1u
++#define PS5_BT_MAX_DEVICES    32u
++#define PS5_BT_NAME_MAX       64u
++#define PS5_BT_SLOT_SIZE      1000u
++#define PS5_BT_HDR_SIZE       24u
++#define PS5_BT_ENTRY_SIZE     92u
++
++struct ps5_bt_entry {
++    unsigned char peer[6];               /* MSB-first Bluetooth address (info[5]..info[0]) */
++    unsigned char key_type;              /* 4 = Unauth P-192 (GameOS BR/EDR link key) */
++    unsigned char name_len;              /* 1..63 */
++    unsigned int  dev_class;             /* 24-bit Class of Device */
++    unsigned char key[16];               /* 16-byte BR/EDR Link Key (direct BlueZ/Windows order) */
++    char          name[PS5_BT_NAME_MAX]; /* NUL-terminated printable name */
++};
++
++struct ps5_bt_handoff {
++    unsigned long long magic;
++    unsigned int       version;
++    unsigned int       count;
++    unsigned int       skipped;
++    unsigned int       crc32;
++    struct ps5_bt_entry entries[PS5_BT_MAX_DEVICES];
++};
++
++typedef char ps5_bt_entry_size_check[sizeof(struct ps5_bt_entry) == PS5_BT_ENTRY_SIZE ? 1 : -1];
++typedef char ps5_bt_handoff_page_check[sizeof(struct ps5_bt_handoff) <= 4096u ? 1 : -1];
++
++static __inline void ps5_bt_memzero(void *p, unsigned int n)
++{
++    volatile unsigned char *b = (volatile unsigned char *)p;
++    for (unsigned int i = 0; i < n; i++) b[i] = 0;
++}
++
++static __inline unsigned int ps5_bt_compute_crc(const struct ps5_bt_handoff *h)
++{
++    unsigned int hdr[3] = { h->version, h->count, h->skipped };
++    unsigned int crc = 0xFFFFFFFFu;
++    const unsigned char *p = (const unsigned char *)hdr;
++    for (unsigned int i = 0; i < (unsigned int)sizeof(hdr); i++) {
++        crc ^= (unsigned int)p[i];
++        for (int b = 0; b < 8; b++)
++            crc = (crc >> 1) ^ ((crc & 1u) ? 0xEDB88320u : 0u);
++    }
++    if (h->count > 0 && h->count <= PS5_BT_MAX_DEVICES) {
++        const unsigned char *ep = (const unsigned char *)h->entries;
++        unsigned int elen = h->count * (unsigned int)sizeof(struct ps5_bt_entry);
++        for (unsigned int i = 0; i < elen; i++) {
++            crc ^= (unsigned int)ep[i];
++            for (int b = 0; b < 8; b++)
++                crc = (crc >> 1) ^ ((crc & 1u) ? 0xEDB88320u : 0u);
++        }
++    }
++    return ~crc;
++}
++
++static __inline void ps5_bt_handoff_init(struct ps5_bt_handoff *h)
++{
++    ps5_bt_memzero(h, (unsigned int)sizeof(*h));
++    h->magic = PS5_BT_HANDOFF_MAGIC;
++    h->version = PS5_BT_HANDOFF_VER;
++}
++
++/* Parse one 1000-byte GameOS Bluetooth registry slot (exact validation rules from
++ * ps5-linux-loader source/bluetooth.c). Returns 1 if added, 0 if inactive/removed, -1 if skipped. */
++static __inline int ps5_bt_handoff_add_gameos_slot(struct ps5_bt_handoff *h, const unsigned char slot[PS5_BT_SLOT_SIZE])
++{
++    if (!h || !slot) return -1;
++    /* Removed bonds retain their keys in registry but clear bit 6 of byte 32. */
++    if (!(slot[32] & 0x40u)) return 0;
++
++    unsigned int key_or = 0, key_nonff = 0, addr_or = 0, addr_nonff = 0;
++    unsigned int dev_class = (unsigned int)slot[8] | ((unsigned int)slot[9] << 8) | ((unsigned int)slot[10] << 16);
++    for (int j = 16; j < 32; j++) {
++        key_or |= slot[j];
++        key_nonff |= (unsigned int)(slot[j] ^ 0xFFu);
++    }
++    for (int j = 0; j < 6; j++) {
++        addr_or |= slot[j];
++        addr_nonff |= (unsigned int)(slot[j] ^ 0xFFu);
++    }
++    unsigned int name_len = 0;
++    while (name_len < 128u && slot[128u + name_len] != 0u) name_len++;
++    int valid_name = (name_len > 0u && name_len < 128u);
++    for (unsigned int j = 0; j < name_len; j++) {
++        unsigned char c = slot[128u + j];
++        if (c < 32u || c == 127u) { valid_name = 0; break; }
++    }
++    if (slot[6] || slot[7] || !key_or || !key_nonff || !addr_or || !addr_nonff || !dev_class || !valid_name) {
++        if (h->skipped < PS5_BT_MAX_DEVICES) h->skipped++;
++        return -1;
++    }
++    if (h->count >= PS5_BT_MAX_DEVICES) {
++        if (h->skipped < PS5_BT_MAX_DEVICES) h->skipped++;
++        return -1;
++    }
++
++    unsigned char peer[6] = { slot[5], slot[4], slot[3], slot[2], slot[1], slot[0] };
++    for (unsigned int i = 0; i < h->count; i++) {
++        int dup = 1;
++        for (int k = 0; k < 6; k++) if (h->entries[i].peer[k] != peer[k]) { dup = 0; break; }
++        if (dup) {
++            if (h->skipped < PS5_BT_MAX_DEVICES) h->skipped++;
++            return -1;
++        }
++    }
++
++    struct ps5_bt_entry *e = &h->entries[h->count++];
++    ps5_bt_memzero(e, (unsigned int)sizeof(*e));
++    for (int k = 0; k < 6; k++) e->peer[k] = peer[k];
++    e->key_type = 4u;
++    e->dev_class = dev_class;
++    for (int k = 0; k < 16; k++) e->key[k] = slot[16 + k];
++    unsigned int copy_len = name_len < (PS5_BT_NAME_MAX - 1u) ? name_len : (PS5_BT_NAME_MAX - 1u);
++    e->name_len = (unsigned char)copy_len;
++    for (unsigned int k = 0; k < copy_len; k++) e->name[k] = (char)slot[128u + k];
++    e->name[copy_len] = '\0';
++    return 1;
++}
++
++static __inline unsigned int ps5_bt_handoff_finalize(struct ps5_bt_handoff *h)
++{
++    h->magic = PS5_BT_HANDOFF_MAGIC;
++    h->version = PS5_BT_HANDOFF_VER;
++    h->crc32 = ps5_bt_compute_crc(h);
++    return PS5_BT_HDR_SIZE + h->count * PS5_BT_ENTRY_SIZE;
++}
++
++/* Validate a raw buffer (from RAM or UEFI variable). Returns total valid byte length (> 0), or 0 if invalid. */
++static __inline unsigned int ps5_bt_handoff_validate(const struct ps5_bt_handoff *h, unsigned int avail_bytes)
++{
++    if (!h || avail_bytes < PS5_BT_HDR_SIZE) return 0;
++    if (h->magic != PS5_BT_HANDOFF_MAGIC || h->version != PS5_BT_HANDOFF_VER) return 0;
++    if (h->count > PS5_BT_MAX_DEVICES || h->skipped > PS5_BT_MAX_DEVICES) return 0;
++    if (h->count + h->skipped > PS5_BT_MAX_DEVICES) return 0;
++    unsigned int need = PS5_BT_HDR_SIZE + h->count * PS5_BT_ENTRY_SIZE;
++    if (avail_bytes < need) return 0;
++    if (ps5_bt_compute_crc(h) != h->crc32) return 0;
++    return need;
++}
++
++#endif /* PS5_BT_HANDOFF_H */
 diff --git a/include/utils.h b/include/utils.h
 index 31b8482..c0e251e 100644
 --- a/include/utils.h
@@ -26,11 +215,166 @@ index 31b8482..c0e251e 100644
  void notify_internal(uint8_t *msg);
  void enter_rest_mode(void);
  
+diff --git a/shellcode_break_hv/break_hv.c b/shellcode_break_hv/break_hv.c
+index 855a581..293b635 100644
+--- a/shellcode_break_hv/break_hv.c
++++ b/shellcode_break_hv/break_hv.c
+@@ -37,9 +37,10 @@ static __attribute__((noinline)) void vmcb_write32(uint64_t p, uint32_t v) {
+  * its ASID as the GameOS ASID, and write nothing unless the scan finds exactly
+  * one such VMCB and sixteen valid GameOS VMCBs. */
+ static void vmcb_disable_np_1160(uint64_t *param) {
+-  const uint64_t hv_offset = param[3];
+-  const uint64_t heap_lo = 0x62A00000ULL + hv_offset;
+-  const uint64_t heap_hi = 0x63800000ULL + hv_offset;
++  const uint64_t hv_region = param[3] ? param[3] : 0x62800000ULL;
++  const uint64_t pa_lo = param[8] ? param[8] : (hv_region + 0x200000ULL);
++  const uint64_t pa_hi = param[9] ? param[9] : (hv_region + 0x1000000ULL);
++  const uint64_t slot_mask = param[10] ? param[10] : 0x00FEULL;
+   const uint64_t dmap = param[1];
+   const uint64_t needle_rip = param[5];
+   const uint64_t needle_cr3 = param[6];
+@@ -54,17 +55,22 @@ static void vmcb_disable_np_1160(uint64_t *param) {
+   result[0] = MARK_ENTERED;
+   result[1] = MODE_STRIKE;
+ 
+-  for (uint64_t pa = heap_lo; pa < heap_hi; pa += 0x1000) {
+-    uint64_t p = dmap + pa;
+-    if (read64(p + VMCB_GUEST_CR3) == needle_cr3 &&
+-        read64(p + VMCB_GUEST_RIP) == needle_rip) {
+-      if (self_count++ == 0) {
+-        self_pa = pa;
+-        self_nctl = read64(p + VMCB_NESTED_CTRL);
+-        self_ncr3 = read64(p + VMCB_NESTED_CR3);
+-        self_asid = read32(p + VMCB_ASID);
+-        self_iopm = read64(p + VMCB_IOPM_BASE_PA);
+-        self_msrpm = read64(p + VMCB_MSRPM_BASE_PA);
++  for (uint64_t slot = 0; slot < 16; slot++) {
++    if (!(slot_mask & (1ULL << slot)))
++      continue;
++    uint64_t slot_base = hv_region + (slot << 21);
++    for (uint64_t pa = slot_base; pa < slot_base + 0x200000ULL; pa += 0x1000ULL) {
++      uint64_t p = dmap + pa;
++      if (read64(p + VMCB_GUEST_CR3) == needle_cr3 &&
++          read64(p + VMCB_GUEST_RIP) == needle_rip) {
++        if (self_count++ == 0) {
++          self_pa = pa;
++          self_nctl = read64(p + VMCB_NESTED_CTRL);
++          self_ncr3 = read64(p + VMCB_NESTED_CR3);
++          self_asid = read32(p + VMCB_ASID);
++          self_iopm = read64(p + VMCB_IOPM_BASE_PA);
++          self_msrpm = read64(p + VMCB_MSRPM_BASE_PA);
++        }
+       }
+     }
+   }
+@@ -72,24 +78,29 @@ static void vmcb_disable_np_1160(uint64_t *param) {
+   if (self_count != 1) {
+     error = 1;
+   } else if (self_nctl != 9 || self_asid == 0 || self_asid >= 16 ||
+-             (self_ncr3 & 0xfff) != 0 || self_ncr3 < heap_lo ||
+-             self_ncr3 >= heap_hi || (self_iopm & 0xfff) != 0 ||
+-             self_iopm < heap_lo || self_iopm >= heap_hi) {
++             (self_ncr3 & 0xfff) != 0 || self_ncr3 < pa_lo ||
++             self_ncr3 >= pa_hi || (self_iopm & 0xfff) != 0 ||
++             self_iopm < pa_lo || self_iopm >= pa_hi) {
+     error = 2;
+   }
+ 
+   if (error == 0) {
+-    for (uint64_t pa = heap_lo; pa < heap_hi; pa += 0x1000) {
+-      uint64_t p = dmap + pa;
+-      uint64_t ncr3 = read64(p + VMCB_NESTED_CR3);
+-      uint64_t iopm = read64(p + VMCB_IOPM_BASE_PA);
+-      if (read64(p + VMCB_NESTED_CTRL) == 9 &&
+-          read32(p + VMCB_ASID) == self_asid && (ncr3 & 0xfff) == 0 &&
+-          ncr3 >= heap_lo && ncr3 < heap_hi && (iopm & 0xfff) == 0 &&
+-          iopm >= heap_lo && iopm < heap_hi) {
+-        targets++;
+-        if (pa == self_pa)
+-          self_selected = 1;
++    for (uint64_t slot = 0; slot < 16; slot++) {
++      if (!(slot_mask & (1ULL << slot)))
++        continue;
++      uint64_t slot_base = hv_region + (slot << 21);
++      for (uint64_t pa = slot_base; pa < slot_base + 0x200000ULL; pa += 0x1000ULL) {
++        uint64_t p = dmap + pa;
++        uint64_t ncr3 = read64(p + VMCB_NESTED_CR3);
++        uint64_t iopm = read64(p + VMCB_IOPM_BASE_PA);
++        if (read64(p + VMCB_NESTED_CTRL) == 9 &&
++            read32(p + VMCB_ASID) == self_asid && (ncr3 & 0xfff) == 0 &&
++            ncr3 >= pa_lo && ncr3 < pa_hi && (iopm & 0xfff) == 0 &&
++            iopm >= pa_lo && iopm < pa_hi) {
++          targets++;
++          if (pa == self_pa)
++            self_selected = 1;
++        }
+       }
+     }
+     if (targets != 16)
+@@ -101,28 +112,38 @@ static void vmcb_disable_np_1160(uint64_t *param) {
+   /* No hypervisor write is reachable until all cardinality and identity
+    * checks above pass. */
+   if (error == 0) {
+-    for (uint64_t pa = heap_lo; pa < heap_hi; pa += 0x1000) {
+-      uint64_t p = dmap + pa;
+-      uint64_t nctl = read64(p + VMCB_NESTED_CTRL);
+-      uint64_t ncr3 = read64(p + VMCB_NESTED_CR3);
+-      uint64_t iopm = read64(p + VMCB_IOPM_BASE_PA);
+-      if (nctl == 9 && read32(p + VMCB_ASID) == self_asid &&
+-          (ncr3 & 0xfff) == 0 && ncr3 >= heap_lo && ncr3 < heap_hi &&
+-          (iopm & 0xfff) == 0 && iopm >= heap_lo && iopm < heap_hi) {
+-        vmcb_write64(p + VMCB_NESTED_CTRL, nctl & ~1ULL);
+-        vmcb_write32(p + VMCB_CLEAN, 0);
+-        written++;
++    for (uint64_t slot = 0; slot < 16; slot++) {
++      if (!(slot_mask & (1ULL << slot)))
++        continue;
++      uint64_t slot_base = hv_region + (slot << 21);
++      for (uint64_t pa = slot_base; pa < slot_base + 0x200000ULL; pa += 0x1000ULL) {
++        uint64_t p = dmap + pa;
++        uint64_t nctl = read64(p + VMCB_NESTED_CTRL);
++        uint64_t ncr3 = read64(p + VMCB_NESTED_CR3);
++        uint64_t iopm = read64(p + VMCB_IOPM_BASE_PA);
++        if (nctl == 9 && read32(p + VMCB_ASID) == self_asid &&
++            (ncr3 & 0xfff) == 0 && ncr3 >= pa_lo && ncr3 < pa_hi &&
++            (iopm & 0xfff) == 0 && iopm >= pa_lo && iopm < pa_hi) {
++          vmcb_write64(p + VMCB_NESTED_CTRL, nctl & ~1ULL);
++          vmcb_write32(p + VMCB_CLEAN, 0);
++          written++;
++        }
+       }
+     }
+-    for (uint64_t pa = heap_lo; pa < heap_hi; pa += 0x1000) {
+-      uint64_t p = dmap + pa;
+-      uint64_t ncr3 = read64(p + VMCB_NESTED_CR3);
+-      uint64_t iopm = read64(p + VMCB_IOPM_BASE_PA);
+-      if (read64(p + VMCB_NESTED_CTRL) == 8 &&
+-          read32(p + VMCB_ASID) == self_asid && (ncr3 & 0xfff) == 0 &&
+-          ncr3 >= heap_lo && ncr3 < heap_hi && (iopm & 0xfff) == 0 &&
+-          iopm >= heap_lo && iopm < heap_hi && read32(p + VMCB_CLEAN) == 0)
+-        verified++;
++    for (uint64_t slot = 0; slot < 16; slot++) {
++      if (!(slot_mask & (1ULL << slot)))
++        continue;
++      uint64_t slot_base = hv_region + (slot << 21);
++      for (uint64_t pa = slot_base; pa < slot_base + 0x200000ULL; pa += 0x1000ULL) {
++        uint64_t p = dmap + pa;
++        uint64_t ncr3 = read64(p + VMCB_NESTED_CR3);
++        uint64_t iopm = read64(p + VMCB_IOPM_BASE_PA);
++        if (read64(p + VMCB_NESTED_CTRL) == 8 &&
++            read32(p + VMCB_ASID) == self_asid && (ncr3 & 0xfff) == 0 &&
++            ncr3 >= pa_lo && ncr3 < pa_hi && (iopm & 0xfff) == 0 &&
++            iopm >= pa_lo && iopm < pa_hi && read32(p + VMCB_CLEAN) == 0)
++          verified++;
++      }
+     }
+     if (written != 16 || verified != 16)
+       error = 5;
 diff --git a/shellcode_hv/boot_linux.c b/shellcode_hv/boot_linux.c
-index 0f46d58..46b94ac 100644
+index 0f46d58..681cfc1 100644
 --- a/shellcode_hv/boot_linux.c
 +++ b/shellcode_hv/boot_linux.c
-@@ -42,6 +42,38 @@ static void configure_vram(uint64_t fb_start, uint64_t vram_start,
+@@ -42,6 +42,53 @@ static void configure_vram(uint64_t fb_start, uint64_t vram_start,
        vram_end >> 12;
  }
  
@@ -41,24 +385,39 @@ index 0f46d58..46b94ac 100644
 +#define VRAM_TOP 0x470000000ULL
 +#define VRAM_CELL 0x111000800ULL
 +static void fit_vram_below_tmrs(void) {
-+  const uint64_t step = 16ULL << 20, floor = 512ULL << 20;
-+  uint64_t asked = info.vram_size, base = VRAM_TOP - asked;
-+  for (int moved = 1; moved;) {
-+    moved = 0;
-+    for (int i = 0; i < info.n_tmrs; i++)
-+      if (info.tmrs[i].start < VRAM_TOP && info.tmrs[i].end > base && base < VRAM_TOP - floor) {
-+        base = (info.tmrs[i].end + step - 1) & ~(step - 1);
++  const uint64_t step = 16ULL << 20, floor = 512ULL << 20, ceiling = 8ULL << 30;
++  uint64_t asked = info.vram_size;
++  if (asked < floor) asked = floor;
++  if (asked > ceiling) asked = ceiling;
++  int n_tmrs = info.n_tmrs;
++  if (n_tmrs < 0) n_tmrs = 0;
++  if (n_tmrs > 64) n_tmrs = 64;
++  uint64_t base = VRAM_TOP - asked;
++  for (int pass = 0; pass < 65; pass++) {
++    int moved = 0;
++    for (int i = 0; i < n_tmrs; i++) {
++      uint64_t ts = info.tmrs[i].start, te = info.tmrs[i].end;
++      if (te <= ts) continue;
++      if (ts < VRAM_TOP && te > base && base < VRAM_TOP - floor) {
++        if (te >= VRAM_TOP - floor) {
++          base = VRAM_TOP - floor;
++        } else {
++          uint64_t nb = (te + step - 1) & ~(step - 1);
++          base = (nb > base && nb < VRAM_TOP - floor) ? nb : (VRAM_TOP - floor);
++        }
 +        moved = 1;
 +      }
++    }
++    if (!moved) break;
 +  }
 +  info.vram_size = base < VRAM_TOP - floor ? VRAM_TOP - base : floor;
 +
 +  volatile uint64_t *c = (volatile uint64_t *)VRAM_CELL;
-+  int n = info.n_tmrs < 6 ? info.n_tmrs : 6;
++  int n = n_tmrs < 6 ? n_tmrs : 6;
 +  c[0] = 0x314d415256575350ULL; /* "PSWVRAM1" */
 +  c[1] = asked;
 +  c[2] = info.vram_size;
-+  c[3] = (uint64_t)info.n_tmrs;
++  c[3] = (uint64_t)n_tmrs;
 +  for (int i = 0; i < n; i++) {
 +    c[4 + 2 * i] = info.tmrs[i].start;
 +    c[5 + 2 * i] = info.tmrs[i].end;
@@ -69,19 +428,292 @@ index 0f46d58..46b94ac 100644
  static void append_e820_table(struct boot_params *bp, uint64_t start,
                                uint64_t end, uint32_t type) {
    uint8_t idx = bp->e820_entries;
-@@ -184,6 +216,7 @@ void entry(void) {
+@@ -184,8 +231,22 @@ void entry(void) {
  
    memcpy(&info, (void *)(cave_linux_info), sizeof(struct linux_info));
  
 +  fit_vram_below_tmrs();
    configure_vram(FB_BASE, VRAM_BASE, info.vram_size);
  
++  /* Copy optional Bluetooth handoff page ("PSWBT01\0") appended at the tail PAGE_SIZE
++   * of initrd into PS5_BT_HANDOFF_PHYS (0x111020000) only after HV escape, avoiding any
++   * raw physical RAM write while GameOS is still running. */
++  if (info.initrd_size >= PAGE_SIZE) {
++    volatile uint64_t *bt = (volatile uint64_t *)(info.initrd + info.initrd_size - PAGE_SIZE);
++    if (bt[0] == 0x0031305442575350ULL) {
++      memcpy((void *)0x111020000ULL, (void *)bt, 4096);
++      bt[0] = 0;
++    } else {
++      *(volatile uint64_t *)0x111020000ULL = 0;
++    }
++  }
++
    printf("[*] Booting Linux in bare metal...\n");
+   boot_linux();
+ }
+diff --git a/shellcode_hv/linker.ld b/shellcode_hv/linker.ld
+index 611bd59..a2f9806 100644
+--- a/shellcode_hv/linker.ld
++++ b/shellcode_hv/linker.ld
+@@ -15,4 +15,5 @@ SECTIONS
+         *(.bss)
+         *(.bss.*)
+     }
++    ASSERT(SIZEOF(.shell_code) <= 0x2000, "shellcode_hv exceeds cave_hv_code")
+ }
+diff --git a/shellcode_kernel/boot_linux.c b/shellcode_kernel/boot_linux.c
+index 2355d34..f4b371e 100644
+--- a/shellcode_kernel/boot_linux.c
++++ b/shellcode_kernel/boot_linux.c
+@@ -14,6 +14,7 @@ int (*mp3_initialize)(int vmid) = NULL;
+ int (*mp3_invoke)(int cmd_id, void *req, void *rsp) = NULL;
+ 
+ uint64_t g_vbios;
++uint64_t g_args_dmap;
+ 
+ typedef struct {
+   uint64_t flags;
+@@ -60,11 +61,10 @@ struct dig_transmitter_control_parameters_v1_6 {
+ 
+ static struct linux_info info;
+ 
+-#if defined(FW_13XX_PORT) || defined(FW_1160)
++/* Use the spare region of the 16 KiB linux_info page (sizeof(struct linux_info) < 0x1000)
++ * on ALL firmwares so shellcode_kernel.bin stays ~14 KiB and never overflows KERNEL_CODE_CAVE
++ * on FW 5.xx-7.xx (GitHub #73). */
+ static int *mp3_req, *mp3_rsp;
+-#else
+-static int mp3_req[1281], mp3_rsp[1282];
+-#endif
+ 
+ static inline void stac(void) { __asm__ volatile("stac" : : : "cc"); }
+ 
+@@ -200,10 +200,14 @@ void patch_hv(void) {
+ }
+ 
+ void boot_linux(void) {
+-#if defined(FW_13XX_PORT) || defined(FW_1160)
+-  mp3_rsp = (int *)(args.linux_info_va + 0x1000);
+-  mp3_req = (int *)(args.linux_info_va + 0x2420);
+-#endif
++  /* Place MP3 scratch buffers in the spare upper 12 KiB of the 16 KiB args page allocated
++   * in the FreeBSD kernel direct map (pa_to_dmap(args_pa) by prepare_sck_args()). This
++   * needs no vtophys() walk, no CR3 assumption, and no syscore alias while keeping
++   * shellcode_kernel.bin ~14 KiB (<= 0x5800 on FW 5.xx-7.61, GitHub #73). */
++  mp3_rsp = (int *)(g_args_dmap + 0x1000);
++  mp3_req = (int *)(g_args_dmap + 0x2420);
++  for (int i = 0; i < 1282; i++) mp3_rsp[i] = 0;
++  for (int i = 0; i < 1281; i++) mp3_req[i] = 0;
+ 
+   patch_hv();
+ 
+@@ -239,12 +243,16 @@ void boot_linux(void) {
+   if (args.fw_version >= 0x0500 && args.fw_version < 0x0800) {
+     SceSblHvShm *shm = (SceSblHvShm *)PHYS_TO_DMAP(get_hv_shm());
+ 
+-    for (int i = 0; i < 64; i++) {
+-      if (shm->tmrPtStates[i].flags & 1) {
+-        info.tmrs[info.n_tmrs].start = shm->tmrPtStates[i].addr;
+-        info.tmrs[info.n_tmrs].end = shm->tmrPtStates[i].addr + shm->tmrPtStates[i].size;
+-        printf("tmr: %lx-%lx\n", info.tmrs[info.n_tmrs].start, info.tmrs[info.n_tmrs].end);
+-        info.n_tmrs++;
++    for (int i = 0; i < 64 && info.n_tmrs < 64; i++) {
++      if ((shm->tmrPtStates[i].flags & 1) && shm->tmrPtStates[i].size != 0) {
++        uint64_t addr = shm->tmrPtStates[i].addr;
++        uint64_t size = shm->tmrPtStates[i].size;
++        if (addr + size > addr) {
++          info.tmrs[info.n_tmrs].start = addr;
++          info.tmrs[info.n_tmrs].end = addr + size;
++          printf("tmr: %lx-%lx\n", info.tmrs[info.n_tmrs].start, info.tmrs[info.n_tmrs].end);
++          info.n_tmrs++;
++        }
+       }
+     }
+   }
+diff --git a/shellcode_kernel/utils.c b/shellcode_kernel/utils.c
+index 6f052e3..67c68af 100644
+--- a/shellcode_kernel/utils.c
++++ b/shellcode_kernel/utils.c
+@@ -26,7 +26,7 @@ uint64_t vtophys(uint64_t dmap, uint64_t va) {
+ }
+ 
+ uint64_t vtophys_custom(uint64_t dmap, uint64_t va, uint64_t cr3_custom) {
+-  uint64_t table_phys = cr3_custom & 0xFFFFFFFF;
++  uint64_t table_phys = PAGE_PA(cr3_custom);
+ 
+   for (int level = 0; level < 4; level++) {
+     int shift = 39 - (level * 9);
+@@ -99,6 +99,7 @@ void activate_uart(volatile shellcode_kernel_args *args_ptr) {
+ void halt(void) { __asm__ __volatile__("hlt"); }
+ 
+ void init_global_pointers(volatile shellcode_kernel_args *args_ptr) {
++  g_args_dmap = (uint64_t)args_ptr;
+   memcpy(&args, (void *)args_ptr, sizeof(args));
+ 
+   printf = (void (*)(const char *, ...))args.fun_printf;
+diff --git a/shellcode_kernel/utils.h b/shellcode_kernel/utils.h
+index a5480f1..7ed4f57 100644
+--- a/shellcode_kernel/utils.h
++++ b/shellcode_kernel/utils.h
+@@ -12,6 +12,7 @@ extern int (*transmitter_control)(int cmd, void *control);
+ extern int (*mp3_initialize)(int vmid);
+ extern int (*mp3_invoke)(int cmd_id, void *req, void *rsp);
+ extern uint64_t g_vbios;
++extern uint64_t g_args_dmap;
+ 
+ // Defines for Page management
+ enum page_bits {
+diff --git a/source/bluetooth.c b/source/bluetooth.c
+index 1d1677a..29adfbb 100644
+--- a/source/bluetooth.c
++++ b/source/bluetooth.c
+@@ -1,4 +1,5 @@
+ #include "bluetooth.h"
++#include "ps5-bt-handoff.h"
+ #include "utils.h"
+ #include <errno.h>
+ #include <fcntl.h>
+@@ -124,3 +125,57 @@ int dump_bluetooth_pairings(const char *boot_file_path) {
+     notify("Exported %u Bluetooth pairing(s)\n", count);
+   return 0;
+ }
++
++/* PSWloader v1.3.4: build a 4 KiB GameOS Bluetooth BR/EDR pairing handoff page
++ * ("PSWBT01\0" + CRC32) in callers' buffer without touching raw physical RAM.
++ * Returns 1 if >= 1 pairing was staged, 0 otherwise. Link key bytes are never logged. */
++int build_bluetooth_handoff_page(unsigned char page[4096]) {
++  uint8_t slot[BT_SLOT_SIZE];
++  struct ps5_bt_handoff h;
++  unsigned unreadable = 0;
++
++  memset(page, 0, 4096);
++  ps5_bt_handoff_init(&h);
++  for (unsigned i = 0; i < BT_SLOT_COUNT; i++) {
++    memset(slot, 0, sizeof(slot));
++    if (sceRegMgrGetBin(BT_INFO_KEY + (long)i * 0x10000L, slot, BT_SLOT_SIZE)) {
++      unreadable++;
++      continue;
++    }
++    ps5_bt_handoff_add_gameos_slot(&h, slot);
++  }
++  ps5_bt_memzero(slot, sizeof(slot));
++
++  if (unreadable == BT_SLOT_COUNT || h.count == 0) {
++    psw_log("bt-handoff: 0 pairing(s) staged (%u skipped, %u unreadable)\n",
++            h.skipped, unreadable);
++    rescue_log("BT handoff: 0 pairing(s) staged (skipped=%u unreadable=%u)",
++               h.skipped, unreadable);
++    ps5_bt_memzero(&h, sizeof(h));
++    return 0;
++  }
++
++  unsigned int valid_bytes = ps5_bt_handoff_finalize(&h);
++  memcpy(page, &h, valid_bytes);
++  psw_log("bt-handoff: prepared %u Bluetooth pairing(s) (%u B, %u skipped, %u unreadable)\n",
++          h.count, valid_bytes, h.skipped, unreadable);
++  rescue_log("BT handoff: prepared %u pairing(s) (%u B, skipped=%u unreadable=%u)",
++             h.count, valid_bytes, h.skipped, unreadable);
++  ps5_bt_memzero(&h, sizeof(h));
++  return 1;
++}
++
++/* Direct physical-RAM staging used only on FW 13.60 Fat/Slim (prebuilt stock shellcode_kernel_1360).
++ * All other firmwares stage the 4 KiB page inside initrd and copy to 0x111020000 after HV escape. */
++int stage_bluetooth_pairings_ram(uint64_t dmap_base) {
++  unsigned char page[4096];
++  if (!build_bluetooth_handoff_page(page)) {
++    kwrite64(dmap_base + PS5_BT_HANDOFF_PHYS, 0);
++    return 0;
++  }
++  kwrite(dmap_base + PS5_BT_HANDOFF_PHYS, page, sizeof(page));
++  psw_log("bt-handoff: staged at 0x%llx (13.60 stock shellcode path)\n",
++          (unsigned long long)PS5_BT_HANDOFF_PHYS);
++  ps5_bt_memzero(page, sizeof(page));
++  return 0;
++}
 diff --git a/source/firmware.c b/source/firmware.c
-index e4a38d6..ded0f8a 100644
+index e4a38d6..7eb61d4 100644
 --- a/source/firmware.c
 +++ b/source/firmware.c
-@@ -411,7 +411,7 @@ write_failed:
+@@ -4,6 +4,7 @@
+ #include <fcntl.h>
+ #include <stdint.h>
+ #include <stdio.h>
++#include <stdlib.h>
+ #include <string.h>
+ #include <sys/stat.h>
+ #include <unistd.h>
+@@ -323,6 +324,34 @@ static void patch_gpu_firmware_chunk(const int *apply, uint8_t *buf,
+   }
+ }
+ 
++static int read_ps5_pro_gpu_blob_hdr(size_t index,
++                                       struct gpu_firmware_blob_header *hdr,
++                                       uint64_t *payload_size) {
++  const struct gpu_firmware_blob_info *info = &gpu_firmware_blobs[index];
++  uint64_t hdr_va = 0;
++
++  kread(ps5_pro_gpu_firmware_table_slot_va(index), &hdr_va, sizeof(hdr_va));
++  if (hdr_va == 0) {
++    notify("PS5 Pro GPU firmware header pointer for %s is null\n", info->name);
++    return -1;
++  }
++
++  kread(hdr_va, hdr, sizeof(*hdr));
++  if (hdr->size == 0 || hdr->imagePtr == 0) {
++    notify("PS5 Pro GPU firmware header for %s is empty\n", info->name);
++    return -1;
++  }
++
++  if (hdr->size > AMDGPU_FW_MAX_PAYLOAD_DWORDS ||
++      (uint64_t)hdr->jtOffset + hdr->jtSize > hdr->size) {
++    notify("PS5 Pro GPU firmware header for %s is malformed\n", info->name);
++    return -1;
++  }
++
++  *payload_size = hdr->size * sizeof(uint32_t);
++  return 0;
++}
++
+ static int dump_ps5_pro_gpu_firmware_blob(const char *boot_dir, size_t index) {
+   const struct gpu_firmware_blob_info *info = &gpu_firmware_blobs[index];
+   int apply_patch[ARRAY_COUNT(gpu_firmware_patches)];
+@@ -331,7 +360,6 @@ static int dump_ps5_pro_gpu_firmware_blob(const char *boot_dir, size_t index) {
+   uint8_t ps1_hdr[PS1_HEADER_SIZE];
+   char fw_path[512];
+   uint8_t buf[0x4000];
+-  uint64_t hdr_va;
+   uint64_t payload_size;
+   uint32_t crc;
+   int ret;
+@@ -344,25 +372,9 @@ static int dump_ps5_pro_gpu_firmware_blob(const char *boot_dir, size_t index) {
+     return -1;
+   }
+ 
+-  kread(ps5_pro_gpu_firmware_table_slot_va(index), &hdr_va, sizeof(hdr_va));
+-  if (hdr_va == 0) {
+-    notify("PS5 Pro GPU firmware header pointer for %s is null\n", info->name);
+-    return -1;
+-  }
+-
+-  kread(hdr_va, &hdr, sizeof(hdr));
+-  if (hdr.size == 0 || hdr.imagePtr == 0) {
+-    notify("PS5 Pro GPU firmware header for %s is empty\n", info->name);
+-    return -1;
+-  }
+-
+-  if (hdr.size > AMDGPU_FW_MAX_PAYLOAD_DWORDS ||
+-      (uint64_t)hdr.jtOffset + hdr.jtSize > hdr.size) {
+-    notify("PS5 Pro GPU firmware header for %s is malformed\n", info->name);
++  if (read_ps5_pro_gpu_blob_hdr(index, &hdr, &payload_size) < 0)
+     return -1;
+-  }
+ 
+-  payload_size = hdr.size * sizeof(uint32_t);
+   select_gpu_firmware_patches(info->name, &hdr, payload_size, apply_patch);
+ 
+   fd = open(fw_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+@@ -411,7 +423,7 @@ write_failed:
    return -1;
  }
  
@@ -90,11 +722,204 @@ index e4a38d6..ded0f8a 100644
    char boot_dir[512];
  
    if (build_boot_dir(boot_file_path, boot_dir, sizeof(boot_dir)) < 0) {
+@@ -433,6 +445,95 @@ static int dump_ps5_pro_gpu_firmware(const char *boot_file_path) {
+   return 0;
+ }
+ 
++/* Pack all 8 patched PS5 Pro Viola GPU firmware files ("viola_<name>.bin") into a single
++ * self-verifying RAM handoff block ("PS5VFW01") so UEFI mirrors them to ESP \PSWloader\viola\
++ * even when no FAT32 USB stick with a PSW\ directory is connected during GameOS boot. */
++int pack_ps5_pro_gpu_firmware(uint8_t **out_buf, size_t *out_size) {
++  struct gpu_firmware_blob_header hdrs[ARRAY_COUNT(gpu_firmware_blobs)];
++  uint64_t payload_sizes[ARRAY_COUNT(gpu_firmware_blobs)];
++  size_t payload_total = 0;
++
++  *out_buf = NULL;
++  *out_size = 0;
++
++  if (get_kit_type() != KIT_RETAIL_PRO || env_offset.PS5_PRO_GPU_FW_OFFSET == 0)
++    return -1;
++
++  for (size_t i = 0; i < ARRAY_COUNT(gpu_firmware_blobs); i++) {
++    if (read_ps5_pro_gpu_blob_hdr(i, &hdrs[i], &payload_sizes[i]) < 0)
++      return -1;
++    uint64_t file_size = AMDGPU_FW_HEADER_SIZE + PS1_HEADER_SIZE +
++                         payload_sizes[i] + PS1_SIGNATURE_SIZE;
++    if (file_size > 0x200000ULL ||
++        payload_total + 20 + (size_t)file_size > 0x400000U) {
++      notify("PS5 Pro GPU firmware pack exceeds RAM handoff limit\n");
++      return -1;
++    }
++    payload_total += 20 + (size_t)file_size;
++  }
++
++  if (payload_total < 0x1000)
++    return -1;
++
++  size_t total_size = 32 + payload_total;
++  uint8_t *buf = calloc(1, total_size);
++  if (!buf)
++    return -1;
++
++  uint8_t *cur = buf + 32;
++  for (size_t i = 0; i < ARRAY_COUNT(gpu_firmware_blobs); i++) {
++    const struct gpu_firmware_blob_info *info = &gpu_firmware_blobs[i];
++    const struct gpu_firmware_blob_header *hdr = &hdrs[i];
++    uint64_t payload_size = payload_sizes[i];
++    uint32_t file_size = (uint32_t)(AMDGPU_FW_HEADER_SIZE + PS1_HEADER_SIZE +
++                                    payload_size + PS1_SIGNATURE_SIZE);
++    int apply_patch[ARRAY_COUNT(gpu_firmware_patches)];
++    union amdgpu_firmware_header fw_hdr;
++
++    memset(cur, 0, 16);
++    snprintf((char *)cur, 16, "%s", info->name);
++    memcpy(cur + 16, &file_size, 4);
++
++    uint8_t *dst = cur + 20;
++    build_ps1_header(dst + AMDGPU_FW_HEADER_SIZE, (uint32_t)payload_size);
++    select_gpu_firmware_patches(info->name, hdr, payload_size, apply_patch);
++
++    for (uint64_t copied = 0; copied < payload_size; copied += 0x4000) {
++      size_t chunk = payload_size - copied;
++      if (chunk > 0x4000)
++        chunk = 0x4000;
++      kread(hdr->imagePtr + copied, dst + GPU_FIRMWARE_PAYLOAD_OFFSET + copied,
++            chunk);
++      patch_gpu_firmware_chunk(apply_patch,
++                               dst + GPU_FIRMWARE_PAYLOAD_OFFSET + copied,
++                               copied, chunk);
++    }
++
++    memset(dst + GPU_FIRMWARE_PAYLOAD_OFFSET + payload_size, 0,
++           PS1_SIGNATURE_SIZE);
++    uint32_t crc = crc32_update(
++        0, dst + AMDGPU_FW_HEADER_SIZE,
++        (size_t)(PS1_HEADER_SIZE + payload_size + PS1_SIGNATURE_SIZE));
++    build_amdgpu_header(&fw_hdr, info, hdr, crc);
++    memcpy(dst, &fw_hdr, sizeof(fw_hdr));
++
++    cur += 20 + file_size;
++  }
++
++  uint32_t pack_total32 = (uint32_t)payload_total;
++  uint32_t pack_crc = crc32_update(0, buf + 32, payload_total);
++  uint32_t count = (uint32_t)ARRAY_COUNT(gpu_firmware_blobs);
++
++  memcpy(buf, "PS5VFW01", 8);
++  memcpy(buf + 8, &pack_total32, 4);
++  memcpy(buf + 12, &pack_crc, 4);
++  memcpy(buf + 16, &count, 4);
++
++  *out_buf = buf;
++  *out_size = total_size;
++  return 0;
++}
++
+ static int dump_ps5_wifi_firmware(const char *boot_file_path) {
+   char boot_dir[512];
+   char fw_path[512];
 diff --git a/source/hv_defeat_1160.c b/source/hv_defeat_1160.c
-index f158a51..2b26c01 100644
+index f158a51..bfd24e0 100644
 --- a/source/hv_defeat_1160.c
 +++ b/source/hv_defeat_1160.c
-@@ -648,6 +648,6 @@ int hv_defeat_1160(void *shellcode_kernel, size_t shellcode_kernel_len) {
+@@ -319,6 +319,49 @@ static int build_arm(uint8_t *arm, uint64_t arm_va, uint64_t hook_target,
+   return off <= 0x400 ? 0 : -1;
+ }
+ 
++static int dmap_slot_2m_mapped(uint64_t pa) {
++  uint64_t va = dmap + pa;
++  uint64_t table = cr3;
++
++  for (int level = 0; level < 2; level++) {
++    int shift = 39 - level * 9;
++    uint64_t index = (va >> shift) & 0x1ff;
++    uint64_t entry = kread64(dmap + PAGE_PA(table) + index * 8);
++    if (!PAGE_P(entry))
++      return 0;
++    if (level == 1 && PAGE_PS(entry))
++      return ((PAGE_PA(entry) & ~0x3fffffffULL) + (pa & 0x3fffffffULL)) == pa;
++    table = PAGE_PA(entry);
++  }
++
++  uint64_t pde = kread64(dmap + table + pmap_pde_index(va) * 8);
++  if (!PAGE_P(pde))
++    return 0;
++  if (PAGE_PS(pde))
++    return PAGE_PA(pde) == pa;
++
++  uint64_t pt_base = PAGE_PA(pde);
++  for (uint64_t i = 0; i < 512; i++) {
++    uint64_t pte = kread64(dmap + pt_base + i * 8);
++    if (!PAGE_P(pte) || PAGE_PA(pte) != pa + (i << 12))
++      return 0;
++  }
++  return 1;
++}
++
++static uint64_t compute_pro_1160_slot_mask(uint64_t region) {
++  uint64_t mask = 0;
++  const uint64_t skip_slot = HV_CODE_OFFSET_PRO >> 21;
++
++  for (uint64_t slot = 1; slot < 16; slot++) {
++    if (slot == skip_slot)
++      continue;
++    if (dmap_slot_2m_mapped(region + (slot << 21)))
++      mask |= (1ULL << slot);
++  }
++  return mask;
++}
++
+ static int build_handler(uint8_t *handler, uint64_t handler_va,
+                          uint64_t resume_cave, uint64_t db_gate,
+                          uint64_t saved_gate_lo, uint64_t kernel_cr3) {
+@@ -327,13 +370,27 @@ static int build_handler(uint8_t *handler, uint64_t handler_va,
+   uint64_t oracle = resume_cave + CAVE_ORACLE_OFF;
+   size_t save_addr_off, restore_rdi_off;
+   size_t off = STACK_TOP_OFF;
+-  uint64_t hv_offset = 0;
++  uint64_t hv_region_param = HV_BASE_REGULAR;
++  uint64_t pa_lo = HV_BASE_REGULAR + 0x200000ULL;
++  uint64_t pa_hi = HV_BASE_REGULAR + 0x1000000ULL;
++  uint64_t slot_mask = 0x00FEULL;
+ 
+   if (linux_i.kit_type == KIT_RETAIL_PRO) {
+     uint64_t hv_region = derive_h();
+-    if (!hv_region)
++    if (!hv_region || (hv_region & 0x1fffffULL) != 0)
++      return -1;
++    hv_region_param = hv_region;
++    pa_lo = hv_region;
++    pa_hi = hv_region + 0x2000000ULL;
++    slot_mask = compute_pro_1160_slot_mask(hv_region);
++    psw_log("PS5 Pro 11.xx HV scan: region=0x%llx pa=[0x%llx..0x%llx) slot_mask=0x%04llx\n",
++            (unsigned long long)hv_region_param, (unsigned long long)pa_lo,
++            (unsigned long long)pa_hi, (unsigned long long)slot_mask);
++    rescue_log("PS5 Pro 11.xx HV scan: region=0x%llx pa=[0x%llx..0x%llx) slot_mask=0x%04llx",
++               (unsigned long long)hv_region_param, (unsigned long long)pa_lo,
++               (unsigned long long)pa_hi, (unsigned long long)slot_mask);
++    if (!slot_mask)
+       return -1;
+-    hv_offset = hv_region + HV_CODE_OFFSET_PRO - HV_BASE_REGULAR;
+   }
+ 
+   memset(handler, 0, 0x400);
+@@ -371,11 +428,14 @@ static int build_handler(uint8_t *handler, uint64_t handler_va,
+   STORE_PARAM(0xf00, kg(env_offset.MP_STARTUP_INIT_VECTOR));
+   STORE_PARAM(0xf08, dmap);
+   STORE_PARAM(0xf10, oracle);
+-  STORE_PARAM(0xf18, hv_offset);
++  STORE_PARAM(0xf18, hv_region_param);
+   STORE_PARAM(0xf20, resume_cave + CAVE_STASH_OFF);
+   STORE_PARAM(0xf28, payload_va);
+   STORE_PARAM(0xf30, kernel_cr3);
+   STORE_PARAM(0xf38, AP_MODE_1160);
++  STORE_PARAM(0xf40, pa_lo);
++  STORE_PARAM(0xf48, pa_hi);
++  STORE_PARAM(0xf50, slot_mask);
+ #undef STORE_PARAM
+ 
+   if (chain_q(handler, &off, 0x400, kg(env_offset.GAD_POP_RDI_RET)))
+@@ -648,6 +708,6 @@ int hv_defeat_1160(void *shellcode_kernel, size_t shellcode_kernel_len) {
     * the #GP/#SX copy-and-transfer chain after NPT has been disabled. */
    kwrite64(kg(env_offset.ACPIGBL_FACS), kg(env_offset.ACPIGBL_FACS) - 8);
  
@@ -103,16 +928,10 @@ index f158a51..2b26c01 100644
    return 0;
  }
 diff --git a/source/loader.c b/source/loader.c
-index 4f5d799..2903bf0 100644
+index 4f5d799..525ec9a 100644
 --- a/source/loader.c
 +++ b/source/loader.c
-@@ -1,5 +1,4 @@
- #include "loader.h"
--#include "bluetooth.h"
- #include "config.h"
- #include "firmware.h"
- #include "linux.h"
-@@ -13,54 +12,24 @@
+@@ -13,54 +13,24 @@
  #include <sys/stat.h>
  
  const char *file_paths[] = {
@@ -179,7 +998,7 @@ index 4f5d799..2903bf0 100644
    return filename;
  }
  
-@@ -104,12 +73,18 @@ int find_and_read_file(const char *filename, void *buf, size_t bufsize) {
+@@ -104,12 +74,18 @@ int find_and_read_file(const char *filename, void *buf, size_t bufsize) {
  }
  
  int read_file(const char *path, void *buf, size_t bufsize) {
@@ -202,7 +1021,7 @@ index 4f5d799..2903bf0 100644
  }
  
  /* Some USB bridges/FAT paths report st_size == 0 for a valid file. The old code
-@@ -157,90 +132,243 @@ void trim_newline(char *s) {
+@@ -157,90 +133,299 @@ void trim_newline(char *s) {
    }
  }
  
@@ -363,17 +1182,36 @@ index 4f5d799..2903bf0 100644
 -  size_t initrd_map = initrd_size ? ALIGN_UP((size_t)initrd_size, PAGE_SIZE)
 -                                  : (512u << 20);
 -  void *initrd = mmap(NULL, initrd_map, PROT_READ | PROT_WRITE,
-+  size_t initrd_size = wfw_total ? (ALIGN_UP(upl_size, PAGE_SIZE) + wfw_total) : upl_size;
++  unsigned char bt_page[4096];
++  size_t bt_total = 0;
++  if (!(fw == 0x1360 && get_kit_type() != KIT_RETAIL_PRO)) {
++    if (build_bluetooth_handoff_page(bt_page))
++      bt_total = PAGE_SIZE;
++  }
++  uint8_t *vfw_buf = NULL;
++  size_t vfw_size = 0;
++  size_t vfw_total = 0;
++  if (get_kit_type() == KIT_RETAIL_PRO && env_offset.PS5_PRO_GPU_FW_OFFSET != 0) {
++    if (pack_ps5_pro_gpu_firmware(&vfw_buf, &vfw_size) == 0 && vfw_buf && vfw_size) {
++      vfw_total = ALIGN_UP(vfw_size, PAGE_SIZE);
++    } else {
++      free(vfw_buf);
++      vfw_buf = NULL;
++      vfw_size = 0;
++    }
++  }
++  size_t base_initrd = (wfw_total || vfw_total || bt_total) ? ALIGN_UP(upl_size, PAGE_SIZE) : upl_size;
++  size_t initrd_size = base_initrd + wfw_total + vfw_total + bt_total;
 +  void *bzimage = mmap(NULL, ALIGN_UP(bzimage_size, PAGE_SIZE), PROT_READ | PROT_WRITE,
                        MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 -  if (initrd == MAP_FAILED) {
 -    int e = errno;
 -    notify("[-] Error could not allocate initrd (%d bytes, errno %d).\n",
 -           (int)initrd_map, e);
-+  if (bzimage == MAP_FAILED) return -1;
++  if (bzimage == MAP_FAILED) { free(vfw_buf); return -1; }
 +  void *initrd = mmap(NULL, ALIGN_UP(initrd_size, PAGE_SIZE), PROT_READ | PROT_WRITE,
 +                     MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-+  if (initrd == MAP_FAILED) return -1;
++  if (initrd == MAP_FAILED) { free(vfw_buf); return -1; }
 +  if (use_emb_kernel) {
 +    memcpy(bzimage, _psw_kernel_start, bzimage_size);
 +    printf("PSWloader: using embedded pswloader-kernel.bin (%zu bytes)\n", bzimage_size);
@@ -381,6 +1219,7 @@ index 4f5d799..2903bf0 100644
 +  } else if (read_file_until_eof(bzimage_path, bzimage, bzimage_size) != (int)bzimage_size) {
 +    rescue_log("ERROR: failed to read external kernel '%s' (%zu bytes, errno=%d)", bzimage_path, bzimage_size, errno);
 +    notify("PSWloader: firmware files could not be read completely; aborting\n");
++    free(vfw_buf);
      return -1;
 +  } else {
 +    rescue_log("Staged kernel: EXTERNAL '%s' (%zu bytes)", bzimage_path, bzimage_size);
@@ -398,6 +1237,7 @@ index 4f5d799..2903bf0 100644
 +  } else if (read_file_until_eof(initrd_path, initrd, upl_size) != (int)upl_size) {
 +    rescue_log("ERROR: failed to read external UEFI UPL '%s' (%zu bytes, errno=%d)", initrd_path, upl_size, errno);
 +    notify("PSWloader: firmware files could not be read completely; aborting\n");
++    free(vfw_buf);
      return -1;
 +  } else {
 +    long er = psw_fw_rev((const unsigned char *)initrd, upl_size);
@@ -419,6 +1259,7 @@ index 4f5d799..2903bf0 100644
 +      body != (bzimage_size - 2048) / 16 || (bzimage_size - 2048) % 16 ||
 +      memcmp(initrd, "PS5UPL01", 8)) {
 +    notify("PSWloader: firmware file has an unexpected format; aborting\n");
++    free(vfw_buf);
 +    return -1;
 +  }
 +  /* Append console's own IW620 Wi-Fi firmware inside the initrd buffer right after
@@ -446,8 +1287,26 @@ index 4f5d799..2903bf0 100644
 +               (unsigned long long)env_offset.PS5_WIFI_FW_OFFSET,
 +               (unsigned long long)env_offset.PS5_WIFI_FW_SIZE);
 +  }
-+  /* v1.3 PS5 Pro: dump the 8 patched Viola GPU microcode blobs (viola_*.bin) onto the first
-+   * writable USB PSW/ folder so Windows bc250kmd.sys can run native Viola 60-CU mode. */
++  if (vfw_total) {
++    uint8_t *vbuf = (uint8_t *)initrd + base_initrd + wfw_total;
++    memset(vbuf, 0, vfw_total);
++    memcpy(vbuf, vfw_buf, vfw_size);
++    free(vfw_buf);
++    vfw_buf = NULL;
++    printf("PSWloader: staged PS5 Pro Viola GPU firmware pack (%zu bytes, 8 files)\n", vfw_size);
++    rescue_log("PS5 Pro: staged Viola GPU firmware pack in RAM (%zu bytes, 8 files)", vfw_size);
++    psw_log("PS5 Pro: staged Viola GPU firmware pack in RAM (%zu bytes, 8 files)\n", vfw_size);
++  }
++  if (bt_total) {
++    uint8_t *bbuf = (uint8_t *)initrd + base_initrd + wfw_total + vfw_total;
++    memset(bbuf, 0, bt_total);
++    memcpy(bbuf, bt_page, sizeof(bt_page));
++    memset(bt_page, 0, sizeof(bt_page));
++    psw_log("bt-handoff: appended to initrd tail (copied to 0x111020000 after HV escape)\n");
++  }
++  /* v1.3 / v1.3.4-beta-r4 PS5 Pro: dump the 8 patched Viola GPU microcode blobs (viola_*.bin)
++   * onto every writable USB PSW/ folder so Windows bc250kmd.sys can run native Viola 60-CU mode
++   * even when multiple USB drives are attached. */
 +  if (get_kit_type() == KIT_RETAIL_PRO && env_offset.PS5_PRO_GPU_FW_OFFSET != 0) {
 +    static const char *const usb_psw[] = {
 +      "/mnt/usb0/PSW/pswloader-upl.bin", "/mnt/usb1/PSW/pswloader-upl.bin",
@@ -461,13 +1320,16 @@ index 4f5d799..2903bf0 100644
 +      if (stat(dir, &st) == 0 && S_ISDIR(st.st_mode)) {
 +        if (dump_ps5_pro_gpu_firmware(usb_psw[u]) == 0) {
 +          psw_log("PS5 Pro: dumped Viola GPU firmware (8 files) to %s/lib/firmware/amdgpu/\n", dir);
-+          dumped = 1;
-+          break;
++          dumped++;
 +        }
 +      }
 +    }
-+    if (!dumped)
++    if (!dumped && !vfw_total)
 +      psw_log("PS5 Pro: no writable USB PSW/ folder found for Viola GPU firmware dump (driver will use Cyan Skillfish fallback)\n");
++  } else if (get_kit_type() == KIT_RETAIL_PRO) {
++    psw_log("PS5 Pro: Viola GPU firmware offset not mapped for firmware %x.%02x (driver will use base PS5 fallback; 11.00-13.60 enables native 60-CU Viola firmware)\n",
++            fw >> 8, fw & 0xFF);
++    rescue_log("PS5 Pro: PS5_PRO_GPU_FW_OFFSET=0 for fw=0x%04X (Cyan Skillfish fallback)", fw);
    }
  
 -  if (dump_bluetooth_pairings(initrd_path) < 0)
@@ -497,19 +1359,41 @@ index 4f5d799..2903bf0 100644
 -      printf("Seems like the configured vram value is wrong - Using static "
 -             "fallback\n");
 -      vram_size = VRAM_SIZE;
--    }
-+    size_t v = strtoull(buf_vram, NULL, 16);
-+    if (v >= (512ULL << 20) && v <= (6ULL << 30) && (v & ((16ULL << 20) - 1)) == 0) {
++    size_t v = 0;
++    if ((buf_vram[0] >= '1' && buf_vram[0] <= '8') &&
++        (buf_vram[1] == '\0' || buf_vram[1] == 'g' || buf_vram[1] == 'G')) {
++      v = (size_t)(buf_vram[0] - '0') << 30;
++    } else if ((buf_vram[0] >= '1' && buf_vram[0] <= '8') &&
++               (buf_vram[1] == '.' || buf_vram[1] == ',') &&
++               (buf_vram[2] == '0' || buf_vram[2] == '5') &&
++               (buf_vram[3] == '\0' || buf_vram[3] == 'g' || buf_vram[3] == 'G')) {
++      v = ((size_t)(buf_vram[0] - '0') << 30) + ((buf_vram[2] == '5') ? (512ULL << 20) : 0ULL);
++    } else if ((strcmp(buf_vram, "512m") == 0 || strcmp(buf_vram, "512M") == 0)) {
++      v = 512ULL << 20;
++    } else {
++      v = strtoull(buf_vram, NULL, 16);
+     }
++    if (v >= (512ULL << 20) && v <= (8ULL << 30) && (v & ((16ULL << 20) - 1)) == 0) {
 +      vram_size = v;
 +      vram_from = "vram.txt";
 +    } else
-+      psw_log("vram.txt value '%s' ignored (hex bytes, 20000000..180000000, multiple of 1000000)\n", buf_vram);
++      psw_log("vram.txt value '%s' ignored (512M, 1G..8G, or hex bytes 20000000..200000000, multiple of 1000000)\n", buf_vram);
    }
 +  psw_log("VRAM carve-out %lu MiB (%s)\n", (unsigned long)(vram_size >> 20), vram_from);
  
    char cmdline[2048] = {};
    ret = find_and_read_file("cmdline.txt", cmdline, sizeof(cmdline) - 1);
-@@ -269,10 +397,10 @@ int fetch_linux(struct linux_info *info) {
+@@ -259,6 +444,9 @@ int fetch_linux(struct linux_info *info) {
+   info->initrd_size = initrd_size;
+   info->vram_size = vram_size;
+   info->kit_type = (int)get_kit_type();
++  if (strcmp(vram_from, "vram.txt") == 0 && strlen(cmdline) + 16 < sizeof(cmdline)) {
++    strcat(cmdline, " psw_vram_txt=1");
++  }
+   strcpy(info->cmdline, cmdline);
+ 
+   if (PS5_FW_IS_11XX(fw) && !(fw >= 0x1000 && fw < 0x1100)) {
+@@ -269,10 +457,10 @@ int fetch_linux(struct linux_info *info) {
          ALIGN_UP(initrd_size, PAGE_SIZE));
      if (staged) {
        if (staged == STAGING_REBOOT_FIRST_1160)
@@ -566,12 +1450,12 @@ index 66d5d88..15e3e43 100644
             overwritten, first_overwritten,
             (unsigned long long)pages[first_overwritten].source_pa);
 diff --git a/source/main.c b/source/main.c
-index b6e1372..e6ca444 100644
+index b6e1372..17770f4 100644
 --- a/source/main.c
 +++ b/source/main.c
-@@ -1,3 +1,15 @@
+@@ -1,7 +1,20 @@
 +#ifndef PSW_RELEASE_DATE
-+#define PSW_RELEASE_DATE "2026-12-07"
++#define PSW_RELEASE_DATE "2026-12-23"
 +#endif
 +#include <stdio.h>   /* v1.2: snprintf in report_previous_start */
 +#include <ctype.h>
@@ -585,7 +1469,12 @@ index b6e1372..e6ca444 100644
  #include "hv_defeat_0304.h"
  #include "hv_defeat_0506.h"
  #include "hv_defeat_0607.h"
-@@ -13,57 +25,236 @@
+ #include "hv_defeat_1160.h"
++#include "bluetooth.h"
+ #include "config.h"
+ #include "hv_defeat_13xx.h"
+ #include "loader.h"
+@@ -13,57 +26,259 @@
  // files are staged, so it must not exit after that.
  static int fail_after_staging(void) {
    if (PS5_FW_IS_11XX(fw)) {
@@ -663,9 +1552,28 @@ index b6e1372..e6ca444 100644
 +               (unsigned long long)(v[1] >> 20), (unsigned long long)(v[2] >> 20),
 +               (unsigned long long)v[3], t);
 +  }
-+  kwrite64(dmap + 0x111000000ULL, 0);
-+  kwrite64(dmap + 0x111000400ULL, 0);
-+  kwrite64(dmap + 0x111000800ULL, 0);
++  if (b[0] == 0x31544f4f42575350ULL) kwrite64(dmap + 0x111000000ULL, 0);
++  if (g[0] == 0x31474f5250575350ULL) kwrite64(dmap + 0x111000400ULL, 0);
++  if (v[0] == 0x314d415256575350ULL) kwrite64(dmap + 0x111000800ULL, 0);
++  if (PS5_FW_IS_11XX(fw) && env_offset.DATA_CAVE != 0) {
++    uint64_t rcave = ktext + env_offset.DATA_CAVE;
++    uint64_t save_st = kread64(rcave + 0x3000ULL);
++    uint64_t orc[8] = {0}, ext[10] = {0};
++    kread(rcave + 0x440ULL, orc, sizeof(orc));
++    kread(rcave + 0x3400ULL, ext, sizeof(ext));
++    if (save_st != 0 || orc[0] != 0 || orc[4] != 0) {
++      psw_log("previous 11.xx wake state: save=0x%llx mark0=0x%llx mark3=0x%llx chain=0x%llx err=%llu self_cnt=%llu targets=%llu written=%llu verified=%llu self_pa=0x%llx\n",
++              (unsigned long long)save_st, (unsigned long long)orc[0], (unsigned long long)orc[3],
++              (unsigned long long)orc[4], (unsigned long long)ext[0], (unsigned long long)ext[2],
++              (unsigned long long)ext[3], (unsigned long long)ext[8], (unsigned long long)ext[9],
++              (unsigned long long)ext[1]);
++      rescue_log("Previous 11.xx wake state: save=0x%llx mark0=0x%llx mark3=0x%llx chain=0x%llx err=%llu self_cnt=%llu targets=%llu written=%llu verified=%llu self_pa=0x%llx",
++                 (unsigned long long)save_st, (unsigned long long)orc[0], (unsigned long long)orc[3],
++                 (unsigned long long)orc[4], (unsigned long long)ext[0], (unsigned long long)ext[2],
++                 (unsigned long long)ext[3], (unsigned long long)ext[8], (unsigned long long)ext[9],
++                 (unsigned long long)ext[1]);
++    }
++  }
 +}
 +
 +/* v1.3.3: kstuff and etaHEN hook the kernel. After the hypervisor step the next process start ends in a kernel panic
@@ -761,9 +1669,13 @@ index b6e1372..e6ca444 100644
 +    return -1;
 +  }
 +  report_previous_start();
++  /* Only FW 13.60 Fat/Slim (prebuilt stock shellcode_kernel_1360) writes BT handoff directly;
++   * all compiled-shellcode firmwares carry it inside initrd and copy after HV escape. */
++  if (fw == 0x1360 && get_kit_type() != KIT_RETAIL_PRO)
++    stage_bluetooth_pairings_ram(dmap);
 +  /* v1.3 (2026-11-28): PS5 Pro (Viola) full support (4 GiB default VRAM carve-out, UEFI + bc250kmd 13DA/13DC). */
 +  if (get_kit_type() == KIT_RETAIL_PRO)
-+    psw_log("PS5 Pro (Viola) detected - full v1.3 support enabled\n");
++    psw_log("PS5 Pro (Viola) detected - full v1.4 support enabled\n");
    if (fetch_linux(&linux_i)) {
 -    notify("Something went wrong while installing linux files.\n");
 +    rescue_log("FATAL: fetch_linux() failed while staging firmware files");
@@ -830,7 +1742,7 @@ index b6e1372..e6ca444 100644
    enter_rest_mode();
  
    while (1) {
-@@ -73,6 +264,7 @@ int main(void) {
+@@ -73,6 +288,7 @@ int main(void) {
    return 0;
  
  err:
@@ -839,10 +1751,10 @@ index b6e1372..e6ca444 100644
           "your fw is supported.");
    return fail_after_staging();
 diff --git a/source/prepare_resume.c b/source/prepare_resume.c
-index d57b823..7ae38c7 100644
+index d57b823..fb062b5 100644
 --- a/source/prepare_resume.c
 +++ b/source/prepare_resume.c
-@@ -158,23 +158,30 @@ int prepare_resume(void **shellcode_kernel, size_t *shellcode_kernel_len) {
+@@ -158,23 +158,32 @@ int prepare_resume(void **shellcode_kernel, size_t *shellcode_kernel_len) {
  
    const uint8_t *shellcode_src = shellcode_kernel_bin;
    size_t shellcode_len = shellcode_kernel_bin_len;
@@ -870,17 +1782,26 @@ index d57b823..7ae38c7 100644
      return -1;
    if (PS5_FW_IS_11XX(fw) && shellcode_len > 0x5000)
      return -1;
++  if (fw < 0x0800 && shellcode_len > 0x5800)
++    return -1;
 +  psw_log("resume shellcode: %s (%zu bytes)\n", shellcode_name, shellcode_len);
 +  rescue_log("Resume shellcode: %s (%zu bytes)", shellcode_name, shellcode_len);
  
    *shellcode_kernel =
        mmap(NULL, ALIGN_UP(shellcode_len, PAGE_SIZE),
-@@ -261,10 +268,18 @@ uint64_t prepare_sck_args(void) {
+@@ -261,10 +270,28 @@ uint64_t prepare_sck_args(void) {
    if ((PS5_FW_IS_11XX(fw) || PS5_FW_IS_12XX(fw) || fw == 0x1300 ||
         fw == 0x1320 || fw == 0x1340 || fw == 0x1342 || fw == 0x1360) &&
        linux_i.kit_type == KIT_RETAIL_PRO) {
 -    uint64_t pro_base = derive_h() + HV_CODE_OFFSET_PRO;
 +    uint64_t hv_reg = derive_h();
++    if (!hv_reg) {
++      rescue_log("FATAL: derive_h() returned 0 on PS5 Pro (fw=0x%04X, HV_EFI_MAP_ROOT=0x%llx)",
++                 fw, (unsigned long long)env_offset.HV_EFI_MAP_ROOT);
++      notify("PSWloader: could not locate PS5 Pro hypervisor region for firmware %x.%02x.\n",
++             fw >> 8, fw & 0xFF);
++      return 0;
++    }
 +    uint64_t pro_base = hv_reg + HV_CODE_OFFSET_PRO;
      uint64_t hv_offset = pro_base - HV_BASE_REGULAR;
      args.hv_handle_vmexit_pa += hv_offset;
@@ -888,6 +1809,9 @@ index d57b823..7ae38c7 100644
 +    psw_log("PS5 Pro HV remap: hv_region=0x%llx pro_base=0x%llx vmexit_pa=0x%llx cave_pa=0x%llx\n",
 +            (unsigned long long)hv_reg, (unsigned long long)pro_base,
 +            (unsigned long long)args.hv_handle_vmexit_pa, (unsigned long long)args.hv_code_cave_pa);
++    rescue_log("PS5 Pro HV remap: hv_region=0x%llx pro_base=0x%llx vmexit_pa=0x%llx cave_pa=0x%llx",
++               (unsigned long long)hv_reg, (unsigned long long)pro_base,
++               (unsigned long long)args.hv_handle_vmexit_pa, (unsigned long long)args.hv_code_cave_pa);
 +  } else {
 +    psw_log("HV targets: vmexit_pa=0x%llx cave_pa=0x%llx linux_info=0x%llx\n",
 +            (unsigned long long)args.hv_handle_vmexit_pa, (unsigned long long)args.hv_code_cave_pa,
@@ -896,7 +1820,7 @@ index d57b823..7ae38c7 100644
  
    args.linux_info_va = linux_i.linux_info;
 diff --git a/source/utils.c b/source/utils.c
-index 5b8c02e..a906ffa 100644
+index 5b8c02e..87cb613 100644
 --- a/source/utils.c
 +++ b/source/utils.c
 @@ -17,8 +17,8 @@ uint32_t fw;
@@ -910,7 +1834,19 @@ index 5b8c02e..a906ffa 100644
    if (set_offsets())
      return -1;
    if (init_global_vars())
-@@ -199,6 +199,8 @@ int set_offsets(void) {
+@@ -32,8 +32,9 @@ int set_offsets(void) {
+     return -1;
+   /* PS5 Pro units are all 16 GB retail hardware. Their tables are derived
+    * from retail 16 GB images only; devkit-derived (32 GB) offsets must never
+-   * be applied to KIT_RETAIL_PRO. Pro support starts at 11.00. */
+-  if (get_kit_type() == KIT_RETAIL_PRO && fw < 0x1100) {
++   * be applied to KIT_RETAIL_PRO. Pro support starts at 10.00 (10.xx retail
++   * tables carry exact retail build gates and HV_EFI_MAP_ROOT). */
++  if (get_kit_type() == KIT_RETAIL_PRO && fw < 0x1000) {
+     notify("No retail Pro offset table for firmware 0x%04X\n", fw);
+     return -1;
+   }
+@@ -199,6 +200,8 @@ int set_offsets(void) {
      env_offset = off_1360;
      break;
    default:
@@ -919,7 +1855,7 @@ index 5b8c02e..a906ffa 100644
      return -1;
    }
    return 0;
-@@ -363,6 +365,209 @@ void unpin(void) {
+@@ -363,6 +366,229 @@ void unpin(void) {
    cpuset_setaffinity(3, 1, -1, 0x10, (const cpuset_t *)m);
  }
  
@@ -956,19 +1892,39 @@ index 5b8c02e..a906ffa 100644
 +  g_rescue_inited = 1;
 +  g_rescue_count = 0;
 +  for (int u = 0; u < 8 && g_rescue_count < RESCUE_MAX_TARGETS; u++) {
-+    char root[32];
++    char root[32], pdir[48];
++    struct stat st;
 +    snprintf(root, sizeof(root), "/mnt/usb%d", u);
++    int found_this = 0;
++    /* v1.3.4: check /mnt/usbN/PSWLOGS/pswloader.txt first (case-insensitive inside PSWLOGS) */
++    snprintf(pdir, sizeof(pdir), "%s/PSWLOGS", root);
++    DIR *pd = opendir(pdir);
++    if (pd) {
++      struct dirent *ent;
++      while ((ent = readdir(pd)) != NULL) {
++        if (strcasecmp(ent->d_name, "pswloader.txt") == 0) {
++          char full[128];
++          snprintf(full, sizeof(full), "%s/%s", pdir, ent->d_name);
++          if (stat(full, &st) == 0 && S_ISREG(st.st_mode)) {
++            snprintf(g_rescue_paths[g_rescue_count++], sizeof(g_rescue_paths[0]), "%s", full);
++            found_this = 1;
++            break;
++          }
++        }
++      }
++      closedir(pd);
++    }
++    if (found_this || g_rescue_count >= RESCUE_MAX_TARGETS) continue;
++    /* Legacy fallback: /mnt/usbN/pswloader.txt */
 +    DIR *d = opendir(root);
 +    if (!d) continue;
 +    struct dirent *ent;
 +    while ((ent = readdir(d)) != NULL) {
 +      if (strcasecmp(ent->d_name, "pswloader.txt") == 0) {
 +        char full[128];
-+        struct stat st;
 +        snprintf(full, sizeof(full), "%s/%s", root, ent->d_name);
 +        if (stat(full, &st) == 0 && S_ISREG(st.st_mode)) {
-+          snprintf(g_rescue_paths[g_rescue_count], sizeof(g_rescue_paths[0]), "%s", full);
-+          g_rescue_count++;
++          snprintf(g_rescue_paths[g_rescue_count++], sizeof(g_rescue_paths[0]), "%s", full);
 +          break;
 +        }
 +      }
@@ -1077,7 +2033,7 @@ index 5b8c02e..a906ffa 100644
 +    closedir(d);
 +
 +    rescue_log("    Expected PSWloader / Windows files on %s:", root);
-+    rescue_check_file_ci(root, "pswloader.txt", "PSWLOADER.TXT", "pswloader.txt (rescue trigger)");
++    rescue_check_file_ci(root, "PSWLOGS/pswloader.txt", "pswloader.txt", "PSWLOGS/pswloader.txt (rescue log)");
 +    rescue_check_file_ci(root, "PSW/pswloader-upl.bin", "psw/pswloader-upl.bin", "PSW/pswloader-upl.bin");
 +    rescue_check_file_ci(root, "PSW/pswloader-kernel.bin", "psw/pswloader-kernel.bin", "PSW/pswloader-kernel.bin");
 +    rescue_check_file_ci(root, "PSW/vram.txt", "psw/vram.txt", "PSW/vram.txt (optional)");
@@ -1094,7 +2050,7 @@ index 5b8c02e..a906ffa 100644
 +}
 +
 +void psw_log(const char *fmt, ...) {
-+  static const char *const dirs[] = {"/data/pswloader/", "/mnt/usb0/PSW/", "/mnt/usb1/PSW/", "/mnt/usb2/PSW/", "/mnt/usb3/PSW/"};
++  static const char *const dirs[] = {"/data/pswloader/", "/mnt/usb0/PSWLOGS/", "/mnt/usb1/PSWLOGS/", "/mnt/usb2/PSWLOGS/", "/mnt/usb3/PSWLOGS/"};
 +  static int first = 1;
 +  char line[1024], path[96];
 +  struct stat st;
@@ -1129,7 +2085,7 @@ index 5b8c02e..a906ffa 100644
  void notify(const char *fmt, ...) {
    static char buffer[2048];
    va_list args;
-@@ -371,8 +576,20 @@ void notify(const char *fmt, ...) {
+@@ -371,8 +597,20 @@ void notify(const char *fmt, ...) {
    vsnprintf(buffer, sizeof(buffer), fmt, args);
    va_end(args);
  
@@ -1151,3 +2107,46 @@ index 5b8c02e..a906ffa 100644
  }
  
  void notify_internal(uint8_t *msg) {
+@@ -411,28 +649,31 @@ bool sceKernelIsDevKit(void) {
+ }
+ 
+ enum kit_type get_kit_type(void) {
++  static int cached = -1;
++  if (cached >= 0)
++    return (enum kit_type)cached;
+   if (sceKernelGetMainSocId() == 0x840fd0) {
+     notify("PS5 Pro detected\n");
+-    return KIT_RETAIL_PRO;
+-  }
+-  if (sceKernelIsDevKit()) {
++    cached = KIT_RETAIL_PRO;
++  } else if (sceKernelIsDevKit()) {
+     notify("DevKit detected\n");
+-    return KIT_DEVKIT;
+-  }
+-  if (sceKernelIsTestKit()) {
++    cached = KIT_DEVKIT;
++  } else if (sceKernelIsTestKit()) {
+     notify("TestKit detected\n");
+-    return KIT_TESTKIT;
++    cached = KIT_TESTKIT;
++  } else {
++    notify("Retail console detected\n");
++    cached = KIT_RETAIL;
+   }
+-  notify("Retail console detected\n");
+-  return KIT_RETAIL;
++  return (enum kit_type)cached;
+ }
+ 
+ uint64_t alloc_page(void) {
+   void *page = mmap(NULL, PAGE_SIZE, PROT_READ | PROT_WRITE,
+                     MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+ 
+-  // Fault it to force physical allocation
+-  *(uint8_t *)page = 0;
++  // Fault and zero all 16 KiB so every subpage is backed and clean
++  memset(page, 0, PAGE_SIZE);
+ 
+   return vtophys_user((uintptr_t)page);
+ }

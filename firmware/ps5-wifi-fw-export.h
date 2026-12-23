@@ -103,9 +103,11 @@ STATIC EFI_STATUS Ps5ExportWifiFw(EFI_HANDLE Selected) {
       }
       if (!EFI_ERROR(Root->Open(Root, &File, L"\\PS5WIFIFW.BIN", EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE, 0))) {
         UINTN Bytes = Size;
-        (VOID)File->Write(File, &Bytes, (VOID *)(UINTN)Phys);
-        (VOID)File->Flush(File);
-        File->Close(File);
+        EFI_STATUS Wr = File->Write(File, &Bytes, (VOID *)(UINTN)Phys);
+        if (!EFI_ERROR(Wr) && Bytes != Size) Wr = EFI_DEVICE_ERROR;
+        if (!EFI_ERROR(Wr)) Wr = File->Flush(File);
+        if (EFI_ERROR(Wr)) { File->Delete(File); File = NULL; }
+        else File->Close(File);
       }
       Root->Close(Root);
     }

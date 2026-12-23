@@ -96,4 +96,126 @@ UINT64 TestValue(unsigned Index){switch(Index){case 0:return mAvailable;case 1:r
         self.lib.TestInit(1,0);self.lib.TestConvert(1)
         self.assertEqual(self.v(0),0)
 
+@unittest.skipUnless((EDK/'MdePkg/Include/Base.h').exists(),'EDK headers required')
+class WarmTrampolineTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.work=tempfile.TemporaryDirectory();work=Path(cls.work.name)
+        source=HERE/'Ps5PlatformPkg/Library/Ps5ResetSystemLib/Ps5ResetSystemLib.c'
+        (work/'warm.c').write_text('#define PS5_FB_BASE 0\n#include "'+str(source)+'"\n'+r'''
+static EFI_BOOT_SERVICES Bs;
+static EFI_DXE_SERVICES Ds;
+static EFI_RUNTIME_SERVICES Rt;
+EFI_BOOT_SERVICES *gBS=&Bs;
+EFI_DXE_SERVICES *gDS=&Ds;
+EFI_RUNTIME_SERVICES *gRT=&Rt;
+EFI_GUID gEfiEventReadyToBootGuid={0};
+EFI_GUID gEfiEventExitBootServicesGuid={0};
+EFI_GUID gEfiEventVirtualAddressChangeGuid={0};
+EFI_GUID gEfiGlobalVariableGuid={0};
+EFI_GUID gEfiGraphicsOutputProtocolGuid={0};
+VOID *EFIAPI CopyMem(VOID *D,CONST VOID *S,UINTN L){(void)D;(void)S;(void)L;return D;}
+UINT64 EFIAPI AsmReadMsr64(UINT32 I){(void)I;return 0;}
+INTN EFIAPI CompareMem(CONST VOID *A,CONST VOID *B,UINTN L){(void)A;(void)B;(void)L;return 0;}
+VOID *EFIAPI AllocateReservedPages(UINTN P){(void)P;return NULL;}
+VOID *EFIAPI ZeroMem(VOID *B,UINTN L){(void)B;(void)L;return B;}
+UINTN EFIAPI AsmReadCr4(VOID){return 0;}
+VOID EFIAPI AsmReadIdtr(IA32_DESCRIPTOR *D){D->Base=0;D->Limit=0;}
+UINT32 EFIAPI PciExpressRead32(UINTN A){(void)A;return 0xffffffff;}
+UINT16 EFIAPI PciExpressRead16(UINTN A){(void)A;return 0xffff;}
+UINT8 EFIAPI MmioRead8(UINTN A){(void)A;return 0;}
+UINT16 EFIAPI MmioRead16(UINTN A){(void)A;return 0;}
+UINT32 EFIAPI MmioRead32(UINTN A){(void)A;return 0;}
+UINT8 EFIAPI MmioWrite8(UINTN A,UINT8 V){(void)A;return V;}
+UINT16 EFIAPI MmioWrite16(UINTN A,UINT16 V){(void)A;return V;}
+UINT32 EFIAPI MmioWrite32(UINTN A,UINT32 V){(void)A;return V;}
+UINT64 EFIAPI AsmReadTsc(VOID){return 0;}
+VOID EFIAPI AsmWbinvd(VOID){}
+VOID EFIAPI CpuPause(VOID){}
+VOID EFIAPI DisableInterrupts(VOID){}
+UINT32 EFIAPI InterlockedCompareExchange32(volatile UINT32 *V,UINT32 Cmp,UINT32 New){UINT32 Old=*V;if(Old==Cmp)*V=New;return Old;}
+static UINT64 WarmTestVaShift;
+static EFI_STATUS EFIAPI WarmTestConvert(UINTN Flags,VOID **Pointer) {
+  (void)Flags;
+  *Pointer=(VOID*)((UINTN)*Pointer + WarmTestVaShift);
+  return EFI_SUCCESS;
+}
+static UINT64 WarmTestTables[9][512] __attribute__((aligned(4096)));
+UINT64 WarmTestMapVirtual(UINT64 CodePhys, UINT64 CodeLen, UINT64 ParamsPhys, UINT64 Shift) {
+  WarmTestVaShift = Shift;
+  Rt.ConvertPointer = WarmTestConvert;
+  mPrivateRt = &Rt;
+  for (int i = 0; i < 9; i++) {
+    for (int j = 0; j < 512; j++) WarmTestTables[i][j] = 0;
+    mWarmVaTables[i] = WarmTestTables[i];
+  }
+  mWarmPhys = CodePhys;
+  mWarmVa = CodePhys;
+  mWarmCodeLen = CodeLen;
+  mWarmParamsPhys = ParamsPhys;
+  mWarmParams = (PS5_WARM_PARAMS *)(UINTN)ParamsPhys;
+  mWarmReady = TRUE;
+  WarmMapVirtual();
+  if (!mWarmReady) return 0;
+  if (mWarmVa != CodePhys + Shift) return 1;
+  if ((UINT64)(UINTN)mWarmParams != ParamsPhys + Shift) return 2;
+  /* Check both pages are present in mWarmVaTables */
+  UINT64 Va = mWarmVa, PVa = (UINT64)(UINTN)mWarmParams;
+  UINT64 *Pdpt = mWarmVaTables[0];
+  UINT64 E3 = Pdpt[(Va >> 30) & 511]; if (!(E3 & 1)) return 3;
+  UINT64 *Pd = (UINT64 *)(UINTN)(E3 & ~0xFFFULL);
+  UINT64 E2 = Pd[(Va >> 21) & 511]; if (!(E2 & 1)) return 4;
+  UINT64 *Pt = (UINT64 *)(UINTN)(E2 & ~0xFFFULL);
+  if ((Pt[(Va >> 12) & 511] & ~0xFFFULL) != (CodePhys & ~0xFFFULL)) return 5;
+  UINT64 PE3 = Pdpt[(PVa >> 30) & 511]; if (!(PE3 & 1)) return 6;
+  UINT64 *PPd = (UINT64 *)(UINTN)(PE3 & ~0xFFFULL);
+  UINT64 PE2 = PPd[(PVa >> 21) & 511]; if (!(PE2 & 1)) return 7;
+  UINT64 *PPt = (UINT64 *)(UINTN)(PE2 & ~0xFFFULL);
+  if ((PPt[(PVa >> 12) & 511] & ~0xFFFULL) != (ParamsPhys & ~0xFFFULL)) return 8;
+  return 42;
+}
+UINT64 WarmMetric(unsigned Idx){
+  switch(Idx){
+    case 0:return (UINT64)(ps5_warm_tramp_end - ps5_warm_tramp_start);
+    case 1:return (UINT64)sizeof(PS5_WARM_PARAMS);
+    case 2:return (UINT64)(ps5_warm_idt_end - ps5_warm_idt_start);
+    case 3:return (UINT64)(ps5_warm_idt_iret - ps5_warm_idt_start);
+    case 4:return (UINT64)(ps5_warm_idt_gp - ps5_warm_idt_start);
+    case 5:return (UINT64)(ps5_warm_idt_fault - ps5_warm_idt_start);
+    case 6:return (UINT64)OFFSET_OF(PS5_WARM_PARAMS, ParamsPhys);
+    default:return 0;
+  }
+}
+''')
+        lib=work/'warm.so'
+        subprocess.run(['gcc','-shared','-fPIC','-fshort-wchar','-Wall','-Werror','-DPS5_EDK2','-DPS5_WARM_REENTRY','-DMDEPKG_NDEBUG',
+                        '-I'+str(EDK/'MdePkg/Include'),'-I'+str(EDK/'MdePkg/Include/X64'),
+                        '-I'+str(EDK/'MdeModulePkg/Include'),'-I'+str(HERE),str(work/'warm.c'),str(HERE/'icc-power.c'),'-o',str(lib)],check=True)
+        cls.lib=C.CDLL(str(lib));cls.lib.WarmMetric.argtypes=[C.c_uint];cls.lib.WarmMetric.restype=C.c_uint64
+        cls.lib.WarmTestMapVirtual.argtypes=[C.c_uint64,C.c_uint64,C.c_uint64,C.c_uint64];cls.lib.WarmTestMapVirtual.restype=C.c_uint64
+    @classmethod
+    def tearDownClass(cls):cls.work.cleanup()
+    def test_trampoline_and_idt_fit_within_single_pages(self):
+        tramp_len=self.lib.WarmMetric(0)
+        params_size=self.lib.WarmMetric(1)
+        idt_len=self.lib.WarmMetric(2)
+        iret_off=self.lib.WarmMetric(3)
+        gp_off=self.lib.WarmMetric(4)
+        fault_off=self.lib.WarmMetric(5)
+        params_phys_off=self.lib.WarmMetric(6)
+        self.assertGreater(tramp_len, 256)
+        self.assertLessEqual(tramp_len, 4096)
+        self.assertEqual(params_size, 224)
+        self.assertEqual(params_phys_off, 216)
+        self.assertGreater(idt_len, 32)
+        self.assertLessEqual(idt_len, 4096)
+        self.assertLess(iret_off, idt_len)
+        self.assertLess(gp_off, idt_len)
+        self.assertLess(fault_off, idt_len)
+    def test_warm_map_virtual_maps_code_and_params(self):
+        # Same 2 MiB region
+        self.assertEqual(self.lib.WarmTestMapVirtual(0x41001000, 1200, 0x41005000, 0xFFFFF80000000000), 42)
+        # Disjoint 1 GiB regions and code straddling a 4 KiB boundary
+        self.assertEqual(self.lib.WarmTestMapVirtual(0x41001E00, 1200, 0x82005000, 0xFFFFF80000000000), 42)
+
 if __name__=='__main__':unittest.main()

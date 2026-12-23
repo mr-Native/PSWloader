@@ -51,7 +51,10 @@ static inline int ps5_dcn201_dispclk_raise(const struct ps5_dcn201_mmio *io,uint
  if(!want)return 1;
  const unsigned wd=want&0x7f,wp=(want>>24)&0x7f;
  if(!ps5_dentist_divider(wd) || !ps5_dentist_divider(wp))return wd==0x7f||wp==0x7f?-6:-1;
- if((r->pll_req&0x1ff)!=30)return -5;          /* FbMult_int x 100 MHz must be the measured 3 GHz */
+ /* Upstream Linux dcn201_clk_mgr.c defaults dentist_vco_freq_khz to 3000000 kHz (FbMult_int=30) when
+  * CLK4_CLK_PLL_REQ reads 0 (observed on PS5 Pro Viola 1002:13DA where CLK4 counters are gated). */
+ const unsigned fb_mult=r->pll_req&0x1ffu;
+ if(fb_mult!=30u && fb_mult!=0u)return -5;     /* FbMult_int x 100 MHz must be 3 GHz (or gated 0) */
  const unsigned cd=v&0x7f,cp=(v>>24)&0x7f;
  if(cd==0x7f || cp==0x7f)return -6;
  /* larger divider = lower clock; an invalid current DID (0..7) counts as "must set" */
@@ -60,10 +63,23 @@ static inline int ps5_dcn201_dispclk_raise(const struct ps5_dcn201_mmio *io,uint
  if(!need_d && !need_p)return 1;
  if(!write){r->disp_written=need_d;r->dpp_written=need_p;return 0;}
  if(need_d) {
-  if(io->write(io->context,PS5_DENTIST_DISPCLK_CNTL,(v&~0x7fu)|wd))return -2;
-  r->disp_written=1;
-  unsigned i;for(i=0;i<2000;i++){if(io->read(io->context,PS5_DENTIST_DISPCLK_CNTL,&v))return -2;if(v&PS5_DENTIST_DISP_CHG_DONE)break;io->delay_us(io->context,50);}
-  if(i==2000)return -3;
+  unsigned cur=cd,steps=0;
+  while(!ps5_dentist_divider(cur) || ps5_dentist_divider(cur)>ps5_dentist_divider(wd)) {
+   /* GitHub #132: step DISPCLK up in <=4-DID rungs (like DPPCLK) instead of jumping 2x in one write
+    * (e.g. 600 MHz 0x14 -> 1200 MHz 0x0A for 4K@120Hz FRL on PS5 / PS5 Pro Viola). */
+   unsigned next=(!ps5_dentist_divider(cur) || ps5_dentist_divider(cur)>ps5_dentist_divider(PS5_DPP_LADDER_FIRST))?PS5_DPP_LADDER_FIRST:
+                 (cur>=wd+PS5_DPP_LADDER_STEP?cur-PS5_DPP_LADDER_STEP:wd);
+   if(ps5_dentist_divider(next)<ps5_dentist_divider(wd))next=wd;
+   if(io->read(io->context,PS5_DENTIST_DISPCLK_CNTL,&v))return -2;
+   if(io->write(io->context,PS5_DENTIST_DISPCLK_CNTL,(v&~0x7fu)|next))return -2;
+   unsigned i;
+   for(i=0;i<2000;i++){if(io->read(io->context,PS5_DENTIST_DISPCLK_CNTL,&v))return -2;if(v&PS5_DENTIST_DISP_CHG_DONE)break;io->delay_us(io->context,50);}
+   if(i==2000)return -3;
+   io->delay_us(io->context,1000);
+   cur=next;steps++;
+   if(steps>32)return -3;
+  }
+  r->disp_written=steps;
  }
  if(need_p) {
   unsigned cur=cp,steps=0;

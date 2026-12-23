@@ -8,6 +8,8 @@ foreach ($f in $Files) {
   $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Register-Task' }, $true) | ForEach-Object {
     $c = @($_.CommandElements).Count; if ($c -lt 5) { "REGTASK $f :$($_.Extent.StartLineNumber) args=$($c - 1)" } }
   foreach ($k in $t) {
+    if ($k.Kind -eq 'Number' -and $k.Text -match '^0[xX][0-9a-fA-F]+[uUlL]+$') {
+      "PS51HEX $f :$($k.Extent.StartLineNumber): $($k.Text) (Windows PowerShell 5.1 rejects U/UL hex suffixes; use [uint64]'0x...')" }
     if ($k.Kind -ne 'Comment' -or $k.Text -match '^<#') { continue }
     $c = $k.Text
     if ($c -match ';\s*\$[A-Za-z_]\w*\s*=\s*[\[\(\$@''"]' -or $c -match '\)\s+\$[a-z]\w*\s+\$[a-z]\w*\s*$') {

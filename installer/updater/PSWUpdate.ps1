@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   PSWloader Version-Independent System Updater Engine.
 .DESCRIPTION
@@ -75,6 +75,33 @@ function Set-Ps5PwrImageAtBoot([string]$StagedSys, [string]$NewVer = '') {
     if (-not $hit) { return $null }
     $img = '\SystemRoot\System32\DriverStore\FileRepository\' + $hit.Directory.Name + '\ps5pwr.sys'
     Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr' -Name ImagePath -Value $img -Type ExpandString -ErrorAction Stop
+    Remove-Item -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\StartOverride' -Recurse -Force -ErrorAction SilentlyContinue
+    return $img
+}
+function Set-Ps5BtxImageAtBoot([string]$StagedSys, [string]$NewVer = '') {
+    $want = (Get-FileHash -LiteralPath $StagedSys -Algorithm SHA256).Hash
+    $repo = "$env:SystemRoot\System32\DriverStore\FileRepository"
+    $hit = Get-ChildItem "$repo\ps5btx.inf_amd64_*\ps5btx.sys" -ErrorAction SilentlyContinue |
+        Where-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash -eq $want } | Select-Object -First 1
+    if (-not $hit -and $NewVer) {
+        $hit = Get-ChildItem "$repo\ps5btx.inf_amd64_*\ps5btx.inf" -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending |
+            Where-Object { (Select-String -LiteralPath $_.FullName -Pattern "^\s*DriverVer\s*=\s*[^,]+,\s*$([regex]::Escape($NewVer))\b" -Quiet) } |
+            ForEach-Object { Get-Item (Join-Path $_.DirectoryName 'ps5btx.sys') -ErrorAction SilentlyContinue } |
+            Select-Object -First 1
+    }
+    if (-not $hit) { return $null }
+    $img = '\SystemRoot\System32\DriverStore\FileRepository\' + $hit.Directory.Name + '\ps5btx.sys'
+    $svcPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5btx'
+    Set-ItemProperty -LiteralPath $svcPath -Name ImagePath -Value $img -Type ExpandString -ErrorAction Stop
+    Remove-Item -LiteralPath "$svcPath\StartOverride" -Recurse -Force -ErrorAction SilentlyContinue
+    $drvDir = "$env:SystemRoot\System32\drivers"
+    foreach ($fw in @(Get-ChildItem -LiteralPath $hit.Directory.FullName -Filter 'BT_RAM_CODE_*.bin' -File -ErrorAction SilentlyContinue)) {
+        $dst = Join-Path $drvDir $fw.Name
+        if (-not (Test-Path -LiteralPath $dst) -or (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $fw.FullName -Algorithm SHA256).Hash) {
+            Copy-Item -LiteralPath $fw.FullName -Destination $dst -Force -ErrorAction SilentlyContinue
+        }
+    }
     return $img
 }
 function Set-ReinstallAtBoot([string]$InstanceId) {
@@ -140,9 +167,14 @@ function Mount-PswEsps {
     $sysDisk = try { (Get-Partition -DriveLetter $env:SystemDrive[0] -ErrorAction Stop).DiskNumber } catch { -1 }
     $esps = @(Get-Partition -ErrorAction SilentlyContinue | Where-Object { [string]$_.GptType -eq '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' -or $_.IsSystem })
     foreach ($p in $esps) {
-        $root = $null; $temp = $false
-        if ($p.DriveLetter -and $p.DriveLetter -ne [char]0 -and (Test-Path "$($p.DriveLetter):\")) { $root = "$($p.DriveLetter):" }
-        else {
+        $root = $null; $temp = $false; $isVolGuid = $false
+        $volGuid = ($p.AccessPaths | Where-Object { $_ -like '\\?\Volume{*' } | Select-Object -First 1)
+        if ($volGuid) {
+            $vgRoot = $volGuid.TrimEnd('\')
+            if (Test-Path -LiteralPath "$vgRoot\") { $root = $vgRoot; $isVolGuid = $true }
+        }
+        if (-not $root -and $p.DriveLetter -and $p.DriveLetter -ne [char]0 -and (Test-Path "$($p.DriveLetter):\")) { $root = "$($p.DriveLetter):" }
+        if (-not $root) {
             foreach ($c in [char[]]'SRQPONMLKJIHGT') {
                 if (Test-Path "${c}:\") { continue }
                 try { Add-PartitionAccessPath -DiskNumber $p.DiskNumber -PartitionNumber $p.PartitionNumber -AccessPath "${c}:\" -ErrorAction Stop; Start-Sleep -Milliseconds 300 } catch { break }
@@ -151,12 +183,12 @@ function Mount-PswEsps {
             }
         }
         if (-not $root) { continue }
-        $mine = (Test-Path "$root\PS5UEFI.CFG") -or (Test-Path "$root\PSWloader") -or
-                (($p.DiskNumber -eq $sysDisk) -and (Test-Path "$root\EFI\Microsoft\Boot\bootmgfw.efi"))
-        $e = @{ Root = $root; Temp = $temp; Disk = $p.DiskNumber; Part = $p.PartitionNumber }
+        $mine = (Test-Path -LiteralPath "$root\PS5UEFI.CFG") -or (Test-Path -LiteralPath "$root\PSWloader") -or
+                (($p.DiskNumber -eq $sysDisk) -and (Test-Path -LiteralPath "$root\EFI\Microsoft\Boot\bootmgfw.efi"))
+        $e = @{ Root = $root; Temp = $temp; Disk = $p.DiskNumber; Part = $p.PartitionNumber; VolGuid = $isVolGuid }
         if ($mine) { $out += $e } else { Dismount-PswEsp $e }
     }
-    if (-not $out.Count) {   # the old way as the fallback: mountvol /S (the boot ESP), when no partition could be given a letter
+    if (-not $out.Count) {   # the old way as the fallback: mountvol /S (the boot ESP), when no partition could be accessed
         $m = Mount-Esp
         if ($m) { $out += @{ Root = $m.Root; Temp = $false; Disk = -1; Part = -1; Legacy = $m } }
     }
@@ -181,6 +213,7 @@ function Save-Result([string]$Status, [string]$TargetVer) {
 $TargetVersion = 'unknown'
 $MinInstalled = ''   # v1.3.1: oldest installed version this package updates (v1.3 needed a new installation: Secure Boot + CKS)
 $MinFirmware = ''   # v1.1: firmware revision this release needs (PSWUpdateCheck warns at sign-in when an older one runs)
+$PayloadChanged = $false; $ElfReqRev = ''; $ElfReqVer = ''
 $VersionJsonPath = Join-Path $PayloadDir 'version.json'
 if (Test-Path $VersionJsonPath) {
     try {
@@ -188,6 +221,9 @@ if (Test-Path $VersionJsonPath) {
         if ($vj.version) { $TargetVersion = [string]$vj.version }
         if ($vj.minFirmware) { $MinFirmware = [string]$vj.minFirmware }
         if ($vj.minInstalled) { $MinInstalled = [string]$vj.minInstalled }
+        if ($vj.payloadChanged) { $PayloadChanged = [bool]$vj.payloadChanged }
+        if ($vj.elfRequiredRev) { $ElfReqRev = [string]$vj.elfRequiredRev }
+        if ($vj.elfRequiredVersion) { $ElfReqVer = [string]$vj.elfRequiredVersion }
     } catch {
         LogWarn "Could not parse payload\version.json: $_"
     }
@@ -195,11 +231,24 @@ if (Test-Path $VersionJsonPath) {
 
 # Read previously installed version if present
 $PrevVersion = 'pre-1.0.3 (untracked)'
+$PrevElfReqRev = ''; $PrevElfReqVer = ''
 $InstalledVersionPath = Join-Path $DataDir 'version.json'
+$SetupFallbackVersionPath = Join-Path $env:SystemDrive 'PSWSetup\payload\version.json'
+$VersionReadFrom = ''
 if (Test-Path $InstalledVersionPath) {
+    $VersionReadFrom = $InstalledVersionPath
+} elseif (Test-Path $SetupFallbackVersionPath) {
+    $VersionReadFrom = $SetupFallbackVersionPath
+}
+if ($VersionReadFrom) {
     try {
-        $iv = Get-Content -Path $InstalledVersionPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $iv = Get-Content -Path $VersionReadFrom -Raw -ErrorAction Stop | ConvertFrom-Json
         if ($iv.version) { $PrevVersion = [string]$iv.version }
+        if ($iv.elfRequiredRev) { $PrevElfReqRev = [string]$iv.elfRequiredRev }
+        if ($iv.elfRequiredVersion) { $PrevElfReqVer = [string]$iv.elfRequiredVersion }
+        if ($VersionReadFrom -eq $SetupFallbackVersionPath) {
+            LogInfo "Recovered version from incomplete Setup staging (C:\PSWSetup\payload\version.json): $PrevVersion"
+        }
     } catch {}
 }
 
@@ -221,13 +270,24 @@ function Compare-PswVersion([string]$A, [string]$B) {   # -1 / 0 / 1, $null when
     $p = foreach ($v in $A, $B) {
         [void]($v -match $re)
         $n = @($Matches[1].Split('.') | ForEach-Object { [int]$_ }); while ($n.Count -lt 3) { $n += 0 }
+        if ($n.Count -eq 3 -and $n[0] -eq 1 -and $n[1] -eq 3 -and $n[2] -eq 31) { $n = @(1, 3, 3, 1) }   # historical hotfix 1.3.3.1
         , @($n, $Matches[2]) }
     for ($i = 0; $i -lt [Math]::Max($p[0][0].Count, $p[1][0].Count); $i++) {
         $x = if ($i -lt $p[0][0].Count) { $p[0][0][$i] } else { 0 }; $y = if ($i -lt $p[1][0].Count) { $p[1][0][$i] } else { 0 }
         if ($x -ne $y) { return [Math]::Sign($x - $y) } }
     if ($p[0][1] -eq $p[1][1]) { return 0 }
+    if ($A -eq 'v1.4-PRE1' -and $B -match '^v1\.4-PRE1-rev\d+$') { return 1 }
+    if ($B -eq 'v1.4-PRE1' -and $A -match '^v1\.4-PRE1-rev\d+$') { return -1 }
     if (-not $p[0][1]) { return 1 }; if (-not $p[1][1]) { return -1 }
-    return [Math]::Sign([string]::CompareOrdinal($p[0][1], $p[1][1]))
+    # rev1: natural pre-release ordering (beta-r10 > beta-r9, beta-rev2 > beta-rev1)
+    $ma = [regex]::Matches($p[0][1], '\d+|\D+'); $mb = [regex]::Matches($p[1][1], '\d+|\D+')
+    for ($i = 0; $i -lt [Math]::Max($ma.Count, $mb.Count); $i++) {
+      if ($i -ge $ma.Count) { return -1 }; if ($i -ge $mb.Count) { return 1 }
+      $ta = $ma[$i].Value; $tb = $mb[$i].Value
+      if ($ta -match '^\d+$' -and $tb -match '^\d+$') { $na = [int64]$ta; $nb = [int64]$tb; if ($na -ne $nb) { return [Math]::Sign($na - $nb) } }
+      elseif ($ta -ne $tb) { return [Math]::Sign([string]::Compare($ta, $tb, [StringComparison]::OrdinalIgnoreCase)) }
+    }
+    return 0
 }
 $VerCmp = Compare-PswVersion $TargetVersion $PrevVersion
 if ($null -ne $VerCmp -and $VerCmp -lt 0) {
@@ -277,6 +337,12 @@ if (Test-Path $CertsDir) {
     foreach ($cf in $certFiles) {
         try {
             $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($cf.FullName)
+            if ((Get-Date) -lt $cert.NotBefore.AddHours(1)) {
+                try {
+                    Set-Date -Date $cert.NotBefore.AddHours(1) -ErrorAction Stop | Out-Null
+                    LogOk "Advanced system clock past $($cf.Name) NotBefore ($($cert.NotBefore.ToString('s')))"
+                } catch { }
+            }
             foreach ($storeName in @('Root', 'TrustedPublisher')) {
                 $store = New-Object System.Security.Cryptography.X509Certificates.X509Store($storeName, 'LocalMachine')
                 $store.Open('ReadWrite')
@@ -337,6 +403,12 @@ try {
         if (-not (Test-Path $r[0])) { New-Item -Path $r[0] -Force | Out-Null }
         New-ItemProperty -Path $r[0] -Name $r[1] -Value $r[2] -PropertyType DWord -Force | Out-Null
     }
+    # Sync DesktopRouter\DwmUseDxvk into bc250kmd\Parameters if explicitly set (absent = DXVK + MPO3 default)
+    $dwmDxvk = (Get-ItemProperty 'HKLM:\SOFTWARE\amdgpu-wddm\DesktopRouter' -Name 'DwmUseDxvk' -ErrorAction SilentlyContinue).DwmUseDxvk
+    if ($null -ne $dwmDxvk) {
+        if (-not (Test-Path "$cs\Services\bc250kmd\Parameters")) { New-Item -Path "$cs\Services\bc250kmd\Parameters" -Force | Out-Null }
+        New-ItemProperty -Path "$cs\Services\bc250kmd\Parameters" -Name 'DwmUseDxvk' -Value ([int]$dwmDxvk) -PropertyType DWord -Force | Out-Null
+    }
     # v1.3.3: clear legacy DirectFlipFront=0 so bc250d3d_router uses its native D3D11_1 DirectFlip front (absent = on)
     if ((Get-ItemProperty 'HKLM:\SOFTWARE\amdgpu-wddm\DesktopRouter' -Name 'DirectFlipFront' -ErrorAction SilentlyContinue).DirectFlipFront -eq 0) {
         Remove-ItemProperty -Path 'HKLM:\SOFTWARE\amdgpu-wddm\DesktopRouter' -Name 'DirectFlipFront' -ErrorAction SilentlyContinue
@@ -379,6 +451,46 @@ if (Test-Path $VcrtDir) {
 }
 
 # 3. Install / update all drivers in payload\drivers\*
+# Clean up any leftover device-local signing private keys first
+try {
+    foreach ($lc in @(Get-ChildItem Cert:\LocalMachine\My -ErrorAction SilentlyContinue | Where-Object { $_.Subject -like 'CN=PS5 Windows Setup local driver signing*' })) {
+        Remove-Item -LiteralPath "Cert:\LocalMachine\My\$($lc.Thumbprint)" -DeleteKey -ErrorAction SilentlyContinue
+    }
+} catch { }
+
+# Detect stale DriverStore packages signed with the device-local fallback cert ("PS5 Windows Setup local driver signing")
+# so they are ALWAYS replaced with CKS-signed packages even when driver .sys hashes match (#113)
+$localSignedOems = @{}
+try {
+    $catRoot = Join-Path $env:SystemRoot 'System32\catroot\{F750E6C3-38EE-11D1-85E5-00C04FC295EE}'
+    $pnpEnumTxt = ((& "$env:SystemRoot\System32\pnputil.exe" /enum-drivers 2>$null) -join "`n")
+    if ($pnpEnumTxt) {
+        foreach ($blk in ($pnpEnumTxt -split '\s*(?:Published Name|Ver(?:|ö|o)ffentlichter Name)\s*:')) {
+            $oem = ''; $orig = ''; $signer = ''
+            if ($blk -match '^\s*(oem\d+\.inf)\b') { $oem = $Matches[1].ToLower() }
+            elseif ($blk -match '\b(oem\d+\.inf)\b') { $oem = $Matches[1].ToLower() }
+            if ($blk -match '(?im)^\s*(?:Original Name|Originalname)\s*:\s*(\S+)') { $orig = $Matches[1].ToLower() }
+            if ($blk -match '(?im)^\s*(?:Signer Name|Name des Signaturgebers)\s*:\s*(.+)$') { $signer = $Matches[1].Trim() }
+            if (-not $oem -or -not $orig) { continue }
+            $isLocalCat = ($signer -match 'local driver signing')
+            if (-not $isLocalCat) {
+                $catFile = Join-Path $catRoot ([IO.Path]::ChangeExtension($oem, '.cat'))
+                if (Test-Path -LiteralPath $catFile) {
+                    $sig = Get-AuthenticodeSignature -LiteralPath $catFile -ErrorAction SilentlyContinue
+                    if ($sig -and $sig.SignerCertificate -and $sig.SignerCertificate.Subject -match 'local driver signing') { $isLocalCat = $true }
+                }
+            }
+            if ($isLocalCat) {
+                if (-not $localSignedOems.ContainsKey($orig)) { $localSignedOems[$orig] = New-Object System.Collections.Generic.List[string] }
+                if (-not ($localSignedOems[$orig] -contains $oem)) { $localSignedOems[$orig].Add($oem) }
+            }
+        }
+    }
+} catch { }
+if ($localSignedOems.Count -gt 0) {
+    LogInfo ("Detected device-local fallback driver catalog(s) to replace with CKS-signed packages: " + (($localSignedOems.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value -join ',')" }) -join '; '))
+}
+
 $DriversDir = Join-Path $PayloadDir 'drivers'
 if (Test-Path $DriversDir) {
     LogInfo "Step 2/5: Updating PSWloader drivers..."
@@ -389,9 +501,14 @@ if (Test-Path $DriversDir) {
         $dn = if ($DriverNames.ContainsKey($inf.Name.ToLower())) { $DriverNames[$inf.Name.ToLower()] } else { "driver $($inf.BaseName)" }
         Progress (20 + [int](50 * $di / [Math]::Max(1, $infs.Count))) "Installing the $dn"; $di++
         $rel = $inf.FullName.Substring($DriversDir.Length).TrimStart('\')
-        LogInfo "  Installing driver: $rel"
+        $infLower = $inf.Name.ToLower()
+        $hasLocalCat = $localSignedOems.ContainsKey($infLower) -and $localSignedOems[$infLower].Count -gt 0
+        if ($hasLocalCat) { LogInfo "  Installing driver: $rel (replacing stale local-signed catalog $($localSignedOems[$infLower] -join ', '))" }
+        else { LogInfo "  Installing driver: $rel" }
         $pwrDevs = @()
         $pwrUnbound = @()
+        $btxDevs = @()
+        $btxUnbound = @()
         if ($inf.Name -ieq 'ps5pwr.inf') {
             $all9107 = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue |
                 Where-Object { @($_.HardwareID) -like 'PCI\VEN_104D&DEV_9107*' })
@@ -403,47 +520,150 @@ if (Test-Path $DriversDir) {
             $img = [string](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr' -Name ImagePath -ErrorAction SilentlyContinue).ImagePath
             $imgFile = $img -replace '^\\SystemRoot', $env:SystemRoot
             $same = (Test-Path -LiteralPath $imgFile) -and ((Get-FileHash -LiteralPath $imgFile).Hash -eq (Get-FileHash -LiteralPath (Join-Path $inf.DirectoryName 'ps5pwr.sys')).Hash)
-            if ($pwrDevs.Count -and -not $pwrUnbound.Count -and $same) { LogInfo "  ps5pwr: the loaded driver file is this package's - nothing to do"; $script:DriversUpToDate++; continue }
+            if ($pwrDevs.Count -and -not $pwrUnbound.Count -and $same -and -not $hasLocalCat) { LogInfo "  ps5pwr: the loaded driver file is this package's - nothing to do"; $script:DriversUpToDate++; continue }
         }
-        # v1.1: the GPU driver too is only staged and put in at the next start (ConfigFlags 0x20) when bc250kmd already runs -
-        # a live display driver swap can keep pnputil busy or leave the screen dark (staged + one restart loads it
-        # with HDMI audio on). Unlike ps5pwr one restart is enough.
+        if ($inf.Name -ieq 'ps5btx.inf') {
+            $all9108 = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue |
+                Where-Object { @($_.HardwareID) -like 'PCI\VEN_104D&DEV_9108*' })
+            $btxDevs = @($all9108 | Where-Object { $_.Service -eq 'ps5btx' })
+            $btxUnbound = @($all9108 | Where-Object { $_.Service -ne 'ps5btx' })
+            $img = [string](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5btx' -Name ImagePath -ErrorAction SilentlyContinue).ImagePath
+            $imgFile = if ($img) {
+                $t = $img -replace '^\\\?\?\\', '' -replace '^\\SystemRoot', $env:SystemRoot
+                if ($t -match '^System32\\') { Join-Path $env:SystemRoot $t } else { $t }
+            } else { '' }
+            $srcBtx = Join-Path $inf.DirectoryName 'ps5btx.sys'
+            $same = ($imgFile -and (Test-Path -LiteralPath $imgFile) -and (Test-Path -LiteralPath $srcBtx) -and ((Get-FileHash -LiteralPath $imgFile).Hash -eq (Get-FileHash -LiteralPath $srcBtx).Hash))
+            if ($btxDevs.Count -and -not $btxUnbound.Count -and $same -and -not $hasLocalCat) { LogInfo "  ps5btx: the loaded driver file is this package's - nothing to do"; $script:DriversUpToDate++; continue }
+        }
+        # v1.1 / v1.3.4-beta-r3 (#84): a bound GPU driver NEVER gets live 'pnputil /install' - not even when the
+        # DriverVer number matches (a fresher build date or .cat timestamp still triggers a live bc250kmd unload/reload
+        # which freezes the display while PSWUpdateScreen holds input hooks). If bc250kmd.sys + UMDs + version all match
+        # the loaded package, skip pnputil completely; otherwise stage-only (/add-driver) + ConfigFlags 0x20 at next boot.
         $gpuDevs = @()
+        $deferredDevs = @()
         if ($inf.Name -ieq 'ps5gpu.inf') {
             $newVer = ((Select-String -Path $inf.FullName -Pattern '^\s*DriverVer\s*=\s*[^,]+,\s*([0-9.]+)' | Select-Object -First 1).Matches.Groups[1].Value)
-            $umdChanged = $false
-            try {
-                $curInf = (Get-CimInstance Win32_PnPSignedDriver -ErrorAction SilentlyContinue | Where-Object { $_.DeviceID -like 'PCI\VEN_1002&DEV_13*' } | Select-Object -First 1).InfName
-                if ($curInf) {
-                    $drvRepo = Get-ChildItem "$env:SystemRoot\System32\DriverStore\FileRepository\ps5gpu.inf_amd64_*" -Directory -ErrorAction SilentlyContinue |
-                        Sort-Object LastWriteTime -Descending | Select-Object -First 1
-                    if ($drvRepo) {
-                        foreach ($uRel in @('desktop\bc250d3d_router.dll', 'd3d11\amdgpu_wddm_d3d11.dll', 'd3d12\amdgpu_wddm_d3d12.dll')) {
-                            $sU = Join-Path $inf.DirectoryName $uRel; $dU = Join-Path $drvRepo.FullName $uRel
-                            if ((Test-Path -LiteralPath $sU) -and (-not (Test-Path -LiteralPath $dU) -or (Get-FileHash -LiteralPath $sU).Hash -ne (Get-FileHash -LiteralPath $dU).Hash)) {
-                                $umdChanged = $true; break
-                            }
-                        }
+            $allGpu = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue |
+                Where-Object { $_.Service -eq 'bc250kmd' -and @($_.HardwareID) -like 'PCI\VEN_1002&DEV_13*' })
+            if ($allGpu.Count) {
+                $gpuChanged = $hasLocalCat
+                $kImg = [string](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd' -Name ImagePath -ErrorAction SilentlyContinue).ImagePath
+                $kImgFile = $kImg -replace '^\\SystemRoot', $env:SystemRoot
+                $srcKmd = Join-Path $inf.DirectoryName 'bc250kmd.sys'
+                if (-not $gpuChanged -and (-not (Test-Path -LiteralPath $kImgFile) -or (Get-FileHash -LiteralPath $kImgFile).Hash -ne (Get-FileHash -LiteralPath $srcKmd).Hash)) {
+                    $gpuChanged = $true
+                }
+                if (-not $gpuChanged) {
+                    $infCat = ((Select-String -Path $inf.FullName -Pattern 'CatalogId,0x00000000,"([0-9a-f]{64})"' | Select-Object -First 1).Matches.Groups[1].Value)
+                    $curCat = [string](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters\DefaultsV2' -Name CatalogId -ErrorAction SilentlyContinue).CatalogId
+                    if ($infCat -and $curCat -ne $infCat) { $gpuChanged = $true }
+                }
+                if (-not $gpuChanged) {
+                    foreach ($gd in $allGpu) {
+                        if ($gd.Status -ne 'OK' -or ($gd | Get-PnpDeviceProperty DEVPKEY_Device_DriverVersion -ErrorAction SilentlyContinue).Data -ne $newVer) { $gpuChanged = $true; break }
                     }
                 }
-            } catch { }
-            $gpuDevs = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue |
-                Where-Object { $_.Service -eq 'bc250kmd' -and @($_.HardwareID) -like 'PCI\VEN_1002&DEV_13*' } |
-                Where-Object { $umdChanged -or (($_ | Get-PnpDeviceProperty DEVPKEY_Device_DriverVersion -ErrorAction SilentlyContinue).Data -ne $newVer) })
+                if (-not $gpuChanged) {
+                    try {
+                        $drvRepo = $null
+                        foreach ($ck in @(Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\000*' -ErrorAction SilentlyContinue)) {
+                            $umdVal = ((Get-ItemProperty -LiteralPath $ck.PSPath -Name UserModeDriverName -ErrorAction SilentlyContinue).UserModeDriverName -join ';')
+                            if ($umdVal -match '(ps5gpu\.inf_amd64_[0-9a-f]+)') {
+                                $cand = Join-Path "$env:SystemRoot\System32\DriverStore\FileRepository" $Matches[1]
+                                if (Test-Path -LiteralPath $cand) { $drvRepo = Get-Item -LiteralPath $cand; break }
+                            }
+                        }
+                        if (-not $drvRepo) {
+                            $drvRepo = Get-ChildItem "$env:SystemRoot\System32\DriverStore\FileRepository\ps5gpu.inf_amd64_*" -Directory -ErrorAction SilentlyContinue |
+                                Sort-Object LastWriteTime -Descending | Select-Object -First 1
+                        }
+                        if (-not $drvRepo) {
+                            $gpuChanged = $true
+                        } else {
+                            $pkgBaseLen = $inf.DirectoryName.TrimEnd('\').Length + 1
+                            foreach ($sFile in @(Get-ChildItem -LiteralPath $inf.DirectoryName -Recurse -File -Filter '*.dll' -ErrorAction SilentlyContinue)) {
+                                $uRel = $sFile.FullName.Substring($pkgBaseLen)
+                                $dU = Join-Path $drvRepo.FullName $uRel
+                                if (-not (Test-Path -LiteralPath $dU) -or (Get-FileHash -LiteralPath $sFile.FullName).Hash -ne (Get-FileHash -LiteralPath $dU).Hash) {
+                                    $gpuChanged = $true; break
+                                }
+                            }
+                        }
+                    } catch { $gpuChanged = $true }
+                }
+                if (-not $gpuChanged) {
+                    LogInfo "  ps5gpu: the loaded GPU driver and UMDs already match this package - nothing to do"
+                    $script:DriversUpToDate++; continue
+                }
+                $gpuDevs = $allGpu
+            }
         }
-        $pnpArgs = if ($pwrDevs.Count -or $pwrUnbound.Count -or $gpuDevs.Count) { "/add-driver `"$($inf.FullName)`"" } else { "/add-driver `"$($inf.FullName)`" /install" }
+        # v1.3.4-beta-r3 (#84): bound PS5 storage/network/BT drivers (ps5m2flt, ps5nvmsi, ps5wifi, ps5gbe, ps5btx) also
+        # never get live 'pnputil /install' - a newly signed .cat timestamp can restart the boot NVMe filter or IW620
+        # DMA live and freeze the update. Skip when the loaded .sys matches (unless local-signed), else stage + reinstall at next boot.
+        $ps5SafeMap = @{
+            'ps5wifi.inf'  = @('ps5wifi',  'ps5wifi.sys')
+            'ps5gbe.inf'   = @('ps5gbe',   'ps5gbe.sys')
+            'ps5m2flt.inf' = @('ps5m2flt', 'ps5m2flt.sys')
+            'ps5nvmsi.inf' = @('ps5nvmsi', 'ps5nvmsi.sys')
+        }
+        if ($ps5SafeMap.ContainsKey($infLower)) {
+            $sName = $ps5SafeMap[$infLower][0]; $sFile = $ps5SafeMap[$infLower][1]
+            $srcSys = Join-Path $inf.DirectoryName $sFile
+            $sImg = [string](Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$sName" -Name ImagePath -ErrorAction SilentlyContinue).ImagePath
+            $sImgFile = if ($sImg) {
+                $t = $sImg -replace '^\\\?\?\\', '' -replace '^\\SystemRoot', $env:SystemRoot
+                if ($t -match '^System32\\') { Join-Path $env:SystemRoot $t } else { $t }
+            } else { '' }
+            if ($sImgFile -and (Test-Path -LiteralPath $sImgFile) -and (Test-Path -LiteralPath $srcSys)) {
+                $sameSys = ((Get-FileHash -LiteralPath $sImgFile).Hash -eq (Get-FileHash -LiteralPath $srcSys).Hash)
+                if ($sameSys -and -not $hasLocalCat) {
+                    LogInfo "  $sName`: the loaded driver file is this package's - nothing to do"
+                    $script:DriversUpToDate++; continue
+                }
+                $bound = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.Service -eq $sName })
+                if ($bound.Count -or $sName -eq 'ps5m2flt' -or $sName -eq 'ps5nvmsi' -or $hasLocalCat) {
+                    $deferredDevs = $bound
+                }
+            } elseif ($hasLocalCat) {
+                $deferredDevs = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.Service -eq $sName })
+            }
+        }
+        if ($hasLocalCat -and -not $deferredDevs.Count -and $infLower -in @('mtkwl6ex.inf', 'mtkwecx.inf')) {
+            $mSvc = if ($infLower -eq 'mtkwecx.inf') { 'mtkwecx' } else { 'mtkwlex' }
+            $deferredDevs = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.Service -eq $mSvc })
+        }
+        # Delete stale locally-signed oem*.inf BEFORE adding the CKS-signed package so Windows PnP does not deduplicate against an identical .inf/.sys and keep the local catalog (#130)
+        if ($hasLocalCat) {
+            $canUninst = $infLower -in @('ps5gbe.inf', 'ps5wifi.inf', 'mtkwl6ex.inf', 'mtkwecx.inf')
+            foreach ($oldOem in $localSignedOems[$infLower]) {
+                $delArgs = if ($canUninst) { "/delete-driver $oldOem /uninstall /force" } else { "/delete-driver $oldOem /force" }
+                try {
+                    $dp = Start-Process -FilePath "$env:SystemRoot\System32\pnputil.exe" -ArgumentList $delArgs -NoNewWindow -PassThru
+                    $null = $dp.Handle
+                    if ($dp.WaitForExit(60000)) { $dp.WaitForExit() } else { try { $dp.Kill() } catch { } }
+                    LogOk "  Removed stale local-signed package $oldOem before installing $infLower (exit $($dp.ExitCode))"
+                } catch {
+                    LogWarn "  Could not delete stale package $oldOem : $_"
+                }
+            }
+        }
+        $deferLive = ($pwrDevs.Count -gt 0 -or $pwrUnbound.Count -gt 0 -or $btxDevs.Count -gt 0 -or $btxUnbound.Count -gt 0 -or $gpuDevs.Count -gt 0 -or $deferredDevs.Count -gt 0 -or ($hasLocalCat -and $infLower -in @('ps5pwr.inf','ps5btx.inf','ps5gpu.inf','ps5m2flt.inf','ps5nvmsi.inf','ps5cmos.inf')) -or ($ps5SafeMap.ContainsKey($infLower) -and ($infLower -eq 'ps5m2flt.inf' -or $infLower -eq 'ps5nvmsi.inf') -and (Test-Path "HKLM:\SYSTEM\CurrentControlSet\Services\$($ps5SafeMap[$infLower][0])")))
+        $pnpArgs = if ($deferLive) { "/add-driver `"$($inf.FullName)`"" } else { "/add-driver `"$($inf.FullName)`" /install" }
         $p = Start-Process -FilePath "$env:SystemRoot\System32\pnputil.exe" `
             -ArgumentList $pnpArgs `
             -NoNewWindow -PassThru `
             -RedirectStandardOutput "$env:TEMP\pswupd-pnp-out.txt" `
             -RedirectStandardError "$env:TEMP\pswupd-pnp-err.txt"
         $null = $p.Handle   # Windows PowerShell 5.1: keeps ExitCode readable after WaitForExit without -Wait
-        # v1.1: at most 5 minutes per package - a display driver swap can keep pnputil busy; the package is in the driver
-        # store by then and Windows finishes it at the next start
-        if (-not $p.WaitForExit(300000)) {
-            LogInfo "  Driver $rel`: pnputil did not finish in 5 minutes - the update goes on, Windows completes the driver at the next start"
+        # v1.3.4-beta-r3: at most 90 s per package so a hung pnputil never stalls the update screen
+        if (-not $p.WaitForExit(90000)) {
+            try { $p.Kill() } catch { }
+            LogInfo "  Driver $rel`: pnputil did not finish in 90 s - the update goes on, Windows completes the driver at the next start"
             continue
         }
+        $p.WaitForExit()
         $out = ''
         if (Test-Path "$env:TEMP\pswupd-pnp-out.txt") { $out = (Get-Content "$env:TEMP\pswupd-pnp-out.txt" -Raw -ErrorAction SilentlyContinue).Trim() }
         if ($out) {
@@ -455,27 +675,95 @@ if (Test-Path $DriversDir) {
             $pwrVer = ((Select-String -Path $inf.FullName -Pattern '^\s*DriverVer\s*=\s*[^,]+,\s*([0-9.]+)' | Select-Object -First 1).Matches.Groups[1].Value)
             if ($pwrDevs.Count) {
                 $img = $null; try { $img = Set-Ps5PwrImageAtBoot (Join-Path $inf.DirectoryName 'ps5pwr.sys') $pwrVer } catch { $img = $null }
-                $rebindOk = $true
-                foreach ($d in $pwrDevs) {
-                    if (-not (Set-ReinstallAtBoot $d.InstanceId)) { $rebindOk = $false }
-                }
                 if ($img) {
                     $script:DriversInstalled++
-                    LogOk "  Driver $rel staged; the service loads it at the next start ($img, PnP rebind=$rebindOk) - no device restart now"
-                } elseif ($rebindOk) {
-                    $script:DriversInstalled++
-                    LogOk "  Driver $rel staged; PnP rebind scheduled at next start (no live Salina restart now)"
-                } else { LogWarn "  Driver $rel staged, but its file was not found in the driver store - ps5pwr stays on the old version" }
+                    LogOk "  Driver $rel staged; the service loads it at the next start ($img) - no Salina PnP reinstall flag"
+                } else {
+                    LogWarn "  Driver $rel staged, but its file was not found in the driver store - skipping CONFIGFLAG_REINSTALL on active Salina 104D:9107 (ps5pwr stays on the old version)"
+                }
             }
             foreach ($d in $pwrUnbound) {
                 if (Set-ReinstallAtBoot $d.InstanceId) { LogOk "  $($d.InstanceId): ps5pwr put in at the next start (no live Salina restart now)" }
                 else { LogWarn "  $($d.InstanceId): could not set the reinstall flag for ps5pwr" }
                 if (-not $pwrDevs.Count) { $script:DriversInstalled++ }
             }
+        } elseif (($p.ExitCode -eq 0 -or $p.ExitCode -eq 3010 -or $p.ExitCode -eq 259) -and ($btxDevs.Count -or $btxUnbound.Count)) {
+            $btxVer = ((Select-String -Path $inf.FullName -Pattern '^\s*DriverVer\s*=\s*[^,]+,\s*([0-9.]+)' | Select-Object -First 1).Matches.Groups[1].Value)
+            if ($btxDevs.Count) {
+                $img = $null; try { $img = Set-Ps5BtxImageAtBoot (Join-Path $inf.DirectoryName 'ps5btx.sys') $btxVer } catch { $img = $null }
+                if ($img) {
+                    $script:DriversInstalled++
+                    LogOk "  Driver $rel staged; the service loads it at the next start ($img) - no Salina PnP reinstall flag"
+                } else {
+                    LogWarn "  Driver $rel staged, but its file was not found in the driver store - skipping CONFIGFLAG_REINSTALL on active Salina 104D:9108 (ps5btx stays on the old version)"
+                }
+            }
+            foreach ($d in $btxUnbound) {
+                if (Set-ReinstallAtBoot $d.InstanceId) { LogOk "  $($d.InstanceId): ps5btx put in at the next start (no live Salina restart now)" }
+                else { LogWarn "  $($d.InstanceId): could not set the reinstall flag for ps5btx" }
+                if (-not $btxDevs.Count) { $script:DriversInstalled++ }
+            }
         } elseif (($p.ExitCode -eq 0 -or $p.ExitCode -eq 3010 -or $p.ExitCode -eq 259) -and $gpuDevs.Count) {
+            $pubOem = if ($out -match '\b(oem\d+\.inf)\b') { $Matches[1].ToLower() } else { '' }
+            if ($pubOem) {
+                foreach ($oldInf in @(Get-ChildItem "$env:SystemRoot\INF\oem*.inf" -ErrorAction SilentlyContinue)) {
+                    if ($oldInf.Name.ToLower() -eq $pubOem) { continue }
+                    try {
+                        $infTxt = Get-Content -LiteralPath $oldInf.FullName -Raw -ErrorAction SilentlyContinue
+                        if ($infTxt -match 'bc250kmd') {
+                            $dp = Start-Process -FilePath "$env:SystemRoot\System32\pnputil.exe" -ArgumentList "/delete-driver $($oldInf.Name) /force" -NoNewWindow -PassThru
+                            $null = $dp.Handle
+                            if ($dp.WaitForExit(30000)) { $dp.WaitForExit() } else { try { $dp.Kill() } catch { } }
+                            LogOk "  Removed superseded GPU package $($oldInf.Name) before binding $pubOem (exit $($dp.ExitCode))"
+                        }
+                    } catch { }
+                }
+            }
             foreach ($d in $gpuDevs) {
                 if (Set-ReinstallAtBoot $d.InstanceId) { LogOk "  $($d.InstanceId): GPU driver put in at the next start (no display restart now)" }
                 else { LogWarn "  $($d.InstanceId): could not set the reinstall flag - the GPU stays on the old driver" }
+            }
+            $script:DriversInstalled++
+            LogOk "  Driver $rel staged; it is installed at the next start"
+        } elseif (($p.ExitCode -eq 0 -or $p.ExitCode -eq 3010 -or $p.ExitCode -eq 259) -and $deferLive) {
+            foreach ($d in $deferredDevs) {
+                if (Set-ReinstallAtBoot $d.InstanceId) { LogOk "  $($d.InstanceId): driver put in at the next start (no live device restart now)" }
+            }
+            if ($infLower -in @('ps5nvmsi.inf', 'ps5m2flt.inf')) {
+                $sName = $ps5SafeMap[$infLower][0]; $sFile = $ps5SafeMap[$infLower][1]
+                $srcSys = Join-Path $inf.DirectoryName $sFile
+                if (Test-Path -LiteralPath $srcSys) {
+                    try {
+                        $wantSha = (Get-FileHash -LiteralPath $srcSys -Algorithm SHA256).Hash
+                        $repo = "$env:SystemRoot\System32\DriverStore\FileRepository"
+                        $hit = Get-ChildItem "$repo\${infLower}_amd64_*\$sFile" -ErrorAction SilentlyContinue |
+                            Where-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash -eq $wantSha } |
+                            Select-Object -First 1
+                        if (-not $hit) {
+                            $infVer = ((Select-String -Path $inf.FullName -Pattern '^\s*DriverVer\s*=\s*[^,]+,\s*([0-9.]+)' | Select-Object -First 1).Matches.Groups[1].Value)
+                            if ($infVer) {
+                                $hit = Get-ChildItem "$repo\${infLower}_amd64_*\${infLower}" -ErrorAction SilentlyContinue |
+                                    Sort-Object LastWriteTime -Descending |
+                                    Where-Object { (Select-String -LiteralPath $_.FullName -Pattern "^\s*DriverVer\s*=\s*[^,]+,\s*$([regex]::Escape($infVer))\b" -Quiet) } |
+                                    ForEach-Object { Get-Item (Join-Path $_.DirectoryName $sFile) -ErrorAction SilentlyContinue } |
+                                    Select-Object -First 1
+                            }
+                        }
+                        if ($hit) {
+                            $newImg = '\SystemRoot\System32\DriverStore\FileRepository\' + $hit.Directory.Name + '\' + $sFile
+                            $svcPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$sName"
+                            if (Test-Path $svcPath) {
+                                Set-ItemProperty -LiteralPath $svcPath -Name ImagePath -Value $newImg -Type ExpandString -ErrorAction Stop
+                                Remove-Item -LiteralPath "$svcPath\StartOverride" -Recurse -Force -ErrorAction SilentlyContinue
+                                LogOk "  Driver $rel staged; service $sName ImagePath updated for next start ($newImg)"
+                            }
+                        } else {
+                            LogWarn "  Driver $rel staged, but matching $sFile not found in DriverStore for $sName"
+                        }
+                    } catch {
+                        LogWarn "  Could not update $sName ImagePath after staging ${rel}: $_"
+                    }
+                }
             }
             $script:DriversInstalled++
             LogOk "  Driver $rel staged; it is installed at the next start"
@@ -518,11 +806,79 @@ try {
     LogWarn "Could not inspect SCSIAdapter class LowerFilters: $_"
 }
 
-# 4b. Ensure BCD flags (testsigning, disabledynamictick, bootstatuspolicy)
-# v1.3.2: with Secure Boot on (v1.3: CKS-signed drivers) Windows refuses test signing - bcdedit returned 1 and the update
-#         ended "with 2 warnings", which read like a failed update; it is not needed there, so it is not set
+# 4b0. (#113) Safe CKS & compatibility-mode ESP reconciliation:
+#      Microsoft Custom Kernel Signers requires BOTH CustomKernelSigners=1 AND
+#      HKLM:\SYSTEM\CurrentControlSet\Control\CI\Protected\CustomKernelSignerLockedEnabled=1 (set by Setup/PBR).
+#      Upgraded pre-CKS systems (including v1.2 -> v1.3.4) lack CustomKernelSignerLockedEnabled=1 and would brick into
+#      0x7B / 577 if PS5-CKS-2026.cip sits in ESP CiPolicies\Active. Park .cip to ESP\PSWloader\cks-pending unless BOTH = 1.
 $SecureBootOn = $false; try { $SecureBootOn = [bool](Confirm-SecureBootUEFI -ErrorAction Stop) } catch { }
-if ($SecureBootOn) { LogInfo "Secure Boot is on: the drivers run CKS-signed, test signing is not needed" }
+$cksLicUpd = -1
+try {
+    if (-not ('PswUpdNative.Slc' -as [type])) {
+        Add-Type -Namespace PswUpdNative -Name Slc -MemberDefinition '[DllImport("Slc.dll", CharSet = CharSet.Unicode)] public static extern int SLGetWindowsInformationDWORD(string pwszValueName, out uint pdwValue);' -ErrorAction Stop
+    }
+    [uint32]$cvU = 0
+    $hrU = [PswUpdNative.Slc]::SLGetWindowsInformationDWORD('CodeIntegrity-AllowConfigurablePolicy-CustomKernelSigners', [ref]$cvU)
+    $cksLicUpd = if ($hrU -eq 0) { [int]$cvU } else { 0 }
+} catch { }
+$cksLockUpd = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Protected' -Name CustomKernelSignerLockedEnabled -ErrorAction SilentlyContinue).CustomKernelSignerLockedEnabled
+if ($null -eq $cksLockUpd) { $cksLockUpd = -1 } else { $cksLockUpd = [int]$cksLockUpd }
+$edUpd = [string](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name EditionID -ErrorAction SilentlyContinue).EditionID
+$cksReady = ($cksLicUpd -eq 1) -and ($cksLockUpd -eq 1) -and ($edUpd -notmatch '^Core')
+$cipName = '{C8424424-16CB-4E5F-A0D9-4B7DDF387BFE}.cip'
+$cipSrc = Join-Path $PayloadDir "cks\$cipName"
+try {
+    $cksEsps = @(Mount-PswEsps)
+    try {
+        foreach ($esp in $cksEsps) {
+            $actDir = "$($esp.Root)\EFI\Microsoft\Boot\CiPolicies\Active"
+            $actCip = Join-Path $actDir $cipName
+            $pendDir = "$($esp.Root)\PSWloader\cks-pending"
+            $pendCip = Join-Path $pendDir $cipName
+            $defTxt = "$($esp.Root)\PSWloader\cks-deferred.txt"
+            if (Test-Path -LiteralPath $actDir) {
+                Get-ChildItem -LiteralPath $actDir -Filter '._*.cip' -Force -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+            }
+            if ($cksReady) {
+                if (Test-Path -LiteralPath $cipSrc) {
+                    [void][IO.Directory]::CreateDirectory($actDir)
+                    $needCopy = (-not (Test-Path -LiteralPath $actCip)) -or ((Get-FileHash -LiteralPath $actCip).Hash -ne (Get-FileHash -LiteralPath $cipSrc).Hash)
+                    if ($needCopy) {
+                        Copy-Item -LiteralPath $cipSrc -Destination $actCip -Force
+                        LogOk "CKS 2026 synced onto ESP (disk $($esp.Disk) part $($esp.Part))"
+                    }
+                }
+                Remove-Item -LiteralPath $pendCip, $defTxt -Force -ErrorAction SilentlyContinue
+            } else {
+                $why = "CustomKernelSigners=$cksLicUpd, CustomKernelSignerLockedEnabled=$cksLockUpd, Edition=$edUpd"
+                [void][IO.Directory]::CreateDirectory($pendDir)
+                if (Test-Path -LiteralPath $actCip) {
+                    Move-Item -LiteralPath $actCip -Destination $pendCip -Force
+                    LogOk "CKS 2026 safely deferred to ESP\PSWloader\cks-pending (compat mode; prevents 0x7B/577): $why"
+                } elseif ((Test-Path -LiteralPath $cipSrc) -and ((-not (Test-Path -LiteralPath $pendCip)) -or ((Get-FileHash -LiteralPath $pendCip).Hash -ne (Get-FileHash -LiteralPath $cipSrc).Hash))) {
+                    Copy-Item -LiteralPath $cipSrc -Destination $pendCip -Force
+                    LogInfo "CKS 2026 kept in ESP\PSWloader\cks-pending (compat mode): $why"
+                }
+                Set-Content -LiteralPath $defTxt -Value "Deferred ($why) - compatibility mode active; boot PSWloader USB -> Tools -> Activate Secure Boot + CKS (keeps files & apps) or clean install." -Encoding ASCII
+            }
+        }
+    } finally {
+        foreach ($esp in $cksEsps) { Dismount-PswEsp $esp }
+    }
+} catch {
+    LogWarn "Could not reconcile CKS ESP state: $_"
+}
+if ($cksReady) {
+    LogOk "CKS 2026 active & verified (CustomKernelSigners=1, LockedEnabled=1): policy verified on ESP"
+} else {
+    LogInfo "Compatibility mode active (CustomKernelSigners=$cksLicUpd, LockedEnabled=$cksLockUpd, Edition=$edUpd) - drivers load with test signing on"
+}
+
+# 4b. Ensure BCD flags (testsigning, disabledynamictick, bootstatuspolicy)
+# v1.3.2+: with Secure Boot on, Windows refuses test signing edits; when recovering a #113 broken CKS state,
+#          moving .cip out above lets UEFI automatically switch to compatibility mode + test signing at the next restart.
+if ($SecureBootOn -and $cksReady) { LogInfo "Secure Boot is on: the drivers run CKS-signed, test signing is not needed" }
+elseif ($SecureBootOn -and -not $cksReady) { LogInfo "Secure Boot is on during CKS recovery - UEFI switches to safe compatibility mode + test signing on restart" }
 foreach ($target in @('{current}', '{default}')) {
     foreach ($pair in @(
         @('testsigning', 'on'),
@@ -601,7 +957,8 @@ try {
     $hcod = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'HDAUDIO\FUNC_01&VEN_1002&DEV_AA01*' -and $_.Status -eq 'OK' }) | Select-Object -First 1
     $hepOk = @(Get-PnpDevice -Class AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -match 'HDMI|High Definition Audio' -and $_.Status -eq 'OK' }).Count -gt 0
     if ($hcod -and -not $hepOk) {
-        & pnputil.exe /restart-device "$($hcod.InstanceId)" 2>&1 | Out-Null
+        $hp = Start-Process -FilePath "$env:SystemRoot\System32\pnputil.exe" -ArgumentList "/restart-device `"$($hcod.InstanceId)`"" -NoNewWindow -PassThru -ErrorAction SilentlyContinue
+        if ($hp -and -not $hp.WaitForExit(15000)) { try { $hp.Kill() } catch { } }
         LogOk "HDMI audio: restarted codec $($hcod.InstanceId) to re-enumerate HDMI endpoint"
     }
     # v1.3.3-r2: ensure EnableSharedResidency=1 and clear any stale MemoryManager commit-limit overrides
@@ -616,23 +973,56 @@ try {
             New-ItemProperty -Path $kmdDef -Name 'EnableSharedResidency' -Value 1 -PropertyType DWord -Force | Out-Null
         }
         LogOk "Memory: 6 GB default VRAM + shared GPU memory residency verified (EnableSharedResidency=1)"
-        # v1.3.31 (GitHub #58): clear bc250kmd UnconfirmedStarts after driver update so the immediate post-update restart never trips BootLoopGuard (Code 43)
+        # v1.3.31 (GitHub #58) / v1.4-PRE1.4: clear bc250kmd UnconfirmedStarts & BootGuardAutoRetry after driver update,
+        # persist/restore 40 CU user opt-in (CuUnlock) across StateV2 generation resets (#99),
+        # and re-enable bc250kmd if disabled for safe-boot recovery (Start=4 -> 3).
         $sv2 = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2'
         $actGen = (Get-ItemProperty $sv2 -Name Active -ErrorAction SilentlyContinue).Active
+        $pswKeyCu = 'HKLM:\SOFTWARE\PSWloader'
+        if (-not (Test-Path $pswKeyCu)) { New-Item -Path $pswKeyCu -Force | Out-Null }
+        $pwrPreset = ''
+        try { $pwrPreset = [string](Get-Content 'C:\ProgramData\PSWloader\dashboard\power-state.json' -Raw -ErrorAction Stop | ConvertFrom-Json).powerPreset } catch { }
         if ($actGen -and (Test-Path "$sv2\Generations\$actGen\Data")) {
-            New-ItemProperty -Path "$sv2\Generations\$actGen\Data" -Name 'UnconfirmedStarts' -Value 0 -PropertyType DWord -Force | Out-Null
-            LogOk "GPU: reset BootLoopGuard UnconfirmedStarts=0 for post-update restart"
+            $genDataPath = "$sv2\Generations\$actGen\Data"
+            $genProps = Get-ItemProperty -Path $genDataPath -ErrorAction SilentlyContinue
+            New-ItemProperty -Path $genDataPath -Name 'UnconfirmedStarts' -Value 0 -PropertyType DWord -Force | Out-Null
+            New-ItemProperty -Path $genDataPath -Name 'BootGuardAutoRetry' -Value 0 -PropertyType DWord -Force | Out-Null
+            if ($null -ne $genProps.CuModeClosedReason) {
+                New-ItemProperty -Path $pswKeyCu -Name 'CuUnlock' -Value 0 -PropertyType DWord -Force | Out-Null
+            } elseif ($genProps.CuMode -eq 40 -and $pwrPreset -ne 'efficiency') {
+                New-ItemProperty -Path $pswKeyCu -Name 'CuUnlock' -Value 1 -PropertyType DWord -Force | Out-Null
+                LogOk "GPU: preserved 40 CU user opt-in (CuUnlock=1) for post-update StateV2 migration"
+            } elseif ((Get-ItemProperty -Path $pswKeyCu -Name 'CuUnlock' -ErrorAction SilentlyContinue).CuUnlock -eq 1 -and $null -eq $genProps.CuMode -and $pwrPreset -ne 'efficiency') {
+                New-ItemProperty -Path $genDataPath -Name 'CuMode' -Value 40 -PropertyType DWord -Force | Out-Null
+                LogOk "GPU: restored 40 CU opt-in (CuMode=40) into active StateV2 generation"
+            }
+            LogOk "GPU: reset BootLoopGuard UnconfirmedStarts=0 & BootGuardAutoRetry=0 for post-update restart"
+        }
+        $kmdSvc = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd'
+        if ((Get-ItemProperty $kmdSvc -Name Start -ErrorAction SilentlyContinue).Start -eq 4) {
+            Set-ItemProperty -Path $kmdSvc -Name 'Start' -Value 3 -Type DWord -Force
+            LogOk "GPU: re-enabled bc250kmd service (Start 4 -> 3) for post-update restart"
         }
     } catch { }
-    # v1.3.3: generic NVMe/USB-aware pagefile for 6 GiB VRAM + 8.67 GiB RAM unified-memory headroom (also fixes USB Windows-To-Go 0 MB pagefile OOMs)
+    # v1.4 (#148): free-space-aware unified-memory pagefile across both NVMe and USB SSDs (prevents DX12 commit exhaustion in heavy open-world games)
     try {
         $volC = Get-Volume -DriveLetter C -ErrorAction SilentlyContinue
-        if ($volC -and $volC.SizeRemaining -ge 32GB) {
-            $partC = Get-Partition -DriveLetter C -ErrorAction SilentlyContinue
-            $diskC = if ($partC) { Get-PhysicalDisk -ErrorAction SilentlyContinue | Where-Object { $_.DeviceId -eq [string]$partC.DiskNumber } | Select-Object -First 1 } else { $null }
-            $pfSpec = if ($diskC -and $diskC.BusType -eq 'NVMe') { 'C:\pagefile.sys 8192 16384' } else { 'C:\pagefile.sys 4096 12288' }
-            New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management' -Name 'PagingFiles' -PropertyType MultiString -Value @($pfSpec) -Force | Out-Null
-            LogOk "Memory: configured pagefile ($pfSpec)"
+        if ($volC) {
+            $curPfBytes = try { if ([IO.File]::Exists('C:\pagefile.sys')) { ([IO.FileInfo]'C:\pagefile.sys').Length } else { [int64]0 } } catch { [int64]0 }
+            $headroomBytes = [int64]$volC.SizeRemaining + $curPfBytes
+            $pfSpec = if ($headroomBytes -ge 56GB) { 'C:\pagefile.sys 16384 32768' }
+                      elseif ($headroomBytes -ge 28GB) { 'C:\pagefile.sys 8192 20480' }
+                      elseif ($headroomBytes -ge 16GB) { 'C:\pagefile.sys 4096 12288' }
+                      else { '' }
+            if ($pfSpec) {
+                $curCfg = ([string]((Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management' -Name 'PagingFiles' -ErrorAction SilentlyContinue).PagingFiles -join ' '))
+                $curInitMb = if ($curCfg -match '\b(\d+)\s+(\d+)\b') { [int]$Matches[1] } else { 0 }
+                $wantInitMb = if ($pfSpec -match '\b(\d+)\s+(\d+)\b') { [int]$Matches[1] } else { 0 }
+                if ($curInitMb -lt $wantInitMb) {
+                    New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management' -Name 'PagingFiles' -PropertyType MultiString -Value @($pfSpec) -Force | Out-Null
+                    LogOk "Memory: configured pagefile ($pfSpec, headroom=$([math]::Round($headroomBytes/1GB,1)) GB)"
+                }
+            }
         }
     } catch { }
     # v1.3.2: generic CPU/GPU low-latency gaming optimizations for existing installs
@@ -659,28 +1049,188 @@ try {
         LogOk "GPU: removed stale OverlayTestMode=5 (restored DWM MPO stability for DX12 games)"
     }
     try {
-        $gpuCls = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0000'
-        $gProps = Get-ItemProperty $gpuCls -ErrorAction SilentlyContinue
+        $gpuClsBase = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
+        $gProps = @(Get-ChildItem $gpuClsBase -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^\d{4}$' } |
+            ForEach-Object { Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue } |
+            Where-Object { $_.VulkanDriverName -and (@($_.VulkanDriverName)[0] -match '(?i)(ps5gpu|bc250kmd)\.inf') }) | Select-Object -First 1
+        if (-not $gProps) { $gProps = Get-ItemProperty "$gpuClsBase\0000" -ErrorAction SilentlyContinue }
         $vk64 = if ($gProps -and $gProps.VulkanDriverName) { @($gProps.VulkanDriverName)[0] } else { '' }
         $vk32 = if ($gProps -and $gProps.VulkanDriverNameWow) { @($gProps.VulkanDriverNameWow)[0] } else { '' }
+        $mft64 = ''
         if ($vk64 -and (Test-Path $vk64)) {
             if (-not (Test-Path 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers')) { New-Item -Path 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -Force | Out-Null }
             (Get-Item 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers').Property | Where-Object { $_ -match '(?i)(ps5gpu|bc250kmd)\.inf' -and $_ -ne $vk64 } | ForEach-Object { Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -Name $_ -Force -ErrorAction SilentlyContinue }
             New-ItemProperty -Path 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -Name $vk64 -Value 0 -PropertyType DWord -Force | Out-Null
             $dsRoot = Split-Path (Split-Path $vk64 -Parent) -Parent
-            $adl64 = Join-Path $dsRoot 'adl\atiadlxx.dll'; $adl32 = Join-Path $dsRoot 'wow64\adl\atiadlxy.dll'; $mft64 = Join-Path $dsRoot 'mft\amdgpu_wddm_mft_h264.dll'
-            if (Test-Path $adl64) { Copy-Item $adl64 "$env:SystemRoot\System32\atiadlxx.dll" -Force -ErrorAction SilentlyContinue }
-            if (Test-Path $adl32) { Copy-Item $adl32 "$env:SystemRoot\SysWOW64\atiadlxy.dll" -Force -ErrorAction SilentlyContinue }
-            if (Test-Path $mft64) { Start-Process regsvr32.exe -ArgumentList '/s', "`"$mft64`"" -Wait -WindowStyle Hidden -ErrorAction SilentlyContinue }
+            $mft64 = Join-Path $dsRoot 'mft\amdgpu_wddm_mft_h264.dll'
+            # v1.3.4 (fixes #75): remove PSWloader-copied atiadlxx/atiadlxy from System32/SysWOW64 (keep in DriverStore only)
+            foreach ($staleAdl in @("$env:SystemRoot\System32\atiadlxx.dll", "$env:SystemRoot\SysWOW64\atiadlxy.dll")) {
+                if (Test-Path $staleAdl) {
+                    $fv = [string](Get-Item $staleAdl -ErrorAction SilentlyContinue).VersionInfo.FileVersion
+                    if ($fv -match '^(0|40)\.7\.216\.') {
+                        Remove-Item $staleAdl -Force -ErrorAction SilentlyContinue
+                        LogOk "GPU: removed stale System ADL shim $staleAdl (fixes AMD AGS DX11 device creation)"
+                    }
+                }
+            }
+        }
+        if (-not ($mft64 -and (Test-Path $mft64))) {
+            $mftCand = @(Get-ChildItem "$env:SystemRoot\System32\DriverStore\FileRepository\ps5gpu.inf_*\mft\amdgpu_wddm_mft_h264.dll" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending) | Select-Object -First 1
+            if ($mftCand) { $mft64 = $mftCand.FullName }
+        }
+        # v1.3.4-r9: amdgpu_wddm_mft_h264.dll exports no DllRegisterServer (regsvr32 fails silently).
+        # Register COM InprocServer32 + Media Foundation Route A directly from Bc250BuildMftRegistration.
+        if ($mft64 -and (Test-Path $mft64)) {
+            if (-not ('PswMftReg.Native' -as [type])) {
+                Add-Type -Language CSharp -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace PswMftReg {
+  public static class Native {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern IntPtr LoadLibraryW(string lpFileName);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool FreeLibrary(IntPtr hModule);
+    [DllImport("kernel32.dll", CharSet = CharSet.Ansi, SetLastError = true)] private static extern IntPtr GetProcAddress(IntPtr hModule, string procName);
+    [DllImport("mfplat.dll")] private static extern int MFStartup(uint version, uint flags);
+    [DllImport("mfplat.dll")] private static extern int MFShutdown();
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int BuildFn(uint which, byte[] buffer, uint capacity, out uint needed);
+    private static byte[] ReadBlob(BuildFn fn, uint which, out int hr) {
+      uint needed = 0; int r = fn(which, null, 0u, out needed);
+      if (needed == 0 || (r < 0 && r != unchecked((int)0x8007007A))) { hr = r; return null; }
+      byte[] buf = new byte[needed]; hr = fn(which, buf, needed, out needed);
+      return hr >= 0 ? buf : null;
+    }
+    public static bool BuildAll(string dllPath, out byte[] attrs, out byte[] inTypes, out byte[] outTypes, out uint mftFlags, out int hr) {
+      attrs = null; inTypes = null; outTypes = null; mftFlags = 0; hr = unchecked((int)0x80004005);
+      int mf = MFStartup(0x00020070u, 1u); if (mf < 0) { hr = mf; return false; }
+      IntPtr h = IntPtr.Zero;
+      try {
+        h = LoadLibraryW(dllPath); if (h == IntPtr.Zero) { hr = Marshal.GetHRForLastWin32Error(); return false; }
+        IntPtr fp = GetProcAddress(h, "Bc250BuildMftRegistration"); if (fp == IntPtr.Zero) { hr = Marshal.GetHRForLastWin32Error(); return false; }
+        BuildFn fn = (BuildFn)Marshal.GetDelegateForFunctionPointer(fp, typeof(BuildFn));
+        attrs = ReadBlob(fn, 0u, out hr); if (attrs == null) return false;
+        inTypes = ReadBlob(fn, 1u, out hr); if (inTypes == null) return false;
+        outTypes = ReadBlob(fn, 2u, out hr); if (outTypes == null) return false;
+        byte[] fl = ReadBlob(fn, 3u, out hr); if (fl == null || fl.Length < 4) return false;
+        mftFlags = BitConverter.ToUInt32(fl, 0); hr = 0; return true;
+      } finally { if (h != IntPtr.Zero) FreeLibrary(h); MFShutdown(); }
+    }
+  }
+}
+'@ -ErrorAction Stop
+            }
+            [byte[]]$mftAttrs = $null; [byte[]]$mftIn = $null; [byte[]]$mftOut = $null; [uint32]$mftFlags = 0; [int]$mftHr = 0
+            if ([PswMftReg.Native]::BuildAll($mft64, [ref]$mftAttrs, [ref]$mftIn, [ref]$mftOut, [ref]$mftFlags, [ref]$mftHr)) {
+                $hklm64 = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+                try {
+                    $k = $hklm64.CreateSubKey('SOFTWARE\Classes\CLSID\{A32438F0-0D79-4CA9-A5BF-9F3C80837253}', $true); if ($k) { $k.SetValue('', 'BC-250 H.264 Encoder MFT', [Microsoft.Win32.RegistryValueKind]::String); $k.Close() }
+                    $k = $hklm64.CreateSubKey('SOFTWARE\Classes\CLSID\{A32438F0-0D79-4CA9-A5BF-9F3C80837253}\InprocServer32', $true); if ($k) { $k.SetValue('', $mft64, [Microsoft.Win32.RegistryValueKind]::String); $k.SetValue('ThreadingModel', 'Both', [Microsoft.Win32.RegistryValueKind]::String); $k.Close() }
+                    $k = $hklm64.CreateSubKey('SOFTWARE\Classes\MediaFoundation\Transforms\A32438F0-0D79-4CA9-A5BF-9F3C80837253', $true)
+                    if ($k) {
+                        $k.SetValue('', 'BC-250 H.264 Encoder MFT', [Microsoft.Win32.RegistryValueKind]::String)
+                        $k.SetValue('MFTFlags', [BitConverter]::ToInt32([BitConverter]::GetBytes($mftFlags), 0), [Microsoft.Win32.RegistryValueKind]::DWord)
+                        $k.SetValue('InputTypes', $mftIn, [Microsoft.Win32.RegistryValueKind]::Binary)
+                        $k.SetValue('OutputTypes', $mftOut, [Microsoft.Win32.RegistryValueKind]::Binary)
+                        $k.SetValue('Attributes', $mftAttrs, [Microsoft.Win32.RegistryValueKind]::Binary)
+                        $k.Close()
+                    }
+                    $k = $hklm64.CreateSubKey('SOFTWARE\Classes\MediaFoundation\Transforms\Categories\F79EAC7D-E545-4387-BDEE-D647D7BDE42A\A32438F0-0D79-4CA9-A5BF-9F3C80837253', $true); if ($k) { $k.Close() }
+                } finally { $hklm64.Close() }
+                LogOk "GPU: registered BC-250 H.264 Encoder MFT (COM + MediaFoundation): $mft64"
+            } else {
+                LogWarn "GPU: Bc250BuildMftRegistration failed for $mft64 (hr=0x$($mftHr.ToString('X8')))"
+            }
+        }
+        # v1.3.4 (fixes #72): remove stray CuMode in bc250kmd\Parameters if StateV2 has not initialized yet
+        $sv2Act = [string](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2' -Name Active -ErrorAction SilentlyContinue).Active
+        if (-not $sv2Act) {
+            Remove-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters' -Name 'CuMode' -ErrorAction SilentlyContinue
         }
         if ($vk32 -and (Test-Path $vk32)) {
             if (-not (Test-Path 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers')) { New-Item -Path 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers' -Force | Out-Null }
             (Get-Item 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers').Property | Where-Object { $_ -match '(?i)(ps5gpu|bc250kmd)\.inf' -and $_ -ne $vk32 } | ForEach-Object { Remove-ItemProperty -Path 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers' -Name $_ -Force -ErrorAction SilentlyContinue }
             New-ItemProperty -Path 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers' -Name $vk32 -Value 0 -PropertyType DWord -Force | Out-Null
         }
+        # Ensure latest AMD Software: Adrenalin identity is exposed across Class, Video, and HKLM\SOFTWARE\AMD\CN
+        $amdVer = ''; $amdRelVer = ''
+        try {
+            $vjU = Get-Content $VersionJsonPath -Raw -ErrorAction Stop | ConvertFrom-Json
+            if ($vjU.amdAdrenalinVersion) { $amdVer = [string]$vjU.amdAdrenalinVersion }
+            if ($vjU.amdReleaseVersion) { $amdRelVer = [string]$vjU.amdReleaseVersion }
+        } catch { }
+        if (-not $amdVer -and $vk64) {
+            $infP = Join-Path (Split-Path (Split-Path $vk64 -Parent) -Parent) 'ps5gpu.inf'
+            if (Test-Path $infP) {
+                $infTxt = Get-Content $infP -Raw -ErrorAction SilentlyContinue
+                if ($infTxt -match '(?m)^RadeonSoftwareVersion\s*=\s*"([^"]+)"') { $amdVer = $Matches[1] }
+                if ($infTxt -match '(?m)^AmdReleaseVersion\s*=\s*"([^"]+)"') { $amdRelVer = $Matches[1] }
+            }
+        }
+        if ($amdVer) {
+            $amdEd = 'AMD Software: Adrenalin Edition'
+            $kmdVerStr = [string](Get-ItemProperty "$gpuClsBase\0000" -Name DriverVersion -ErrorAction SilentlyContinue).DriverVersion
+            Get-ChildItem $gpuClsBase -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^\d{4}$' } | ForEach-Object {
+                $cp = Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue
+                if ($cp -and ([string]$cp.MatchingDeviceId -match 'VEN_1002' -or [string]$cp.DriverDesc -match 'Oberon|Viola|BC-250|amdgpu-wddm')) {
+                    if ($cp.DriverVersion) { $kmdVerStr = [string]$cp.DriverVersion }
+                    New-ItemProperty -Path $_.PSPath -Name 'RadeonSoftwareVersion' -Value $amdVer -PropertyType String -Force | Out-Null
+                    New-ItemProperty -Path $_.PSPath -Name 'Catalyst_Version' -Value $amdVer -PropertyType String -Force | Out-Null
+                    New-ItemProperty -Path $_.PSPath -Name 'RadeonSoftwareEdition' -Value $amdEd -PropertyType String -Force | Out-Null
+                    if ($amdRelVer) { New-ItemProperty -Path $_.PSPath -Name 'ReleaseVersion' -Value $amdRelVer -PropertyType String -Force | Out-Null }
+                }
+            }
+            Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Video' -ErrorAction SilentlyContinue | ForEach-Object {
+                $vp = Join-Path $_.PSPath '0000'
+                if (Test-Path $vp) {
+                    $vpp = Get-ItemProperty $vp -ErrorAction SilentlyContinue
+                    if ($vpp -and ([string]$vpp.MatchingDeviceId -match 'VEN_1002' -or [string]$vpp.DriverDesc -match 'Oberon|Viola|BC-250|amdgpu-wddm')) {
+                        New-ItemProperty -Path $vp -Name 'RadeonSoftwareVersion' -Value $amdVer -PropertyType String -Force | Out-Null
+                        New-ItemProperty -Path $vp -Name 'Catalyst_Version' -Value $amdVer -PropertyType String -Force | Out-Null
+                        New-ItemProperty -Path $vp -Name 'RadeonSoftwareEdition' -Value $amdEd -PropertyType String -Force | Out-Null
+                        if ($amdRelVer) { New-ItemProperty -Path $vp -Name 'ReleaseVersion' -Value $amdRelVer -PropertyType String -Force | Out-Null }
+                    }
+                }
+            }
+            foreach ($cnKey in @('HKLM:\SOFTWARE\AMD\CN', 'HKLM:\SOFTWARE\WOW6432Node\AMD\CN')) {
+                if (-not (Test-Path $cnKey)) { New-Item -Path $cnKey -Force | Out-Null }
+                New-ItemProperty -Path $cnKey -Name 'RadeonSoftwareVersion' -Value $amdVer -PropertyType String -Force | Out-Null
+                if ($amdRelVer) { New-ItemProperty -Path $cnKey -Name 'ReleaseVersion' -Value $amdRelVer -PropertyType String -Force | Out-Null }
+                $cnDrvVer = if ($amdRelVer) { $amdRelVer } else { $kmdVerStr }
+                if ($cnDrvVer) { New-ItemProperty -Path $cnKey -Name 'DriverVersion' -Value $cnDrvVer -PropertyType String -Force | Out-Null }
+            }
+            LogOk "GPU: AMD Adrenalin identity set ($amdVer / $amdRelVer)"
+        }
     } catch { }
     if (-not (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\USB')) { New-Item -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\USB' -Force | Out-Null }
     New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\USB' -Name 'DisableSelectiveSuspend' -Value 1 -PropertyType DWord -Force | Out-Null
+    try {
+        $drvDir = "$env:SystemRoot\System32\drivers"
+        $pswKey = 'HKLM:\SOFTWARE\PSWloader'
+        if (-not (Test-Path $pswKey)) { New-Item -Path $pswKey -Force | Out-Null }
+        if ((Test-Path "$drvDir\USBSTOR.SYS") -and (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\UASPStor')) {
+            $needCopyBot = -not (Test-Path -LiteralPath "$drvDir\pswbot.sys")
+            if (-not $needCopyBot) {
+                try { $needCopyBot = ((Get-FileHash -LiteralPath "$drvDir\USBSTOR.SYS" -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath "$drvDir\pswbot.sys" -Algorithm SHA256).Hash) } catch { $needCopyBot = $false }
+            }
+            if ($needCopyBot) {
+                try { Copy-Item -LiteralPath "$drvDir\USBSTOR.SYS" -Destination "$drvDir\pswbot.sys" -Force -ErrorAction Stop } catch { }
+            }
+            if (-not (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\UASPStor\Parameters')) {
+                New-Item -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\UASPStor\Parameters' -Force | Out-Null
+            }
+            New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\UASPStor\Parameters' -Name 'EnableIdlePowerManagement' -Value 0 -PropertyType DWord -Force -ErrorAction SilentlyContinue | Out-Null
+            $nu = (Get-ItemProperty -Path $pswKey -Name 'UsbNativeUasp' -ErrorAction SilentlyContinue).UsbNativeUasp
+            $fb = (Get-ItemProperty -Path $pswKey -Name 'UsbForceBot' -ErrorAction SilentlyContinue).UsbForceBot
+            $uf = (Get-ItemProperty -Path $pswKey -Name 'UsbUaspFallback' -ErrorAction SilentlyContinue).UsbUaspFallback
+            if ($nu -eq 1 -and $fb -ne 1 -and $uf -ne 1 -and (Test-Path "$drvDir\uaspstor.sys")) {
+                New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\UASPStor' -Name 'ImagePath' -Value '\SystemRoot\System32\drivers\uaspstor.sys' -PropertyType ExpandString -Force | Out-Null
+                LogOk "USB storage: Experimental Native UASP preserved (UsbNativeUasp=1)"
+            } elseif (Test-Path "$drvDir\pswbot.sys") {
+                New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\UASPStor' -Name 'ImagePath' -Value '\SystemRoot\System32\drivers\pswbot.sys' -PropertyType ExpandString -Force | Out-Null
+                Remove-Item -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\UASPStor\StartOverride' -Recurse -Force -ErrorAction SilentlyContinue
+                LogOk "USB storage: Bulk-Only Transport (pswbot.sys) set as safe default (opt-in Native UASP in Dashboard > Tools)"
+            }
+        }
+    } catch { LogWarn "USB storage default configuration failed: $_" }
     try {
         powercfg /setacvalueindex scheme_current 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 0 2>$null | Out-Null
         powercfg /setdcvalueindex scheme_current 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 0 2>$null | Out-Null
@@ -719,28 +1269,88 @@ try {
     } catch { }
     if (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\DiagTrack') {
         Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\DiagTrack' -Name 'Start' -Value 4 -Type DWord -ErrorAction SilentlyContinue
-        Stop-Service -Name 'DiagTrack' -Force -ErrorAction SilentlyContinue
+        & sc.exe stop DiagTrack 2>$null | Out-Null   # rev1: non-blocking (a forced, waiting service stop could hold the update for minutes)
     }
     foreach ($psOpt in @(
         @('SUB_PROCESSOR', 'be337238-0d82-4146-a960-4f3749d470c7', 2),
         @('SUB_PROCESSOR', '36687f9e-e3a5-4dbf-b1dc-15eb381c6863', 0),
         @('SUB_PROCESSOR', '06cadf0e-64ed-448a-8927-ce7bf90eb35d', 10),
         @('SUB_PROCESSOR', '4009efa7-e72d-4cba-9edf-91084ea8cbc3', 1),
-        @('501a4d13-42af-4429-9fd1-a8218c268e20', 'ee12f906-d277-404b-b6da-e5fa1a576df5', 0)
+        @('501a4d13-42af-4429-9fd1-a8218c268e20', 'ee12f906-d277-404b-b6da-e5fa1a576df5', 0),
+        @('SUB_NONE', 'f15576e8-98b7-4186-b944-eafa664402d9', 0)
     )) {
         & powercfg.exe /setacvalueindex SCHEME_CURRENT $psOpt[0] $psOpt[1] "$($psOpt[2])" 2>&1 | Out-Null
         & powercfg.exe /setdcvalueindex SCHEME_CURRENT $psOpt[0] $psOpt[1] "$($psOpt[2])" 2>&1 | Out-Null
     }
     & powercfg.exe /setactive SCHEME_CURRENT 2>&1 | Out-Null
     LogOk "CPU/GPU: applied low-latency scheduling, aggressive Zen 2 boost, and PCIe ASPM off"
+    # v1.4-PRE1: migrate legacy fan presets (1/2 -> 0) and sync FanBackupTargetC/FanBackupMinPct + UEFI \PS5UEFI.CFG (preserve custom curve & power-state.json)
+    try {
+        $pwrParams = 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters'
+        if (Test-Path $pwrParams) {
+            $curFp = (Get-ItemProperty -Path $pwrParams -Name 'FanPreset' -ErrorAction SilentlyContinue).FanPreset
+            $normFp = if ($null -ne $curFp -and [int]$curFp -eq 3) { 3 } else { 0 }
+            if ($null -eq $curFp -or [int]$curFp -ne $normFp) {
+                New-ItemProperty -Path $pwrParams -Name 'FanPreset' -PropertyType DWord -Value $normFp -Force | Out-Null
+                LogOk "Fan: normalized FanPreset to $normFp (v1.4+ Default/Custom model)"
+            }
+            $bkT = 80; $bkM = 10; $uT = 0; $uM = 0
+            if ($normFp -eq 3) {
+                $fBin = (Get-ItemProperty -Path $pwrParams -Name 'FanCustomCurve' -ErrorAction SilentlyContinue).FanCustomCurve
+                $fSt = "$DataDir\dashboard\power-state.json"
+                $cT = $null; $cD = $null
+                if (Test-Path -LiteralPath $fSt) {
+                    try {
+                        $j = Get-Content -LiteralPath $fSt -Raw -ErrorAction Stop | ConvertFrom-Json
+                        if ($j.customTemps -and $j.customDuties -and @($j.customTemps).Count -ge 2) {
+                            $cT = @($j.customTemps | ForEach-Object { [int]$_ })
+                            $cD = @($j.customDuties | ForEach-Object { [int]$_ })
+                        }
+                    } catch { }
+                }
+                if (-not $cT -and $fBin -and $fBin.Length -eq 16) {
+                    $cT = @(0..7 | ForEach-Object { [int]$fBin[$_] })
+                    $cD = @(8..15 | ForEach-Object { [int]$fBin[$_] })
+                }
+                if ($cT -and $cD -and $cT.Count -ge 2) {
+                    $bkM = [Math]::Max(10, [Math]::Min(60, [int]$cD[0]))
+                    $tc0 = [int]$cT[0]
+                    if ([double]$cD[0] -lt 32.0) {
+                        $hit32 = $false
+                        for ($fi = 0; $fi -lt ($cT.Count - 1); $fi++) {
+                            if ([double]$cD[$fi + 1] -ge 32.0) {
+                                $d0 = [double]$cD[$fi]; $d1 = [double]$cD[$fi + 1]
+                                $ff = if ($d1 -gt $d0) { [Math]::Max(0.0, [Math]::Min(1.0, (32.0 - $d0) / ($d1 - $d0))) } else { 0.0 }
+                                $tc0 = [int][Math]::Round([double]$cT[$fi] + $ff * ([double]$cT[$fi + 1] - [double]$cT[$fi]))
+                                $hit32 = $true; break
+                            }
+                        }
+                        if (-not $hit32) { $tc0 = [int]$cT[$cT.Count - 1] }
+                    }
+                    $bkT = [Math]::Max(50, [Math]::Min(85, $tc0))
+                    $uT = $bkT; $uM = $bkM
+                }
+            }
+            New-ItemProperty -Path $pwrParams -Name 'FanBackupTargetC' -PropertyType DWord -Value $bkT -Force | Out-Null
+            New-ItemProperty -Path $pwrParams -Name 'FanBackupMinPct'  -PropertyType DWord -Value $bkM -Force | Out-Null
+            $tmDst = 'C:\ps5-work\ps5-thermal-manager.ps1'
+            $tmSrc = Join-Path $PayloadDir 'tools\thermal\ps5-thermal-manager.ps1'
+            $tmRun = if (Test-Path -LiteralPath $tmSrc) { $tmSrc } elseif (Test-Path -LiteralPath $tmDst) { $tmDst } else { '' }
+            if ($tmRun) {
+                try { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $tmRun -SetSetting "fantarget=$uT,fanmin=$uM" | Out-Null } catch { }
+            }
+            LogOk "Fan: synced system-wide backup curve (UEFI/Reboot fantarget=$uT fanmin=$uM, ps5pwr=$bkT C/$bkM%)"
+        }
+    } catch { LogWarn "Fan profile sync skipped: $_" }
     $netCls = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}'
     foreach ($sub in @(Get-ChildItem -Path $netCls -ErrorAction SilentlyContinue)) {
         $mid = [string](Get-ItemProperty -Path $sub.PSPath -Name MatchingDeviceId -ErrorAction SilentlyContinue).MatchingDeviceId
         if ($mid -match '(?i)VEN_14C3') {
-            foreach ($kv in @(@('LowPowerEnable','0'), @('TxKeepL0','1'), @('DeInitLP','1'), @('PMEnable','0'), @('EnablePcieSwitch','0'), @('ConnIdleTimeForL1','0'), @('FwStallRecovery','1'))) {
+            foreach ($kv in @(@('LowPowerEnable','0'), @('AutoTxPowerSave','0'), @('UAPSDSupport','0'), @('TxKeepL0','1'), @('DeInitLP','1'), @('PMEnable','0'), @('EnablePcieSwitch','0'), @('ConnIdleTimeForL1','0'), @('FwStallRecovery','1'), @('*WakeOnMagicPacket','0'), @('WakeOnPattern','0'))) {
                 Set-ItemProperty -Path $sub.PSPath -Name $kv[0] -Value $kv[1] -Type String -ErrorAction SilentlyContinue
             }
-            LogOk "MediaTek Wi-Fi ($($sub.PSChildName)): applied PS5 Salina L0/no-ASPM settings"
+            Set-ItemProperty -Path $sub.PSPath -Name 'PnPCapabilities' -Value 24 -Type DWord -ErrorAction SilentlyContinue
+            LogOk "MediaTek Wi-Fi ($($sub.PSChildName)): applied PS5 Salina L0/no-ASPM/no-PS settings"
         }
     }
 } catch {
@@ -757,6 +1367,11 @@ if (Test-Path $ToolsSrc) {
         New-Item -ItemType Directory -Path $ToolsDst -Force | Out-Null
         Copy-Item -Path (Join-Path $ToolsSrc '*') -Destination $ToolsDst -Recurse -Force
         LogOk "Synced tools to $ToolsDst"
+        $PwrCliSrc = Join-Path $ToolsSrc 'ps5pwr\ps5pwr.ps1'
+        if (Test-Path $PwrCliSrc) {
+            New-Item -ItemType Directory -Path 'C:\BC250\drivers\ps5pwr\v1.10' -Force -ErrorAction SilentlyContinue | Out-Null
+            Copy-Item -LiteralPath $PwrCliSrc -Destination 'C:\BC250\drivers\ps5pwr\v1.10\ps5pwr.ps1' -Force -ErrorAction SilentlyContinue
+        }
     } catch {
         LogErr "Failed to sync tools: $_"
     }
@@ -771,7 +1386,18 @@ if ((Test-Path $TmSrc) -and (Test-Path 'C:\ps5-work\ps5-thermal-manager.ps1')) {
         $tmTask = Get-ScheduledTask -TaskName 'PSW-ThermalManager' -ErrorAction SilentlyContinue
         if ($tmTask) { Stop-ScheduledTask -TaskName 'PSW-ThermalManager' -ErrorAction SilentlyContinue }
         Copy-Item -Path $TmSrc -Destination 'C:\ps5-work\ps5-thermal-manager.ps1' -Force
-        if ($tmTask) { Start-ScheduledTask -TaskName 'PSW-ThermalManager' -ErrorAction SilentlyContinue }
+        foreach ($tf in @('thermal-guard-v17.ps1', 'thermal-supervisor.ps1')) {
+            $tsrcF = Join-Path (Join-Path $Root 'setup\payload\scripts') $tf
+            if (Test-Path -LiteralPath $tsrcF) { Copy-Item -LiteralPath $tsrcF -Destination "C:\ps5-work\$tf" -Force -ErrorAction SilentlyContinue }
+        }
+        if ($tmTask) {
+            try {
+                $tBoot = New-ScheduledTaskTrigger -AtStartup; $tBoot.Delay = 'PT5S'
+                $tLogon = New-ScheduledTaskTrigger -AtLogOn
+                Set-ScheduledTask -TaskName 'PSW-ThermalManager' -Trigger @($tBoot, $tLogon) -ErrorAction SilentlyContinue | Out-Null
+            } catch { }
+            Start-ScheduledTask -TaskName 'PSW-ThermalManager' -ErrorAction SilentlyContinue
+        }
         LogOk "Updated the ThermalManager in C:\ps5-work"
         # v1.1: the fixed 60 C fan target task fought the driver's PS5 Linux fan curve (ps5pwr 1.17+) - removed
         if (Get-ScheduledTask -TaskName 'PSW-FanTarget' -ErrorAction SilentlyContinue) {
@@ -795,9 +1421,15 @@ if ((Test-Path $HtSrc) -and (Test-Path $HtDst) -and (Get-ScheduledTask -TaskName
         Start-ScheduledTask -TaskName 'PSW-HideEdition' -ErrorAction SilentlyContinue
         # v1.1: the same as SYSTEM from system start with the native PSWEdition.exe - the line is gone ~30 ms after Explorer starts
         $exeSrc = Join-Path $ToolsSrc 'PSWEdition.exe'; $exeDst = Join-Path $DataDir 'PSWEdition.exe'
-        Stop-ScheduledTask -TaskName 'PSW-HideEditionSys' -ErrorAction SilentlyContinue
-        Get-Process PSWEdition -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-        if (Test-Path $exeSrc) { Copy-Item -Path $exeSrc -Destination $exeDst -Force }
+        if (Test-Path $exeSrc) {
+            $sameExe = (Test-Path $exeDst) -and ((Get-FileHash -LiteralPath $exeSrc -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $exeDst -Algorithm SHA256).Hash)
+            if (-not $sameExe) {
+                Stop-ScheduledTask -TaskName 'PSW-HideEditionSys' -ErrorAction SilentlyContinue
+                Get-Process PSWEdition -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+                for ($w = 0; $w -lt 10 -and (Get-Process PSWEdition -ErrorAction SilentlyContinue); $w++) { Start-Sleep -Milliseconds 100 }
+                Copy-Item -Path $exeSrc -Destination $exeDst -Force
+            }
+        }
         $ya = New-ScheduledTaskAction -Execute $exeDst
         $ys = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
         Register-ScheduledTask -TaskName 'PSW-HideEditionSys' -Action $ya -Trigger (New-ScheduledTaskTrigger -AtStartup) `
@@ -838,9 +1470,36 @@ if (Test-Path $WcSrc) {
 # 5f2. v1.3.2 r4: the boot confirmation script of the task PSW-BootConfirm (C:\ps5-work\ps5-postboot.ps1) comes with the
 #      update too - before, only a new installation brought a new version (r4: hotplug settings only written when missing).
 $PbSrc = Join-Path $ToolsSrc 'ps5-postboot.ps1'
-if ((Test-Path $PbSrc) -and (Test-Path 'C:\ps5-work')) {
-    try { Copy-Item -Path $PbSrc -Destination 'C:\ps5-work\ps5-postboot.ps1' -Force; LogOk 'Boot confirmation script (PSW-BootConfirm) updated' }
-    catch { LogWarn "Could not update the boot confirmation script: $_" }
+if (Test-Path $PbSrc) {
+    try {
+        New-Item -ItemType Directory -Path 'C:\ps5-work' -Force | Out-Null
+        Copy-Item -Path $PbSrc -Destination 'C:\ps5-work\ps5-postboot.ps1' -Force
+        $BtSrc = Join-Path $ToolsSrc 'PSWBluetoothSync.ps1'
+        if (Test-Path $BtSrc) {
+            Copy-Item -Path $BtSrc -Destination 'C:\ps5-work\PSWBluetoothSync.ps1' -Force
+            try {
+                $bthSvc = Get-Service -Name 'bthserv' -ErrorAction SilentlyContinue
+                if ($bthSvc) {
+                    if ($bthSvc.StartType -ne 'Automatic') { Set-Service -Name 'bthserv' -StartupType Automatic -ErrorAction SilentlyContinue }
+                    if ($bthSvc.Status -ne 'Running') { Start-Service -Name 'bthserv' -ErrorAction SilentlyContinue }
+                }
+                $tBt = New-ScheduledTaskTrigger -AtStartup
+                $bta = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\ps5-work\PSWBluetoothSync.ps1'
+                $btp = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+                $bts = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+                Register-ScheduledTask -TaskName 'PSW-BluetoothSync' -Action $bta -Trigger $tBt -Principal $btp -Settings $bts -Force -ErrorAction Stop | Out-Null
+            } catch { }
+        }
+        try {
+            $t1 = New-ScheduledTaskTrigger -AtLogOn; $t1.Delay = 'PT20S'
+            $t2 = New-ScheduledTaskTrigger -AtStartup; $t2.Delay = 'PT30S'
+            $ba = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\ps5-work\ps5-postboot.ps1'
+            $bp = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+            $bs = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+            Register-ScheduledTask -TaskName 'PSW-BootConfirm' -Action $ba -Trigger @($t1, $t2) -Principal $bp -Settings $bs -Force -ErrorAction Stop | Out-Null
+        } catch { }
+        LogOk 'Boot confirmation & Bluetooth sync scripts updated'
+    } catch { LogWarn "Could not update the boot confirmation script: $_" }
 }
 
 # 5b. v1.0.5: support tool C:\PSWloader\selfcheck (PSWSelfCheck.cmd -> one zip with every log in ...\results)
@@ -850,14 +1509,21 @@ if (Test-Path $SelfSrc) {
         New-Item -ItemType Directory -Path 'C:\PSWloader\selfcheck\results' -Force | Out-Null
         Copy-Item -Path (Join-Path $SelfSrc '*') -Destination 'C:\PSWloader\selfcheck' -Force
         LogOk "Installed the support tool to C:\PSWloader\selfcheck"
-        if (Test-Path 'C:\PSWloader\selfcheck\PSWWatch.ps1') {   # background log (C:\PSWloader\logs\watch), at startup and every minute
+        if (Test-Path 'C:\PSWloader\selfcheck\PSWWatch.ps1') {   # background log (C:\PSWloader\logs\watch), at startup and every 10 minutes
             $wa = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" `
                 -Argument '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\PSWloader\selfcheck\PSWWatch.ps1"'
-            $wt = @((New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1)))
+            $wt = @((New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 10)))
             $wp = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
             $ws = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
             Register-ScheduledTask -TaskName 'PSWloader Watch' -Action $wa -Trigger $wt -Principal $wp -Settings $ws -Force -ErrorAction Stop | Out-Null
-            LogOk "Background log task 'PSWloader Watch' registered (C:\PSWloader\logs\watch)"
+            LogOk "Background log task 'PSWloader Watch' registered (every 10 min, C:\PSWloader\logs\watch)"
+        }
+        if (Test-Path 'C:\PSWloader\selfcheck\PSWDiagUpload.ps1') {
+            try {
+                $diagId = (& "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File 'C:\PSWloader\selfcheck\PSWDiagUpload.ps1' -InitIdOnly 2>$null | Select-Object -Last 1)
+                if ($diagId) { LogOk "Diagnostics settings initialized (confirmed ID: $diagId)" }
+                else { LogOk "Diagnostics settings initialized (ID will be assigned on first confirmed upload)" }
+            } catch { LogWarn "Could not initialize diagnostics settings: $_" }
         }
     } catch {
         LogWarn "Could not install the support tool: $_"
@@ -875,6 +1541,26 @@ try {
     $bmSrc = Join-Path $ToolsSrc 'psw-uefi-bootmanager.ps1'
     if (Test-Path $bmSrc) { Copy-Item -Path $bmSrc -Destination (Join-Path $DataDir 'psw-uefi-bootmanager.ps1') -Force }
 } catch { LogWarn "Icons: $_" }
+
+# 5g2. v1.4: ensure shared HKLM:\SOFTWARE\PSWloader\Controller key is writable by Users immediately (before first reboot)
+try {
+    $ctrlLm = 'HKLM:\SOFTWARE\PSWloader\Controller'
+    if (-not (Test-Path -LiteralPath $ctrlLm)) { New-Item -Path $ctrlLm -Force | Out-Null }
+    $rkCtrl = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SOFTWARE\PSWloader\Controller', [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, [System.Security.AccessControl.RegistryRights]::ChangePermissions -bor [System.Security.AccessControl.RegistryRights]::ReadPermissions)
+    if ($rkCtrl) {
+        $cAcl = $rkCtrl.GetAccessControl()
+        $uSid = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-545')
+        $cRule = New-Object System.Security.AccessControl.RegistryAccessRule(
+            $uSid,
+            ([System.Security.AccessControl.RegistryRights]::ReadKey -bor [System.Security.AccessControl.RegistryRights]::SetValue),
+            [System.Security.AccessControl.InheritanceFlags]::ContainerInherit,
+            [System.Security.AccessControl.PropagationFlags]::None,
+            [System.Security.AccessControl.AccessControlType]::Allow)
+        $cAcl.SetAccessRule($cRule)
+        $rkCtrl.SetAccessControl($cAcl)
+        $rkCtrl.Close()
+    }
+} catch { LogWarn "Controller shared registry ACL: $_" }
 
 # 5j. v1.3.1: the GPU driver offers every mode the monitor supports and prefers its native resolution at the highest refresh.
 #     Windows keeps the mode it saved per monitor - under v1.3 that was the only mode it had (often 1920x1080@60). Once, on the
@@ -897,15 +1583,21 @@ if (Test-Path $SetupEngine) {
     Progress 86 'Bringing all PSWloader components up to date'
     LogInfo "Running PSWSetup components from $SetupRoot ..."
     try {
-        $comps = 'Boot,SelfCheck,PowerButton,Cmos,Tpm,NetMsi,Names,System,PowerPlan,Thermal,Tasks,Watermark,BootMenu,Dashboard,Signing'
-        $sp = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Wait -PassThru -WindowStyle Hidden `
-            -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$SetupEngine`" -Mode Install -Root `"$SetupRoot`" -Components $comps -NoRestart"
-        if ($sp.ExitCode -in 0, 3010) { LogOk "PSWSetup components up to date (exit $($sp.ExitCode))" }
+        $comps = 'Boot,SelfCheck,PowerButton,Cmos,Tpm,NetMsi,UsbMsi,Names,System,PowerPlan,Thermal,Tasks,Watermark,BootMenu,Dashboard,Signing'
+        $setupLog = Join-Path $UpdateLogDir 'PSWSetup-update.log'
+        $sp = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -PassThru -WindowStyle Hidden `
+            -ArgumentList "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$SetupEngine`" -Mode Install -Root `"$SetupRoot`" -Components $comps -NoRestart -NoSystemHop -Quiet -LogPath `"$setupLog`""
+        $null = $sp.Handle
+        if (-not $sp.WaitForExit(300000)) {
+            $tail = try { (Get-Content -LiteralPath $setupLog -Tail 3 -ErrorAction SilentlyContinue) -join ' | ' } catch { '' }
+            try { $sp.Kill() } catch { }
+            LogWarn "PSWSetup components timed out after 300 s (avoiding 86% hang). Last log: $tail"
+        } elseif ($sp.ExitCode -in 0, 3010) { LogOk "PSWSetup components up to date (exit $($sp.ExitCode))" }
         else {   # v1.3.1: name the components that failed (setup-result.json), not only the exit code
             $failed = ''
             try { $sr = Get-Content -LiteralPath "$DataDir\setup-result.json" -Raw -ErrorAction Stop | ConvertFrom-Json
                   if ($sr.failed) { $failed = ' (' + ((@($sr.failed.PSObject.Properties) | ForEach-Object { "$($_.Name): $($_.Value)" }) -join '; ') + ')' } } catch { }
-            LogWarn "PSWSetup components finished with exit $($sp.ExitCode)$failed - see C:\PSWSetup\logs" }
+            LogWarn "PSWSetup components finished with exit $($sp.ExitCode)$failed - see $setupLog" }
     } catch { LogWarn "PSWSetup components could not run: $_" }
 } else { LogInfo 'No setup\ folder in this package - PSWSetup components skipped' }
 
@@ -955,25 +1647,27 @@ if (Test-Path $FwSrc) {
                 LogWarn "Could not update firmware in $pswDir : $_"
             }
         }
-        $vDir = Join-Path $pswDir 'lib\firmware\amdgpu'
-        if (Test-Path (Join-Path $vDir 'viola_rlc.bin')) {
-            try {
-                $vFiles = @('viola_ce.bin','viola_me.bin','viola_mec.bin','viola_mec2.bin','viola_pfp.bin','viola_rlc.bin','viola_sdma.bin','viola_sdma1.bin')
-                if (@($vFiles | Where-Object { Test-Path (Join-Path $vDir $_) }).Count -eq 8) {
-                    $drvDir = Join-Path $env:SystemRoot 'System32\drivers'
-                    $vSynced = 0
-                    foreach ($vf in $vFiles) {
-                        $src = Join-Path $vDir $vf; $dst = Join-Path $drvDir $vf
-                        if (-not (Test-Path $dst) -or (Get-FileHash $src -Algorithm SHA256).Hash -ne (Get-FileHash $dst -Algorithm SHA256).Hash) {
-                            Copy-Item -Path $src -Destination "$dst.new" -Force
-                            Move-Item -Path "$dst.new" -Destination $dst -Force
-                            $vSynced++
+        foreach ($vRel in @('PSWloader\viola', 'PSW\lib\firmware\amdgpu')) {
+            $vDir = Join-Path $d.Root $vRel
+            if (Test-Path (Join-Path $vDir 'viola_rlc.bin')) {
+                try {
+                    $vFiles = @('viola_ce.bin','viola_me.bin','viola_mec.bin','viola_mec2.bin','viola_pfp.bin','viola_rlc.bin','viola_sdma.bin','viola_sdma1.bin')
+                    if (@($vFiles | Where-Object { Test-Path (Join-Path $vDir $_) }).Count -eq 8) {
+                        $drvDir = Join-Path $env:SystemRoot 'System32\drivers'
+                        $vSynced = 0
+                        foreach ($vf in $vFiles) {
+                            $src = Join-Path $vDir $vf; $dst = Join-Path $drvDir $vf
+                            if (-not (Test-Path $dst) -or (Get-FileHash $src -Algorithm SHA256).Hash -ne (Get-FileHash $dst -Algorithm SHA256).Hash) {
+                                Copy-Item -Path $src -Destination "$dst.new" -Force
+                                Move-Item -Path "$dst.new" -Destination $dst -Force
+                                $vSynced++
+                            }
                         }
+                        if ($vSynced -gt 0) { LogOk "PS5 Pro Viola GPU firmware: synced $vSynced/8 viola_*.bin into $drvDir (from $vDir)" }
                     }
-                    if ($vSynced -gt 0) { LogOk "PS5 Pro Viola GPU firmware: synced $vSynced/8 viola_*.bin into $drvDir" }
+                } catch {
+                    LogWarn "Could not sync Viola GPU firmware from $vDir : $_"
                 }
-            } catch {
-                LogWarn "Could not sync Viola GPU firmware from $vDir : $_"
             }
         }
     }
@@ -998,30 +1692,58 @@ $espSwitchOk = $runRev -ge 5026003
 if (-not $espSwitchOk) { LogInfo "Running firmware $(if ($runRev) { 'r{0}.{1}.{2}' -f [int]($runRev / 1000000), [int]($runRev / 1000 % 1000), [int]($runRev % 1000) } else { 'without revision' }) cannot switch to a firmware on the EFI partition safely - the new firmware comes with the new PSWloader.elf" }
 if (Test-Path $uplSrc) {
     $esps = @(Mount-PswEsps)
+    $osDisk = try { (Get-Partition -DriveLetter ($env:SystemDrive.TrimEnd(':')) -ErrorAction Stop).DiskNumber } catch { $null }
     try {
         if (-not $esps.Count) { LogWarn "No PSWloader EFI partition reachable - the firmware update needs the new PSWloader.elf" }
         foreach ($esp in $esps) {
             $where = "disk $($esp.Disk) partition $($esp.Part)"
             try {
                 $espVerDir = "$($esp.Root)\PSWloader"
-                New-Item -ItemType Directory -Path $espVerDir -Force | Out-Null
+                [void][IO.Directory]::CreateDirectory($espVerDir)
                 if ($TargetVersion -and $TargetVersion -ne 'unknown') {
                     Set-Content -LiteralPath "$espVerDir\version.txt" -Value $TargetVersion -Encoding ASCII -NoNewline
                 }
+                foreach ($staleFlag in @('installing.flag', 'stage2-cks-try.flag', 'stage2-done.flag', 'stage2-1cpu-tries.txt')) {
+                    $sfPath = Join-Path $espVerDir $staleFlag
+                    if (Test-Path -LiteralPath $sfPath) {
+                        Remove-Item -LiteralPath $sfPath -Force -ErrorAction SilentlyContinue
+                        LogOk "Removed stale Stage-2 flag $staleFlag on EFI partition ($where)"
+                    }
+                }
+                $espViolaDir = Join-Path $espVerDir 'viola'
+                $vFilesEsp = @('viola_ce.bin','viola_me.bin','viola_mec.bin','viola_mec2.bin','viola_pfp.bin','viola_rlc.bin','viola_sdma.bin','viola_sdma1.bin')
+                if (@($vFilesEsp | Where-Object { (Test-Path -LiteralPath (Join-Path $espViolaDir $_)) -and (Get-Item -LiteralPath (Join-Path $espViolaDir $_)).Length -gt 0 }).Count -eq 8) {
+                    $drvDir = Join-Path $env:SystemRoot 'System32\drivers'
+                    $vEspSynced = 0
+                    foreach ($vf in $vFilesEsp) {
+                        $src = Join-Path $espViolaDir $vf; $dst = Join-Path $drvDir $vf
+                        if (-not (Test-Path -LiteralPath $dst) -or (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash) {
+                            Copy-Item -LiteralPath $src -Destination "$dst.new" -Force
+                            Move-Item -LiteralPath "$dst.new" -Destination $dst -Force
+                            $vEspSynced++
+                        }
+                    }
+                    if ($vEspSynced -gt 0) { LogOk "PS5 Pro Viola GPU firmware: synced $vEspSynced/8 viola_*.bin from ESP ($where) into $drvDir" }
+                }
                 $fwDir = "$($esp.Root)\PSWloader\firmware"
                 if (-not $espSwitchOk) {
-                    if (Test-Path "$fwDir\pswloader-upl.bin") {
-                        Remove-Item -Path "$fwDir\pswloader-upl.bin", "$fwDir\update.txt" -Force -ErrorAction SilentlyContinue
+                    if (Test-Path -LiteralPath "$fwDir\pswloader-upl.bin") {
+                        Remove-Item -LiteralPath "$fwDir\pswloader-upl.bin", "$fwDir\update.txt" -Force -ErrorAction SilentlyContinue
                         LogOk "Removed the firmware file from the EFI partition ($where; the running firmware cannot start it safely)" }
                     continue
                 }
-                New-Item -ItemType Directory -Path $fwDir -Force | Out-Null
-                Copy-Item -Path $uplSrc -Destination "$fwDir\pswloader-upl.bin.new" -Force   # copy first, then swap: never a half file
-                if ((Get-FileHash "$fwDir\pswloader-upl.bin.new").Hash -ne (Get-FileHash $uplSrc).Hash) { throw 'copy check failed' }
-                Move-Item -Path "$fwDir\pswloader-upl.bin.new" -Destination "$fwDir\pswloader-upl.bin" -Force
+                [void][IO.Directory]::CreateDirectory($fwDir)
+                if (Test-Path -LiteralPath "$fwDir\update.txt") { Remove-Item -LiteralPath "$fwDir\update.txt" -Force -ErrorAction SilentlyContinue }
+                Copy-Item -LiteralPath $uplSrc -Destination "$fwDir\pswloader-upl.bin.new" -Force   # copy first, then swap: never a half file
+                if ((Get-FileHash -LiteralPath "$fwDir\pswloader-upl.bin.new").Hash -ne (Get-FileHash -LiteralPath $uplSrc).Hash) { throw 'copy check failed' }
+                Move-Item -LiteralPath "$fwDir\pswloader-upl.bin.new" -Destination "$fwDir\pswloader-upl.bin" -Force
                 LogOk "Firmware for the next start placed on the EFI partition ($where, \PSWloader\firmware\pswloader-upl.bin)"
             } catch {
-                LogWarn "Could not place the firmware on the EFI partition ($where): $_"
+                if ($null -ne $osDisk -and $esp.Disk -ne $osDisk) {
+                    LogInfo "Skipped secondary EFI partition ($where): $_"
+                } else {
+                    LogWarn "Could not place the firmware on the EFI partition ($where): $_"
+                }
             }
         }
     } finally {
@@ -1108,21 +1830,119 @@ try {
     } else { LogWarn "Reboot cover script not found at $coverSrc" }
 } catch { LogWarn "Could not set up the reboot cover: $_" }
 
-# v1.3.3: PS5 unified RAM + Shared VRAM optimization (reclaims ~1.0-1.5 GB of background Windows bloat for Desktop + Games)
+# rev1: roll back what v1.3.4-beta-r10/-r11 changed and r9 (the base of rev1) never manages. Runs only on an update FROM r10/r11
+# and only touches a value while it still holds exactly what r10/r11 wrote (a user's own later choice stays). Runs before the RAM
+# block below, which then applies the r9 settings on top. The r10 WinPE USB boot-start values are deliberately NOT touched
+# (boot-critical; a wrong Start value there is a 0x7B).
+if ($PrevVersion -in @('v1.3.4-beta-r10', 'v1.3.4-beta-r11')) {
+    LogInfo "Rolling back $PrevVersion RAM slimming (services, policies, per-user values) to the r9 behaviour"
+    $rbCount = 0
+    try {
+        $svcRoot = 'HKLM:\SYSTEM\CurrentControlSet\Services'
+        # Windows defaults of the services r10/r11 disabled (4) or set to manual (3) and r9 leaves alone
+        $rbSvc = [ordered]@{
+            DusmSvc = @(4, 2); CDPSvc = @(4, 2); CDPUserSvc = @(4, 2); OneSyncSvc = @(4, 2)
+            wisvc = @(4, 3); SensorDataService = @(4, 3); SensorService = @(4, 3); SensrSvc = @(4, 3); TroubleshootingSvc = @(4, 3)
+            SSDPSRV = @(4, 3); lmhosts = @(4, 3); dcsvc = @(4, 3); wmiApSrv = @(4, 3); DisplayEnhancementService = @(4, 3)
+            cbdhsvc = @(4, 3); webthreatdefusersvc = @(4, 3); PimIndexMaintenanceSvc = @(4, 3); UnistoreSvc = @(4, 3); UserDataSvc = @(4, 3)
+            BcastDVRUserService = @(4, 3); PrintWorkflowUserSvc = @(4, 3)
+            WpnService = @(3, 2); WpnUserService = @(3, 2); ShellHWDetection = @(3, 2); LanmanServer = @(3, 2); UsoSvc = @(3, 2)
+        }
+        $allSvc = @(Get-ChildItem $svcRoot -ErrorAction SilentlyContinue)
+        foreach ($name in $rbSvc.Keys) {
+            $was = $rbSvc[$name][0]; $def = $rbSvc[$name][1]
+            foreach ($k in @($allSvc | Where-Object { $_.PSChildName -eq $name -or $_.PSChildName -like "${name}_*" })) {
+                $cur = (Get-ItemProperty -Path $k.PSPath -Name Start -ErrorAction SilentlyContinue).Start
+                if ($null -ne $cur -and [int]$cur -eq $was) {
+                    Set-ItemProperty -Path $k.PSPath -Name Start -Value $def -Type DWord -ErrorAction SilentlyContinue
+                    $rbCount++
+                }
+            }
+        }
+        # Prefetcher (r10/r11: 0 = off, Windows default 3) and the obsolete EnableSuperfetch=0
+        $pf = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters'
+        if ((Get-ItemProperty -Path $pf -Name EnablePrefetcher -ErrorAction SilentlyContinue).EnablePrefetcher -eq 0) { Set-ItemProperty -Path $pf -Name EnablePrefetcher -Value 3 -Type DWord -ErrorAction SilentlyContinue; $rbCount++ }
+        if ((Get-ItemProperty -Path $pf -Name EnableSuperfetch -ErrorAction SilentlyContinue).EnableSuperfetch -eq 0) { Remove-ItemProperty -Path $pf -Name EnableSuperfetch -ErrorAction SilentlyContinue; $rbCount++ }
+        # Machine policies r10/r11 added that break background apps, OneDrive, and cross-device features
+        foreach ($pv in @(
+            @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy', 'LetAppsRunInBackground', 2),
+            @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\OneDrive', 'DisableFileSyncNGSC', 1),
+            @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\System', 'EnableCdp', 0),
+            @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\System', 'EnableCrossDeviceResume', 0)
+        )) {
+            $cur = (Get-ItemProperty -Path $pv[0] -Name $pv[1] -ErrorAction SilentlyContinue).($pv[1])
+            if ($null -ne $cur -and [int]$cur -eq $pv[2]) { Remove-ItemProperty -Path $pv[0] -Name $pv[1] -ErrorAction SilentlyContinue; $rbCount++ }
+        }
+        # Per-user values (every loaded profile + the default profile for new accounts)
+        $rbRoots = New-Object System.Collections.Generic.List[string]
+        foreach ($uKey in (Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue)) {
+            if ($uKey.PSChildName -match '^S-1-5-21-[0-9-]+$' -or $uKey.PSChildName -eq '.DEFAULT') { $rbRoots.Add("Registry::$($uKey.Name)") }
+        }
+        $defDat = "$env:SystemDrive\Users\Default\NTUSER.DAT"; $defLoaded = $false
+        if (Test-Path -LiteralPath $defDat) {
+            & reg.exe load 'HKU\PSW_RB_DEFUSER' "$defDat" 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) { $defLoaded = $true; $rbRoots.Add('Registry::HKEY_USERS\PSW_RB_DEFUSER') }
+        }
+        try {
+            foreach ($uRoot in $rbRoots) {
+                foreach ($uv in @(
+                    @('Control Panel\Desktop', 'AutoEndTasks', '1'),
+                    @('Control Panel\Desktop', 'HungAppTimeout', '2000'),
+                    @('Control Panel\Desktop', 'WaitToKillAppTimeout', '3000'),
+                    @('Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications', 'GlobalUserDisabled', '1'),
+                    @('Software\Microsoft\Windows\CurrentVersion\CrossDeviceResume\Configuration', 'IsResumeAllowed', '0')
+                )) {
+                    $p = "$uRoot\$($uv[0])"
+                    $cur = (Get-ItemProperty -Path $p -Name $uv[1] -ErrorAction SilentlyContinue).($uv[1])
+                    if ($null -ne $cur -and [string]$cur -eq $uv[2]) { Remove-ItemProperty -Path $p -Name $uv[1] -ErrorAction SilentlyContinue; $rbCount++ }
+                }
+            }
+        } finally {
+            if ($defLoaded) { [GC]::Collect(); [GC]::WaitForPendingFinalizers(); & reg.exe unload 'HKU\PSW_RB_DEFUSER' 2>$null | Out-Null }
+        }
+        # Defender cloud protection (r10/r11: MAPS off, never send samples) back to the Windows defaults
+        try {
+            $mp = Get-MpPreference -ErrorAction Stop
+            if ([int]$mp.MAPSReporting -eq 0) { Set-MpPreference -MAPSReporting 2 -ErrorAction SilentlyContinue; $rbCount++ }
+            if ([int]$mp.SubmitSamplesConsent -eq 2) { Set-MpPreference -SubmitSamplesConsent 1 -ErrorAction SilentlyContinue; $rbCount++ }
+        } catch { }
+        # r10 allowed all 40 GPU units in Efficiency; r9 runs Efficiency with the 36 base units (CuMode 24, from the next start)
+        $rbPreset = ''
+        try { $rbPreset = [string](Get-Content 'C:\ProgramData\PSWloader\dashboard\power-state.json' -Raw -ErrorAction Stop | ConvertFrom-Json).powerPreset } catch { }
+        if (-not $rbPreset -and (Test-Path 'C:\ps5-work\thermal-manager.jsonl')) {
+            try {
+                $pl = @(Select-String -Path 'C:\ps5-work\thermal-manager.jsonl' -Pattern '"event":"preset"' -SimpleMatch -ErrorAction Stop) | Select-Object -Last 1
+                if ($pl) { $rbPreset = [string]($pl.Line | ConvertFrom-Json).preset }
+            } catch { }
+        }
+        if ($rbPreset -eq 'efficiency') {
+            $sv2 = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2'
+            $act = [string](Get-ItemProperty -Path $sv2 -Name Active -ErrorAction SilentlyContinue).Active
+            $cuKey = $(if ($act -and (Test-Path "$sv2\Generations\$act\Data")) { "$sv2\Generations\$act\Data" } else { 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters' })
+            if ((Get-ItemProperty -Path $cuKey -Name CuMode -ErrorAction SilentlyContinue).CuMode -eq 40) { Set-ItemProperty -Path $cuKey -Name CuMode -Value 24 -Type DWord -ErrorAction SilentlyContinue; $rbCount++ }
+        }
+        LogOk "$PrevVersion rollback: $rbCount value(s) restored"
+    } catch { LogWarn "$PrevVersion rollback incomplete: $_" }
+}
+
+# v1.3.4: PS5 unified RAM + Shared VRAM optimization (target <= 1.5 GB idle + max gaming VRAM headroom; warm-restart safe)
 try {
     foreach ($rp in @(
         @('HKLM:\SOFTWARE\Policies\Microsoft\Dsh', 'AllowNewsAndInterests', 0),
         @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Feeds', 'EnableFeeds', 0),
         @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'StartupBoostEnabled', 0),
         @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'BackgroundModeEnabled', 0),
-        @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'HardwareAccelerationModeEnabled', 0),
+        @('HKLM:\SOFTWARE\Microsoft\Avalon.Graphics', 'DisableHWAcceleration', 1),
         @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\System', 'EnableActivityFeed', 0),
         @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\System', 'PublishUserActivities', 0),
-        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\System', 'EnableMmx', 0),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\System', 'UploadUserActivities', 0),
         @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot', 'TurnOffWindowsCopilot', 1),
         @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search', 'AllowCortana', 0),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search', 'AllowCloudSearch', 0),
         @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search', 'DisableWebSearch', 1),
         @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search', 'ConnectedSearchUseWeb', 0),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search', 'AllowSearchToUseLocation', 0),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\Explorer', 'DisableSearchBoxSuggestions', 1),
         @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization', 'DODownloadMode', 0),
         @('HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management', 'LargeSystemCache', 0),
         @('HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management', 'DisablePagingExecutive', 0),
@@ -1133,54 +1953,158 @@ try {
         if (-not (Test-Path $rp[0])) { New-Item -Path $rp[0] -Force | Out-Null }
         Set-ItemProperty -Path $rp[0] -Name $rp[1] -Value $rp[2] -Type DWord -ErrorAction SilentlyContinue
     }
-    Set-Service -Name 'SysMain' -StartupType Automatic -ErrorAction SilentlyContinue
-    Start-Service -Name 'SysMain' -ErrorAction SilentlyContinue
-    Disable-MMAgent -ApplicationLaunchPrefetching -ApplicationPreLaunch -PageCombining -ErrorAction SilentlyContinue
-    Enable-MMAgent -MemoryCompression -ErrorAction SilentlyContinue
-    foreach ($svcName in @('WSearch','DiagTrack','dmwappushservice','MapsBroker','RetailDemo','lfsvc','DPS','WdiServiceHost','WdiSystemHost','PcaSvc','TrkWks','Fax','WerSvc','DoSvc','WSAIFabricSvc','InventorySvc','CDPSvc','whesvc','WpcMonSvc','PhoneSvc','MessagingService','WalletService','SCardSvr','SEMgrSvc','SharedAccess','icssvc','TabletInputService')) {
+    if ((Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' -Name HardwareAccelerationModeEnabled -ErrorAction SilentlyContinue).HardwareAccelerationModeEnabled -eq 0) {
+        Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' -Name HardwareAccelerationModeEnabled -ErrorAction SilentlyContinue
+    }
+    foreach ($bp in @(
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'HardwareAccelerationModeEnabled', 1),
+        @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'HardwareAccelerationModeEnabled', 1),
+        @('HKLM:\SOFTWARE\Policies\BraveSoftware\Brave', 'HardwareAccelerationModeEnabled', 1),
+        @('HKLM:\SOFTWARE\Policies\Chromium', 'HardwareAccelerationModeEnabled', 1),
+        @('HKLM:\SOFTWARE\Policies\Vivaldi', 'HardwareAccelerationModeEnabled', 1),
+        @('HKLM:\SOFTWARE\Policies\Opera Software', 'HardwareAccelerationModeEnabled', 1),
+        @('HKLM:\SOFTWARE\Policies\YandexBrowser', 'HardwareAccelerationModeEnabled', 1),
+        @('HKLM:\SOFTWARE\Policies\Mozilla\Firefox', 'HardwareAcceleration', 1)
+    )) {
+        if (-not (Test-Path $bp[0])) { New-Item -Path $bp[0] -Force -ErrorAction SilentlyContinue | Out-Null }
+        Set-ItemProperty -Path $bp[0] -Name $bp[1] -Value $bp[2] -Type DWord -ErrorAction SilentlyContinue
+    }
+    foreach ($mmSw in @('MemoryCompression','PageCombining','ApplicationLaunchPrefetching','ApplicationPreLaunch','OperationAPI')) {
+        try { $mmP = @{ $mmSw = $true; ErrorAction = 'SilentlyContinue' }; Disable-MMAgent @mmP } catch { }
+    }
+    try {
+        $pfKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters'
+        if (-not (Test-Path $pfKey)) { New-Item -Path $pfKey -Force -ErrorAction SilentlyContinue | Out-Null }
+        Set-ItemProperty -Path $pfKey -Name 'EnableSuperfetch' -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
+    } catch { }
+    Set-Service -Name 'SysMain' -StartupType Disabled -ErrorAction SilentlyContinue
+    try { Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\SysMain' -Name 'Start' -Value 4 -Type DWord -Force -ErrorAction SilentlyContinue } catch { }
+    & sc.exe stop SysMain 2>$null | Out-Null
+    # v1.3.4-beta-r2 (GitHub #91): unblock Phone Link if v1.3.3/v1.3.31 previously set EnableMmx=0 or disabled PhoneSvc/CDPSvc
+    Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' -Name 'EnableMmx' -ErrorAction SilentlyContinue
+    foreach ($plSvc in @('PhoneSvc','CDPSvc')) {
+        $sv = Get-Service -Name $plSvc -ErrorAction SilentlyContinue
+        if ($sv -and $sv.StartType -eq 'Disabled') { Set-Service -Name $plSvc -StartupType Manual -ErrorAction SilentlyContinue }
+    }
+    if (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\CDPUserSvc') {
+        $cs = (Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\CDPUserSvc' -Name Start -ErrorAction SilentlyContinue).Start
+        if ($cs -eq 4) { Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\CDPUserSvc' -Name Start -Value 3 -Type DWord -ErrorAction SilentlyContinue }
+    }
+    foreach ($svcName in @('WSearch','DiagTrack','dmwappushservice','MapsBroker','RetailDemo','lfsvc','DPS','WdiServiceHost','WdiSystemHost','PcaSvc','TrkWks','Fax','WerSvc','DoSvc','WSAIFabricSvc','InventorySvc','whesvc','WpcMonSvc','MessagingService','WalletService','SCardSvr','SEMgrSvc','SharedAccess','icssvc','TabletInputService')) {
         $sv = Get-Service -Name $svcName -ErrorAction SilentlyContinue
         if ($sv) {
-            if ($sv.Status -eq 'Running') { Stop-Service -Name $svcName -Force -ErrorAction SilentlyContinue }
+            if ($sv.Status -eq 'Running') { & sc.exe stop $svcName 2>$null | Out-Null }   # rev1: non-blocking
             Set-Service -Name $svcName -StartupType Disabled -ErrorAction SilentlyContinue
         }
     }
-    Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\CDPUserSvc' -Name Start -Value 4 -Type DWord -ErrorAction SilentlyContinue
     Set-Service -Name 'Spooler' -StartupType Manual -ErrorAction SilentlyContinue
-    Stop-Service -Name 'Spooler' -Force -ErrorAction SilentlyContinue
+    & sc.exe stop Spooler 2>$null | Out-Null   # rev1: non-blocking
     foreach ($rp2 in @(
         @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent', 'DisableWindowsConsumerFeatures', 1),
         @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent', 'DisableSoftLanding', 1),
-        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR', 'AllowGameDVR', 0)
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent', 'DisableCloudOptimizedContent', 1),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR', 'AllowGameDVR', 0),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI', 'DisableAIDataAnalysis', 1),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI', 'AllowRecallEnablement', 0),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'EdgeShoppingAssistantEnabled', 0),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'HubsSidebarEnabled', 0),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'ShowRecommendationsEnabled', 0),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'NewTabPageContentEnabled', 0),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'PersonalizationReportingEnabled', 0),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Power\PowerSettings\f15576e8-98b7-4186-b944-eafa664402d9', 'ACSettingIndex', 0),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Power\PowerSettings\f15576e8-98b7-4186-b944-eafa664402d9', 'DCSettingIndex', 0)
     )) {
         if (-not (Test-Path $rp2[0])) { New-Item -Path $rp2[0] -Force | Out-Null }
         Set-ItemProperty -Path $rp2[0] -Name $rp2[1] -Value $rp2[2] -Type DWord -ErrorAction SilentlyContinue
     }
-    foreach ($app in @('MicrosoftWindows.Client.WebExperience','Microsoft.BingSearch','Microsoft.BingNews','Microsoft.BingWeather','Microsoft.Windows.CrossDevice','Microsoft.YourPhone','Microsoft.StartExperiencesApp','Microsoft.Copilot','Microsoft.549981C3F5F10')) {
-        Get-AppxPackage -AllUsers -Name $app -ErrorAction SilentlyContinue | Remove-AppxPackage -AllUsers -ErrorAction SilentlyContinue
-        Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq $app } | Remove-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | Out-Null
-    }
+    $bloatApps = @('MicrosoftWindows.Client.WebExperience','Microsoft.BingSearch','Microsoft.BingNews','Microsoft.BingWeather','Microsoft.StartExperiencesApp','Microsoft.Copilot','Microsoft.549981C3F5F10','Microsoft.GetHelp','Microsoft.Getstarted','Microsoft.MicrosoftSolitaireCollection','Microsoft.People','Microsoft.WindowsFeedbackHub','Clipchamp.Clipchamp','Microsoft.Clipchamp','Microsoft.Todos','Microsoft.PowerAutomateDesktop','MSTeams','Microsoft.OutlookForWindows','Microsoft.Windows.DevHome','Microsoft.MicrosoftOfficeHub','Microsoft.SkypeApp')
+    try {
+        foreach ($pkg in @(Get-AppxPackage -AllUsers -ErrorAction SilentlyContinue | Where-Object { $bloatApps -contains $_.Name })) {
+            Remove-AppxPackage -Package $pkg.PackageFullName -AllUsers -ErrorAction SilentlyContinue
+        }
+        $prov = @(Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | Where-Object { $bloatApps -contains $_.DisplayName })
+        foreach ($pp in $prov) {
+            Remove-AppxProvisionedPackage -Online -PackageName $pp.PackageName -ErrorAction SilentlyContinue | Out-Null
+        }
+    } catch { }
+    $ramUserRoots = New-Object System.Collections.Generic.List[string]
     foreach ($uKey in (Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue)) {
-        if ($uKey.PSChildName -match '^S-1-5-21-' -and $uKey.PSChildName -notlike '*_Classes') {
-            $uRoot = "Registry::$($uKey.Name)"
-            Remove-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Run" -Name 'OneDrive' -ErrorAction SilentlyContinue
-            if (Test-Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") { Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" -Name EnableTransparency -Value 0 -Type DWord -ErrorAction SilentlyContinue }
+        if ($uKey.PSChildName -match '^S-1-5-21-' -and $uKey.PSChildName -notlike '*_Classes') { $ramUserRoots.Add("Registry::$($uKey.Name)") }
+    }
+    $offlineHives = New-Object System.Collections.Generic.List[string]
+    foreach ($uDir in (Get-ChildItem "$env:SystemDrive\Users" -Directory -ErrorAction SilentlyContinue)) {
+        if ($uDir.Name -in @('Default','Public','All Users','Default User')) { continue }
+        $nt = Join-Path $uDir.FullName 'NTUSER.DAT'
+        if (Test-Path -LiteralPath $nt) {
+            $hName = "PSW_USR_$($offlineHives.Count)"
+            & reg.exe load "HKU\$hName" "$nt" 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) { $offlineHives.Add($hName); $ramUserRoots.Add("Registry::HKEY_USERS\$hName") }
+        }
+    }
+    $defDat = "$env:SystemDrive\Users\Default\NTUSER.DAT"; $defLoaded = $false
+    if (Test-Path -LiteralPath $defDat) {
+        & reg.exe load 'HKU\PSW_DEFUSER' "$defDat" 2>$null | Out-Null
+        if ($LASTEXITCODE -eq 0) { $defLoaded = $true; $ramUserRoots.Add('Registry::HKEY_USERS\PSW_DEFUSER') }
+    }
+    try {
+        foreach ($uRoot in ($ramUserRoots | Select-Object -Unique)) {
+            $hasOdAccount = $false
+            foreach ($odAcc in (Get-ChildItem "$uRoot\Software\Microsoft\OneDrive\Accounts" -ErrorAction SilentlyContinue)) {
+                $odProps = Get-ItemProperty -Path $odAcc.PSPath -ErrorAction SilentlyContinue
+                if ($odProps -and (($odProps.UserEmail -and [string]$odProps.UserEmail -ne '') -or ($odProps.UserFolder -and [string]$odProps.UserFolder -ne ''))) {
+                    $hasOdAccount = $true; break
+                }
+            }
+            if (-not $hasOdAccount) {
+                if ($uRoot -match 'HKEY_USERS\\(S-1-5-21-[0-9-]+)$') {
+                    $uSid = $Matches[1]
+                    foreach ($odProc in @(Get-CimInstance Win32_Process -Filter "Name='OneDrive.exe'" -ErrorAction SilentlyContinue)) {
+                        try {
+                            $owner = Invoke-CimMethod -InputObject $odProc -MethodName GetOwnerSid -ErrorAction Stop
+                            if ($owner.Sid -eq $uSid) { Stop-Process -Id $odProc.ProcessId -Force -ErrorAction SilentlyContinue }
+                        } catch { }
+                    }
+                    Disable-ScheduledTask -TaskName "OneDrive Startup Task-$uSid" -ErrorAction SilentlyContinue | Out-Null
+                }
+                Remove-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Run" -Name 'OneDrive' -ErrorAction SilentlyContinue
+                Remove-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Run" -Name 'OneDriveSetup' -ErrorAction SilentlyContinue
+            }
+            $twCust = ((Get-ItemProperty -Path "$uRoot\Software\PSWloader" -Name TweaksCustomized -ErrorAction SilentlyContinue).TweaksCustomized -eq 1)
             if (Test-Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced") {
                 Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name TaskbarDa -Value 0 -Type DWord -ErrorAction SilentlyContinue
                 Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name ShowCopilotButton -Value 0 -Type DWord -ErrorAction SilentlyContinue
                 Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name Start_IrisRecommendations -Value 0 -Type DWord -ErrorAction SilentlyContinue
-                Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name TaskbarAnimations -Value 0 -Type DWord -ErrorAction SilentlyContinue
-                Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name ListviewAlphaSelect -Value 0 -Type DWord -ErrorAction SilentlyContinue
-                Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name ListviewShadow -Value 0 -Type DWord -ErrorAction SilentlyContinue
+                if (-not $twCust) {
+                    Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name ListviewAlphaSelect -Value 0 -Type DWord -ErrorAction SilentlyContinue
+                }
+                Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name ListviewShadow -Value 1 -Type DWord -ErrorAction SilentlyContinue
             }
             if (-not (Test-Path "$uRoot\Software\Microsoft\Windows\DWM")) { New-Item -Path "$uRoot\Software\Microsoft\Windows\DWM" -Force -ErrorAction SilentlyContinue | Out-Null }
             Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\DWM" -Name EnableAeroPeek -Value 0 -Type DWord -ErrorAction SilentlyContinue
             Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\DWM" -Name AlwaysHibernateThumbnails -Value 0 -Type DWord -ErrorAction SilentlyContinue
-            if (Test-Path "$uRoot\Control Panel\Desktop\WindowMetrics") { Set-ItemProperty -Path "$uRoot\Control Panel\Desktop\WindowMetrics" -Name MinAnimate -Value '0' -Type String -ErrorAction SilentlyContinue }
             if (Test-Path "$uRoot\Software\Valve\Steam") {
                 Set-ItemProperty -Path "$uRoot\Software\Valve\Steam" -Name GPUWebViews -Value 0 -Type DWord -ErrorAction SilentlyContinue
                 Set-ItemProperty -Path "$uRoot\Software\Valve\Steam" -Name H264HWAccel -Value 0 -Type DWord -ErrorAction SilentlyContinue
             }
             foreach ($up in @(
+                @("$uRoot\Software\Microsoft\Windows\CurrentVersion\Search", 'BingSearchEnabled', 0),
+                @("$uRoot\Software\Microsoft\Windows\CurrentVersion\SearchSettings", 'IsDynamicSearchBoxEnabled', 0),
+                @("$uRoot\Software\Microsoft\Windows\CurrentVersion\SearchSettings", 'IsDeviceSearchHistoryEnabled', 0),
+                @("$uRoot\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", 'SilentInstalledAppsEnabled', 0),
+                @("$uRoot\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", 'SystemPaneSuggestionsEnabled', 0),
+                @("$uRoot\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", 'OemPreInstalledAppsEnabled', 0),
+                @("$uRoot\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", 'PreInstalledAppsEnabled', 0),
+                @("$uRoot\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", 'PreInstalledAppsEverEnabled', 0),
+                @("$uRoot\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", 'SubscribedContent-338388Enabled', 0),
+                @("$uRoot\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", 'SubscribedContent-338389Enabled', 0),
+                @("$uRoot\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", 'SubscribedContent-353694Enabled', 0),
+                @("$uRoot\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", 'SubscribedContent-353696Enabled', 0),
+                @("$uRoot\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", 'RotatingLockScreenOverlayEnabled', 0),
+                @("$uRoot\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", 'SubscribedContent-338387Enabled', 0),
+                @("$uRoot\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", 'SubscribedContent-310093Enabled', 0),
+                @("$uRoot\Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement", 'ScoobeSystemSettingEnabled', 0),
+                @("$uRoot\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo", 'Enabled', 0),
+                @("$uRoot\Software\Microsoft\Windows\CurrentVersion\Privacy", 'TailoredExperiencesWithDiagnosticDataEnabled', 0),
                 @("$uRoot\Software\Microsoft\GameBar", 'AllowAutoGameMode', 1),
                 @("$uRoot\Software\Microsoft\GameBar", 'AutoGameModeEnabled', 1),
                 @("$uRoot\Software\Microsoft\GameBar", 'UseNexusForGameBarEnabled', 0),
@@ -1188,7 +2112,8 @@ try {
                 @("$uRoot\System\GameConfigStore", 'GameDVR_FSEBehaviorMode', 2),
                 @("$uRoot\System\GameConfigStore", 'GameDVR_HonorUserFSEBehaviorMode', 1),
                 @("$uRoot\System\GameConfigStore", 'GameDVR_DXGIHonorFSEWindowsCompatible', 1),
-                @("$uRoot\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications", 'GlobalUserDisabled', 1)
+                @("$uRoot\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications", 'GlobalUserDisabled', 1),
+                @("$uRoot\Software\Microsoft\Avalon.Graphics", 'DisableHWAcceleration', 1)
             )) {
                 if (-not (Test-Path $up[0])) { New-Item -Path $up[0] -Force -ErrorAction SilentlyContinue | Out-Null }
                 Set-ItemProperty -Path $up[0] -Name $up[1] -Value $up[2] -Type DWord -ErrorAction SilentlyContinue
@@ -1199,17 +2124,77 @@ try {
                 Set-ItemProperty -Path "$uRoot\Control Panel\Desktop" -Name WaitToKillAppTimeout -Value '3000' -Type String -ErrorAction SilentlyContinue
             }
         }
+    } finally {
+        if ($defLoaded) { [GC]::Collect(); [GC]::WaitForPendingFinalizers(); & reg.exe unload 'HKU\PSW_DEFUSER' 2>$null | Out-Null }
+        foreach ($oh in $offlineHives) { [GC]::Collect(); [GC]::WaitForPendingFinalizers(); & reg.exe unload "HKU\$oh" 2>$null | Out-Null }
     }
     Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control' -Name WaitToKillServiceTimeout -Value '2000' -Type String -ErrorAction SilentlyContinue
-    [Environment]::SetEnvironmentVariable('WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS', '--disable-gpu --disable-gpu-compositing', 'Machine')
-    # v1.3.3: DXVK dynamic constant-buffer optimization + balanced idle CPU downclocking (CPMINCORES=10, EPP=33, PerfIncTh=30, PerfIncTm=2)
+    # v1.3.4: Generic GPU hardware acceleration & WebGL/DX11 compositing for ALL browsers (Chromium + Gecko/Firefox + WebView2)
+    try {
+        $wvArgs = [Environment]::GetEnvironmentVariable('WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS', 'Machine')
+        if ($wvArgs -and $wvArgs -match '--disable-gpu') {
+            [Environment]::SetEnvironmentVariable('WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS', $null, 'Machine')
+        }
+        $bExes = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        foreach ($smiRoot in @('HKLM:\SOFTWARE\Clients\StartMenuInternet', 'HKLM:\SOFTWARE\WOW6432Node\Clients\StartMenuInternet')) {
+            Get-ChildItem $smiRoot -ErrorAction SilentlyContinue | ForEach-Object {
+                $raw = [string](Get-ItemProperty "$($_.PSPath)\shell\open\command" -ErrorAction SilentlyContinue).'(default)'
+                if ($raw -match '^\s*"([^"]+\.exe)"' -or $raw -match '^\s*([^\s"]+\.exe)') {
+                    if (Test-Path -LiteralPath $Matches[1]) { [void]$bExes.Add($Matches[1]) }
+                }
+            }
+        }
+        foreach ($exeNm in @('msedge.exe','chrome.exe','firefox.exe','brave.exe','opera.exe','vivaldi.exe','chromium.exe','waterfox.exe','librewolf.exe','floorp.exe','zen.exe','browser.exe','arc.exe')) {
+            $ap = [string](Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\$exeNm" -ErrorAction SilentlyContinue).'(default)'
+            if ($ap) { $ap = $ap.Trim('"'); if (Test-Path -LiteralPath $ap) { [void]$bExes.Add($ap) } }
+        }
+        foreach ($cand in @(
+            "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe",
+            "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
+            "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
+            "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe",
+            "$env:ProgramFiles\BraveSoftware\Brave-Browser\Application\brave.exe",
+            "${env:ProgramFiles(x86)}\BraveSoftware\Brave-Browser\Application\brave.exe",
+            "$env:ProgramFiles\Mozilla Firefox\firefox.exe",
+            "${env:ProgramFiles(x86)}\Mozilla Firefox\firefox.exe",
+            "$env:ProgramFiles\Vivaldi\Application\vivaldi.exe",
+            "$env:ProgramFiles\Opera\opera.exe"
+        )) { if ($cand -and (Test-Path -LiteralPath $cand)) { [void]$bExes.Add($cand) } }
+        Get-ChildItem "$env:SystemDrive\Users" -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin @('Public','Default','Default User','All Users') } | ForEach-Object {
+            $la = Join-Path $_.FullName 'AppData\Local'
+            foreach ($rel in @('Programs\Opera\opera.exe','Programs\Opera GX\opera.exe','Programs\BraveSoftware\Brave-Browser\Application\brave.exe','Vivaldi\Application\vivaldi.exe','Google\Chrome\Application\chrome.exe','Mozilla Firefox\firefox.exe','Chromium\Application\chrome.exe','Programs\Yandex\YandexBrowser\Application\browser.exe')) {
+                $fp = Join-Path $la $rel
+                if (Test-Path -LiteralPath $fp) { [void]$bExes.Add($fp) }
+            }
+        }
+        foreach ($wdir in @("$env:ProgramFiles\Microsoft\EdgeWebView\Application", "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application")) {
+            if (Test-Path -LiteralPath $wdir) {
+                Get-ChildItem -LiteralPath $wdir -Filter 'msedgewebview2.exe' -Recurse -Depth 2 -ErrorAction SilentlyContinue | ForEach-Object { [void]$bExes.Add($_.FullName) }
+            }
+        }
+        if ($bExes.Count -gt 0) {
+            Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-' -and $_.PSChildName -notlike '*_Classes' } | ForEach-Object {
+                $gk = "Registry::$($_.Name)\Software\Microsoft\DirectX\UserGpuPreferences"
+                if (-not (Test-Path $gk)) { New-Item -Path $gk -Force -ErrorAction SilentlyContinue | Out-Null }
+                foreach ($bx in $bExes) { Set-ItemProperty -Path $gk -Name $bx -Value 'GpuPreference=2;' -Type String -ErrorAction SilentlyContinue }
+            }
+        }
+        Log "  Generic browser GPU acceleration enabled ($($bExes.Count) browser binaries bound to High-Performance GPU)"
+    } catch { }
+    # v1.3.3 / v1.4-PRE1-rev1: DXVK dynamic constant-buffer optimization + responsive idle CPU downclocking
     try {
         [Environment]::SetEnvironmentVariable('DXVK_CONFIG', 'd3d11.cachedDynamicResources=a', 'Machine')
+        foreach ($pg in @('CPMINCORES','be337238-0d82-4146-a960-4f3749d470c7','36687f9e-e3a5-4dbf-b1dc-15eb381c6863','06cadf0e-64ed-448a-8927-ce7bf90eb35d','4009efa7-e72d-4cba-9edf-91084ea8cbc3','12a0ab44-fe28-4fa9-b3bd-4b64f44960a6','d8edeb9b-95cf-4f95-a73c-b061973693c8')) {
+            & powercfg.exe -attributes SUB_PROCESSOR $pg -ATTRIB_HIDE 2>$null | Out-Null
+        }
         foreach ($ac in '/setacvalueindex', '/setdcvalueindex') {
             & powercfg.exe $ac SCHEME_CURRENT SUB_PROCESSOR CPMINCORES 10 2>$null | Out-Null
-            & powercfg.exe $ac SCHEME_CURRENT SUB_PROCESSOR 36687f9e-e3a5-4dbf-b1dc-15eb381c6863 33 2>$null | Out-Null
-            & powercfg.exe $ac SCHEME_CURRENT SUB_PROCESSOR 06cadf0e-64ed-448a-8927-ce7bf90eb35d 30 2>$null | Out-Null
+            & powercfg.exe $ac SCHEME_CURRENT SUB_PROCESSOR be337238-0d82-4146-a960-4f3749d470c7 4 2>$null | Out-Null
+            & powercfg.exe $ac SCHEME_CURRENT SUB_PROCESSOR 36687f9e-e3a5-4dbf-b1dc-15eb381c6863 50 2>$null | Out-Null
+            & powercfg.exe $ac SCHEME_CURRENT SUB_PROCESSOR 06cadf0e-64ed-448a-8927-ce7bf90eb35d 55 2>$null | Out-Null
             & powercfg.exe $ac SCHEME_CURRENT SUB_PROCESSOR 4009efa7-e72d-4cba-9edf-91084ea8cbc3 2 2>$null | Out-Null
+            & powercfg.exe $ac SCHEME_CURRENT SUB_PROCESSOR 12a0ab44-fe28-4fa9-b3bd-4b64f44960a6 25 2>$null | Out-Null
+            & powercfg.exe $ac SCHEME_CURRENT SUB_PROCESSOR d8edeb9b-95cf-4f95-a73c-b061973693c8 1 2>$null | Out-Null
         }
         & powercfg.exe /setactive SCHEME_CURRENT 2>$null | Out-Null
     } catch { }
@@ -1223,6 +2208,20 @@ try {
         & powercfg.exe /setacvalueindex SCHEME_CURRENT SUB_DISK DISKIDLE 0 2>$null | Out-Null
         & powercfg.exe /setdcvalueindex SCHEME_CURRENT SUB_DISK DISKIDLE 0 2>$null | Out-Null
         & powercfg.exe /setactive SCHEME_CURRENT 2>$null | Out-Null
+    } catch { }
+    # v1.3.4-pre1: PS5 is HW_REDUCED_ACPI with no S3/S4 sleep hardware; force Hibernation & Fast Startup (Hiberboot) off
+    try {
+        & powercfg.exe /hibernate off 2>$null | Out-Null
+        Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -Name HiberbootEnabled -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
+        Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' -Name HibernateEnabled -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
+        Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' -Name HibernateEnabledDefault -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
+        foreach ($ac in '/setacvalueindex', '/setdcvalueindex') {
+            & powercfg.exe $ac SCHEME_CURRENT SUB_SLEEP STANDBYIDLE 0 2>$null | Out-Null
+            & powercfg.exe $ac SCHEME_CURRENT SUB_SLEEP HIBERNATEIDLE 0 2>$null | Out-Null
+            & powercfg.exe $ac SCHEME_CURRENT SUB_VIDEO VIDEOIDLE 0 2>$null | Out-Null
+        }
+        & powercfg.exe /setactive SCHEME_CURRENT 2>$null | Out-Null
+        Log '  Hibernation & Fast Startup disabled (S4/hybrid shutdown unsupported on PS5)'
     } catch { }
     # v1.3.3: High MSI-X interrupt priority (DevicePriority=3) for GPU, PS5 NICs (GbE/Wi-Fi 6), and AMD USB 3.10 controllers
     try {
@@ -1239,6 +2238,9 @@ try {
         }
     } catch { }
     Set-MpPreference -ScanAvgCPULoadFactor 20 -ErrorAction SilentlyContinue
+    # rev1: keep full UAC prompts ON without the Secure Desktop SwitchDesktop(Winlogon) dimming, which freezes
+    # DWM/bc250kmd when Windows Security (Defender) elevates to add an exclusion.
+    try { Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -Name 'PromptOnSecureDesktop' -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue } catch { }
     try {
         $scExcl = New-Object System.Collections.Generic.List[string]
         foreach ($basePath in @('C:\ProgramData\PSWloader', 'C:\Program Files (x86)\Steam\steamapps\shadercache')) { $scExcl.Add($basePath) }
@@ -1255,13 +2257,35 @@ try {
         '\Microsoft\Windows\Maps\MapsToastTask',
         '\Microsoft\Windows\Maps\MapsUpdateTask',
         '\Microsoft\Windows\Feedback\Siuf\DmClient',
-        '\Microsoft\Windows\DiskDiagnostic\Microsoft-Windows-DiskDiagnosticDataCollector'
+        '\Microsoft\Windows\DiskDiagnostic\Microsoft-Windows-DiskDiagnosticDataCollector',
+        '\Microsoft\Windows\Diagnosis\Scheduled',
+        '\Microsoft\Windows\Maintenance\WinSAT',
+        '\Microsoft\Windows\Windows Error Reporting\QueueReporting'
     )) {
         $tp = Split-Path -Parent $tn; $tname = Split-Path -Leaf $tn
         Disable-ScheduledTask -TaskPath "$tp\" -TaskName $tname -ErrorAction SilentlyContinue | Out-Null
     }
     LogOk 'PS5 unified RAM & Shared VRAM optimizations applied'
 } catch { LogWarn "RAM optimization skipped: $_" }
+
+# Record confirmed native PSWloader.elf boot revision before rebooting into updated ESP firmware
+try {
+    $oems = @((Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).OEMStringArray)
+    foreach ($o in $oems) {
+        if ([string]$o -match '^PSW_BOOT=elf:(r(\d+)\.(\d+)\.(\d+))$') {
+            $newRev = $Matches[1]
+            $newVal = [int64]$Matches[2] * 1000000 + [int64]$Matches[3] * 1000 + [int64]$Matches[4]
+            $curRev = [string](Get-ItemProperty 'HKLM:\SOFTWARE\PSWloader' -Name 'ConfirmedElfRev' -ErrorAction SilentlyContinue).ConfirmedElfRev
+            $curVal = 0
+            if ($curRev -match '^r(\d+)\.(\d+)\.(\d+)$') { $curVal = [int64]$Matches[1] * 1000000 + [int64]$Matches[2] * 1000 + [int64]$Matches[3] }
+            if ($newVal -gt $curVal) {
+                if (-not (Test-Path 'HKLM:\SOFTWARE\PSWloader')) { New-Item -Path 'HKLM:\SOFTWARE\PSWloader' -Force -ErrorAction SilentlyContinue | Out-Null }
+                Set-ItemProperty -Path 'HKLM:\SOFTWARE\PSWloader' -Name 'ConfirmedElfRev' -Value $newRev -Type String -Force -ErrorAction SilentlyContinue
+            }
+            break
+        }
+    }
+} catch { }
 
 # Record installed version
 try {
@@ -1280,6 +2304,16 @@ $meta = [ordered]@{
     errors          = $script:Errors
 }
 if ($MinFirmware) { $meta.minFirmware = $MinFirmware }
+if ($PayloadChanged -and $ElfReqRev) {
+    $meta.payloadChanged = $true
+    $meta.elfRequiredRev = $ElfReqRev
+    $meta.elfRequiredVersion = if ($ElfReqVer) { $ElfReqVer } else { $TargetVersion }
+} elseif ($PayloadChanged) {
+    $meta.payloadChanged = $true
+} elseif ($PrevElfReqRev) {
+    $meta.elfRequiredRev = $PrevElfReqRev
+    if ($PrevElfReqVer) { $meta.elfRequiredVersion = $PrevElfReqVer }
+}
 try {
     $meta | ConvertTo-Json -Depth 3 | Set-Content -Path $InstalledVersionPath -Encoding UTF8
     Remove-Item -LiteralPath (Join-Path $DataDir 'dashboard\checks.json') -Force -ErrorAction SilentlyContinue

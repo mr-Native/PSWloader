@@ -7,14 +7,14 @@
 
 #define PS5_FC_SERVO_SIZE   0x6ae
 #define PS5_FC_POINTS       8
-#define PS5_FC_EMERGENCY_MC 95000       /* v1.34.0: PS5 SoC handles 85..92 C stably; 100% emergency only at sustained >= 95 C */
-#define PS5_FC_EMERGENCY_OC_MC 95000
-#define PS5_FC_EMERGENCY_CLEAR_MC 88000 /* v1.34.0: 7 C hysteresis prevents 100% -> 50% -> 100% emergency pumping */
-#define PS5_FC_EMERGENCY_HOLD_STEPS 4   /* v1.34.0: 2 s sustained >= 95 C before emergency slam */
+#define PS5_FC_EMERGENCY_MC 96000       /* v1.36.18: PS5 SoC handles 85..94 C safely; 100% emergency only at sustained >= 96 C */
+#define PS5_FC_EMERGENCY_OC_MC 96000
+#define PS5_FC_EMERGENCY_CLEAR_MC 89000 /* v1.36.18: 7 C hysteresis prevents 100% -> 50% -> 100% emergency pumping */
+#define PS5_FC_EMERGENCY_HOLD_STEPS 4   /* v1.34.0: 2 s sustained >= 96 C before emergency slam */
 #define PS5_FC_SERVICE      0x0a        /* ICC fan service */
 #define PS5_FC_TEMP_SERVICE 0x0b        /* ICC temperature service */
 enum { PS5_FC_MODE_AUTO = 1, PS5_FC_MODE_MAXIMUM = 2, PS5_FC_MODE_MINIMUM = 3, PS5_FC_MODE_MANUAL = 4 };
-enum { PS5_FC_PRESET_EFFICIENCY = 0, PS5_FC_PRESET_STANDARD = 1, PS5_FC_PRESET_OC = 2, PS5_FC_PRESET_CUSTOM = 3 };
+enum { PS5_FC_PRESET_DEFAULT = 0, PS5_FC_PRESET_EFFICIENCY = 0, PS5_FC_PRESET_STANDARD = 1, PS5_FC_PRESET_OC = 2, PS5_FC_PRESET_CUSTOM = 3 };
 #define PS5_FC_CUSTOM_BYTES 16          /* 8x temp_C (uint8) + 8x duty_pct (uint8) */
 
 struct ps5_fc_curve { int temp[PS5_FC_POINTS]; unsigned pwm[PS5_FC_POINTS]; int stop_temp; };
@@ -32,6 +32,7 @@ unsigned ps5_fc_slew(unsigned wanted, unsigned previous);
 unsigned ps5_fc_pwm_to_duty(unsigned pwm);
 unsigned ps5_fc_duty_to_pwm(unsigned duty);
 void ps5_fc_prepare_backup(uint8_t backup[PS5_FC_SERVO_SIZE], const uint8_t original[PS5_FC_SERVO_SIZE]);
+void ps5_fc_prepare_backup_ex(uint8_t backup[PS5_FC_SERVO_SIZE], const uint8_t original[PS5_FC_SERVO_SIZE], unsigned target_c, unsigned min_pct);
 int ps5_fc_quiet_left(const uint8_t table[PS5_FC_SERVO_SIZE]);
 /* ICC temperature reply (+2 s16 / 256 C) -> milli-C; -1 when out of 0..125 C (PS5 Linux -ENODATA). */
 int ps5_fc_decode_temp(const uint8_t reply[4], int *milli);
@@ -48,11 +49,11 @@ struct ps5_fc_state {
     unsigned preset, min_pwm;           /* active power preset (0=efficiency, 1=standard, 2=oc) + board min PWM */
     int rise_now_mc, emergency_mc;      /* preset-specific instant-rise and emergency thresholds */
 };
-#define PS5_FC_RISE_HOLD_STEPS 8      /* 4 s hold filters desktop spikes */
-#define PS5_FC_FALL_HOLD_STEPS 20     /* v1.34.0: 10 s hold before spinning down eliminates low->high->low->high oscillation */
+#define PS5_FC_RISE_HOLD_STEPS 10     /* v1.36.18: 5 s hold filters brief app/shader-compile launch spikes */
+#define PS5_FC_FALL_HOLD_STEPS 12     /* v1.36.18: 6 s hold before spinning down avoids lingering fan noise after bursts */
 #define PS5_FC_DEADBAND_PWM    5      /* v1.34.0: +-2% duty deadband prevents micro-hunting */
-#define PS5_FC_RISE_NOW_MC     88000  /* v1.34.0: instant smooth ramp above 88 C (90 C in oc) */
-#define PS5_FC_RISE_NOW_OC_MC  90000
+#define PS5_FC_RISE_NOW_MC     93000  /* v1.36.18: instant smooth ramp only >= 93 C so 89-92 C startup spikes don't rev */
+#define PS5_FC_RISE_NOW_OC_MC  93000
 void ps5_fc_init(struct ps5_fc_state *s, unsigned minimum_pwm, unsigned current_pwm);
 void ps5_fc_set_preset(struct ps5_fc_state *s, unsigned preset);
 void ps5_fc_set_custom(struct ps5_fc_state *s, const uint8_t raw[PS5_FC_CUSTOM_BYTES]);

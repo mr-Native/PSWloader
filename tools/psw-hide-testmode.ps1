@@ -18,6 +18,12 @@
 param([switch]$Restore, [switch]$Edition)
 if ($Edition) {
   $ErrorActionPreference = 'Stop'
+  # When native PSWEdition.exe (PSW-HideEditionSys) is already running, skip spawning a duplicate PowerShell watcher (~66 MB RAM).
+  if (-not ([Security.Principal.WindowsIdentity]::GetCurrent()).IsSystem) {
+    if (Get-Process -Name 'PSWEdition' -ErrorAction SilentlyContinue) {
+      exit 0
+    }
+  }
   $ELog = if (([Security.Principal.WindowsIdentity]::GetCurrent()).IsSystem) { 'C:\ProgramData\PSWloader\logs\hide-edition-system.log' } else { Join-Path $env:LOCALAPPDATA 'PSWloader\hide-edition.log' }
   New-Item -ItemType Directory (Split-Path $ELog) -Force | Out-Null
   function EL($m) { try { "$(Get-Date -Format s) $m" | Add-Content $ELog; $c = Get-Content $ELog; if ($c.Count -gt 100) { $c[-100..-1] | Set-Content $ELog } } catch { } }

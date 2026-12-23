@@ -3,7 +3,7 @@
 # v1.3.x install stick (make-v1.3-release-stick.sh output) and the repository - never from an older updater stage.
 # The package updates v1.3 installations only (payload version.json minInstalled = v1.3): v1.3 needed a new installation.
 #
-# Usage: ./make-v1.3-updater.sh <stick_out_dir> <version, e.g. v1.3.31> <out_dir>
+# Usage: ./make-v1.3-updater.sh <stick_out_dir> <version, e.g. v1.4-beta-r7> <out_dir>
 #   payload/   drivers (CKS-signed, as on the stick), tools, firmware (stick PSW/pswloader-upl.bin + pswloader-kernel.bin),
 #              certs, cks, vcruntime, updater, version.json (+ minInstalled)
 #   setup/     PSWSetup engine + the stick payload without the large driver packages (the components the updater runs:
@@ -32,16 +32,18 @@ P="$OUT/payload"
 cp -a "$SP/payload/drivers" "$SP/payload/certs" "$SP/payload/cks" "$SP/payload/vcruntime" "$SP/payload/updater" "$P/"
 # tools: the layout PSWUpdate.ps1 reads (tools\dashboard, selfcheck, ps5pwr, thermal, icons, psw-*.ps1, PSWEdition.exe)
 cp -a "$SP/payload/tools/dashboard" "$SP/payload/tools/selfcheck" "$SP/payload/tools/ps5pwr" "$P/tools/"
+[ -f "$SP/payload/tools/PSWCore.psm1" ] && cp "$SP/payload/tools/PSWCore.psm1" "$P/tools/PSWCore.psm1"
 cp "$SP/payload/scripts/ps5-thermal-manager.ps1" "$P/tools/thermal/"
 cp "$SP/payload/scripts/icons/"* "$P/tools/icons/"
-for f in psw-uefi-bootmanager.ps1 psw-hide-testmode.ps1 psw-startpins.ps1 psw-welcome.ps1 psw-display.ps1 ps5-postboot.ps1 PSWEdition.exe; do
+for f in psw-uefi-bootmanager.ps1 psw-hide-testmode.ps1 psw-startpins.ps1 psw-welcome.ps1 psw-display.ps1 ps5-postboot.ps1 PSWBluetoothSync.ps1 PSWEdition.exe; do
   [ -f "$SP/payload/scripts/$f" ] && cp "$SP/payload/scripts/$f" "$P/tools/"
 done
 cp "$STICK/PSW/pswloader-upl.bin" "$STICK/PSW/pswloader-kernel.bin" "$P/firmware/"
+export SPEC_MIN_INSTALLED
 python3 - "$SP/payload/version.json" "$P/version.json" <<'PYEOF'
-import json, sys
+import json, os, sys
 v = json.load(open(sys.argv[1]))
-v["minInstalled"] = "v1.3"
+v["minInstalled"] = os.environ.get("SPEC_MIN_INSTALLED", "v1.3")
 json.dump(v, open(sys.argv[2], "w"), indent=2)
 PYEOF
 

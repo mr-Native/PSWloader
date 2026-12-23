@@ -5,7 +5,7 @@ rem runs, so it is removed in the stick's sources\boot.wim for every later start
 rem this Windows PE are blanked by pswsvc patchmui (same rules as tools\psw-hide-watermark.py) and put into a COPY of
 rem boot.wim with DISM (images 1 and 2, robocopy /B because the files belong to TrustedInstaller); only when both commits
 rem succeeded, the copy replaces boot.wim by renaming - an interrupted run leaves the original untouched. The original is
-rem kept as sources\boot.wim.psw-orig. Marker: PSW\watermark-patched.txt. Log: X:\psw-wim.log, copied to PSW\psw-wim.log.
+rem kept as sources\boot.wim.psw-orig. Marker: PSW\watermark-patched.txt. Log: X:\psw-wim.log, copied to PSWLOGS\psw-wim.log.
 setlocal enabledelayedexpansion
 set "SRC=%~d0"
 set "LOG=X:\psw-wim.log"
@@ -45,11 +45,13 @@ if exist "%SRC%\sources\boot.wim.psw-orig" ( del /f /q "%W%" ) else ( ren "%W%" 
 ren "%N%" boot.wim || ( echo rename failed >> %LOG% & goto fail )
 echo patched %DATE% %TIME% > "%SRC%\PSW\watermark-patched.txt"
 echo done - the corner text is gone from the next start of this stick >> %LOG%
-copy /y %LOG% "%SRC%\PSW\psw-wim.log" > nul 2>&1
+if not exist "%SRC%\PSWLOGS" md "%SRC%\PSWLOGS" > nul 2>&1
+copy /y %LOG% "%SRC%\PSWLOGS\psw-wim.log" > nul 2>&1
 exit /b 0
 :faildel
 del /f /q "%N%" > nul 2>&1
 :fail
 echo FAILED - boot.wim unchanged >> %LOG%
-copy /y %LOG% "%SRC%\PSW\psw-wim.log" > nul 2>&1
+if not exist "%SRC%\PSWLOGS" md "%SRC%\PSWLOGS" > nul 2>&1
+copy /y %LOG% "%SRC%\PSWLOGS\psw-wim.log" > nul 2>&1
 exit /b 1

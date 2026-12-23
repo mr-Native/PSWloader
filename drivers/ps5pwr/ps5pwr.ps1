@@ -22,7 +22,8 @@ param([switch]$Status, [switch]$Off, [switch]$Reboot, [switch]$OffAfterUnmount, 
       [switch]$GfxClk, [int]$SetGfxClk = -1, [switch]$Version, [switch]$HotplugPick, [int]$HotplugProgram = -1, [string]$BridgeRead = '', [switch]$BoostEnter, [switch]$BoostEnterHold, [switch]$AllowAboveStock, [switch]$BoostExit, [switch]$GfxFreq,
       [switch]$Button, [ValidateRange(0,1)][int]$SetPowerButton = -1, [switch]$BapmInit, [switch]$WcCpu,
       [switch]$GfxVid, [switch]$SmuFeatures, [int]$ForceGfxFreq = -1, [int]$ForceGfxVid = -1, [switch]$Unforce,
-      [switch]$CpuVoltage, [int]$CoreFreq = -1, [int]$SetCpuBoostMax = -1, [int]$CpuVidScale = 1, [int[]]$SetTempLimits, [switch]$CpuOcReset, [int[]]$BoostWindow, [int]$BapmGfxPct = 0)
+      [switch]$CpuVoltage, [int]$CoreFreq = -1, [int]$SetCpuBoostMax = -1, [int]$CpuVidScale = 1, [int[]]$SetTempLimits, [switch]$CpuOcReset, [int[]]$BoostWindow, [int]$BapmGfxPct = 0,
+      [switch]$Rtc, [switch]$CorePstates, [ValidateRange(-1,3)][int]$Beep = -1)
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @"
 using System; using System.Runtime.InteropServices;
@@ -45,7 +46,10 @@ public static class Ps5Pwr {
   public const uint VERSION = 0x80026428;
   public const uint HP_PICK = 0x80026434;     // v1.13: CTL_CODE(0x8002, 0x90D, METHOD_BUFFERED, FILE_READ_ACCESS)
   public const uint BRIDGE_READ = 0x8002643c; // v1.18.3: CTL_CODE(0x8002, 0x90F, METHOD_BUFFERED, FILE_READ_ACCESS)
-  public const uint HP_PROGRAM = 0x8002a438;  // v1.13: CTL_CODE(0x8002, 0x90E, METHOD_BUFFERED, FILE_WRITE_ACCESS)  // v1.12.1: CTL_CODE(0x8002, 0x90A, METHOD_BUFFERED, FILE_READ_ACCESS)     // v1.10.3: CTL_CODE(0x8002, 0x90C, METHOD_BUFFERED, FILE_WRITE_ACCESS)
+  public const uint HP_PROGRAM = 0x8002a438;  // v1.13: CTL_CODE(0x8002, 0x90E, METHOD_BUFFERED, FILE_WRITE_ACCESS)
+  public const uint RTC_READ = 0x8002644c;    // v1.36: CTL_CODE(0x8002, 0x913, METHOD_BUFFERED, FILE_READ_ACCESS)
+  public const uint CORE_PSTATE = 0x80026450; // v1.36: CTL_CODE(0x8002, 0x914, METHOD_BUFFERED, FILE_READ_ACCESS)
+  public const uint BUZZER = 0x8002a454;      // v1.36: CTL_CODE(0x8002, 0x915, METHOD_BUFFERED, FILE_WRITE_ACCESS)
   public static byte[] Call(uint code, byte[] input, int outLen) {
     IntPtr h = CreateFileW("\\\\.\\Ps5Pwr", 0xC0000000, 0, IntPtr.Zero, 3, 0, IntPtr.Zero);
     if (h == new IntPtr(-1)) throw new Exception("open failed " + Marshal.GetLastWin32Error());
@@ -91,9 +95,35 @@ function Get-Ps5PwrVersion {   # v1.12.1
   catch { return [ordered]@{ loaded = 'older than 1.12.1 (no VERSION IOCTL)'; caps = $null; error = $_.Exception.Message } }
   $c = [BitConverter]::ToUInt32($o, 16)
   [ordered]@{ loaded = ('{0}.{1}.{2}' -f [BitConverter]::ToUInt32($o, 4), [BitConverter]::ToUInt32($o, 8), [BitConverter]::ToUInt32($o, 12)); caps = ('0x{0:x2}' -f $c)
-              boost = [bool]($c -band 0x08); bapm = [bool]($c -band 0x40); hold_and_above_stock = [bool]($c -band 0x80) }
+              boost = [bool]($c -band 0x08); bapm = [bool]($c -band 0x40); hold_and_above_stock = [bool]($c -band 0x80)
+              cpu_core_pstates = [bool]($c -band 0x1000000); hw_rtc = [bool]($c -band 0x2000000)
+              verde_hdr_strip = [bool]($c -band 0x4000000); buzzer = [bool]($c -band 0x8000000)
+              verde_hotplug_guard = [bool]($c -band 0x10000000) }
 }
 if ($Version) { Get-Ps5PwrVersion | ConvertTo-Json; return }
+if ($Rtc) {   # v1.36: read-only PS5 hardware RTC (Salina BAR4+0x8000 + Ps5RtcCorrection)
+  $o = [Ps5Pwr]::Call([Ps5Pwr]::RTC_READ, $null, 32)
+  $valid = [BitConverter]::ToUInt32($o, 4) -ne 0
+  $epoch = [BitConverter]::ToInt64($o, 24)
+  $iso = if ($valid -and $epoch -gt 0) { [DateTimeOffset]::FromUnixTimeSeconds($epoch).UtcDateTime.ToString('o') } else { $null }
+  [ordered]@{ valid = $valid; raw_counter = [BitConverter]::ToUInt32($o, 8); status = ('0x{0:x8}' -f [BitConverter]::ToUInt32($o, 12))
+              correction = [BitConverter]::ToInt64($o, 16); utc_epoch = $epoch; utc_iso = $iso; at = (Get-Date).ToString('o') } | ConvertTo-Json; return
+}
+if ($CorePstates) {   # v1.36: live per-core MP1 CPU P-states (SMU 0x0B/0x0C)
+  $o = [Ps5Pwr]::Call([Ps5Pwr]::CORE_PSTATE, $null, 84)
+  $cores = for ($i = 0; $i -lt 8; $i++) {
+    [ordered]@{ core = $i; pstate = [BitConverter]::ToUInt32($o, 20 + 4 * $i); result = [BitConverter]::ToInt32($o, 52 + 4 * $i) }
+  }
+  [ordered]@{ active = ([BitConverter]::ToUInt32($o, 4) -ne 0); hw_supported = ([BitConverter]::ToUInt32($o, 8) -ne 0)
+              mask_sent = ('0x{0:x8}' -f [BitConverter]::ToUInt32($o, 12)); updates = [BitConverter]::ToUInt32($o, 16)
+              cores = @($cores); at = (Get-Date).ToString('o') } | ConvertTo-Json -Depth 4; return
+}
+if ($Beep -ge 0) {   # v1.36 (ps5-linux buzzer.c): 0 silent, 1 short, 2 error, 3 long
+  $v = Get-Ps5PwrVersion
+  if (-not $v.buzzer) { throw "loaded ps5pwr $($v.loaded) has no buzzer IOCTL (needs 1.36.0+)" }
+  $o = [Ps5Pwr]::Call([Ps5Pwr]::BUZZER, [BitConverter]::GetBytes([uint32]$Beep), 4)
+  [ordered]@{ level = $Beep; status = [BitConverter]::ToInt32($o, 0); at = (Get-Date).ToString('o') } | ConvertTo-Json; return
+}
 # v1.13: struct ps5_hp_pick = seq, mode_id, offered_mask, edid_ok, refresh_hz (5x u32), ps5_timing (clock_khz u32, 8x u16,
 # hpos/vpos u8 + 2 pad = 24 bytes), edid_bytes u32, edid[512] -> 560 bytes (C_ASSERT in ps5pwr.c)
 $Ps5ModeNames = @('1080p60', '1080p120', '1440p60', '2160p60', '3440p60', '3440p100', 'ugreen1440p60', '2560x1440p120', '720p144')

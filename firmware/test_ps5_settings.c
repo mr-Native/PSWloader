@@ -126,5 +126,23 @@ int main(void)
         { char g[640]; fn = ps5_settings_format(&w, crc32, g, sizeof g); ps5_settings_default(&u);   /* firmware buffer size */
           if (fn + 1 >= sizeof g || !ps5_settings_parse(g, fn, crc32, &u) || u.resolution != 6 || u.bootlist_n != PS5_BOOTLIST_MAX) { printf("FAIL full file in 640 bytes (%u)\n", fn); fail++; } }
     }
+    {   /* v1.4-PRE1: fantarget (50..85 C) & fanmin (10..60 %), omitted when 0 */
+        char f[640], f2[640]; struct ps5_settings w, u; unsigned fn, fn2;
+        ps5_settings_default(&w); fn = ps5_settings_format(&w, crc32, f, sizeof f); f[fn] = 0;
+        if (strstr(f, "fantarget") || strstr(f, "fanmin")) { puts("FAIL fantarget/fanmin written when 0"); fail++; }
+        w.fantarget = 72; w.fanmin = 25;
+        fn2 = ps5_settings_format(&w, crc32, f2, sizeof f2); f2[fn2] = 0;
+        if (!strstr(f2, "fantarget=72\r\nfanmin=25\r\n")) { puts("FAIL fantarget/fanmin lines missing"); fail++; }
+        ps5_settings_default(&u);
+        if (!ps5_settings_parse(f2, fn2, crc32, &u) || u.fantarget != 72 || u.fanmin != 25 || u.extra_len) { puts("FAIL fantarget/fanmin rt"); fail++; }
+        w.fantarget = 50; w.fanmin = 10; fn2 = ps5_settings_format(&w, crc32, f2, sizeof f2); ps5_settings_default(&u);
+        if (!ps5_settings_parse(f2, fn2, crc32, &u) || u.fantarget != 50 || u.fanmin != 10) { puts("FAIL fantarget/fanmin min"); fail++; }
+        w.fantarget = 85; w.fanmin = 60; fn2 = ps5_settings_format(&w, crc32, f2, sizeof f2); ps5_settings_default(&u);
+        if (!ps5_settings_parse(f2, fn2, crc32, &u) || u.fantarget != 85 || u.fanmin != 60) { puts("FAIL fantarget/fanmin max"); fail++; }
+        ps5_settings_default(&w); strcpy(w.extra, "fantarget=49\r\nfantarget=86\r\nfantarget=abc\r\nfanmin=9\r\nfanmin=61\r\nfanmin=xx\r\n");
+        w.extra_len = (unsigned)strlen(w.extra);
+        fn2 = ps5_settings_format(&w, crc32, f2, sizeof f2); ps5_settings_default(&u);
+        if (!ps5_settings_parse(f2, fn2, crc32, &u) || u.fantarget != 0 || u.fanmin != 0 || u.extra_len) { puts("FAIL invalid fantarget/fanmin not dropped"); fail++; }
+    }
     puts(fail ? "FAILED" : "ALL OK"); return fail;
 }

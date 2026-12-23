@@ -106,8 +106,10 @@
 #define CMD_802_11_KEY_MATERIAL 0x005Eu
 #define CMD_FUNC_INIT           0x00A9u
 #define CMD_FUNC_SHUTDOWN       0x00AAu
+#define CMD_11AX_CFG            0x0266u
 #define CMD_PCIE_ADMA_INIT      0x0284u
 #define CMD_RET_BIT             0x8000u
+#define CMD_ACT_GEN_SET         0x0001u
 
 /* MAC_CONTROL action bits */
 #define MAC_ACT_RX_ON           0x0001u
@@ -128,7 +130,9 @@
 #define TLV_TYPE_RSN            0x0030u
 #define TLV_TYPE_CHANLIST       0x0101u
 #define TLV_TYPE_AUTH_TYPE      0x011Fu
+#define TLV_TYPE_CHANNELBANDLIST 0x012Au /* PROPRIETARY_TLV_BASE_ID + 42 */
 #define TLV_TYPE_KEY_MATERIAL   0x010Eu
+#define TLV_TYPE_VENDOR_IE      221u
 #define TLV_TYPE_KEY_PARAM_V2   0x019Cu  /* PROPRIETARY_TLV_BASE_ID + 156 */
 #define TLV_TYPE_VHT_CAP        191u
 #define TLV_TYPE_OPER_MODE_NTF  199u
@@ -211,6 +215,12 @@ typedef struct _CMD_GET_HW_SPEC_BODY {
 typedef struct _CMD_MAC_CONTROL_BODY {
     ULONG action;
 } CMD_MAC_CONTROL_BODY;
+
+typedef struct _CMD_11AX_CFG_HDR {
+    USHORT action;
+    UCHAR  band_config;
+    /* Followed by HE Capability TLV */
+} CMD_11AX_CFG_HDR;
 
 typedef struct _CMD_SCAN_REQ_HDR {
     UCHAR bss_mode;
