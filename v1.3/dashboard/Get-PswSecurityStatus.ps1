@@ -76,7 +76,7 @@ $cksPolicyText = if ($cks -and $cks.IsSignedPolicy -and $cks.IsEnforced -and $ck
 }
 
 $status = [ordered]@{
-  Version          = 'PSWloader v1.4-beta-r7'
+  Version          = 'PSWloader v1.4'
   OsBuild          = $osStr
   SecureBoot       = if ($sb) { 'Active (UEFI Secure Boot ON)' } else { 'Inactive (OFF)' }
   SecureBootOn     = $sb

@@ -167,9 +167,14 @@ function Mount-PswEsps {
     $sysDisk = try { (Get-Partition -DriveLetter $env:SystemDrive[0] -ErrorAction Stop).DiskNumber } catch { -1 }
     $esps = @(Get-Partition -ErrorAction SilentlyContinue | Where-Object { [string]$_.GptType -eq '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' -or $_.IsSystem })
     foreach ($p in $esps) {
-        $root = $null; $temp = $false
-        if ($p.DriveLetter -and $p.DriveLetter -ne [char]0 -and (Test-Path "$($p.DriveLetter):\")) { $root = "$($p.DriveLetter):" }
-        else {
+        $root = $null; $temp = $false; $isVolGuid = $false
+        $volGuid = ($p.AccessPaths | Where-Object { $_ -like '\\?\Volume{*' } | Select-Object -First 1)
+        if ($volGuid) {
+            $vgRoot = $volGuid.TrimEnd('\')
+            if (Test-Path -LiteralPath "$vgRoot\") { $root = $vgRoot; $isVolGuid = $true }
+        }
+        if (-not $root -and $p.DriveLetter -and $p.DriveLetter -ne [char]0 -and (Test-Path "$($p.DriveLetter):\")) { $root = "$($p.DriveLetter):" }
+        if (-not $root) {
             foreach ($c in [char[]]'SRQPONMLKJIHGT') {
                 if (Test-Path "${c}:\") { continue }
                 try { Add-PartitionAccessPath -DiskNumber $p.DiskNumber -PartitionNumber $p.PartitionNumber -AccessPath "${c}:\" -ErrorAction Stop; Start-Sleep -Milliseconds 300 } catch { break }
@@ -178,12 +183,12 @@ function Mount-PswEsps {
             }
         }
         if (-not $root) { continue }
-        $mine = (Test-Path "$root\PS5UEFI.CFG") -or (Test-Path "$root\PSWloader") -or
-                (($p.DiskNumber -eq $sysDisk) -and (Test-Path "$root\EFI\Microsoft\Boot\bootmgfw.efi"))
-        $e = @{ Root = $root; Temp = $temp; Disk = $p.DiskNumber; Part = $p.PartitionNumber }
+        $mine = (Test-Path -LiteralPath "$root\PS5UEFI.CFG") -or (Test-Path -LiteralPath "$root\PSWloader") -or
+                (($p.DiskNumber -eq $sysDisk) -and (Test-Path -LiteralPath "$root\EFI\Microsoft\Boot\bootmgfw.efi"))
+        $e = @{ Root = $root; Temp = $temp; Disk = $p.DiskNumber; Part = $p.PartitionNumber; VolGuid = $isVolGuid }
         if ($mine) { $out += $e } else { Dismount-PswEsp $e }
     }
-    if (-not $out.Count) {   # the old way as the fallback: mountvol /S (the boot ESP), when no partition could be given a letter
+    if (-not $out.Count) {   # the old way as the fallback: mountvol /S (the boot ESP), when no partition could be accessed
         $m = Mount-Esp
         if ($m) { $out += @{ Root = $m.Root; Temp = $false; Disk = -1; Part = -1; Legacy = $m } }
     }
@@ -550,8 +555,13 @@ if (Test-Path $DriversDir) {
                     $gpuChanged = $true
                 }
                 if (-not $gpuChanged) {
+                    $infCat = ((Select-String -Path $inf.FullName -Pattern 'CatalogId,0x00000000,"([0-9a-f]{64})"' | Select-Object -First 1).Matches.Groups[1].Value)
+                    $curCat = [string](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters\DefaultsV2' -Name CatalogId -ErrorAction SilentlyContinue).CatalogId
+                    if ($infCat -and $curCat -ne $infCat) { $gpuChanged = $true }
+                }
+                if (-not $gpuChanged) {
                     foreach ($gd in $allGpu) {
-                        if (($gd | Get-PnpDeviceProperty DEVPKEY_Device_DriverVersion -ErrorAction SilentlyContinue).Data -ne $newVer) { $gpuChanged = $true; break }
+                        if ($gd.Status -ne 'OK' -or ($gd | Get-PnpDeviceProperty DEVPKEY_Device_DriverVersion -ErrorAction SilentlyContinue).Data -ne $newVer) { $gpuChanged = $true; break }
                     }
                 }
                 if (-not $gpuChanged) {
@@ -831,7 +841,7 @@ try {
             }
             if ($cksReady) {
                 if (Test-Path -LiteralPath $cipSrc) {
-                    New-Item -ItemType Directory -Path $actDir -Force | Out-Null
+                    [void][IO.Directory]::CreateDirectory($actDir)
                     $needCopy = (-not (Test-Path -LiteralPath $actCip)) -or ((Get-FileHash -LiteralPath $actCip).Hash -ne (Get-FileHash -LiteralPath $cipSrc).Hash)
                     if ($needCopy) {
                         Copy-Item -LiteralPath $cipSrc -Destination $actCip -Force
@@ -841,7 +851,7 @@ try {
                 Remove-Item -LiteralPath $pendCip, $defTxt -Force -ErrorAction SilentlyContinue
             } else {
                 $why = "CustomKernelSigners=$cksLicUpd, CustomKernelSignerLockedEnabled=$cksLockUpd, Edition=$edUpd"
-                New-Item -ItemType Directory -Path $pendDir -Force | Out-Null
+                [void][IO.Directory]::CreateDirectory($pendDir)
                 if (Test-Path -LiteralPath $actCip) {
                     Move-Item -LiteralPath $actCip -Destination $pendCip -Force
                     LogOk "CKS 2026 safely deferred to ESP\PSWloader\cks-pending (compat mode; prevents 0x7B/577): $why"
@@ -994,15 +1004,25 @@ try {
             LogOk "GPU: re-enabled bc250kmd service (Start 4 -> 3) for post-update restart"
         }
     } catch { }
-    # v1.3.3: generic NVMe/USB-aware pagefile for 6 GiB VRAM + 8.67 GiB RAM unified-memory headroom (also fixes USB Windows-To-Go 0 MB pagefile OOMs)
+    # v1.4 (#148): free-space-aware unified-memory pagefile across both NVMe and USB SSDs (prevents DX12 commit exhaustion in heavy open-world games)
     try {
         $volC = Get-Volume -DriveLetter C -ErrorAction SilentlyContinue
-        if ($volC -and $volC.SizeRemaining -ge 32GB) {
-            $partC = Get-Partition -DriveLetter C -ErrorAction SilentlyContinue
-            $diskC = if ($partC) { Get-PhysicalDisk -ErrorAction SilentlyContinue | Where-Object { $_.DeviceId -eq [string]$partC.DiskNumber } | Select-Object -First 1 } else { $null }
-            $pfSpec = if ($diskC -and $diskC.BusType -eq 'NVMe') { 'C:\pagefile.sys 8192 16384' } else { 'C:\pagefile.sys 4096 12288' }
-            New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management' -Name 'PagingFiles' -PropertyType MultiString -Value @($pfSpec) -Force | Out-Null
-            LogOk "Memory: configured pagefile ($pfSpec)"
+        if ($volC) {
+            $curPfBytes = try { if ([IO.File]::Exists('C:\pagefile.sys')) { ([IO.FileInfo]'C:\pagefile.sys').Length } else { [int64]0 } } catch { [int64]0 }
+            $headroomBytes = [int64]$volC.SizeRemaining + $curPfBytes
+            $pfSpec = if ($headroomBytes -ge 56GB) { 'C:\pagefile.sys 16384 32768' }
+                      elseif ($headroomBytes -ge 28GB) { 'C:\pagefile.sys 8192 20480' }
+                      elseif ($headroomBytes -ge 16GB) { 'C:\pagefile.sys 4096 12288' }
+                      else { '' }
+            if ($pfSpec) {
+                $curCfg = ([string]((Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management' -Name 'PagingFiles' -ErrorAction SilentlyContinue).PagingFiles -join ' '))
+                $curInitMb = if ($curCfg -match '\b(\d+)\s+(\d+)\b') { [int]$Matches[1] } else { 0 }
+                $wantInitMb = if ($pfSpec -match '\b(\d+)\s+(\d+)\b') { [int]$Matches[1] } else { 0 }
+                if ($curInitMb -lt $wantInitMb) {
+                    New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management' -Name 'PagingFiles' -PropertyType MultiString -Value @($pfSpec) -Force | Out-Null
+                    LogOk "Memory: configured pagefile ($pfSpec, headroom=$([math]::Round($headroomBytes/1GB,1)) GB)"
+                }
+            }
         }
     } catch { }
     # v1.3.2: generic CPU/GPU low-latency gaming optimizations for existing installs
@@ -1187,7 +1207,13 @@ namespace PswMftReg {
         $pswKey = 'HKLM:\SOFTWARE\PSWloader'
         if (-not (Test-Path $pswKey)) { New-Item -Path $pswKey -Force | Out-Null }
         if ((Test-Path "$drvDir\USBSTOR.SYS") -and (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\UASPStor')) {
-            Copy-Item -LiteralPath "$drvDir\USBSTOR.SYS" -Destination "$drvDir\pswbot.sys" -Force -ErrorAction SilentlyContinue
+            $needCopyBot = -not (Test-Path -LiteralPath "$drvDir\pswbot.sys")
+            if (-not $needCopyBot) {
+                try { $needCopyBot = ((Get-FileHash -LiteralPath "$drvDir\USBSTOR.SYS" -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath "$drvDir\pswbot.sys" -Algorithm SHA256).Hash) } catch { $needCopyBot = $false }
+            }
+            if ($needCopyBot) {
+                try { Copy-Item -LiteralPath "$drvDir\USBSTOR.SYS" -Destination "$drvDir\pswbot.sys" -Force -ErrorAction Stop } catch { }
+            }
             if (-not (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\UASPStor\Parameters')) {
                 New-Item -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\UASPStor\Parameters' -Force | Out-Null
             }
@@ -1492,6 +1518,13 @@ if (Test-Path $SelfSrc) {
             Register-ScheduledTask -TaskName 'PSWloader Watch' -Action $wa -Trigger $wt -Principal $wp -Settings $ws -Force -ErrorAction Stop | Out-Null
             LogOk "Background log task 'PSWloader Watch' registered (every 10 min, C:\PSWloader\logs\watch)"
         }
+        if (Test-Path 'C:\PSWloader\selfcheck\PSWDiagUpload.ps1') {
+            try {
+                $diagId = (& "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File 'C:\PSWloader\selfcheck\PSWDiagUpload.ps1' -InitIdOnly 2>$null | Select-Object -Last 1)
+                if ($diagId) { LogOk "Diagnostics settings initialized (confirmed ID: $diagId)" }
+                else { LogOk "Diagnostics settings initialized (ID will be assigned on first confirmed upload)" }
+            } catch { LogWarn "Could not initialize diagnostics settings: $_" }
+        }
     } catch {
         LogWarn "Could not install the support tool: $_"
     }
@@ -1508,6 +1541,26 @@ try {
     $bmSrc = Join-Path $ToolsSrc 'psw-uefi-bootmanager.ps1'
     if (Test-Path $bmSrc) { Copy-Item -Path $bmSrc -Destination (Join-Path $DataDir 'psw-uefi-bootmanager.ps1') -Force }
 } catch { LogWarn "Icons: $_" }
+
+# 5g2. v1.4: ensure shared HKLM:\SOFTWARE\PSWloader\Controller key is writable by Users immediately (before first reboot)
+try {
+    $ctrlLm = 'HKLM:\SOFTWARE\PSWloader\Controller'
+    if (-not (Test-Path -LiteralPath $ctrlLm)) { New-Item -Path $ctrlLm -Force | Out-Null }
+    $rkCtrl = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SOFTWARE\PSWloader\Controller', [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, [System.Security.AccessControl.RegistryRights]::ChangePermissions -bor [System.Security.AccessControl.RegistryRights]::ReadPermissions)
+    if ($rkCtrl) {
+        $cAcl = $rkCtrl.GetAccessControl()
+        $uSid = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-545')
+        $cRule = New-Object System.Security.AccessControl.RegistryAccessRule(
+            $uSid,
+            ([System.Security.AccessControl.RegistryRights]::ReadKey -bor [System.Security.AccessControl.RegistryRights]::SetValue),
+            [System.Security.AccessControl.InheritanceFlags]::ContainerInherit,
+            [System.Security.AccessControl.PropagationFlags]::None,
+            [System.Security.AccessControl.AccessControlType]::Allow)
+        $cAcl.SetAccessRule($cRule)
+        $rkCtrl.SetAccessControl($cAcl)
+        $rkCtrl.Close()
+    }
+} catch { LogWarn "Controller shared registry ACL: $_" }
 
 # 5j. v1.3.1: the GPU driver offers every mode the monitor supports and prefers its native resolution at the highest refresh.
 #     Windows keeps the mode it saved per monitor - under v1.3 that was the only mode it had (often 1920x1080@60). Once, on the
@@ -1531,14 +1584,20 @@ if (Test-Path $SetupEngine) {
     LogInfo "Running PSWSetup components from $SetupRoot ..."
     try {
         $comps = 'Boot,SelfCheck,PowerButton,Cmos,Tpm,NetMsi,UsbMsi,Names,System,PowerPlan,Thermal,Tasks,Watermark,BootMenu,Dashboard,Signing'
-        $sp = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Wait -PassThru -WindowStyle Hidden `
-            -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$SetupEngine`" -Mode Install -Root `"$SetupRoot`" -Components $comps -NoRestart"
-        if ($sp.ExitCode -in 0, 3010) { LogOk "PSWSetup components up to date (exit $($sp.ExitCode))" }
+        $setupLog = Join-Path $UpdateLogDir 'PSWSetup-update.log'
+        $sp = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -PassThru -WindowStyle Hidden `
+            -ArgumentList "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$SetupEngine`" -Mode Install -Root `"$SetupRoot`" -Components $comps -NoRestart -NoSystemHop -Quiet -LogPath `"$setupLog`""
+        $null = $sp.Handle
+        if (-not $sp.WaitForExit(300000)) {
+            $tail = try { (Get-Content -LiteralPath $setupLog -Tail 3 -ErrorAction SilentlyContinue) -join ' | ' } catch { '' }
+            try { $sp.Kill() } catch { }
+            LogWarn "PSWSetup components timed out after 300 s (avoiding 86% hang). Last log: $tail"
+        } elseif ($sp.ExitCode -in 0, 3010) { LogOk "PSWSetup components up to date (exit $($sp.ExitCode))" }
         else {   # v1.3.1: name the components that failed (setup-result.json), not only the exit code
             $failed = ''
             try { $sr = Get-Content -LiteralPath "$DataDir\setup-result.json" -Raw -ErrorAction Stop | ConvertFrom-Json
                   if ($sr.failed) { $failed = ' (' + ((@($sr.failed.PSObject.Properties) | ForEach-Object { "$($_.Name): $($_.Value)" }) -join '; ') + ')' } } catch { }
-            LogWarn "PSWSetup components finished with exit $($sp.ExitCode)$failed - see C:\PSWSetup\logs" }
+            LogWarn "PSWSetup components finished with exit $($sp.ExitCode)$failed - see $setupLog" }
     } catch { LogWarn "PSWSetup components could not run: $_" }
 } else { LogInfo 'No setup\ folder in this package - PSWSetup components skipped' }
 
@@ -1633,13 +1692,14 @@ $espSwitchOk = $runRev -ge 5026003
 if (-not $espSwitchOk) { LogInfo "Running firmware $(if ($runRev) { 'r{0}.{1}.{2}' -f [int]($runRev / 1000000), [int]($runRev / 1000 % 1000), [int]($runRev % 1000) } else { 'without revision' }) cannot switch to a firmware on the EFI partition safely - the new firmware comes with the new PSWloader.elf" }
 if (Test-Path $uplSrc) {
     $esps = @(Mount-PswEsps)
+    $osDisk = try { (Get-Partition -DriveLetter ($env:SystemDrive.TrimEnd(':')) -ErrorAction Stop).DiskNumber } catch { $null }
     try {
         if (-not $esps.Count) { LogWarn "No PSWloader EFI partition reachable - the firmware update needs the new PSWloader.elf" }
         foreach ($esp in $esps) {
             $where = "disk $($esp.Disk) partition $($esp.Part)"
             try {
                 $espVerDir = "$($esp.Root)\PSWloader"
-                New-Item -ItemType Directory -Path $espVerDir -Force | Out-Null
+                [void][IO.Directory]::CreateDirectory($espVerDir)
                 if ($TargetVersion -and $TargetVersion -ne 'unknown') {
                     Set-Content -LiteralPath "$espVerDir\version.txt" -Value $TargetVersion -Encoding ASCII -NoNewline
                 }
@@ -1667,19 +1727,23 @@ if (Test-Path $uplSrc) {
                 }
                 $fwDir = "$($esp.Root)\PSWloader\firmware"
                 if (-not $espSwitchOk) {
-                    if (Test-Path "$fwDir\pswloader-upl.bin") {
-                        Remove-Item -Path "$fwDir\pswloader-upl.bin", "$fwDir\update.txt" -Force -ErrorAction SilentlyContinue
+                    if (Test-Path -LiteralPath "$fwDir\pswloader-upl.bin") {
+                        Remove-Item -LiteralPath "$fwDir\pswloader-upl.bin", "$fwDir\update.txt" -Force -ErrorAction SilentlyContinue
                         LogOk "Removed the firmware file from the EFI partition ($where; the running firmware cannot start it safely)" }
                     continue
                 }
-                New-Item -ItemType Directory -Path $fwDir -Force | Out-Null
-                if (Test-Path "$fwDir\update.txt") { Remove-Item -Path "$fwDir\update.txt" -Force -ErrorAction SilentlyContinue }
-                Copy-Item -Path $uplSrc -Destination "$fwDir\pswloader-upl.bin.new" -Force   # copy first, then swap: never a half file
-                if ((Get-FileHash "$fwDir\pswloader-upl.bin.new").Hash -ne (Get-FileHash $uplSrc).Hash) { throw 'copy check failed' }
-                Move-Item -Path "$fwDir\pswloader-upl.bin.new" -Destination "$fwDir\pswloader-upl.bin" -Force
+                [void][IO.Directory]::CreateDirectory($fwDir)
+                if (Test-Path -LiteralPath "$fwDir\update.txt") { Remove-Item -LiteralPath "$fwDir\update.txt" -Force -ErrorAction SilentlyContinue }
+                Copy-Item -LiteralPath $uplSrc -Destination "$fwDir\pswloader-upl.bin.new" -Force   # copy first, then swap: never a half file
+                if ((Get-FileHash -LiteralPath "$fwDir\pswloader-upl.bin.new").Hash -ne (Get-FileHash -LiteralPath $uplSrc).Hash) { throw 'copy check failed' }
+                Move-Item -LiteralPath "$fwDir\pswloader-upl.bin.new" -Destination "$fwDir\pswloader-upl.bin" -Force
                 LogOk "Firmware for the next start placed on the EFI partition ($where, \PSWloader\firmware\pswloader-upl.bin)"
             } catch {
-                LogWarn "Could not place the firmware on the EFI partition ($where): $_"
+                if ($null -ne $osDisk -and $esp.Disk -ne $osDisk) {
+                    LogInfo "Skipped secondary EFI partition ($where): $_"
+                } else {
+                    LogWarn "Could not place the firmware on the EFI partition ($where): $_"
+                }
             }
         }
     } finally {
@@ -2005,11 +2069,14 @@ try {
                 Remove-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Run" -Name 'OneDrive' -ErrorAction SilentlyContinue
                 Remove-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Run" -Name 'OneDriveSetup' -ErrorAction SilentlyContinue
             }
+            $twCust = ((Get-ItemProperty -Path "$uRoot\Software\PSWloader" -Name TweaksCustomized -ErrorAction SilentlyContinue).TweaksCustomized -eq 1)
             if (Test-Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced") {
                 Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name TaskbarDa -Value 0 -Type DWord -ErrorAction SilentlyContinue
                 Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name ShowCopilotButton -Value 0 -Type DWord -ErrorAction SilentlyContinue
                 Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name Start_IrisRecommendations -Value 0 -Type DWord -ErrorAction SilentlyContinue
-                Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name ListviewAlphaSelect -Value 0 -Type DWord -ErrorAction SilentlyContinue
+                if (-not $twCust) {
+                    Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name ListviewAlphaSelect -Value 0 -Type DWord -ErrorAction SilentlyContinue
+                }
                 Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name ListviewShadow -Value 1 -Type DWord -ErrorAction SilentlyContinue
             }
             if (-not (Test-Path "$uRoot\Software\Microsoft\Windows\DWM")) { New-Item -Path "$uRoot\Software\Microsoft\Windows\DWM" -Force -ErrorAction SilentlyContinue | Out-Null }

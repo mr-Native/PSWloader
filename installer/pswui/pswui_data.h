@@ -11,7 +11,7 @@
 
 #define MAX_PROBED_DISKS 8
 #define MAX_VOLS 16
-#define MON_HIST 60
+#define MON_HIST 120
 
 typedef struct {
     long num;
@@ -82,6 +82,7 @@ typedef struct {
     ULONGLONG last_setup_io;
     DWORD last_log_beat_tick;
     DWORD last_json_tick;
+    DWORD last_proc_tick;
     int preview_mode;
 } PswMonState;
 
@@ -102,6 +103,7 @@ static int gCksOk = -1;     /* -1=idle, 0=err, 1=ok */
 static volatile int gBotBusy = 0;
 static wchar_t gBotStatus[180] = L"";
 static int gBotOk = -1;     /* -1=idle, 0=err, 1=ok */
+static int gShareDiag = 1;  /* default active (1 = enabled, 0 = disabled) */
 static PswMonState gMon;
 
 static int parse_lang_str(const wchar_t *s)
@@ -154,6 +156,48 @@ static int load_saved_lang(void)
             MultiByteToWideChar(CP_UTF8, 0, b, (int)n, w, 32);
             int l = parse_lang_str(w);
             if (l >= 0) { gLang = (PswLang)l; return 1; }
+        }
+    }
+    return 0;
+}
+
+static void save_diag_choice(int on)
+{
+    gShareDiag = on ? 1 : 0;
+    CreateDirectoryW(L"X:\\PSW", NULL);
+    const char *u8 = gShareDiag ? "1\n" : "0\n";
+    FILE *f = fopen("X:\\PSW\\diagnostics.txt", "wb");
+    if (f) { fwrite(u8, 1, strlen(u8), f); fclose(f); }
+    if (gStickLetter >= L'C' && gStickLetter <= L'Z' && gStickLetter != L'X') {
+        wchar_t sp[MAX_PATH];
+        swprintf(sp, MAX_PATH, L"%lc:\\PSW", gStickLetter);
+        CreateDirectoryW(sp, NULL);
+        swprintf(sp, MAX_PATH, L"%lc:\\PSW\\winpe-diagnostics.txt", gStickLetter);
+        FILE *f2 = _wfopen(sp, L"wb");
+        if (f2) { fwrite(u8, 1, strlen(u8), f2); fclose(f2); }
+    }
+}
+
+static int load_saved_diag(void)
+{
+    wchar_t paths[2][MAX_PATH];
+    wcscpy(paths[0], L"X:\\PSW\\diagnostics.txt");
+    paths[1][0] = 0;
+    if (gStickLetter >= L'C' && gStickLetter <= L'Z' && gStickLetter != L'X') {
+        swprintf(paths[1], MAX_PATH, L"%lc:\\PSW\\winpe-diagnostics.txt", gStickLetter);
+    }
+    for (int i = 0; i < 2; i++) {
+        if (!paths[i][0]) continue;
+        FILE *f = _wfopen(paths[i], L"rb");
+        if (!f) continue;
+        char b[16] = "";
+        size_t n = fread(b, 1, sizeof b - 1, f);
+        fclose(f);
+        if (n > 0) {
+            for (size_t k = 0; k < n; k++) {
+                if (b[k] == '0') { gShareDiag = 0; return 1; }
+                if (b[k] == '1') { gShareDiag = 1; return 1; }
+            }
         }
     }
     return 0;
@@ -407,6 +451,7 @@ static void monitor_begin_target(wchar_t letter)
     gMon.last_growth_tick = gMon.start_tick;
     gMon.last_poll_tick = gMon.start_tick;
     gMon.last_log_beat_tick = gMon.start_tick;
+    gMon.last_proc_tick = gMon.start_tick - 3000u;
     gMon.state = 1;
     gMon.written_bytes = 0;
 
@@ -425,14 +470,16 @@ static void monitor_begin_target(wchar_t letter)
     write_winpe_telemetry_json(L"X:\\PSW\\winpe-telemetry.json");
 }
 
-static void monitor_poll(void)
+static int monitor_poll(void)
 {
-    if (gMon.preview_mode || !gMon.active || !gMon.target_letter) return;
+    if (gMon.preview_mode || !gMon.active || !gMon.target_letter) return 0;
     DWORD now = GetTickCount();
+    int new_elapsed = (int)((now - gMon.start_tick) / 1000u);
+    int changed = (new_elapsed != gMon.elapsed_sec);
+    gMon.elapsed_sec = new_elapsed;
     DWORD dt_ms = now - gMon.last_poll_tick;
-    if (dt_ms < 1500) return;
+    if (dt_ms < 1000) return changed;
     gMon.last_poll_tick = now;
-    gMon.elapsed_sec = (int)((now - gMon.start_tick) / 1000u);
 
     wchar_t root[4] = { gMon.target_letter, L':', L'\\', 0 };
     ULARGE_INTEGER av = {0}, tot = {0}, fr = {0};
@@ -446,37 +493,40 @@ static void monitor_poll(void)
     double cur_mbs = (delta > 0 && dt_ms > 0) ? (((double)delta / (1024.0 * 1024.0)) / ((double)dt_ms / 1000.0)) : 0.0;
     if (delta > 64 * 1024) gMon.last_growth_tick = now;
 
-    /* Check Setup/DISM process I/O too so buffering/driver steps don't look like hangs */
-    ULONGLONG proc_io = 0;
-    gMon.active_procs[0] = 0;
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap != INVALID_HANDLE_VALUE) {
-        PROCESSENTRY32W pe; ZeroMemory(&pe, sizeof pe); pe.dwSize = sizeof pe;
-        if (Process32FirstW(snap, &pe)) {
-            do {
-                if (!_wcsicmp(pe.szExeFile, L"setup.exe") || !_wcsicmp(pe.szExeFile, L"SetupHost.exe") ||
-                    !_wcsicmp(pe.szExeFile, L"SetupPrep.exe") || !_wcsicmp(pe.szExeFile, L"dism.exe") ||
-                    !_wcsicmp(pe.szExeFile, L"dismhost.exe") || !_wcsicmp(pe.szExeFile, L"TiWorker.exe")) {
-                    if (wcslen(gMon.active_procs) + wcslen(pe.szExeFile) + 4 < 128) {
-                        if (gMon.active_procs[0]) wcscat(gMon.active_procs, L", ");
-                        wcscat(gMon.active_procs, pe.szExeFile);
+    /* Check Setup/DISM process I/O every 3s so snapshots never stall the 1s UI loop */
+    if (now - gMon.last_proc_tick >= 3000u) {
+        gMon.last_proc_tick = now;
+        ULONGLONG proc_io = 0;
+        gMon.active_procs[0] = 0;
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap != INVALID_HANDLE_VALUE) {
+            PROCESSENTRY32W pe; ZeroMemory(&pe, sizeof pe); pe.dwSize = sizeof pe;
+            if (Process32FirstW(snap, &pe)) {
+                do {
+                    if (!_wcsicmp(pe.szExeFile, L"setup.exe") || !_wcsicmp(pe.szExeFile, L"SetupHost.exe") ||
+                        !_wcsicmp(pe.szExeFile, L"SetupPrep.exe") || !_wcsicmp(pe.szExeFile, L"dism.exe") ||
+                        !_wcsicmp(pe.szExeFile, L"dismhost.exe") || !_wcsicmp(pe.szExeFile, L"TiWorker.exe")) {
+                        if (wcslen(gMon.active_procs) + wcslen(pe.szExeFile) + 4 < 128) {
+                            if (gMon.active_procs[0]) wcscat(gMon.active_procs, L", ");
+                            wcscat(gMon.active_procs, pe.szExeFile);
+                        }
+                        HANDLE ph = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
+                        if (ph) {
+                            IO_COUNTERS ioc; ZeroMemory(&ioc, sizeof ioc);
+                            if (GetProcessIoCounters(ph, &ioc)) proc_io += ioc.ReadTransferCount + ioc.WriteTransferCount;
+                            CloseHandle(ph);
+                        }
                     }
-                    HANDLE ph = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
-                    if (ph) {
-                        IO_COUNTERS ioc; ZeroMemory(&ioc, sizeof ioc);
-                        if (GetProcessIoCounters(ph, &ioc)) proc_io += ioc.ReadTransferCount + ioc.WriteTransferCount;
-                        CloseHandle(ph);
-                    }
-                }
-            } while (Process32NextW(snap, &pe));
+                } while (Process32NextW(snap, &pe));
+            }
+            CloseHandle(snap);
         }
-        CloseHandle(snap);
+        if (proc_io > gMon.last_setup_io + 256 * 1024ULL && gMon.last_setup_io > 0) {
+            /* Setup/DISM itself moved data */
+            if (cur_mbs <= 0.1) gMon.last_growth_tick = now;
+        }
+        gMon.last_setup_io = proc_io;
     }
-    if (proc_io > gMon.last_setup_io + 256 * 1024ULL && gMon.last_setup_io > 0) {
-        /* Setup/DISM itself moved data */
-        if (cur_mbs <= 0.1) gMon.last_growth_tick = now;
-    }
-    gMon.last_setup_io = proc_io;
 
     /* Check finalizing phase (<target>:\Windows\System32\drivers\ps5nvmsi.sys or SetupComplete exists) */
     wchar_t drv[MAX_PATH], wsys[MAX_PATH];
@@ -484,7 +534,12 @@ static void monitor_poll(void)
     swprintf(wsys, MAX_PATH, L"%lc:\\Windows\\System32\\config\\SYSTEM", gMon.target_letter);
     if (GetFileAttributesW(drv) != INVALID_FILE_ATTRIBUTES) gMon.finalizing = 1;
 
-    gMon.inst_mbs = cur_mbs;
+    if (cur_mbs > 0.05) {
+        gMon.inst_mbs = (gMon.inst_mbs > 0.5) ? (cur_mbs * 0.65 + gMon.inst_mbs * 0.35) : cur_mbs;
+    } else {
+        gMon.inst_mbs *= 0.5;
+        if (gMon.inst_mbs < 0.3) gMon.inst_mbs = 0.0;
+    }
     gMon.avg_mbs = (gMon.elapsed_sec > 0) ? (((double)gMon.written_bytes / (1024.0 * 1024.0)) / (double)gMon.elapsed_sec) : 0.0;
     gMon.idle_sec = (int)((now - gMon.last_growth_tick) / 1000u);
 
@@ -494,7 +549,7 @@ static void monitor_poll(void)
     else if (gMon.idle_sec >= 15 || (cur_mbs < 5.0 && gMon.written_bytes > 0 && gMon.idle_sec >= 6)) gMon.state = 3;
     else gMon.state = 1;
 
-    int sample_val = (int)(cur_mbs + 0.5);
+    int sample_val = (int)(gMon.inst_mbs + 0.5);
     if (sample_val > 999) sample_val = 999;
     gMon.hist_mbs[gMon.hist_pos] = sample_val;
     gMon.hist_pos = (gMon.hist_pos + 1) % MON_HIST;
@@ -535,6 +590,7 @@ static void monitor_poll(void)
             write_winpe_telemetry_json(dst);
         }
     }
+    return 1;
 }
 
 static DWORD WINAPI supportzip_worker(LPVOID arg)
@@ -768,7 +824,7 @@ static void load_preview_samples(void)
     wcscpy(gSys.model, L"PlayStation 5 Pro");
     wcscpy(gSys.cpu, L"AMD Zen 2 (PS5 Pro Custom CPU)");
     wcscpy(gSys.gpu, L"PCI\\VEN_1002&DEV_13DA (Viola)");
-    wcscpy(gSys.bios, L"PSWloader r6.2.36");
+    wcscpy(gSys.bios, L"PSWloader r6.2.58");
     wcscpy(gSys.win_build, L"26100");
     gSys.ram_tot = 10240; gSys.ram_free = 8640; gSys.testsigning = 1; gSys.secureboot = 0;
     wcscpy(gSys.xhci, L"13DE(1 MSI), 13DD(1 MSI)"); gSys.xhci_1msi = 1;
@@ -778,7 +834,7 @@ static void load_preview_samples(void)
     gVolCount = 2; gZipVolIdx = 0;
     gVols[0].letter = L'D'; wcscpy(gVols[0].fs, L"FAT32"); wcscpy(gVols[0].label, L"PSWLOADER"); gVols[0].free_mb = 28410; gVols[0].total_mb = 32768;
     gVols[1].letter = L'C'; wcscpy(gVols[1].fs, L"NTFS");  wcscpy(gVols[1].label, L"Windows");   gVols[1].free_mb = 420100; gVols[1].total_mb = 476900;
-    wcscpy(gZipStatus, L"D:\\PSW-WinPE-Support-20261212-061500.zip"); gZipOk = 1;
+    wcscpy(gZipStatus, L"D:\\PSW-WinPE-Support-20261222-061500.zip"); gZipOk = 1;
 
     gMon.active = 1; gMon.state = 1; gMon.target_letter = L'C';
     gMon.written_bytes = 6420ULL * 1024 * 1024;

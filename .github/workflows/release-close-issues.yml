@@ -4,18 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag (e.g. v1.3.31)'
+        description: 'Release tag (e.g. v1.4)'
         required: true
-        default: 'v1.3.31'
+        default: 'v1.4'
       issues:
         description: 'Comma-separated issue numbers to notify and close'
         required: true
         default: '69,68,67,65,64,63,62,61,60,56,50,45,44,36'
-  push:
-    branches:
-      - main
-    paths:
-      - '.github/workflows/release-close-issues.yml'
 
 permissions:
   issues: write
@@ -29,7 +24,7 @@ jobs:
         with:
           script: |
             const { owner, repo } = context.repo;
-            const tag = (context.payload.inputs && context.payload.inputs.release_tag) || 'v1.3.31';
+            const tag = (context.payload.inputs && context.payload.inputs.release_tag) || 'v1.4';
             const rawIssues = (context.payload.inputs && context.payload.inputs.issues) || '69,68,67,65,64,63,62,61,60,56,50,45,44,36';
             const nums = rawIssues.split(',').map(s => parseInt(s.trim(), 10)).filter(n => Number.isInteger(n) && n > 0);
             const url = `https://github.com/${owner}/${repo}/releases/tag/${tag}`;

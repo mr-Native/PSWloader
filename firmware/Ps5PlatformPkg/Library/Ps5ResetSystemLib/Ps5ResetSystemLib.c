@@ -283,6 +283,11 @@ __asm__ (
   "  mov $7, %edi\n  mov $0x0000ff80, %esi\n  call 20f\n"
   /* PCI: now all bridges/endpoints are in D0 — halt every xHCI via MMIO (%r12d=1) and keep BME=0 for 0c03/0108/0200/0280 */
   "  mov $1, %r12d\n  call 60f\n"
+  /* Hold xHCI root ports at PP=0 (VBUS off) for ~2 s (~6.4e9 TSC ticks at ~3.2 GHz) so
+   * USB3-NVMe bridges & sticks fully discharge and retrain cleanly at 5G/10G SuperSpeed in UEFI. */
+  "  rdtsc\n  shl $32, %rdx\n  or %rdx, %rax\n  mov %rax, %r11\n"
+  "  movabs $0x17D784000, %r13\n"
+  "680:\n  pause\n  rdtsc\n  shl $32, %rdx\n  or %rdx, %rax\n  sub %r11, %rax\n  cmp %r13, %rax\n  jb 680b\n"
   "  movabs $0x111806688, %rdi\n  movq $0x904, (%rdi)\n"
   "  mov $3, %edi\n  mov $0x00ffff00, %esi\n  call 20f\n"
   /* x2APIC -> xAPIC; INIT to all excluding self */
@@ -390,11 +395,28 @@ __asm__ (
   "  movabs $0x100000000, %rsi\n  cmp %rsi, %rax\n  jae 65f\n"
   "  mov (%rax), %esi\n  cmp $0xffffffff, %esi\n  je 65f\n"
   "  and $0xff, %esi\n  cmp $0x10, %esi\n  jb 65f\n  cmp $0x80, %esi\n  ja 65f\n"
+  "  mov %rax, %rdx\n"
   "  add %rsi, %rax\n"
   "  andl $~5, (%rax)\n"
   "  mov $2000000, %ecx\n"
   "66:\n  pause\n  testl $1, 4(%rax)\n  jnz 67f\n  dec %ecx\n  jnz 66b\n"
-  "67:\n  movabs $0x111806680, %rsi\n  incq 32(%rsi)\n"
+  "67:\n  test %r12d, %r12d\n"
+  "  jz 675f\n"
+  /* Pass 2 (%r12d=1): HCRST + CNR=0 + PP=0 on PPC=1 controllers so USB3 bridges/sticks
+   * drop stale Windows UASP/U0 state cleanly during warm re-entry instead of falling back to USB 2.0. */
+  "  orl $2, (%rax)\n"
+  "  mov $2000000, %ecx\n"
+  "671:\n  pause\n  testl $2, (%rax)\n  jz 672f\n  dec %ecx\n  jnz 671b\n"
+  "672:\n  mov $2000000, %ecx\n"
+  "673:\n  pause\n  testl $0x800, 4(%rax)\n  jz 674f\n  dec %ecx\n  jnz 673b\n"
+  "674:\n  testl $8, 0x10(%rdx)\n"
+  "  jz 675f\n"
+  "  mov 4(%rdx), %ecx\n  shr $24, %ecx\n  cmp $32, %ecx\n  jbe 676f\n  mov $32, %ecx\n"
+  "676:\n  test %ecx, %ecx\n  jz 675f\n"
+  "  lea 0x400(%rax), %rdi\n"
+  "677:\n  mov (%rdi), %esi\n  and $0x4e00fde9, %esi\n  mov %esi, (%rdi)\n"
+  "  add $16, %rdi\n  dec %ecx\n  jnz 677b\n"
+  "675:\n  movabs $0x111806680, %rsi\n  incq 32(%rsi)\n"
   "  jmp 65f\n"
   "62:\n  cmp $0x0108, %dx\n  je 65f\n  cmp $0x0200, %dx\n  je 65f\n  cmp $0x0280, %dx\n  jne 64f\n"
   "65:\n  movw 4(%r10), %ax\n  and $~4, %ax\n  movw %ax, 4(%r10)\n"

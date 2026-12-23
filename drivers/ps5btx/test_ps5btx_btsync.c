@@ -107,6 +107,97 @@ int main(void)
     memset(bd_bad + 6, 0xFF, 6); /* FF MAC */
     assert(ps5_bt_parse_read_bd_addr_ev(bd_bad, sizeof(bd_bad), bd_out) == 0);
 
+    /* 8. HID peer cache + LINK_KEY_NOTIFY pre-seed trigger (LSB -> MSB reversal) */
+    struct ps5_bt_hid_cache hc;
+    unsigned char out_msb[6] = { 0 };
+    ps5_bt_hid_cache_init(&hc);
+
+    /* 8a. HCI_EV_CONN_REQUEST with DualSense COD 0x002508 -> triggers on 0x18 */
+    const unsigned char conn_ds[12] = {
+        0x04u, 0x0Au,
+        0x2Fu, 0xE2u, 0x08u, 0x46u, 0xC7u, 0xBCu, /* bc:c7:46:08:e2:2f LSB-first */
+        0x08u, 0x25u, 0x00u, 0x01u
+    };
+    const unsigned char lk_ds[25] = {
+        0x18u, 0x17u,
+        0x2Fu, 0xE2u, 0x08u, 0x46u, 0xC7u, 0xBCu,
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+        0x04u
+    };
+    assert(ps5_bt_hid_cache_observe_event(&hc, lk_ds, sizeof(lk_ds), out_msb) == 0);
+    assert(ps5_bt_hid_cache_observe_event(&hc, conn_ds, sizeof(conn_ds), out_msb) == 0);
+    assert(ps5_bt_hid_cache_observe_event(&hc, lk_ds, sizeof(lk_ds), out_msb) == 1);
+    assert(ps5_bt_mac_equal(out_msb, mac_peer) == 1);
+
+    /* 8b. Non-HID COD (smartphone 0x5A020C) must NOT trigger */
+    ps5_bt_hid_cache_init(&hc);
+    const unsigned char conn_phone[12] = {
+        0x04u, 0x0Au,
+        0x11u, 0x22u, 0x33u, 0x44u, 0x55u, 0x66u,
+        0x0Cu, 0x02u, 0x5Au, 0x01u
+    };
+    unsigned char lk_phone[25];
+    memcpy(lk_phone, lk_ds, sizeof(lk_phone));
+    memcpy(lk_phone + 2, conn_phone + 2, 6);
+    assert(ps5_bt_hid_cache_observe_event(&hc, conn_phone, sizeof(conn_phone), out_msb) == 0);
+    assert(ps5_bt_hid_cache_observe_event(&hc, lk_phone, sizeof(lk_phone), out_msb) == 0);
+
+    /* 8c. HCI_EV_EXT_INQUIRY_RESULT (0x2F) with HID COD 0x002508 */
+    ps5_bt_hid_cache_init(&hc);
+    unsigned char eir[17];
+    memset(eir, 0, sizeof(eir));
+    eir[0] = 0x2Fu; eir[1] = 0x0Fu; eir[2] = 0x01u;
+    memcpy(eir + 3, conn_ds + 2, 6);
+    eir[12] = 0x08u; eir[13] = 0x25u; eir[14] = 0x00u;
+    memset(out_msb, 0, 6);
+    assert(ps5_bt_hid_cache_observe_event(&hc, eir, sizeof(eir), out_msb) == 0);
+    assert(ps5_bt_hid_cache_observe_event(&hc, lk_ds, sizeof(lk_ds), out_msb) == 1);
+    assert(ps5_bt_mac_equal(out_msb, mac_peer) == 1);
+
+    /* 8d. HCI_EV_INQUIRY_RESULT_WITH_RSSI (0x22), N=2 parallel arrays (slot 1 is HID) */
+    ps5_bt_hid_cache_init(&hc);
+    unsigned char rssi[3 + 2 * 14];
+    memset(rssi, 0, sizeof(rssi));
+    rssi[0] = 0x22u; rssi[1] = (unsigned char)(1 + 2 * 14); rssi[2] = 2u;
+    memcpy(rssi + 3, conn_phone + 2, 6);       /* idx 0: phone */
+    memcpy(rssi + 3 + 6, conn_ds + 2, 6);      /* idx 1: DualSense */
+    /* cod base = 3 + 2*8 = 19 */
+    rssi[19] = 0x0Cu; rssi[20] = 0x02u; rssi[21] = 0x5Au; /* idx 0: phone */
+    rssi[22] = 0x08u; rssi[23] = 0x25u; rssi[24] = 0x00u; /* idx 1: DualSense */
+    memset(out_msb, 0, 6);
+    assert(ps5_bt_hid_cache_observe_event(&hc, rssi, sizeof(rssi), out_msb) == 0);
+    assert(ps5_bt_hid_cache_observe_event(&hc, lk_phone, sizeof(lk_phone), out_msb) == 0);
+    assert(ps5_bt_hid_cache_observe_event(&hc, lk_ds, sizeof(lk_ds), out_msb) == 1);
+    assert(ps5_bt_mac_equal(out_msb, mac_peer) == 1);
+
+    /* 8e. HCI_EV_INQUIRY_RESULT (0x02), N=2 parallel arrays (slot 1 is HID keyboard 0x002540) */
+    ps5_bt_hid_cache_init(&hc);
+    unsigned char inq[3 + 2 * 14];
+    memset(inq, 0, sizeof(inq));
+    inq[0] = 0x02u; inq[1] = (unsigned char)(1 + 2 * 14); inq[2] = 2u;
+    memcpy(inq + 3, conn_phone + 2, 6);
+    memcpy(inq + 3 + 6, conn_ds + 2, 6);
+    /* cod base = 3 + 2*9 = 21 */
+    inq[21] = 0x0Cu; inq[22] = 0x02u; inq[23] = 0x5Au;
+    inq[24] = 0x40u; inq[25] = 0x25u; inq[26] = 0x00u;
+    memset(out_msb, 0, 6);
+    assert(ps5_bt_hid_cache_observe_event(&hc, inq, sizeof(inq), out_msb) == 0);
+    assert(ps5_bt_hid_cache_observe_event(&hc, lk_phone, sizeof(lk_phone), out_msb) == 0);
+    assert(ps5_bt_hid_cache_observe_event(&hc, lk_ds, sizeof(lk_ds), out_msb) == 1);
+    assert(ps5_bt_mac_equal(out_msb, mac_peer) == 1);
+
+    /* 8f. HCI_EV_REMOTE_NAME_REQ_COMPLETE (0x07) with "DualSense Wireless Controller" */
+    ps5_bt_hid_cache_init(&hc);
+    unsigned char rname[9 + 30];
+    memset(rname, 0, sizeof(rname));
+    rname[0] = 0x07u; rname[1] = (unsigned char)(7 + 30); rname[2] = 0x00u;
+    memcpy(rname + 3, conn_ds + 2, 6);
+    memcpy(rname + 9, "DualSense Wireless Controller", 30);
+    memset(out_msb, 0, 6);
+    assert(ps5_bt_hid_cache_observe_event(&hc, rname, sizeof(rname), out_msb) == 0);
+    assert(ps5_bt_hid_cache_observe_event(&hc, lk_ds, sizeof(lk_ds), out_msb) == 1);
+    assert(ps5_bt_mac_equal(out_msb, mac_peer) == 1);
+
     puts("test_ps5btx_btsync: ALL PASS");
     return 0;
 }

@@ -159,15 +159,40 @@ typedef enum {
     STR_TOOLS_BOT_OK_BOT,
     STR_TOOLS_BOT_OK_UASP,
     STR_TOOLS_BOT_FAIL,
+    STR_DIAG_HEAD,
+    STR_DIAG_SUB,
+    STR_DIAG_HIGHLIGHT,
+    STR_DIAG_BODY,
+    STR_DIAG_KEEP,
+    STR_DIAG_OFF,
+    STR_DIAG_KEYS,
+    STR_TOOLS_DIAG_TITLE,
+    STR_TOOLS_DIAG_DESC,
+    STR_TOOLS_DIAG_ON,
+    STR_TOOLS_DIAG_OFF,
+    STR_TOOLS_ADV_TITLE,
+    STR_TOOLS_ADV_HINT,
+    STR_COMPACT_WARN,
+    STR_COMPACT_PROB,
+    STR_WELCOME_HEAD,
+    STR_WELCOME_SUB,
+    STR_NOTGT_HEAD,
+    STR_NOTGT_SUB,
+    STR_NOTGT_BODY,
+    STR_NOTGT_SCANNING,
+    STR_NOTGT_RESCAN,
+    STR_NOTGT_SHUTDOWN,
+    STR_NOTGT_CONT,
+    STR_NOTGT_KEYS,
     STR_COUNT
 } PswStrId;
 
 static const wchar_t * const kStr[STR_COUNT][LANG_COUNT] = {
     [STR_TAB_OVERVIEW] = { L"Overview", L"\x00DC" L"bersicht", L"Resumen", L"Aper\x00E7u", L"\x6982\x89C8" },
     [STR_TAB_HW]       = { L"Hardware", L"Hardware", L"Hardware", L"Mat\x00E9riel", L"\x786C\x4EF6" },
-    [STR_TAB_HEALTH]   = { L"Health", L"Status", L"Estado", L"Sant\x00E9", L"\x5065\x5EB7" },
-    [STR_TAB_MON]      = { L"Monitor", L"Monitor", L"Monitor", L"Moniteur", L"\x76D1\x63A7" },
-    [STR_TAB_TOOLS]    = { L"Tools", L"Optionen", L"Herramientas", L"Outils", L"\x5DE5\x5177" },
+    [STR_TAB_HEALTH]   = { L"Status", L"Status", L"Estado", L"\x00C9tat", L"\x72B6\x6001" },
+    [STR_TAB_MON]      = { L"Progress", L"Fortschritt", L"Progreso", L"Progression", L"\x8FDB\x5EA6" },
+    [STR_TAB_TOOLS]    = { L"Settings", L"Einstellungen", L"Ajustes", L"Param\x00E8tres", L"\x8BBE\x7F6E" },
     [STR_CHOOSE_LANG] = {
         L"Choose your language",
         L"Sprache w\x00E4hlen",
@@ -183,351 +208,351 @@ static const wchar_t * const kStr[STR_COUNT][LANG_COUNT] = {
         L"\x7EE7\x7EED"
     },
     [STR_LANG_HINT] = {
-        L"Applies to Setup & Dashboard (changeable in Tools).",
-        L"Gilt f\x00FCr Setup & Dashboard (in Optionen \x00E4nderbar).",
-        L"Para instalador y Panel (cambiable en Herramientas).",
-        L"Pour l'installeur et le Dashboard (modifiable dans Outils).",
-        L"\x9002\x7528\x4E8E\x5B89\x88C5\x4E0E\x9762\x677F\xFF08\x53EF\x968F\x65F6\x66F4\x6539\xFF09\x3002"
+        L"Used for Setup and Dashboard. You can change it later in Settings.",
+        L"F\x00FCr Setup und Dashboard. Kann sp\x00E4ter in den Einstellungen ge\x00E4ndert werden.",
+        L"Para Setup y el Panel. Puedes cambiarlo despu\x00E9s en Ajustes.",
+        L"Pour Setup et le Dashboard. Modifiable ensuite dans Param\x00E8tres.",
+        L"\x7528\x4E8E\x5B89\x88C5\x4E0E\x9762\x677F\xFF0C\x7A0D\x540E\x53EF\x5728\x8BBE\x7F6E\x4E2D\x66F4\x6539\x3002"
     },
     [STR_LANG_KEYS] = {
-        L"\x2190/\x2192 Select  \x00B7  Enter Continue",
-        L"\x2190/\x2192 Ausw\x00E4hlen  \x00B7  Enter Weiter",
-        L"\x2190/\x2192 Elegir  \x00B7  Enter Continuar",
-        L"\x2190/\x2192 Choisir  \x00B7  Entr\x00E9" L"e Continuer",
-        L"\x2190/\x2192 \x9009\x62E9  \x00B7  Enter \x7EE7\x7EED"
+        L"Left / Right: Select  \x00B7  Enter: Continue",
+        L"Links / Rechts: Ausw\x00E4hlen  \x00B7  Enter: Weiter",
+        L"Izq. / Der.: Elegir  \x00B7  Enter: Continuar",
+        L"Gauche / Droite : Choisir  \x00B7  Entr\x00E9" L"e : Continuer",
+        L"Left / Right \x9009\x62E9  \x00B7  Enter \x7EE7\x7EED"
     },
 
     [STR_CHECKING_HEAD] = {
-        L"Checking the system ...",
-        L"System wird gepr\x00FC" L"ft ...",
-        L"Comprobando el sistema ...",
-        L"V\x00E9rification du syst\x00E8me ...",
-        L"\x6B63\x5728\x68C0\x67E5\x7CFB\x7EDF ..."
+        L"Preparing PS5 ...",
+        L"PS5 wird vorbereitet ...",
+        L"Preparando PS5 ...",
+        L"Pr\x00E9paration de la PS5 ...",
+        L"\x6B63\x5728\x51C6\x5907 PS5 ..."
     },
     [STR_CHECKING_SUB] = {
-        L"Preparing PS5 drivers, USB ports and drives ...",
-        L"PS5-Treiber, USB-Ports & Laufwerke werden vorbereitet ...",
-        L"Preparando controladores PS5, USB y discos ...",
-        L"Pr\x00E9paration des pilotes PS5, USB et disques ...",
-        L"\x6B63\x5728\x51C6\x5907 PS5 \x9A71\x52A8\x3001USB \x7AEF\x53E3\x4E0E\x78C1\x76D8 ..."
+        L"Loading drivers and checking connected drives.",
+        L"Treiber werden geladen und Laufwerke gepr\x00FC" L"ft.",
+        L"Cargando controladores y comprobando discos.",
+        L"Chargement des pilotes et v\x00E9rification des disques.",
+        L"\x6B63\x5728\x52A0\x8F7D\x9A71\x52A8\x5E76\x68C0\x67E5\x78C1\x76D8\x3002"
     },
     [STR_RESTART_HEAD] = {
-        L"Restart needed for drive detection",
-        L"Neustart f\x00FCr Laufwerkserkennung",
-        L"Reinicio para detectar unidades",
-        L"Red\x00E9marrage requis pour les disques",
-        L"\x9700\x91CD\x542F\x4EE5\x8BC6\x522B\x78C1\x76D8"
+        L"Quick restart needed",
+        L"Kurzer Neustart n\x00F6tig",
+        L"Reinicio r\x00E1pido necesario",
+        L"Court red\x00E9marrage requis",
+        L"\x9700\x8981\x77ED\x6682\x91CD\x542F"
     },
     [STR_RESTART_SUB1] = {
-        L"Restarting once so Windows Setup loads PS5 drivers",
-        L"Neustart zum Laden der PS5-Treiber",
-        L"Reiniciando para cargar controladores PS5",
-        L"Red\x00E9marrage pour charger les pilotes PS5",
-        L"\x6B63\x5728\x91CD\x542F\x4EE5\x52A0\x8F7D PS5 \x9A71\x52A8"
+        L"Restarting once so Windows Setup loads the PS5 drivers",
+        L"Die Konsole startet einmal neu, damit Windows Setup die PS5-Treiber l\x00E4" L"dt",
+        L"Reiniciando una vez para que Windows Setup cargue los controladores PS5",
+        L"Un red\x00E9marrage est n\x00E9" L"cessaire pour charger les pilotes PS5",
+        L"\x6B63\x5728\x91CD\x542F\x4EE5\x4F7F Windows \x5B89\x88C5\x7A0B\x5E8F\x52A0\x8F7D PS5 \x9A71\x52A8"
     },
     [STR_RESTART_SUB2] = {
-        L"and lists all connected drives.",
-        L"und Erkennen aller Laufwerke.",
-        L"y detectar las unidades conectadas.",
-        L"et d\x00E9tecter tous les disques.",
-        L"\x5E76\x8BC6\x522B\x6240\x6709\x78C1\x76D8\x3002"
+        L"and sees all connected drives.",
+        L"und alle angeschlossenen Laufwerke erkennt.",
+        L"y detecte todos los discos conectados.",
+        L"et d\x00E9tecter tous les disques connect\x00E9s.",
+        L"\x5E76\x8BC6\x522B\x6240\x6709\x5DF2\x8FDE\x63A5\x7684\x78C1\x76D8\x3002"
     },
     [STR_PREP_CARD] = {
-        L"DRIVER & SETUP PREPARATION",
-        L"TREIBER & SETUP-VORBEREITUNG",
-        L"PREPARACI\x00D3N DE CONTROLADORES",
-        L"PR\x00C9PARATION DES PILOTES",
-        L"\x9A71\x52A8\x4E0E\x5B89\x88C5\x51C6\x5907"
+        L"Setup",
+        L"Vorbereitung",
+        L"Preparaci\x00F3n",
+        L"Pr\x00E9paration",
+        L"\x51C6\x5907"
     },
     [STR_DRIVES_CARD] = {
-        L"DETECTED DRIVES & PORT SPEED",
-        L"ERKANNTE LAUFWERKE & PORT-GESCHWINDIGKEIT",
-        L"UNIDADES DETECTADAS Y VELOCIDAD DE PUERTO",
-        L"DISQUES D\x00C9TECT\x00C9S & VITESSE DE PORT",
-        L"\x5DF2\x68C0\x6D4B\x78C1\x76D8\x4E0E\x7AEF\x53E3\x901F\x5EA6"
+        L"Drives",
+        L"Laufwerke",
+        L"Discos",
+        L"Disques",
+        L"\x78C1\x76D8"
     },
     [STR_NO_DRIVES] = {
-        L"Drive scan pending or no drives detected yet.",
-        L"Laufwerkspr\x00FC" L"fung l\x00E4uft noch oder kein Laufwerk erkannt.",
-        L"Escaneo pendiente o sin unidades detectadas.",
-        L"Analyse en cours ou aucun disque d\x00E9tect\x00E9.",
-        L"\x6B63\x5728\x626B\x63CF\x78C1\x76D8\x6216\x672A\x68C0\x6D4B\x5230\x78C1\x76D8\x3002"
+        L"No drives detected yet.",
+        L"Noch keine Laufwerke erkannt.",
+        L"A\x00FAn no se han detectado discos.",
+        L"Aucun disque d\x00E9tect\x00E9 pour l'instant.",
+        L"\x5C1A\x672A\x68C0\x6D4B\x5230\x78C1\x76D8\x3002"
     },
-    [STR_ROLE_INSTALL] = { L"Install", L"Install", L"Instalador", L"Install.", L"\x5B89\x88C5\x76D8" },
-    [STR_ROLE_TARGET]  = { L"Target",  L"Ziel",    L"Destino",    L"Cible",    L"\x76EE\x6807\x76D8" },
-    [STR_ROLE_OTHER]   = { L"Disk",    L"Laufwerk",L"Disco",      L"Disque",   L"\x78C1\x76D8" },
+    [STR_ROLE_INSTALL] = { L"Install stick", L"Installations-Stick", L"USB instalador", L"Cl\x00E9 install.", L"\x5B89\x88C5\x76D8" },
+    [STR_ROLE_TARGET]  = { L"Target drive",  L"Ziellaufwerk",        L"Disco destino",  L"Disque cible",   L"\x76EE\x6807\x76D8" },
+    [STR_ROLE_OTHER]   = { L"Drive",         L"Laufwerk",            L"Disco",          L"Disque",         L"\x78C1\x76D8" },
     [STR_INSTALL_HEAD] = {
-        L"Windows is being installed",
+        L"Installing Windows",
         L"Windows wird installiert",
-        L"Windows se est\x00E1 instalando",
-        L"Windows est en cours d'installation",
+        L"Instalando Windows",
+        L"Installation de Windows",
         L"\x6B63\x5728\x5B89\x88C5 Windows"
     },
     [STR_INSTALL_SUB_OK] = {
-        L"PS5 drivers ready — live copy active.",
-        L"PS5-Treiber bereit — Kopier-Monitor aktiv.",
-        L"Controladores PS5 listos — copia en curso.",
-        L"Pilotes PS5 pr\x00EAts — copie en cours.",
-        L"PS5 \x9A71\x52A8\x5C31\x7EEA \x2014 \x6B63\x5728\x5B9E\x65F6\x590D\x5236\x3002"
+        L"Copying Windows files ...",
+        L"Windows-Dateien werden kopiert ...",
+        L"Copiando archivos de Windows ...",
+        L"Copie des fichiers Windows ...",
+        L"\x6B63\x5728\x590D\x5236 Windows \x6587\x4EF6 ..."
     },
     [STR_INSTALL_SUB_WARN] = {
-        L"Ready with notes — see Health tab.",
-        L"Mit Hinweisen bereit — siehe Status.",
-        L"Listo con avisos — revisa Estado.",
-        L"Pr\x00EAt avec remarques — voir Sant\x00E9.",
-        L"\x5DF2\x5C31\x7EEA\xFF08\x6709\x63D0\x793A\xFF09\x2014 \x8BF7\x67E5\x770B\x5065\x5EB7\x9875\x3002"
+        L"Ready — check Status for notes.",
+        L"Bereit — Details unter Status.",
+        L"Listo — revisa Estado para ver avisos.",
+        L"Pr\x00EAt — voir \x00C9tat pour les remarques.",
+        L"\x5DF2\x5C31\x7EEA \x2014 \x8BF7\x5728\x72B6\x6001\x4E2D\x67E5\x770B\x63D0\x793A\x3002"
     },
-    [STR_COMPACT_BTN] = { L"Compact view", L"Kompaktansicht", L"Vista compacta", L"Vue compacte", L"\x7CBE\x7B80\x89C6\x56FE" },
-    [STR_EXPAND_BTN]  = { L"Open Dashboard", L"Dashboard \x00F6" L"ffnen", L"Abrir Panel", L"Ouvrir Panel", L"\x5C55\x5F00\x9762\x677F" },
-    [STR_SIDE_OK]     = { L"No problems", L"Keine Probleme", L"Sin problemas", L"Aucun probl\x00E8me", L"\x65E0\x95EE\x9898" },
-    [STR_SIDE_NOTE]   = { L"Notes found", L"Hinweise aktiv", L"Avisos activos", L"Remarques actives", L"\x5B58\x5728\x63D0\x793A" },
-    [STR_SIDE_PROB]   = { L"Problem found", L"Problem erkannt", L"Problema detectado", L"Probl\x00E8me d\x00E9tect\x00E9", L"\x53D1\x73B0\x95EE\x9898" },
-    [STR_FACT_CONSOLE]   = { L"CONSOLE", L"KONSOLE", L"CONSOLA", L"CONSOLE", L"\x4E3B\x673A" },
-    [STR_FACT_PSWLOADER] = { L"PSWLOADER", L"PSWLOADER", L"PSWLOADER", L"PSWLOADER", L"PSWLOADER" },
-    [STR_FACT_SETUP]     = { L"SETUP", L"SETUP", L"INSTALADOR", L"INSTALLATION", L"\x5B89\x88C5" },
-    [STR_FACT_FW]        = { L"FIRMWARE", L"FIRMWARE", L"FIRMWARE", L"FIRMWARE", L"\x56FA\x4EF6" },
-    [STR_FACT_XHCI]      = { L"USB XHCI", L"USB XHCI", L"USB XHCI", L"USB XHCI", L"USB XHCI" },
-    [STR_FACT_RAM]       = { L"MEMORY", L"ARBEITSSPEICHER", L"MEMORIA", L"M\x00C9MOIRE", L"\x5185\x5B58" },
-    [STR_STORAGE_CAP]    = { L"STORAGE", L"SPEICHER", L"ALMACENAMIENTO", L"STOCKAGE", L"\x5B58\x50A8" },
-    [STR_HW_CAP]         = { L"HARDWARE", L"HARDWARE", L"HARDWARE", L"MAT\x00C9RIEL", L"\x786C\x4EF6" },
-    [STR_HEALTH_SUB_READY] = { L"Drivers, USB ports and firmware ready.", L"Treiber, Ports & Firmware bereit.", L"Controladores, puertos y firmware listos.", L"Pilotes, ports et firmware pr\x00EAts.", L"\x9A71\x52A8\x3001\x7AEF\x53E3\x4E0E\x56FA\x4EF6\x5C31\x7EEA\x3002" },
-    [STR_HEALTH_SUB_WARN]  = { L"Check highlighted notes below.", L"Hinweise unten pr\x00FC" L"fen.", L"Revisa los avisos abajo.", L"V\x00E9rifiez les remarques ci-dessous.", L"\x8BF7\x68C0\x67E5\x4E0B\x65B9\x63D0\x793A\x3002" },
-    [STR_NEEDS_ATT]        = { L"NEEDS ATTENTION", L"ACHTUNG ERFORDERLICH", L"REQUIERE ATENCI\x00D3N", L"ATTENTION REQUISE", L"\x9700\x8981\x5173\x6CE8" },
-    [STR_GRP_SYSBOOT]      = { L"SYSTEM", L"SYSTEM", L"SISTEMA", L"SYST\x00C8ME", L"\x7CFB\x7EDF" },
-    [STR_GRP_STORAGE]      = { L"STORAGE", L"LAUFWERKE", L"DISCOS", L"STOCKAGE", L"\x5B58\x50A8" },
-    [STR_TOOLS_ZIP_TITLE]  = { L"Support zip", L"Support-ZIP", L"ZIP de soporte", L"ZIP de support", L"\x652F\x6301 ZIP" },
-    [STR_TOOLS_ZIP_DESC]   = { L"Save logs and drive diagnostics as a zip.", L"Logs & Laufwerksdaten als ZIP speichern.", L"Guarda registros y datos en un zip.", L"Enregistre journaux et diagnostics en zip.", L"\x5C06\x65E5\x5FD7\x4E0E\x78C1\x76D8\x8BCA\x65AD\x4FDD\x5B58\x4E3A ZIP\x3002" },
+    [STR_COMPACT_BTN] = { L"Simple view", L"Einfache Ansicht", L"Vista simple", L"Vue simple", L"\x7B80\x6D01\x89C6\x56FE" },
+    [STR_EXPAND_BTN]  = { L"Details", L"Details", L"Detalles", L"D\x00E9tails", L"\x8BE6\x60C5" },
+    [STR_SIDE_OK]     = { L"Ready", L"Bereit", L"Listo", L"Pr\x00EAt", L"\x5C31\x7EEA" },
+    [STR_SIDE_NOTE]   = { L"Note", L"Hinweis", L"Aviso", L"Remarque", L"\x63D0\x793A" },
+    [STR_SIDE_PROB]   = { L"Problem", L"Problem", L"Problema", L"Probl\x00E8me", L"\x95EE\x9898" },
+    [STR_FACT_CONSOLE]   = { L"Console", L"Konsole", L"Consola", L"Console", L"\x4E3B\x673A" },
+    [STR_FACT_PSWLOADER] = { L"PSWloader", L"PSWloader", L"PSWloader", L"PSWloader", L"PSWloader" },
+    [STR_FACT_SETUP]     = { L"Setup", L"Setup", L"Setup", L"Setup", L"\x5B89\x88C5" },
+    [STR_FACT_FW]        = { L"Firmware", L"Firmware", L"Firmware", L"Firmware", L"\x56FA\x4EF6" },
+    [STR_FACT_XHCI]      = { L"USB", L"USB", L"USB", L"USB", L"USB" },
+    [STR_FACT_RAM]       = { L"Memory", L"RAM", L"Memoria", L"M\x00E9moire", L"\x5185\x5B58" },
+    [STR_STORAGE_CAP]    = { L"Drives", L"Laufwerke", L"Discos", L"Disques", L"\x78C1\x76D8" },
+    [STR_HW_CAP]         = { L"System", L"System", L"Sistema", L"Syst\x00E8me", L"\x7CFB\x7EDF" },
+    [STR_HEALTH_SUB_READY] = { L"Everything is ready for Windows Setup.", L"Alles bereit f\x00FCr das Windows-Setup.", L"Todo listo para el instalador de Windows.", L"Tout est pr\x00EAt pour l'installation de Windows.", L"\x4E00\x5207\x5C31\x7EEA\xFF0C\x53EF\x4EE5\x7EE7\x7EED\x5B89\x88C5 Windows\x3002" },
+    [STR_HEALTH_SUB_WARN]  = { L"There are notes below you should check.", L"Unten gibt es Hinweise, die du pr\x00FC" L"fen solltest.", L"Hay avisos abajo que conviene revisar.", L"Il y a des remarques \x00E0 v\x00E9rifier ci-dessous.", L"\x4E0B\x65B9\x6709\x9700\x8981\x68C0\x67E5\x7684\x63D0\x793A\x3002" },
+    [STR_NEEDS_ATT]        = { L"Notes", L"Hinweise", L"Avisos", L"Remarques", L"\x63D0\x793A" },
+    [STR_GRP_SYSBOOT]      = { L"System", L"System", L"Sistema", L"Syst\x00E8me", L"\x7CFB\x7EDF" },
+    [STR_GRP_STORAGE]      = { L"Drives", L"Laufwerke", L"Discos", L"Disques", L"\x78C1\x76D8" },
+    [STR_TOOLS_ZIP_TITLE]  = { L"Support ZIP", L"Support-ZIP", L"ZIP de soporte", L"ZIP de support", L"\x652F\x6301 ZIP" },
+    [STR_TOOLS_ZIP_DESC]   = { L"Save installation logs to a drive if asked for support.", L"Speichert Setup-Logs auf ein Laufwerk (nur f\x00FCr Support).", L"Guarda registros de instalaci\x00F3n (solo para soporte).", L"Enregistre les journaux sur un disque (support uniquement).", L"\x5C06\x5B89\x88C5\x65E5\x5FD7\x4FDD\x5B58\x5230\x78C1\x76D8\xFF08\x4EC5\x6392\x67E5\x65F6\x4F7F\x7528\xFF09\x3002" },
     [STR_TOOLS_LANG_TITLE] = { L"Language", L"Sprache", L"Idioma", L"Langue", L"\x8BED\x8A00" },
-    [STR_TOOLS_LANG_DESC]  = { L"Language for Setup and Dashboard.", L"Sprache f\x00FCr Setup & Dashboard.", L"Idioma para Setup y Panel.", L"Langue du Setup et Dashboard.", L"\x5B89\x88C5\x4E0E\x9762\x677F\x8BED\x8A00\x3002" },
-    [STR_ZIP_BTN_SHORT]    = { L"Create zip", L"ZIP erstellen", L"Crear ZIP", L"Cr\x00E9" L"er le ZIP", L"\x521B\x5EFA ZIP" },
-    [STR_LBL_CPU]          = { L"Processor", L"Prozessor", L"Procesador", L"Processeur", L"\x5904\x7406\x5668" },
-    [STR_LBL_GPU]          = { L"Graphics", L"Grafikkarte", L"Gr\x00E1" L"ficos", L"Carte graphique", L"\x663E\x5361" },
+    [STR_TOOLS_LANG_DESC]  = { L"Used for Setup and the Windows Dashboard.", L"Gilt f\x00FCr das Setup und sp\x00E4ter im Dashboard.", L"Idioma para el instalador y el Panel.", L"Langue pour le Setup et le Dashboard.", L"\x7528\x4E8E\x5B89\x88C5\x7A0B\x5E8F\x548C Windows \x9762\x677F\x3002" },
+    [STR_ZIP_BTN_SHORT]    = { L"Create Support ZIP", L"Support-ZIP", L"Crear ZIP", L"Cr\x00E9" L"er ZIP", L"\x521B\x5EFA ZIP" },
+    [STR_LBL_CPU]          = { L"CPU", L"CPU", L"CPU", L"CPU", L"\x5904\x7406\x5668" },
+    [STR_LBL_GPU]          = { L"GPU", L"Grafik", L"Gr\x00E1" L"ficos", L"GPU", L"\x663E\x5361" },
     [STR_LBL_USBM2]        = { L"USB / M.2", L"USB / M.2", L"USB / M.2", L"USB / M.2", L"USB / M.2" },
     [STR_LBL_NET]          = { L"Network", L"Netzwerk", L"Red", L"R\x00E9" L"seau", L"\x7F51\x7EDC" },
     [STR_LBL_SECURITY]     = { L"Security", L"Sicherheit", L"Seguridad", L"S\x00E9" L"curit\x00E9", L"\x5B89\x5168" },
     [STR_STATUS_READY]     = { L"Ready", L"Bereit", L"Listo", L"Pr\x00EAt", L"\x5C31\x7EEA" },
-    [STR_STATUS_PREP]      = { L"Preparing", L"Vorbereitung", L"Preparando", L"Pr\x00E9paration", L"\x51C6\x5907\x4E2D" },
-    [STR_STATUS_INST]      = { L"Installing", L"Installiert", L"Instalando", L"Installation", L"\x5B89\x88C5\x4E2D" },
-    [STR_SUB_SETUP]        = { L"Windows 11 Setup", L"Windows 11 Setup", L"Windows 11 Setup", L"Windows 11 Setup", L"Windows 11 Setup" },
+    [STR_STATUS_PREP]      = { L"Preparing", L"Wird vorbereitet", L"Preparando", L"Pr\x00E9paration", L"\x51C6\x5907\x4E2D" },
+    [STR_STATUS_INST]      = { L"Installing", L"Wird installiert", L"Instalando", L"Installation", L"\x5B89\x88C5\x4E2D" },
+    [STR_SUB_SETUP]        = { L"Windows 11 Setup", L"Windows 11 Setup", L"Windows 11 Setup", L"Windows 11 Setup", L"Windows 11 \x5B89\x88C5" },
     [STR_SUB_FREE]         = { L"free", L"frei", L"libre", L"libre", L"\x53EF\x7528" },
-    [STR_PHASE_COPY]       = { L"Copying files", L"Dateien kopieren", L"Copiando archivos", L"Copie des fichiers", L"\x6B63\x5728\x590D\x5236\x6587\x4EF6" },
-    [STR_PHASE_FINAL]      = { L"Drivers & Boot", L"Treiber & Boot", L"Controladores", L"Pilotes & Boot", L"\x9A71\x52A8\x4E0E\x5F15\x5BFC" },
+    [STR_PHASE_COPY]       = { L"Copying files", L"Kopiert Dateien", L"Copiando archivos", L"Copie des fichiers", L"\x590D\x5236\x6587\x4EF6" },
+    [STR_PHASE_FINAL]      = { L"Drivers & boot", L"Treiber & Boot", L"Drivers y arranque", L"Pilotes & boot", L"\x9A71\x52A8\x4E0E\x5F15\x5BFC" },
     [STR_ZIP_CREATE]      = { L"Create Support ZIP", L"Support-ZIP erstellen", L"Crear ZIP de soporte", L"Cr\x00E9" L"er ZIP support", L"\x751F\x6210\x652F\x6301 ZIP" },
-    [STR_ZIP_WORKING]     = { L"Collecting logs & building archive ...", L"Sammle Logs & erstelle ZIP-Archiv ...", L"Recopilando registros ...", L"Collecte des journaux en cours ...", L"\x6B63\x5728\x6536\x96C6\x65E5\x5FD7\x5E76\x6253\x5305 ..." },
-    [STR_ZIP_OPEN_MON]    = { L"View Live Monitor ›", L"Live-Monitor \x00F6" L"ffnen ›", L"Ver Monitor en vivo ›", L"Voir Moniteur live ›", L"\x67E5\x770B\x5B9E\x65F6\x76D1\x63A7 ›" },
+    [STR_ZIP_WORKING]     = { L"Saving logs ...", L"Logs werden gespeichert ...", L"Guardando registros ...", L"Enregistrement des journaux ...", L"\x6B63\x5728\x4FDD\x5B58\x65E5\x5FD7 ..." },
+    [STR_ZIP_OPEN_MON]    = { L"Progress \x203A", L"Fortschritt \x203A", L"Progreso \x203A", L"Progression \x203A", L"\x8FDB\x5EA6 \x203A" },
 
-    [STR_CHK_FW]          = { L"UEFI Firmware", L"UEFI-Firmware", L"Firmware UEFI", L"Firmware UEFI", L"UEFI \x56FA\x4EF6" },
-    [STR_CHK_DRV]         = { L"PS5 WinPE Drivers", L"PS5 WinPE-Treiber", L"Controladores WinPE", L"Pilotes WinPE", L"PS5 WinPE \x9A71\x52A8" },
-    [STR_CHK_XHCI]        = { L"USB xHCI (1 MSI)", L"USB xHCI (1 MSI)", L"USB xHCI (1 MSI)", L"USB xHCI (1 MSI)", L"USB xHCI (1 MSI)" },
-    [STR_CHK_INST_DRV]    = { L"Install Drive Speed", L"Installations-Laufwerk", L"Unidad instalaci\x00F3n", L"Disque installation", L"\x5B89\x88C5\x76D8\x901F\x5EA6" },
-    [STR_CHK_TGT_DRV]     = { L"Target Drive Speed", L"Ziel-Laufwerk", L"Unidad destino", L"Disque cible", L"\x76EE\x6807\x76D8\x901F\x5EA6" },
-    [STR_CHK_CKS]         = { L"CKS 2026 Policy", L"CKS 2026 Policy", L"Pol\x00EDtica CKS 2026", L"Politique CKS 2026", L"CKS 2026 \x7B56\x7565" },
-    [STR_CHK_MON_ACT]     = { L"Install Activity ›", L"Installations-Aktivit\x00E4t ›", L"Actividad instalaci\x00F3n ›", L"Activit\x00E9 installation ›", L"\x5B89\x88C5\x6D3B\x52A8 ›" },
+    [STR_CHK_FW]          = { L"UEFI firmware", L"UEFI-Firmware", L"Firmware UEFI", L"Firmware UEFI", L"UEFI \x56FA\x4EF6" },
+    [STR_CHK_DRV]         = { L"PS5 drivers", L"PS5-Treiber", L"Controladores PS5", L"Pilotes PS5", L"PS5 \x9A71\x52A8" },
+    [STR_CHK_XHCI]        = { L"USB controller", L"USB-Controller", L"Controlador USB", L"Contr\x00F4leur USB", L"USB \x63A7\x5236\x5668" },
+    [STR_CHK_INST_DRV]    = { L"Install stick", L"Installations-Stick", L"USB instalador", L"Cl\x00E9 installation", L"\x5B89\x88C5\x76D8" },
+    [STR_CHK_TGT_DRV]     = { L"Target drive", L"Ziellaufwerk", L"Disco destino", L"Disque cible", L"\x76EE\x6807\x76D8" },
+    [STR_CHK_CKS]         = { L"Secure Boot / CKS", L"Secure Boot / CKS", L"Secure Boot / CKS", L"Secure Boot / CKS", L"\x5B89\x5168\x542F\x52A8 / CKS" },
+    [STR_CHK_MON_ACT]     = { L"Copy progress \x203A", L"Kopierfortschritt \x203A", L"Progreso \x203A", L"Progression \x203A", L"\x590D\x5236\x8FDB\x5EA6 \x203A" },
 
-    [STR_MON_CARD]        = { L"LIVE INSTALLATION MONITOR", L"LIVE INSTALLATIONSMONITOR", L"MONITOR DE INSTALACI\x00D3N EN VIVO", L"MONITEUR D'INSTALLATION", L"\x5B9E\x65F6\x5B89\x88C5\x76D1\x63A7" },
-    [STR_MON_LOG_CARD]    = { L"LIVE ACTIVITY & DRIVER LOG", L"LIVE-AKTIVIT\x00C4T & TREIBER-LOG", L"ACTIVIDAD Y REGISTRO", L"JOURNAL D'ACTIVIT\x00C9", L"\x5B9E\x65F6\x65E5\x5FD7\x4E0E\x9A71\x52A8\x72B6\x6001" },
-    [STR_MON_WAIT_HEAD]   = { L"Waiting for Windows Setup", L"Warte auf Windows Setup", L"Esperando a Windows Setup", L"En attente de Windows Setup", L"\x7B49\x5F85 Windows \x5B89\x88C5" },
+    [STR_MON_CARD]        = { L"Progress", L"Fortschritt", L"Progreso", L"Progression", L"\x5B89\x88C5\x8FDB\x5EA6" },
+    [STR_MON_LOG_CARD]    = { L"Activity", L"Aktivit\x00E4t", L"Actividad", L"Activit\x00E9", L"\x6D3B\x52A8\x8BB0\x5F55" },
+    [STR_MON_WAIT_HEAD]   = { L"Waiting for Windows Setup", L"Wartet auf Windows-Setup", L"Esperando a Windows Setup", L"En attente de Windows Setup", L"\x7B49\x5F85 Windows \x5B89\x88C5" },
     [STR_MON_WAIT_SUB]    = {
-        L"Pick your target disk in Windows Setup. Telemetry starts automatically.",
-        L"Ziel-Laufwerk im Setup w\x00E4hlen. Monitor startet beim Kopieren.",
-        L"Elige el disco destino en Setup. El monitor iniciar\x00E1 solo.",
-        L"Choisissez le disque dans Setup. Le moniteur d\x00E9marrera seul.",
-        L"\x5728\x5B89\x88C5\x7A97\x53E3\x9009\x62E9\x76EE\x6807\x78C1\x76D8\x540E\x5C06\x81EA\x52A8\x5F00\x59CB\x76D1\x63A7\x3002"
+        L"Choose your target drive in Windows Setup. Copy speed and progress will appear here automatically.",
+        L"W\x00E4hle im Windows-Setup das Ziellaufwerk aus. Sobald Dateien kopiert werden, siehst du hier den Fortschritt.",
+        L"Elige el disco destino en Windows Setup. El progreso aparecer\x00E1 aqu\x00ED autom\x00E1ticamente.",
+        L"Choisissez le disque cible dans Windows Setup. La progression s'affichera ici automatiquement.",
+        L"\x8BF7\x5728 Windows \x5B89\x88C5\x7A97\x53E3\x9009\x62E9\x76EE\x6807\x78C1\x76D8\xFF0C\x5F00\x59CB\x590D\x5236\x540E\x8FDB\x5EA6\x5C06\x81EA\x52A8\x663E\x793A\x3002"
     },
-    [STR_MON_ACTIVE]      = { L"Copying Windows files", L"Windows-Dateien kopieren", L"Copiando archivos", L"Copie en cours", L"\x6B63\x5728\x590D\x5236\x6587\x4EF6" },
-    [STR_MON_FINAL]       = { L"Injecting PS5 drivers & boot", L"PS5-Treiber & Boot", L"Aplicando controladores", L"Injection des pilotes", L"\x6CE8\x5165 PS5 \x9A71\x52A8\x4E0E\x5F15\x5BFC" },
-    [STR_MON_SLOW]        = { L"Low speed / flushing I/O", L"Geringe Rate / Flush", L"Velocidad baja", L"D\x00E9" L"bit faible", L"\x901F\x5EA6\x8F83\x4F4E / \x5237\x65B0\x4E2D" },
-    [STR_MON_STALL]       = { L"Stalled >90 s — check drive/cable", L"Pause >90 s — Kabel pr\x00FC" L"fen", L"Detenido >90 s — revisar", L"Bloqu\x00E9 >90 s — v\x00E9rifier", L"\x8D85 90 \x79D2\x65E0\x8FDB\x5EA6 \x2014 \x8BF7\x68C0\x67E5" },
-    [STR_MON_WRITTEN]     = { L"WRITTEN", L"KOPIERT", L"ESCRITO", L"\x00C9" L"CRIT", L"\x5DF2\x5199\x5165" },
-    [STR_MON_SPEED]       = { L"THROUGHPUT", L"RATE", L"VELOCIDAD", L"D\x00C9" L"BIT", L"\x5B9E\x65F6\x901F\x7387" },
-    [STR_MON_PHASE]       = { L"PHASE", L"PHASE", L"FASE", L"\x00C9TAPE", L"\x9636\x6BB5" },
-    [STR_MON_ELAPSED]     = { L"ELAPSED", L"DAUER", L"TIEMPO", L"DUR\x00C9" L"E", L"\x5DF2\x7528\x65F6" },
-    [STR_MON_GRAPH_CAP]   = { L"Write throughput (last 2 min)", L"Schreibrate (letzte 2 Min.)", L"Tasa de escritura (\x00FAltimos 2 min)", L"D\x00E9" L"bit d'\x00E9" L"criture (2 min)", L"\x5199\x5165\x901F\x7387\xFF08\x6700\x8FD1 2 \x5206\x949F\xFF09" },
+    [STR_MON_ACTIVE]      = { L"Copying files", L"Kopiert Dateien", L"Copiando archivos", L"Copie en cours", L"\x6B63\x5728\x590D\x5236\x6587\x4EF6" },
+    [STR_MON_FINAL]       = { L"Finishing setup", L"Schlie\x00DFt Einrichtung ab", L"Finalizando", L"Finalisation", L"\x6B63\x5728\x5B8C\x6210\x8BBE\x7F6E" },
+    [STR_MON_SLOW]        = { L"Slow write speed", L"Langsame \x00DC" L"bertragung", L"Velocidad baja", L"D\x00E9" L"bit faible", L"\x5199\x5165\x8F83\x6162" },
+    [STR_MON_STALL]       = { L"No progress for 90 s \x2014 check cable", L"Seit 90 s kein Fortschritt \x2014 Kabel pr\x00FC" L"fen", L"Sin progreso >90 s \x2014 revisa el cable", L"Bloqu\x00E9 >90 s \x2014 v\x00E9rifiez le c\x00E2" L"ble", L"\x8D85 90 \x79D2\x65E0\x8FDB\x5EA6 \x2014 \x8BF7\x68C0\x67E5\x7EBF\x7F06" },
+    [STR_MON_WRITTEN]     = { L"Copied", L"Kopiert", L"Copiado", L"Copi\x00E9", L"\x5DF2\x5199\x5165" },
+    [STR_MON_SPEED]       = { L"Speed", L"Tempo", L"Velocidad", L"D\x00E9" L"bit", L"\x901F\x5EA6" },
+    [STR_MON_PHASE]       = { L"Step", L"Schritt", L"Paso", L"\x00C9tape", L"\x9636\x6BB5" },
+    [STR_MON_ELAPSED]     = { L"Time", L"Zeit", L"Tiempo", L"Dur\x00E9" L"e", L"\x7528\x65F6" },
+    [STR_MON_GRAPH_CAP]   = { L"Write speed (last 2 min)", L"Schreibrate (letzte 2 Min.)", L"Velocidad de escritura (2 min)", L"D\x00E9" L"bit d'\x00E9" L"criture (2 min)", L"\x5199\x5165\x901F\x5EA6\xFF08\x6700\x8FD1 2 \x5206\x949F\xFF09" },
 
     [STR_FOOT_WAIT]       = {
-        L"Preparing — Setup starts automatically.",
-        L"Vorbereitung — Setup geht gleich weiter.",
-        L"Preparando — Setup continuar\x00E1 solo.",
-        L"Pr\x00E9paration — Setup va continuer.",
-        L"\x51C6\x5907\x4E2D \x2014 \x5373\x5C06\x81EA\x52A8\x7EE7\x7EED\x3002"
+        L"Preparing ...",
+        L"Wird vorbereitet ...",
+        L"Preparando ...",
+        L"Pr\x00E9paration ...",
+        L"\x51C6\x5907\x4E2D ..."
     },
     [STR_FOOT_READY]      = {
-        L"Ready — continue in Windows Setup.",
-        L"Bereit — im Windows-Setup fortfahren.",
-        L"Listo — contin\x00FA" L"a en Windows Setup.",
-        L"Pr\x00EAt — continuez dans Windows Setup.",
+        L"Ready \x2014 continue in Windows Setup.",
+        L"Bereit \x2014 im Windows-Setup fortfahren.",
+        L"Listo \x2014 contin\x00FA" L"a en Windows Setup.",
+        L"Pr\x00EAt \x2014 continuez dans Windows Setup.",
         L"\x5DF2\x5C31\x7EEA \x2014 \x8BF7\x5728 Windows \x5B89\x88C5\x7A97\x53E3\x7EE7\x7EED\x3002"
     },
     [STR_FOOT_WARN]       = {
-        L"Notes present — check Health or PSWLOGS.",
-        L"Hinweise vorhanden — siehe Status oder PSWLOGS.",
-        L"Hay avisos — revisa Estado o PSWLOGS.",
-        L"Remarques — voir Sant\x00E9 ou PSWLOGS.",
-        L"\x6709\x63D0\x793A \x2014 \x8BF7\x67E5\x770B\x5065\x5EB7\x9875\x6216 PSWLOGS\x3002"
+        L"Ready \x2014 check Status for notes.",
+        L"Bereit \x2014 Hinweise unter Status pr\x00FC" L"fen.",
+        L"Listo \x2014 revisa Estado para ver avisos.",
+        L"Pr\x00EAt \x2014 v\x00E9rifiez \x00C9tat.",
+        L"\x5DF2\x5C31\x7EEA \x2014 \x8BF7\x67E5\x770B\x72B6\x6001\x63D0\x793A\x3002"
     },
     [STR_FOOT_INSTALL]    = {
-        L"Console restarts automatically. Do not power off.",
-        L"Neustart erfolgt automatisch. Nicht ausschalten.",
-        L"Se reiniciar\x00E1 sola. No apagar.",
+        L"Console will restart automatically. Do not power off.",
+        L"Neustart erfolgt automatisch. Konsole nicht ausschalten.",
+        L"Se reiniciar\x00E1 sola. No la apagues.",
         L"Red\x00E9marrage automatique. Ne pas \x00E9teindre.",
         L"\x5B89\x88C5\x4F1A\x81EA\x52A8\x91CD\x542F\xFF0C\x8BF7\x52FF\x65AD\x7535\x3002"
     },
     [STR_STEP_LOAD_DRV]   = {
-        L"Loading PS5 drivers",
-        L"PS5-Treiber laden",
-        L"Cargando controladores PS5",
-        L"Chargement pilotes PS5",
-        L"\x52A0\x8F7D PS5 \x9A71\x52A8"
+        L"Loading PS5 drivers ...",
+        L"PS5-Treiber werden geladen ...",
+        L"Cargando controladores PS5 ...",
+        L"Chargement des pilotes PS5 ...",
+        L"\x6B63\x5728\x52A0\x8F7D PS5 \x9A71\x52A8 ..."
     },
     [STR_STEP_USB_PREP]   = {
-        L"Preparing USB & xHCI",
-        L"USB & xHCI vorbereiten",
-        L"Preparando USB y xHCI",
-        L"Pr\x00E9paration USB & xHCI",
-        L"\x51C6\x5907 USB \x4E0E xHCI"
+        L"Preparing USB ports ...",
+        L"USB-Anschl\x00FCsse werden vorbereitet ...",
+        L"Preparando puertos USB ...",
+        L"Pr\x00E9paration des ports USB ...",
+        L"\x6B63\x5728\x51C6\x5907 USB \x7AEF\x53E3 ..."
     },
     [STR_STEP_SCAN_DISKS] = {
-        L"Scanning drives & speed",
-        L"Laufwerke & Speed pr\x00FC" L"fen",
-        L"Analizando discos",
-        L"Analyse des disques",
-        L"\x626B\x63CF\x78C1\x76D8\x4E0E\x901F\x5EA6"
+        L"Checking drives ...",
+        L"Laufwerke werden gepr\x00FC" L"ft ...",
+        L"Comprobando discos ...",
+        L"V\x00E9rification des disques ...",
+        L"\x6B63\x5728\x68C0\x67E5\x78C1\x76D8 ..."
     },
     [STR_STEP_READY]      = {
-        L"Ready — go on in Windows Setup.",
-        L"Bereit — im Setup fortfahren.",
-        L"Listo — sigue en Setup.",
-        L"Pr\x00EAt — continuez dans Setup.",
-        L"\x5C31\x7EEA \x2014 \x8BF7\x5728\x5B89\x88C5\x7A97\x53E3\x7EE7\x7EED\x3002"
+        L"Ready \x2014 continue in Windows Setup.",
+        L"Bereit \x2014 im Windows-Setup fortfahren.",
+        L"Listo \x2014 contin\x00FA" L"a en Windows Setup.",
+        L"Pr\x00EAt \x2014 continuez dans Windows Setup.",
+        L"\x5DF2\x5C31\x7EEA \x2014 \x8BF7\x5728 Windows \x5B89\x88C5\x7A97\x53E3\x7EE7\x7EED\x3002"
     },
     [STR_WARN_HOME_IGNORED] = {
-        L"Home/N/Edu unsupported — use Pro, Enterprise or LTSC.",
-        L"Home/N/Edu nicht unterst\x00FCtzt — Pro/Enterprise/LTSC nutzen.",
-        L"Home/N/Edu no compatible — usa Pro/Enterprise/LTSC.",
-        L"Famille/N/Edu non support\x00E9s — Pro/Enterprise/LTSC requis.",
-        L"\x4E0D\x652F\x6301 Home/N/Edu \x2014 \x8BF7\x9009 Pro/Enterprise/LTSC\x3002"
+        L"Home/N/Edu not supported \x2014 choose Pro, Enterprise or LTSC.",
+        L"Home/N/Edu wird nicht unterst\x00FCtzt \x2014 Pro, Enterprise oder LTSC w\x00E4hlen.",
+        L"Home/N/Edu no compatible \x2014 elige Pro, Enterprise o LTSC.",
+        L"Famille/N/Edu non support\x00E9s \x2014 choisissez Pro, Enterprise ou LTSC.",
+        L"\x4E0D\x652F\x6301 Home/N/Edu \x2014 \x8BF7\x9009\x62E9 Pro / Enterprise / LTSC\x3002"
     },
     [STR_WARN_UNSUP_ONLY] = {
-        L"No supported edition found (Pro / Enterprise required).",
-        L"Keine unterst\x00FCtzte Edition (Pro / Enterprise n\x00F6tig).",
-        L"Sin edici\x00F3n compatible (usa Pro / Enterprise).",
-        L"Aucune \x00E9" L"dition compatible (Pro / Enterprise requis).",
-        L"\x672A\x627E\x5230\x652F\x6301\x7248\x672C\xFF08\x9700 Pro / Enterprise\xFF09\x3002"
+        L"No supported Windows edition found (Pro or Enterprise needed).",
+        L"Keine passende Windows-Edition gefunden (Pro oder Enterprise n\x00F6tig).",
+        L"Sin edici\x00F3n compatible (se necesita Pro o Enterprise).",
+        L"Aucune \x00E9" L"dition compatible (Pro ou Enterprise requis).",
+        L"\x672A\x627E\x5230\x652F\x6301\x7684\x7248\x672C\xFF08\x9700 Pro \x6216 Enterprise\xFF09\x3002"
     },
     [STR_WARN_NO_TARGET] = {
-        L"No target drive — connect a 2nd SSD or internal M.2.",
-        L"Kein Ziellaufwerk — 2. SSD oder M.2 anschlie\x00DF" L"en.",
-        L"Sin disco destino — conecta un SSD o M.2 interno.",
-        L"Aucun disque cible — connectez un SSD ou M.2.",
-        L"\x65E0\x76EE\x6807\x78C1\x76D8 \x2014 \x8BF7\x8FDE\x63A5\x7B2C 2 \x5757 SSD \x6216 M.2\x3002"
+        L"No target drive found \x2014 connect a second SSD or M.2 drive.",
+        L"Kein Ziellaufwerk gefunden \x2014 zweite SSD oder interne M.2 anschlie\x00DF" L"en.",
+        L"Sin disco destino \x2014 conecta un segundo SSD o M.2 interno.",
+        L"Aucun disque cible \x2014 connectez un second SSD ou M.2 interne.",
+        L"\x672A\x627E\x5230\x76EE\x6807\x78C1\x76D8 \x2014 \x8BF7\x8FDE\x63A5\x7B2C\x4E8C\x5757 SSD \x6216\x5185\x7F6E M.2\x3002"
     },
-    [STR_VAL_PENDING]     = { L"Pending", L"Ausstehend", L"Pendiente", L"En attente", L"\x7B49\x5F85\x4E2D" },
-    [STR_VAL_NOT_CONN]    = { L"Not connected", L"Nicht verbunden", L"No conectado", L"Non connect\x00E9", L"\x672A\x8FDE\x63A5" },
-    [STR_VAL_CHECK_MSI]   = { L"Check MSI", L"MSI pr\x00FC" L"fen", L"Revisar MSI", L"V\x00E9rifier MSI", L"\x68C0\x67E5 MSI" },
-    [STR_VAL_MISSING]     = { L"Missing", L"Fehlt", L"Falta", L"Manquant", L"\x7F3A\x5931" },
-    [STR_VAL_NO_DRIVE]    = { L"No drive", L"Kein Laufwerk", L"Sin unidad", L"Aucun disque", L"\x65E0\x78C1\x76D8" },
+    [STR_VAL_PENDING]     = { L"Checking", L"Wird gepr\x00FC" L"ft", L"Comprobando", L"V\x00E9rification", L"\x68C0\x67E5\x4E2D" },
+    [STR_VAL_NOT_CONN]    = { L"Not connected", L"Nicht angeschlossen", L"No conectado", L"Non connect\x00E9", L"\x672A\x8FDE\x63A5" },
+    [STR_VAL_CHECK_MSI]   = { L"Check driver", L"Treiber pr\x00FC" L"fen", L"Revisar driver", L"V\x00E9rifier pilote", L"\x68C0\x67E5\x9A71\x52A8" },
+    [STR_VAL_MISSING]     = { L"Not active", L"Nicht aktiv", L"Inactivo", L"Inactif", L"\x672A\x542F\x7528" },
+    [STR_VAL_NO_DRIVE]    = { L"No drive", L"Kein Laufwerk", L"Sin disco", L"Aucun disque", L"\x65E0\x78C1\x76D8" },
     [STR_LBL_FIRMWARE]    = { L"Firmware", L"Firmware", L"Firmware", L"Firmware", L"\x56FA\x4EF6" },
     [STR_MON_WAIT_LOG]    = {
-        L"Waiting for Windows Setup file copy heartbeat ...",
-        L"Warte auf Schreibstart von Windows Setup ...",
-        L"Esperando actividad de copia de Windows Setup ...",
-        L"En attente de copie Windows Setup ...",
-        L"\x6B63\x5728\x7B49\x5F85 Windows \x5B89\x88C5\x7A0B\x5E8F\x5F00\x59CB\x590D\x5236 ..."
+        L"No file copy running yet.",
+        L"Noch kein Kopiervorgang aktiv.",
+        L"A\x00FAn no se est\x00E1n copiando archivos.",
+        L"Aucune copie en cours.",
+        L"\x5C1A\x672A\x5F00\x59CB\x590D\x5236\x6587\x4EF6\x3002"
     },
     [STR_MON_GRAPH_AXIS]  = {
-        L"2 min  |  0 - %d MB/s",
-        L"2 Min.  |  0 - %d MB/s",
-        L"2 min  |  0 - %d MB/s",
-        L"2 min  |  0 - %d Mo/s",
-        L"2 \x5206\x949F  |  0 - %d MB/s"
+        L"0 \x2013 %d MB/s",
+        L"0 \x2013 %d MB/s",
+        L"0 \x2013 %d MB/s",
+        L"0 \x2013 %d Mo/s",
+        L"0 \x2013 %d MB/s"
     },
     [STR_MON_LOG_START]   = {
-        L"Target %lc:\\ active \x2014 monitoring copy & DISM activity",
-        L"Ziel %lc:\\ aktiv \x2014 Kopier- & DISM-Aktivit\x00E4t wird \x00FC" L"berwacht",
-        L"Destino %lc:\\ activo \x2014 monitorizando copia y DISM",
-        L"Cible %lc:\\ active \x2014 suivi copie et DISM",
-        L"\x76EE\x6807\x76D8 %lc:\\ \x5DF2\x6FC0\x6D3B \x2014 \x6B63\x5728\x76D1\x63A7\x590D\x5236\x4E0E DISM \x6D3B\x52A8"
+        L"Installing to %lc:\\",
+        L"Installation auf %lc:\\ gestartet",
+        L"Instalando en %lc:\\",
+        L"Installation sur %lc:\\",
+        L"\x5F00\x59CB\x5B89\x88C5\x5230 %lc:\\"
     },
     [STR_MON_LOG_FINAL]   = {
-        L"Offline drivers & boot config injected (finalizing)",
-        L"Offline-Treiber & Boot-Konfiguration geschrieben (Abschluss)",
-        L"Controladores offline y arranque aplicados (finalizando)",
-        L"Pilotes hors-ligne et d\x00E9marrage inject\x00E9s (finalisation)",
-        L"\x79BB\x7EBF\x9A71\x52A8\x4E0E\x5F15\x5BFC\x914D\x7F6E\x5DF2\x6CE8\x5165\xFF08\x6B63\x5728\x6536\x5C3E\xFF09"
+        L"PS5 drivers and boot files written.",
+        L"PS5-Treiber und Bootdateien geschrieben.",
+        L"Controladores PS5 y arranque aplicados.",
+        L"Pilotes PS5 et fichiers de d\x00E9marrage \x00E9" L"crits.",
+        L"PS5 \x9A71\x52A8\x548C\x5F15\x5BFC\x6587\x4EF6\x5DF2\x5199\x5165\x3002"
     },
     [STR_MON_LOG_STALL]   = {
-        L"WARNING: No disk growth >90s (check USB/NVMe or export ZIP)",
-        L"WARNUNG: Kein Wachstum >90 s (USB/NVMe pr\x00FC" L"fen oder ZIP erstellen)",
-        L"AVISO: Sin progreso >90 s (revisa USB/NVMe o crea ZIP)",
-        L"ALERTE : Aucune progression >90 s (v\x00E9rifiez USB/NVMe ou ZIP)",
-        L"\x8B66\x544A\xFF1A\x8D85\x8FC7 90 \x79D2\x65E0\x589E\x957F\xFF08\x8BF7\x68C0\x67E5 USB/NVMe \x6216\x5BFC\x51FA ZIP\xFF09"
+        L"No progress for 90 s \x2014 check drive or cable.",
+        L"Seit 90 s kein Fortschritt \x2014 Laufwerk oder Kabel pr\x00FC" L"fen.",
+        L"Sin progreso >90 s \x2014 revisa el disco o cable.",
+        L"Aucune avanc\x00E9" L"e depuis 90 s \x2014 v\x00E9rifiez disque ou c\x00E2" L"ble.",
+        L"\x8D85\x8FC7 90 \x79D2\x65E0\x8FDB\x5EA6 \x2014 \x8BF7\x68C0\x67E5\x78C1\x76D8\x6216\x7EBF\x7F06\x3002"
     },
     [STR_MON_LOG_PROG]    = {
-        L"Progress: %.2f GB written (avg %.0f MB/s, now %.0f MB/s)",
-        L"Fortschritt: %.2f GB kopiert (\x00D8 %.0f MB/s, aktuell %.0f MB/s)",
-        L"Progreso: %.2f GB escritos (media %.0f MB/s, actual %.0f MB/s)",
-        L"Progression : %.2f Go \x00E9" L"crits (moy %.0f Mo/s, act %.0f Mo/s)",
-        L"\x8FDB\x5EA6\xFF1A\x5DF2\x5199\x5165 %.2f GB\xFF08\x5E73\x5747 %.0f MB/s\xFF0C\x5F53\x524D %.0f MB/s\xFF09"
+        L"%.2f GB copied (avg %.0f MB/s, now %.0f MB/s)",
+        L"%.2f GB kopiert (\x00D8 %.0f MB/s, aktuell %.0f MB/s)",
+        L"%.2f GB copiados (media %.0f MB/s, ahora %.0f MB/s)",
+        L"%.2f Go copi\x00E9s (moy %.0f Mo/s, act %.0f Mo/s)",
+        L"\x5DF2\x590D\x5236 %.2f GB\xFF08\x5E73\x5747 %.0f MB/s\xFF0C\x5F53\x524D %.0f MB/s\xFF09"
     },
     [STR_ZIP_ERR]         = {
-        L"Support ZIP failed (exit %lu)",
-        L"Support-ZIP fehlgeschlagen (Code %lu)",
-        L"Error al crear ZIP (c\x00F3" L"digo %lu)",
-        L"\x00C9" L"chec du ZIP support (code %lu)",
-        L"\x652F\x6301 ZIP \x521B\x5EFA\x5931\x8D25\xFF08\x9000\x51FA\x7801 %lu\xFF09"
+        L"Could not create ZIP (code %lu).",
+        L"ZIP konnte nicht erstellt werden (Code %lu).",
+        L"No se pudo crear el ZIP (c\x00F3" L"digo %lu).",
+        L"Impossible de cr\x00E9" L"er le ZIP (code %lu).",
+        L"\x65E0\x6CD5\x521B\x5EFA ZIP\xFF08\x4EE3\x7801 %lu\xFF09\x3002"
     },
     [STR_ZIP_THREAD_ERR]  = {
-        L"Thread creation failed",
-        L"Thread-Start fehlgeschlagen",
-        L"Error al iniciar hilo",
-        L"\x00C9" L"chec de cr\x00E9" L"ation du thread",
-        L"\x521B\x5EFA\x7EBF\x7A0B\x5931\x8D25"
+        L"Could not start task.",
+        L"Aktion konnte nicht gestartet werden.",
+        L"No se pudo iniciar la tarea.",
+        L"Impossible de lancer la t\x00E2" L"che.",
+        L"\x65E0\x6CD5\x542F\x52A8\x4EFB\x52A1\x3002"
     },
     [STR_COMPAT_HEAD]     = {
-        L"Compatibility Mode (Test Signing) Required",
-        L"Kompatibilit\x00E4tsmodus (Testmodus) erforderlich",
-        L"Modo de compatibilidad (Test Signing) requerido",
-        L"Mode de compatibilit\x00E9 (Test Signing) requis",
-        L"\x9700\x8981\x517C\x5BB9\x6A21\x5F0F\xFF08\x6D4B\x8BD5\x7B7E\x540D\xFF09"
+        L"Older Windows ISO detected",
+        L"\x00C4ltere Windows-ISO erkannt",
+        L"ISO de Windows antigua detectada",
+        L"Ancienne ISO Windows d\x00E9tect\x00E9" L"e",
+        L"\x68C0\x6D4B\x5230\x8F83\x65E7\x7684 Windows ISO"
     },
     [STR_COMPAT_SUB]      = {
-        L"This Windows ISO cannot activate Secure Boot + CKS 2026.",
-        L"Diese Windows-ISO kann Secure Boot + CKS 2026 nicht aktivieren.",
-        L"Esta ISO de Windows no puede activar Secure Boot + CKS 2026.",
-        L"Cette ISO Windows ne peut pas activer Secure Boot + CKS 2026.",
-        L"\x6B64 Windows ISO \x65E0\x6CD5\x542F\x7528 Secure Boot + CKS 2026\x3002"
+        L"Secure Boot + CKS 2026 cannot be enabled with this image.",
+        L"Mit diesem Image l\x00E4sst sich Secure Boot + CKS 2026 nicht aktivieren.",
+        L"Esta imagen no permite activar Secure Boot + CKS 2026.",
+        L"Cette image ne permet pas d'activer Secure Boot + CKS 2026.",
+        L"\x6B64\x955C\x50CF\x65E0\x6CD5\x542F\x7528 Secure Boot + CKS 2026\x3002"
     },
     [STR_COMPAT_REASON_OLD] = {
-        L"Detected Windows ISO build %ls predates the April 2026 CKS update (KB5083631, build 26100.8328+ / 26300+).",
-        L"Erkanntes Windows-ISO-Build %ls ist \x00E4lter als das April-2026-CKS-Update (KB5083631, Build 26100.8328+ / 26300+).",
-        L"La compilaci\x00F3n detectada (%ls) es anterior a abril de 2026 (KB5083631, build 26100.8328+ / 26300+).",
-        L"La version d\x00E9tect\x00E9" L"e (%ls) est ant\x00E9rieure \x00E0 avril 2026 (KB5083631, build 26100.8328+ / 26300+).",
-        L"\x68C0\x6D4B\x5230\x7684 ISO \x7248\x672C %ls \x65E9\x4E8E 2026 \x5E74 4 \x6708 CKS \x66F4\x65B0\xFF08KB5083631, 26100.8328+ / 26300+\xFF09\x3002"
+        L"Windows build %ls is older than April 2026 (KB5083631, build 26100.8328+ / 26300+).",
+        L"Windows-Build %ls ist \x00E4lter als April 2026 (KB5083631, Build 26100.8328+ / 26300+).",
+        L"La versi\x00F3n %ls es anterior a abril de 2026 (KB5083631, build 26100.8328+ / 26300+).",
+        L"La version %ls est ant\x00E9rieure \x00E0 avril 2026 (KB5083631, build 26100.8328+ / 26300+).",
+        L"Windows \x7248\x672C %ls \x65E9\x4E8E 2026 \x5E74 4 \x6708\xFF08KB5083631, 26100.8328+ / 26300+\xFF09\x3002"
     },
     [STR_COMPAT_REASON_ED] = {
-        L"No supported Windows 11 Pro, Enterprise, or LTSC (non-N) edition was found (%ls).",
+        L"No supported Windows 11 Pro, Enterprise, or LTSC (non-N) edition found (%ls).",
         L"Keine unterst\x00FCtzte Windows 11 Pro-, Enterprise- oder LTSC-Edition (ohne N) gefunden (%ls).",
-        L"No se encontr\x00F3 ninguna edici\x00F3n compatible Pro, Enterprise o LTSC sin N (%ls).",
-        L"Aucune \x00E9" L"dition compatible Pro, Enterprise ou LTSC sans N trouv\x00E9" L"e (%ls).",
+        L"No se encontr\x00F3 ninguna edici\x00F3n Pro, Enterprise o LTSC sin N (%ls).",
+        L"Aucune \x00E9" L"dition Pro, Enterprise ou LTSC sans N trouv\x00E9" L"e (%ls).",
         L"\x672A\x627E\x5230\x53D7\x652F\x6301\x7684 Windows 11 Pro / Enterprise / LTSC\xFF08\x975E N\xFF09\x7248\x672C\xFF08%ls\xFF09\x3002"
     },
     [STR_COMPAT_REASON_CIP] = {
-        L"The PSWloader CKS 2026 policy file is missing on the installer drive (%ls).",
-        L"Die PSWloader-CKS-2026-Policydatei fehlt auf dem Installationslaufwerk (%ls).",
-        L"Falta el archivo de pol\x00EDtica CKS 2026 en la unidad instaladora (%ls).",
-        L"Le fichier de strat\x00E9gie CKS 2026 manque sur le disque d'installation (%ls).",
-        L"\x5B89\x88C5\x76D8\x4E0A\x7F3A\x5C11 PSWloader CKS 2026 \x7B56\x7565\x6587\x4EF6\xFF08%ls\xFF09\x3002"
+        L"The CKS 2026 policy file is missing on the install stick (%ls).",
+        L"Die CKS-2026-Datei fehlt auf dem Installations-Stick (%ls).",
+        L"Falta el archivo de pol\x00EDtica CKS 2026 en el USB (%ls).",
+        L"Le fichier CKS 2026 manque sur la cl\x00E9 d'installation (%ls).",
+        L"\x5B89\x88C5\x76D8\x4E0A\x7F3A\x5C11 CKS 2026 \x7B56\x7565\x6587\x4EF6\xFF08%ls\xFF09\x3002"
     },
     [STR_COMPAT_BODY]     = {
-        L"Continuing installs with Test Signing ON and Secure Boot OFF. Drivers work, but Anti-Cheat requires a newer Windows 11 Pro/Enterprise/LTSC ISO (April 2026+).",
-        L"Beim Fortfahren wird Windows im Testmodus (Secure Boot AUS) installiert. Treiber laufen sicher; f\x00FCr Secure Boot & Anti-Cheat ist eine ISO ab April 2026+ n\x00F6tig.",
-        L"Si contin\x00FA" L"as, se instalar\x00E1 en modo Test Signing (sin Secure Boot). Los drivers funcionan, pero Anti-Cheat requiere una ISO Pro/Enterprise/LTSC de abril 2026+.",
-        L"En continuant, l'installation passe en mode Test Signing (Secure Boot d\x00E9sactiv\x00E9). Pilotes OK, mais Anti-Cheat exige une ISO Pro/Enterprise/LTSC d'avril 2026+.",
-        L"\x7EE7\x7EED\x5C06\x4EE5\x6D4B\x8BD5\x7B7E\x540D\xFF08\x5173\x95ED Secure Boot\xFF09\x5B89\x88C5\x3002\x9A71\x52A8\x53EF\x7528\xFF0C\x4F46\x53CD\x4F5C\x5F0A\x9700 2026 \x5E74 4 \x6708+ \x7684 Pro/Enterprise/LTSC ISO\x3002"
+        L"You can still install in Test Signing mode (Secure Boot off). Drivers work normally, but games with Anti-Cheat need a newer Windows 11 Pro/Enterprise/LTSC ISO (April 2026+).",
+        L"Du kannst trotzdem im Testmodus (ohne Secure Boot) installieren. Treiber funktionieren normal, aber Spiele mit Anti-Cheat brauchen eine neuere Windows 11 Pro/Enterprise/LTSC-ISO (ab April 2026).",
+        L"Puedes instalar en modo Test Signing (sin Secure Boot). Los drivers funcionan, pero los juegos con Anti-Cheat necesitan una ISO Pro/Enterprise/LTSC de abril 2026+.",
+        L"Vous pouvez quand m\x00EAme installer en mode Test Signing (Secure Boot d\x00E9sactiv\x00E9). Pilotes OK, mais Anti-Cheat exige une ISO Pro/Enterprise/LTSC d'avril 2026+.",
+        L"\x4F60\x4ECD\x53EF\x4EE5\x6D4B\x8BD5\x7B7E\x540D\x6A21\x5F0F\xFF08\x5173\x95ED Secure Boot\xFF09\x5B89\x88C5\x3002\x9A71\x52A8\x53EF\x6B63\x5E38\x4F7F\x7528\xFF0C\x4F46\x53CD\x4F5C\x5F0A\x6E38\x620F\x9700 2026 \x5E74 4 \x6708+ ISO\x3002"
     },
     [STR_COMPAT_CONTINUE] = {
         L"Continue with Fallback",
-        L"Mit Fallback fortfahren",
+        L"Mit Fallback weiter",
         L"Continuar con Fallback",
         L"Continuer avec Fallback",
         L"\x4F7F\x7528\x517C\x5BB9\x6A21\x5F0F\x7EE7\x7EED"
@@ -540,25 +565,25 @@ static const wchar_t * const kStr[STR_COUNT][LANG_COUNT] = {
         L"\x53D6\x6D88\x5E76\x5173\x673A"
     },
     [STR_COMPAT_KEYS]     = {
-        L"\x2190/\x2192 Select  \x00B7  Enter Confirm  \x00B7  Esc Cancel",
-        L"\x2190/\x2192 Ausw\x00E4hlen  \x00B7  Enter Best\x00E4tigen  \x00B7  Esc Abbrechen",
-        L"\x2190/\x2192 Elegir  \x00B7  Enter Confirmar  \x00B7  Esc Cancelar",
-        L"\x2190/\x2192 Choisir  \x00B7  Entr\x00E9" L"e Confirmer  \x00B7  \x00C9" L"chap Annuler",
-        L"\x2190/\x2192 \x9009\x62E9  \x00B7  Enter \x786E\x8BA4  \x00B7  Esc \x53D6\x6D88"
+        L"Left / Right: Select  \x00B7  Enter: Confirm  \x00B7  Esc: Cancel",
+        L"Links / Rechts: Ausw\x00E4hlen  \x00B7  Enter: Best\x00E4tigen  \x00B7  Esc: Abbrechen",
+        L"Izq. / Der.: Elegir  \x00B7  Enter: Confirmar  \x00B7  Esc: Cancelar",
+        L"Gauche / Droite : Choisir  \x00B7  Entr\x00E9" L"e : Confirmer  \x00B7  \x00C9" L"chap : Annuler",
+        L"Left / Right \x9009\x62E9  \x00B7  Enter \x786E\x8BA4  \x00B7  Esc \x53D6\x6D88"
     },
     [STR_SHUTDOWN_HEAD]   = {
         L"Shutting down ...",
-        L"Ausschalten ...",
+        L"Wird ausgeschaltet ...",
         L"Apagando ...",
         L"Extinction ...",
         L"\x6B63\x5728\x5173\x673A ..."
     },
     [STR_SHUTDOWN_SUB]    = {
-        L"Cancelled. Prepare a newer Windows 11 Pro/Enterprise/LTSC ISO (April 2026+) and restart from GameOS.",
-        L"Abgebrochen. Neuere Windows 11 Pro/Enterprise/LTSC ISO (April 2026+) nutzen und \x00FC" L"ber GameOS neu starten.",
-        L"Cancelado. Prepara una ISO Pro/Enterprise/LTSC (abril 2026+) y reinicia desde GameOS.",
-        L"Annul\x00E9" L". Pr\x00E9parez une ISO Pro/Enterprise/LTSC (avril 2026+) et red\x00E9marrez depuis GameOS.",
-        L"\x5DF2\x53D6\x6D88\x3002\x8BF7\x51C6\x5907 2026 \x5E74 4 \x6708+ Windows 11 Pro/Enterprise/LTSC ISO \x5E76\x4ECE GameOS \x91CD\x542F\x3002"
+        L"Use a newer Windows 11 Pro/Enterprise/LTSC ISO (April 2026+) and start PSWloader again.",
+        L"Nutze eine neuere Windows 11 Pro/Enterprise/LTSC-ISO (ab April 2026) und starte PSWloader neu.",
+        L"Usa una ISO de Windows 11 Pro/Enterprise/LTSC (abril 2026+) y vuelve a iniciar PSWloader.",
+        L"Utilisez une ISO Windows 11 Pro/Enterprise/LTSC (avril 2026+) puis relancez PSWloader.",
+        L"\x8BF7\x4F7F\x7528 2026 \x5E74 4 \x6708+ Windows 11 Pro/Enterprise/LTSC ISO \x5E76\x91CD\x65B0\x542F\x52A8 PSWloader\x3002"
     },
     [STR_TOOLS_CKS_TITLE] = {
         L"Activate Secure Boot + CKS",
@@ -568,11 +593,11 @@ static const wchar_t * const kStr[STR_COUNT][LANG_COUNT] = {
         L"\x542F\x7528 Secure Boot + CKS"
     },
     [STR_TOOLS_CKS_DESC] = {
-        L"Enable CKS on an existing Windows install (keeps all files & apps).",
-        L"Aktiviert CKS auf bestehendem Windows (Dateien & Apps bleiben).",
-        L"Activa CKS en un Windows existente (mantiene archivos y apps).",
-        L"Active CKS sur un Windows existant (fichiers et apps conserv\x00E9s).",
-        L"\x5728\x73B0\x6709 Windows \x4E0A\x542F\x7528 CKS\xFF08\x4FDD\x7559\x6587\x4EF6\x4E0E\x5E94\x7528\xFF09\x3002"
+        L"Only for an existing Windows installation without CKS.",
+        L"Nur f\x00FCr ein bereits installiertes Windows ohne CKS.",
+        L"Solo para un Windows ya instalado sin CKS.",
+        L"Uniquement pour un Windows d\x00E9j\x00E0 install\x00E9 sans CKS.",
+        L"\x4EC5\x7528\x4E8E\x5DF2\x5B89\x88C5\x4F46\x672A\x542F\x7528 CKS \x7684 Windows\x3002"
     },
     [STR_TOOLS_CKS_BTN] = {
         L"Activate",
@@ -589,18 +614,18 @@ static const wchar_t * const kStr[STR_COUNT][LANG_COUNT] = {
         L"\x6B63\x5728\x542F\x7528 Secure Boot + CKS ..."
     },
     [STR_TOOLS_CKS_OK] = {
-        L"Activated - restart without USB stick.",
-        L"Aktiviert - ohne USB-Stick neu starten.",
-        L"Activado - reinicia sin el USB.",
-        L"Activ\x00E9 - red\x00E9marrez sans la cl\x00E9 USB.",
-        L"\x5DF2\x542F\x7528 - \x62D4\x51FA U \x76D8\x5E76\x91CD\x542F\x3002"
+        L"Done \x2014 restart without the USB stick.",
+        L"Fertig \x2014 ohne USB-Stick neu starten.",
+        L"Listo \x2014 reinicia sin el USB.",
+        L"Termin\x00E9 \x2014 red\x00E9marrez sans la cl\x00E9 USB.",
+        L"\x5DF2\x5B8C\x6210 \x2014 \x8BF7\x62D4\x51FA U \x76D8\x5E76\x91CD\x542F\x3002"
     },
     [STR_TOOLS_CKS_FAIL] = {
-        L"Activation failed (exit %lu)",
-        L"Aktivierung fehlgeschlagen (Code %lu)",
-        L"Error al activar (c\x00F3" L"digo %lu)",
-        L"\x00C9" L"chec d'activation (code %lu)",
-        L"\x542F\x7528\x5931\x8D25\xFF08\x4EE3\x7801 %lu\xFF09"
+        L"Activation failed (code %lu).",
+        L"Aktivierung fehlgeschlagen (Code %lu).",
+        L"Error al activar (c\x00F3" L"digo %lu).",
+        L"\x00C9" L"chec d'activation (code %lu).",
+        L"\x542F\x7528\x5931\x8D25\xFF08\x4EE3\x7801 %lu\xFF09\x3002"
     },
     [STR_TOOLS_BOT_TITLE] = {
         L"Safe USB BOT mode (default)",
@@ -610,39 +635,39 @@ static const wchar_t * const kStr[STR_COUNT][LANG_COUNT] = {
         L"\x5B89\x5168 USB BOT \x6A21\x5F0F\xFF08\x9ED8\x8BA4\xFF09"
     },
     [STR_TOOLS_BOT_DESC] = {
-        L"Default Bulk-Only mode for safe USB SSD stability. Experimental UASP toggle.",
-        L"Standardm\x00E4\x00DFiger Bulk-Only-Modus f\x00FCr USB-SSDs. Experimenteller UASP-Schalter.",
-        L"Modo Bulk-Only predeterminado para SSD USB. Selector UASP experimental.",
-        L"Mode Bulk-Only par d\x00E9" L"faut pour la stabilit\x00E9 des SSD USB. Option UASP exp\x00E9rimentale.",
-        L"\x9ED8\x8BA4 Bulk-Only \x6A21\x5F0F\x4EE5\x4FDD\x969C USB SSD \x7A33\x5B9A\x6027\x3002\x53EF\x5207\x6362\x5B9E\x9A8C\x6027 UASP\x3002"
+        L"Keep default unless troubleshooting an external USB SSD.",
+        L"Standard beibehalten. Nur bei USB-SSD-Tests umschalten.",
+        L"Mantener por defecto salvo pruebas con SSD USB.",
+        L"Garder par d\x00E9" L"faut sauf test sur SSD USB.",
+        L"\x9664\x975E\x6392\x67E5 USB SSD \x95EE\x9898\xFF0C\x5426\x5219\x8BF7\x4FDD\x6301\x9ED8\x8BA4\x3002"
     },
     [STR_TOOLS_BOT_BTN] = {
-        L"Switch mode",
+        L"Switch",
         L"Umschalten",
         L"Cambiar",
         L"Basculer",
-        L"\x5207\x6362\x6A21\x5F0F"
+        L"\x5207\x6362"
     },
     [STR_TOOLS_BOT_RUNNING] = {
-        L"Updating offline Windows USB mode ...",
-        L"USB-Modus im Offline-Windows wird aktualisiert ...",
-        L"Actualizando modo USB en Windows sin conexi\x00F3n ...",
-        L"Mise \x00E0 jour du mode USB Windows hors ligne ...",
-        L"\x6B63\x5728\x66F4\x65B0\x79BB\x7EBF Windows \x7684 USB \x6A21\x5F0F ..."
+        L"Updating USB mode ...",
+        L"USB-Modus wird ge\x00E4ndert ...",
+        L"Actualizando modo USB ...",
+        L"Mise \x00E0 jour du mode USB ...",
+        L"\x6B63\x5728\x66F4\x65B0 USB \x6A21\x5F0F ..."
     },
     [STR_TOOLS_BOT_OK_BOT] = {
-        L"Safe BOT mode enabled (%ls) \x2014 active on next boot.",
-        L"Sicherer BOT-Modus aktiv (%ls) \x2014 gilt ab dem n\x00E4" L"chsten Start.",
-        L"Modo seguro BOT activado (%ls) \x2014 activo en el pr\x00F3ximo inicio.",
-        L"Mode s\x00E9" L"curis\x00E9 BOT activ\x00E9 (%ls) \x2014 actif au prochain d\x00E9marrage.",
-        L"\x5DF2\x542F\x7528\x5B89\x5168 BOT \x6A21\x5F0F (%ls)\xFF0C\x4E0B\x6B21\x542F\x52A8\x751F\x6548\x3002"
+        L"Safe BOT enabled (%ls) \x2014 applies on next boot.",
+        L"Sicherer BOT-Modus aktiv (%ls) \x2014 ab dem n\x00E4" L"chsten Start.",
+        L"Modo seguro BOT activado (%ls) \x2014 en el pr\x00F3ximo inicio.",
+        L"Mode BOT activ\x00E9 (%ls) \x2014 au prochain d\x00E9marrage.",
+        L"\x5DF2\x542F\x7528\x5B89\x5168 BOT\xFF08%ls\xFF09\xFF0C\x4E0B\x6B21\x542F\x52A8\x751F\x6548\x3002"
     },
     [STR_TOOLS_BOT_OK_UASP] = {
-        L"Experimental Native UASP enabled (%ls) \x2014 active on next boot.",
-        L"Experimentelles natives UASP aktiv (%ls) \x2014 gilt ab dem n\x00E4" L"chsten Start.",
-        L"Modo UASP nativo experimental activado (%ls) \x2014 activo en el pr\x00F3ximo inicio.",
-        L"Mode UASP natif exp\x00E9rimental activ\x00E9 (%ls) \x2014 actif au prochain d\x00E9marrage.",
-        L"\x5DF2\x542F\x7528\x5B9E\x9A8C\x6027\x539F\x751F UASP \x6A21\x5F0F (%ls)\xFF0C\x4E0B\x6B21\x542F\x52A8\x751F\x6548\x3002"
+        L"Native UASP enabled (%ls) \x2014 applies on next boot.",
+        L"Natives UASP aktiv (%ls) \x2014 ab dem n\x00E4" L"chsten Start.",
+        L"UASP nativo activado (%ls) \x2014 en el pr\x00F3ximo inicio.",
+        L"UASP natif activ\x00E9 (%ls) \x2014 au prochain d\x00E9marrage.",
+        L"\x5DF2\x542F\x7528\x539F\x751F UASP\xFF08%ls\xFF09\xFF0C\x4E0B\x6B21\x542F\x52A8\x751F\x6548\x3002"
     },
     [STR_TOOLS_BOT_FAIL] = {
         L"Could not change USB mode (code %lu).",
@@ -650,6 +675,181 @@ static const wchar_t * const kStr[STR_COUNT][LANG_COUNT] = {
         L"No se pudo cambiar el modo USB (c\x00F3" L"digo %lu).",
         L"Impossible de modifier le mode USB (code %lu).",
         L"\x65E0\x6CD5\x66F4\x6539 USB \x6A21\x5F0F\xFF08\x4EE3\x7801 %lu\xFF09\x3002"
+    },
+    [STR_DIAG_HEAD] = {
+        L"Share anonymous diagnostics",
+        L"Anonyme Diagnosedaten teilen",
+        L"Compartir diagn\x00F3sticos an\x00F3nimos",
+        L"Partager des diagnostics anonymes",
+        L"\x5171\x4EAB\x533F\x540D\x8BCA\x65AD\x6570\x636E"
+    },
+    [STR_DIAG_SUB] = {
+        L"On by default  \x00B7  Can be changed anytime in Settings > Support",
+        L"Standardm\x00E4\x00DFig aktiv  \x00B7  Jederzeit unter Einstellungen > Support \x00E4nderbar",
+        L"Activado por defecto  \x00B7  Cambiable en Ajustes > Soporte",
+        L"Activ\x00E9 par d\x00E9" L"faut  \x00B7  Modifiable dans Param\x00E8tres > Support",
+        L"\x9ED8\x8BA4\x5F00\x542F  \x00B7  \x53EF\x968F\x65F6\x5728\x8BBE\x7F6E > \x652F\x6301\x4E2D\x66F4\x6539"
+    },
+    [STR_DIAG_HIGHLIGHT] = {
+        L"Needed for support when something goes wrong, so we can see what happened on your console. Reports are encrypted and contain no personal data, usernames, Wi-Fi names, MAC addresses or serial numbers.",
+        L"Wird f\x00FCr den Support bei Problemen gebraucht, damit wir sehen k\x00F6nnen, was auf deiner Konsole schiefl\x00E4uft. Berichte sind verschl\x00FCsselt und enthalten keine pers\x00F6nlichen Daten, Namen, WLANs, MACs oder Seriennummern.",
+        L"Necesario para darte soporte si algo falla y ver qu\x00E9 ocurre en tu consola. Los informes van cifrados y sin datos personales, nombres, Wi-Fi, MAC ni n\x00FAmeros de serie.",
+        L"Utile pour le support en cas de probl\x00E8me afin de voir ce qui bloque sur votre console. Les rapports sont chiffr\x00E9s et sans donn\x00E9" L"es personnelles, noms, Wi-Fi, MAC ou num\x00E9ros de s\x00E9rie.",
+        L"\x51FA\x73B0\x95EE\x9898\x65F6\x7528\x4E8E\x652F\x6301\x6392\x67E5\xFF0C\x4EE5\x4FBF\x4E86\x89E3\x4E3B\x673A\x6545\x969C\x3002\x62A5\x544A\x5168\x7A0B\x52A0\x5BC6\xFF0C\x4E0D\x542B\x4E2A\x4EBA\x4FE1\x606F\x3001\x7528\x6237\x540D\x3001Wi-Fi\x3001MAC \x6216\x5E8F\x5217\x53F7\x3002"
+    },
+    [STR_DIAG_BODY] = {
+        L"Once the first report is received, you get a random 16-character Diagnostics ID with no personal meaning \x2014 safe to share in GitHub issues or Discord tickets. If you turn this off, you can still send a one-time report anytime under Settings > Support.",
+        L"Sobald der erste Bericht ankommt, bekommst du eine zuf\x00E4llige 16-stellige Diagnose-ID ohne pers\x00F6nliche Bedeutung \x2014 die kannst du problemlos im Issue oder Ticket teilen. Auch wenn du das ausschaltest, kannst du sp\x00E4ter unter Einstellungen > Support einmalig senden.",
+        L"Al recibir el primer informe obtienes un ID aleatorio de 16 caracteres sin significado personal (seguro de compartir en issues o tickets). Si lo desactivas, podr\x00E1s enviar un informe \x00FAnico en Ajustes > Soporte.",
+        L"Au premier rapport re\x00E7u, un ID al\x00E9" L"atoire de 16 caract\x00E8res sans signification personnelle est cr\x00E9\x00E9 (partageable dans un issue ou ticket). M\x00EAme d\x00E9sactiv\x00E9, un envoi unique reste possible dans Param\x00E8tres > Support.",
+        L"\x670D\x52A1\x5668\x6536\x5230\x9996\x4EFD\x62A5\x544A\x540E\x4F1A\x751F\x6210\x968F\x673A 16 \x4F4D\x8BCA\x65AD ID\xFF0C\x65E0\x4E2A\x4EBA\x542B\x4E49\xFF0C\x53EF\x5B89\x5168\x5728 Issue \x6216\x5DE5\x5355\x4E2D\x5206\x4EAB\x3002\x5173\x95ED\x540E\x4ECD\x53EF\x5728\x8BBE\x7F6E > \x652F\x6301\x4E2D\x5355\x6B21\x53D1\x9001\x3002"
+    },
+    [STR_DIAG_KEEP] = {
+        L"Keep on",
+        L"An lassen",
+        L"Mantener",
+        L"Garder activ\x00E9",
+        L"\x4FDD\x6301\x5F00\x542F"
+    },
+    [STR_DIAG_OFF] = {
+        L"Turn off",
+        L"Ausschalten",
+        L"Desactivar",
+        L"D\x00E9sactiver",
+        L"\x5173\x95ED"
+    },
+    [STR_DIAG_KEYS] = {
+        L"Left / Right: Select  \x00B7  Enter: Confirm",
+        L"Links / Rechts: Ausw\x00E4hlen  \x00B7  Enter: Best\x00E4tigen",
+        L"Izq. / Der.: Elegir  \x00B7  Enter: Confirmar",
+        L"Gauche / Droite : Choisir  \x00B7  Entr\x00E9" L"e : Confirmer",
+        L"Left / Right \x9009\x62E9  \x00B7  Enter \x786E\x8BA4"
+    },
+    [STR_TOOLS_DIAG_TITLE] = {
+        L"Share anonymous diagnostics",
+        L"Anonyme Diagnosedaten teilen",
+        L"Compartir diagn\x00F3sticos an\x00F3nimos",
+        L"Partager des diagnostics anonymes",
+        L"\x5171\x4EAB\x533F\x540D\x8BCA\x65AD\x6570\x636E"
+    },
+    [STR_TOOLS_DIAG_DESC] = {
+        L"Helps with support if something fails (encrypted, no personal data).",
+        L"Hilft beim Support, falls Probleme auftreten (verschl\x00FCsselt, anonym).",
+        L"Ayuda con el soporte si hay problemas (cifrado y an\x00F3nimo).",
+        L"Aide pour le support en cas de probl\x00E8me (chiffr\x00E9 et anonyme).",
+        L"\x51FA\x73B0\x95EE\x9898\x65F6\x7528\x4E8E\x652F\x6301\x6392\x67E5\xFF08\x52A0\x5BC6\x4E14\x533F\x540D\xFF09\x3002"
+    },
+    [STR_TOOLS_DIAG_ON] = {
+        L"On",
+        L"An",
+        L"Activado",
+        L"Activ\x00E9",
+        L"\x5DF2\x5F00\x542F"
+    },
+    [STR_TOOLS_DIAG_OFF] = {
+        L"Off",
+        L"Aus",
+        L"Desactivado",
+        L"D\x00E9sactiv\x00E9",
+        L"\x5DF2\x5173\x95ED"
+    },
+    [STR_TOOLS_ADV_TITLE] = {
+        L"Advanced",
+        L"Erweitert",
+        L"Avanzado",
+        L"Avanc\x00E9",
+        L"\x9AD8\x7EA7"
+    },
+    [STR_TOOLS_ADV_HINT] = {
+        L"Only needed for troubleshooting",
+        L"Nur bei Problemen n\x00F6tig",
+        L"Solo para resolver problemas",
+        L"Uniquement en cas de probl\x00E8me",
+        L"\x4EC5\x5728\x6392\x67E5\x95EE\x9898\x65F6\x4F7F\x7528"
+    },
+    [STR_COMPACT_WARN] = {
+        L"Note available \x2014 open Details",
+        L"Hinweis vorhanden \x2014 Details \x00F6" L"ffnen",
+        L"Hay un aviso \x2014 abrir Detalles",
+        L"Remarque disponible \x2014 voir D\x00E9tails",
+        L"\x6709\x63D0\x793A \x2014 \x6253\x5F00\x8BE6\x60C5"
+    },
+    [STR_COMPACT_PROB] = {
+        L"Check drive \x2014 open Details",
+        L"Laufwerk pr\x00FC" L"fen \x2014 Details \x00F6" L"ffnen",
+        L"Revisar disco \x2014 abrir Detalles",
+        L"V\x00E9rifier disque \x2014 voir D\x00E9tails",
+        L"\x8BF7\x68C0\x67E5\x78C1\x76D8 \x2014 \x6253\x5F00\x8BE6\x60C5"
+    },
+    [STR_WELCOME_HEAD] = {
+        L"Welcome to PSWloader",
+        L"Willkommen bei PSWloader",
+        L"Bienvenido a PSWloader",
+        L"Bienvenue sur PSWloader",
+        L"\x6B22\x8FCE\x4F7F\x7528 PSWloader"
+    },
+    [STR_WELCOME_SUB] = {
+        L"All set \x2014 go ahead in Windows Setup.",
+        L"Alles bereit \x2014 starte jetzt im Windows-Setup.",
+        L"Todo listo \x2014 contin\x00FA" L"a en Windows Setup.",
+        L"Tout est pr\x00EAt \x2014 lancez Windows Setup.",
+        L"\x5DF2\x51C6\x5907\x5C31\x7EEA \x2014 \x8BF7\x5728 Windows \x5B89\x88C5\x7A97\x53E3\x7EE7\x7EED\x3002"
+    },
+    [STR_NOTGT_HEAD] = {
+        L"No target drive found",
+        L"Kein Ziellaufwerk erkannt",
+        L"No se encontr\x00F3 disco destino",
+        L"Aucun disque cible d\x00E9tect\x00E9",
+        L"\x672A\x68C0\x6D4B\x5230\x76EE\x6807\x78C1\x76D8"
+    },
+    [STR_NOTGT_SUB] = {
+        L"Windows cannot be installed onto the install stick.",
+        L"Windows kann nicht auf den Installations-Stick installiert werden.",
+        L"Windows no se puede instalar en el USB instalador.",
+        L"Windows ne peut pas s'installer sur la cl\x00E9 d'installation.",
+        L"Windows \x65E0\x6CD5\x5B89\x88C5\x5230\x5B89\x88C5 U \x76D8\x4E0A\x3002"
+    },
+    [STR_NOTGT_BODY] = {
+        L"Connect a second SSD (rear USB / Type-C or internal M.2). If it is already plugged in, unplug it briefly and plug it back in \x2014 or click Rescan. Setup continues automatically as soon as a drive is detected.",
+        L"Schlie\x00DF" L"e eine zweite SSD (USB hinten / Type-C oder interne M.2) an. Steckt sie bereits dran, zieh sie kurz ab und steck sie wieder an \x2014 oder klicke auf \x201E" L"Erneut suchen\x201C. Sobald ein Laufwerk erkannt wird, geht es automatisch weiter.",
+        L"Conecta un segundo SSD (USB trasero / Type-C o M.2 interno). Si ya est\x00E1 conectado, descon\x00E9" L"ctalo un momento y vuelve a conectarlo, o pulsa Volver a buscar. Continuar\x00E1 solo en cuanto se detecte.",
+        L"Connectez un second SSD (USB arri\x00E8re / Type-C ou M.2 interne). S'il est d\x00E9j\x00E0 branch\x00E9, d\x00E9" L"branchez-le bri\x00E8vement puis rebranchez-le, ou cliquez sur Rechercher. L'installation reprendra automatiquement.",
+        L"\x8BF7\x8FDE\x63A5\x7B2C\x4E8C\x5757 SSD\xFF08\x80CC\x9762 USB / Type-C \x6216\x5185\x7F6E M.2\xFF09\x3002\x5982\x679C\x5DF2\x63D2\x5165\xFF0C\x8BF7\x62D4\x51FA\x91CD\x63D2\x6216\x70B9\x51FB\x201C\x91CD\x65B0\x626B\x63CF\x201D\x3002\x68C0\x6D4B\x5230\x78C1\x76D8\x540E\x5C06\x81EA\x52A8\x7EE7\x7EED\x3002"
+    },
+    [STR_NOTGT_SCANNING] = {
+        L"Scanning USB ports and drives ...",
+        L"USB-Ports und Laufwerke werden neu gescannt ...",
+        L"Buscando en puertos USB y discos ...",
+        L"Analyse des ports USB et des disques ...",
+        L"\x6B63\x5728\x91CD\x65B0\x626B\x63CF USB \x7AEF\x53E3\x4E0E\x78C1\x76D8 ..."
+    },
+    [STR_NOTGT_RESCAN] = {
+        L"Rescan",
+        L"Erneut suchen",
+        L"Volver a buscar",
+        L"Rechercher",
+        L"\x91CD\x65B0\x626B\x63CF"
+    },
+    [STR_NOTGT_SHUTDOWN] = {
+        L"Shut down",
+        L"Ausschalten",
+        L"Apagar",
+        L"\x00C9teindre",
+        L"\x5173\x673A"
+    },
+    [STR_NOTGT_CONT] = {
+        L"Continue anyway",
+        L"Trotzdem fortfahren",
+        L"Continuar igual",
+        L"Continuer quand m\x00EAme",
+        L"\x4ECD\x7136\x7EE7\x7EED"
+    },
+    [STR_NOTGT_KEYS] = {
+        L"Left / Right: Select  \x00B7  Enter: Confirm",
+        L"Links / Rechts: Ausw\x00E4hlen  \x00B7  Enter: Best\x00E4tigen",
+        L"Izq. / Der.: Elegir  \x00B7  Enter: Confirmar",
+        L"Gauche / Droite : Choisir  \x00B7  Entr\x00E9" L"e : Confirmer",
+        L"Left / Right \x9009\x62E9  \x00B7  Enter \x786E\x8BA4"
     }
 };
 
@@ -691,47 +891,53 @@ static void format_drive_verdict(const wchar_t *role, const wchar_t *port, const
     }
 
     if (!wcscmp(vcode, L"io_stall")) {
-        if (gLang == LANG_DE)      swprintf(out, cap, L"I/O-H\x00E4nger \x00FC" L"ber %ls — Port/Kabel pr\x00FC" L"fen.", port);
-        else if (gLang == LANG_ES) swprintf(out, cap, L"Bloqueo E/S en %ls — revisa cable o puerto.", port);
-        else if (gLang == LANG_FR) swprintf(out, cap, L"Blocage E/S sur %ls — v\x00E9rifiez c\x00E2" L"ble/port.", port);
-        else if (gLang == LANG_ZH) swprintf(out, cap, L"%ls I/O \x5361\x987F \x2014 \x8BF7\x68C0\x67E5\x7EBF\x7F06\x6216\x7AEF\x53E3\x3002", port);
-        else                       swprintf(out, cap, L"I/O stall over %ls — check cable or port.", port);
+        if (gLang == LANG_DE)      swprintf(out, cap, L"Verbindung h\x00E4ngt (%ls) \x2014 Kabel oder Port pr\x00FC" L"fen.", port);
+        else if (gLang == LANG_ES) swprintf(out, cap, L"Sin respuesta en %ls \x2014 revisa el cable o puerto.", port);
+        else if (gLang == LANG_FR) swprintf(out, cap, L"Blocage sur %ls \x2014 v\x00E9rifiez le c\x00E2" L"ble ou le port.", port);
+        else if (gLang == LANG_ZH) swprintf(out, cap, L"%ls \x8FDE\x63A5\x5361\x987F \x2014 \x8BF7\x68C0\x67E5\x7EBF\x7F06\x6216\x7AEF\x53E3\x3002", port);
+        else                       swprintf(out, cap, L"Connection stalled on %ls \x2014 check cable or port.", port);
     } else if (!wcscmp(vcode, L"fast_port_hdd")) {
-        if (gLang == LANG_DE)      swprintf(out, cap, L"HDD an %ls — SSD deutlich schneller.", port);
-        else if (gLang == LANG_ES) swprintf(out, cap, L"HDD mec\x00E1nico en %ls — un SSD es mucho m\x00E1s r\x00E1pido.", port);
-        else if (gLang == LANG_FR) swprintf(out, cap, L"Disque HDD sur %ls — un SSD est bien plus rapide.", port);
-        else if (gLang == LANG_ZH) swprintf(out, cap, L"%ls \x68C0\x6D4B\x5230\x673A\x68B0\x786C\x76D8 \x2014 SSD \x66F4\x5FEB\x3002", port);
-        else                       swprintf(out, cap, L"Mechanical HDD on %ls — SSD is much faster.", port);
+        if (gLang == LANG_DE)      swprintf(out, cap, L"Festplatte (HDD) an %ls \x2014 eine SSD ist deutlich schneller.", port);
+        else if (gLang == LANG_ES) swprintf(out, cap, L"Disco duro (HDD) en %ls \x2014 un SSD es mucho m\x00E1s r\x00E1pido.", port);
+        else if (gLang == LANG_FR) swprintf(out, cap, L"Disque dur (HDD) sur %ls \x2014 un SSD est bien plus rapide.", port);
+        else if (gLang == LANG_ZH) swprintf(out, cap, L"%ls \x8FDE\x63A5\x7684\x662F\x673A\x68B0\x786C\x76D8 \x2014 SSD \x66F4\x5FEB\x3002", port);
+        else                       swprintf(out, cap, L"Hard drive (HDD) on %ls \x2014 an SSD is much faster.", port);
     } else if (!wcscmp(vcode, L"fast_port_slow_media")) {
-        if (gLang == LANG_DE)      swprintf(out, cap, L"Langsames Medium (%d MB/s) — %ls.", rmbs, is_inst ? L"USB-SSD schneller" : L"SSD empfohlen");
-        else if (gLang == LANG_ES) swprintf(out, cap, L"Medio lento (%d MB/s) — se recomienda SSD.", rmbs);
-        else if (gLang == LANG_FR) swprintf(out, cap, L"M\x00E9" L"dia lent (%d Mo/s) — SSD recommand\x00E9.", rmbs);
-        else if (gLang == LANG_ZH) swprintf(out, cap, L"\x4ECB\x8D28\x8F83\x6162 (%d MB/s) \x2014 \x5EFA\x8BAE\x4F7F\x7528 SSD\x3002", rmbs);
-        else                       swprintf(out, cap, L"Slow media (%d MB/s) — SSD recommended.", rmbs);
+        if (gLang == LANG_DE)      swprintf(out, cap, L"Langsames Laufwerk (%d MB/s) \x2014 %ls.", rmbs, is_inst ? L"USB-SSD ist schneller" : L"SSD empfohlen");
+        else if (gLang == LANG_ES) swprintf(out, cap, L"Disco lento (%d MB/s) \x2014 se recomienda SSD.", rmbs);
+        else if (gLang == LANG_FR) swprintf(out, cap, L"Disque lent (%d Mo/s) \x2014 SSD recommand\x00E9.", rmbs);
+        else if (gLang == LANG_ZH) swprintf(out, cap, L"\x78C1\x76D8\x8F83\x6162\xFF08%d MB/s\xFF09\x2014 \x5EFA\x8BAE\x4F7F\x7528 SSD\x3002", rmbs);
+        else                       swprintf(out, cap, L"Slow drive (%d MB/s) \x2014 SSD recommended.", rmbs);
     } else if (!wcscmp(vcode, L"usb3_on_usb2_port")) {
-        if (gLang == LANG_DE)      swprintf(out, cap, L"USB 3 an USB 2.0 Front — hinten oder Type-C 10G nutzen!");
-        else if (gLang == LANG_ES) swprintf(out, cap, L"USB 3 en puerto USB 2.0 — usa USB trasero o Type-C.");
-        else if (gLang == LANG_FR) swprintf(out, cap, L"USB 3 sur port USB 2.0 — utilisez l'arri\x00E8re ou Type-C.");
-        else if (gLang == LANG_ZH) swprintf(out, cap, L"USB 3 \x63D2\x5728 USB 2.0 \x7AEF\x53E3 \x2014 \x8BF7\x6539\x63D2\x80CC\x9762 USB 3.2 \x6216 Type-C\xFF01");
-        else                       swprintf(out, cap, L"USB 3 on USB 2.0 port — move to rear USB 3.2 or Type-C!");
+        if (gLang == LANG_DE)      swprintf(out, cap, L"Steckt am langsamen USB-2.0-Port \x2014 besser hinten oder an Type-C anschlie\x00DF" L"en.");
+        else if (gLang == LANG_ES) swprintf(out, cap, L"Conectado en USB 2.0 \x2014 usa un puerto trasero o Type-C.");
+        else if (gLang == LANG_FR) swprintf(out, cap, L"Branch\x00E9 sur USB 2.0 \x2014 utilisez un port arri\x00E8re ou Type-C.");
+        else if (gLang == LANG_ZH) swprintf(out, cap, L"\x63D2\x5728 USB 2.0 \x7AEF\x53E3 \x2014 \x8BF7\x6539\x63D2\x80CC\x9762\x6216 Type-C\x3002");
+        else                       swprintf(out, cap, L"Plugged into a slow USB 2.0 port \x2014 use a rear port or Type-C.");
+    } else if (!wcscmp(vcode, L"usb_link_slow")) {
+        if (gLang == LANG_DE)      swprintf(out, cap, L"Geringere Datenrate (%d MB/s) \x2014 Kabel oder Stecker pr\x00FC" L"fen.", rmbs);
+        else if (gLang == LANG_ES) swprintf(out, cap, L"Velocidad reducida (%d MB/s) \x2014 revisa el cable o reconecta.", rmbs);
+        else if (gLang == LANG_FR) swprintf(out, cap, L"D\x00E9" L"bit r\x00E9" L"duit (%d Mo/s) \x2014 v\x00E9rifiez le c\x00E2" L"ble ou rebranchez.", rmbs);
+        else if (gLang == LANG_ZH) swprintf(out, cap, L"\x4F20\x8F93\x901F\x7387\x8F83\x4F4E\xFF08%d MB/s\xFF09\x2014 \x8BF7\x68C0\x67E5\x7EBF\x7F06\x6216\x91CD\x65B0\x63D2\x62D4\x3002", rmbs);
+        else                       swprintf(out, cap, L"Lower transfer rate (%d MB/s) \x2014 check cable or replug for full speed.", rmbs);
     } else if (!wcscmp(vcode, L"usb2_port_slow")) {
-        if (gLang == LANG_DE)      swprintf(out, cap, L"USB 2.0 (%d MB/s) — Installation dauert l\x00E4nger.", rmbs);
-        else if (gLang == LANG_ES) swprintf(out, cap, L"USB 2.0 (%d MB/s) — instalaci\x00F3n m\x00E1s lenta.", rmbs);
-        else if (gLang == LANG_FR) swprintf(out, cap, L"USB 2.0 (%d Mo/s) — installation plus lente.", rmbs);
-        else if (gLang == LANG_ZH) swprintf(out, cap, L"USB 2.0 (%d MB/s) \x2014 \x5B89\x88C5\x8017\x65F6\x8F83\x957F\x3002", rmbs);
-        else                       swprintf(out, cap, L"USB 2.0 (%d MB/s) — slower than USB 3.x or NVMe.", rmbs);
+        if (gLang == LANG_DE)      swprintf(out, cap, L"Geringere Datenrate (%d MB/s) \x2014 Installation dauert etwas l\x00E4nger.", rmbs);
+        else if (gLang == LANG_ES) swprintf(out, cap, L"Velocidad reducida (%d MB/s) \x2014 la instalaci\x00F3n tardar\x00E1 un poco m\x00E1s.", rmbs);
+        else if (gLang == LANG_FR) swprintf(out, cap, L"D\x00E9" L"bit r\x00E9" L"duit (%d Mo/s) \x2014 l'installation sera un peu plus longue.", rmbs);
+        else if (gLang == LANG_ZH) swprintf(out, cap, L"\x4F20\x8F93\x901F\x7387\x8F83\x4F4E\xFF08%d MB/s\xFF09\x2014 \x5B89\x88C5\x8017\x65F6\x53EF\x80FD\x8F83\x957F\x3002", rmbs);
+        else                       swprintf(out, cap, L"Lower transfer rate (%d MB/s) \x2014 install may take a bit longer.", rmbs);
     } else if (!wcscmp(vcode, L"nvme_slow")) {
-        if (gLang == LANG_DE)      swprintf(out, cap, L"NVMe ungew\x00F6hnlich langsam (%d MB/s) — Status pr\x00FC" L"fen.", rmbs);
-        else if (gLang == LANG_ES) swprintf(out, cap, L"NVMe inusualmente lento (%d MB/s) — revisa Estado.", rmbs);
-        else if (gLang == LANG_FR) swprintf(out, cap, L"NVMe inhabituellement lent (%d Mo/s) — v\x00E9rifiez Sant\x00E9.", rmbs);
-        else if (gLang == LANG_ZH) swprintf(out, cap, L"NVMe \x901F\x5EA6\x5F02\x5E38\x7F13\x6162 (%d MB/s) \x2014 \x8BF7\x68C0\x67E5\x5065\x5EB7\x72B6\x6001\x3002", rmbs);
-        else                       swprintf(out, cap, L"NVMe unusually slow (%d MB/s) — check Health.", rmbs);
+        if (gLang == LANG_DE)      swprintf(out, cap, L"NVMe langsamer als erwartet (%d MB/s).", rmbs);
+        else if (gLang == LANG_ES) swprintf(out, cap, L"NVMe m\x00E1s lento de lo normal (%d MB/s).", rmbs);
+        else if (gLang == LANG_FR) swprintf(out, cap, L"NVMe plus lent que pr\x00E9vu (%d Mo/s).", rmbs);
+        else if (gLang == LANG_ZH) swprintf(out, cap, L"NVMe \x901F\x5EA6\x4F4E\x4E8E\x9884\x671F\xFF08%d MB/s\xFF09\x3002", rmbs);
+        else                       swprintf(out, cap, L"NVMe slower than expected (%d MB/s).", rmbs);
     } else {
-        if (gLang == LANG_DE)      swprintf(out, cap, L"%ls — optimale Geschwindigkeit (%d MB/s%ls).", port, rmbs, wpart);
-        else if (gLang == LANG_ES) swprintf(out, cap, L"%ls — velocidad \x00F3ptima (%d MB/s%ls).", port, rmbs, wpart);
-        else if (gLang == LANG_FR) swprintf(out, cap, L"%ls — vitesse optimale (%d Mo/s%ls).", port, rmbs, wpart);
-        else if (gLang == LANG_ZH) swprintf(out, cap, L"%ls \x2014 \x901F\x5EA6\x6700\x4F73 (%d MB/s%ls)\x3002", port, rmbs, wpart);
-        else                       swprintf(out, cap, L"%ls — optimal speed (%d MB/s%ls).", port, rmbs, wpart);
+        if (gLang == LANG_DE)      swprintf(out, cap, L"%ls (%d MB/s%ls)", port, rmbs, wpart);
+        else if (gLang == LANG_ES) swprintf(out, cap, L"%ls (%d MB/s%ls)", port, rmbs, wpart);
+        else if (gLang == LANG_FR) swprintf(out, cap, L"%ls (%d Mo/s%ls)", port, rmbs, wpart);
+        else if (gLang == LANG_ZH) swprintf(out, cap, L"%ls\xFF08%d MB/s%ls\xFF09", port, rmbs, wpart);
+        else                       swprintf(out, cap, L"%ls (%d MB/s%ls)", port, rmbs, wpart);
     }
 }
 
@@ -773,6 +979,12 @@ static void tr_port_label(const wchar_t *raw, wchar_t *out, size_t cap)
         lstrcpynW(out, gLang == LANG_DE ? L"USB 2.0 Front" :
                        gLang == LANG_ES ? L"USB 2.0 Frontal" :
                        gLang == LANG_FR ? L"USB 2.0 Fa\x00E7" L"ade" : L"\x524D\x7F6E USB 2.0", (int)cap);
+        return;
+    }
+    if (wcsstr(raw, L"USB Back")) {
+        lstrcpynW(out, gLang == LANG_DE ? L"USB Hinten" :
+                       gLang == LANG_ES ? L"USB Trasero" :
+                       gLang == LANG_FR ? L"USB Arri\x00E8re" : L"\x80CC\x9762 USB", (int)cap);
         return;
     }
     lstrcpynW(out, raw, (int)cap);

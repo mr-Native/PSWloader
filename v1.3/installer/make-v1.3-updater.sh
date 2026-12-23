@@ -32,6 +32,7 @@ P="$OUT/payload"
 cp -a "$SP/payload/drivers" "$SP/payload/certs" "$SP/payload/cks" "$SP/payload/vcruntime" "$SP/payload/updater" "$P/"
 # tools: the layout PSWUpdate.ps1 reads (tools\dashboard, selfcheck, ps5pwr, thermal, icons, psw-*.ps1, PSWEdition.exe)
 cp -a "$SP/payload/tools/dashboard" "$SP/payload/tools/selfcheck" "$SP/payload/tools/ps5pwr" "$P/tools/"
+[ -f "$SP/payload/tools/PSWCore.psm1" ] && cp "$SP/payload/tools/PSWCore.psm1" "$P/tools/PSWCore.psm1"
 cp "$SP/payload/scripts/ps5-thermal-manager.ps1" "$P/tools/thermal/"
 cp "$SP/payload/scripts/icons/"* "$P/tools/icons/"
 for f in psw-uefi-bootmanager.ps1 psw-hide-testmode.ps1 psw-startpins.ps1 psw-welcome.ps1 psw-display.ps1 ps5-postboot.ps1 PSWBluetoothSync.ps1 PSWEdition.exe; do

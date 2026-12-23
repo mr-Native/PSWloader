@@ -26,10 +26,8 @@ function Set-PswBcdFlags([string]$StorePath) {
   $target = if ($StorePath) { '{default}' } else { '{current}' }
   $label = if ($StorePath) { "store $StorePath" } else { 'current' }
   foreach ($pair in @(
-      @($target, 'testsigning', 'on'),
       @($target, 'disabledynamictick', 'yes'),
-      @($target, 'bootstatuspolicy', 'IgnoreAllFailures'),
-      @('{bootloadersettings}', 'testsigning', 'on')
+      @($target, 'bootstatuspolicy', 'IgnoreAllFailures')
     )) {
     $o = (& bcdedit @base /set $pair[0] $pair[1] $pair[2] 2>&1) -join ' | '
     L "bcdedit ($label) $($pair[0]) $($pair[1])=$($pair[2]) exit $LASTEXITCODE ($o)"
@@ -142,6 +140,106 @@ try {
         L "bcdboot to disk $($own.DiskNumber) EFI partition $($own.DriveLetter): exit $LASTEXITCODE ($o)"
       }
       if (Test-Path -LiteralPath $ownBcd) { Set-PswBcdFlags $ownBcd }
+      # PSWloader v1.3 (#108): check Windows CustomKernelSigners license before activating CKS .cip on target ESP
+      $cksSrcDir = Join-Path $Payload 'cks'
+      if (Test-Path -LiteralPath $cksSrcDir) {
+        $espCi = "$($own.DriveLetter):\EFI\Microsoft\Boot\CiPolicies\Active"
+        $espVerDir = "$($own.DriveLetter):\PSWloader"
+        $espPend = "$espVerDir\cks-pending"
+        New-Item -ItemType Directory -Force $espVerDir | Out-Null
+        Remove-Item -LiteralPath (Join-Path $espVerDir 'stage2-cks-try.flag') -Force -ErrorAction SilentlyContinue
+        Set-Content -LiteralPath (Join-Path $espVerDir 'version.txt') -Value 'v1.4' -Encoding ASCII -NoNewline
+        $cksLicVal = -1
+        try {
+          if (-not ('PswSpecNative.Slc' -as [type])) {
+            Add-Type -Namespace PswSpecNative -Name Slc -MemberDefinition '[DllImport("Slc.dll", CharSet = CharSet.Unicode)] public static extern int SLGetWindowsInformationDWORD(string pwszValueName, out uint pdwValue);' -ErrorAction Stop
+          }
+          [uint32]$cksOutVal = 0
+          $hr = [PswSpecNative.Slc]::SLGetWindowsInformationDWORD('CodeIntegrity-AllowConfigurablePolicy-CustomKernelSigners', [ref]$cksOutVal)
+          $cksLicVal = if ($hr -eq 0) { [int]$cksOutVal } else { 0 }
+        } catch { }
+        $sbOn = $false
+        try { $sbOn = [bool](Confirm-SecureBootUEFI -ErrorAction Stop) } catch { $sbOn = $false }
+        $cksLockVal = -1
+        try {
+          $lp = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Protected' -Name 'CustomKernelSignerLockedEnabled' -ErrorAction Stop
+          $cksLockVal = [int]$lp.CustomKernelSignerLockedEnabled
+        } catch { }
+        $cvSpec = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue
+        $edSpec = if ($cvSpec) { [string]$cvSpec.EditionID } else { '' }
+        $bldSpec = if ($cvSpec) { "$($cvSpec.CurrentBuild).$($cvSpec.UBR)" } else { 'unknown' }
+        if ($cksLicVal -eq 0 -or ($edSpec -match '^Core')) {
+          $whyCks = "Windows $edSpec build $bldSpec reports CustomKernelSigners=$cksLicVal (requires Win 11 Pro/Ent/Edu April 2026+ KB5083631 / 26100.8328+)"
+          New-Item -ItemType Directory -Force $espPend | Out-Null
+          Get-ChildItem -LiteralPath $espCi -Filter '*.cip' -Force -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+          foreach ($cip in (Get-ChildItem -LiteralPath $cksSrcDir -Filter '*.cip' -ErrorAction SilentlyContinue | Where-Object { -not $_.Name.StartsWith('._') })) {
+            Copy-Item -LiteralPath $cip.FullName -Destination (Join-Path $espPend $cip.Name) -Force
+          }
+          Set-Content -LiteralPath (Join-Path $espVerDir 'cks-deferred.txt') -Value $whyCks -Encoding ASCII
+          L "v1.3 CKS deferred to $espPend (compat boot avoids 0xc0000428): $whyCks"
+        } elseif ((-not $sbOn) -and ($cksLockVal -eq 0)) {
+          $whyCks = "Windows $edSpec build $bldSpec booted Stage 2 without Secure Boot and locked CustomKernelSignerLockedEnabled=0 (deferring .cip cleanly to avoid 0xc0000428)"
+          New-Item -ItemType Directory -Force $espPend | Out-Null
+          Get-ChildItem -LiteralPath $espCi -Filter '*.cip' -Force -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+          foreach ($cip in (Get-ChildItem -LiteralPath $cksSrcDir -Filter '*.cip' -ErrorAction SilentlyContinue | Where-Object { -not $_.Name.StartsWith('._') })) {
+            Copy-Item -LiteralPath $cip.FullName -Destination (Join-Path $espPend $cip.Name) -Force
+          }
+          Set-Content -LiteralPath (Join-Path $espVerDir 'cks-deferred.txt') -Value $whyCks -Encoding ASCII
+          L "v1.3 CKS deferred to $espPend ($whyCks)"
+        } else {
+          New-Item -ItemType Directory -Force $espCi | Out-Null
+          Get-ChildItem -LiteralPath $espCi -Filter '._*.cip' -Force -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+          foreach ($cip in (Get-ChildItem -LiteralPath $cksSrcDir -Filter '*.cip' -ErrorAction SilentlyContinue | Where-Object { -not $_.Name.StartsWith('._') })) {
+            Copy-Item -LiteralPath $cip.FullName -Destination (Join-Path $espCi $cip.Name) -Force
+            L "v1.3 CKS policy deployed to $espCi\$($cip.Name) (CustomKernelSigners=$cksLicVal, CksLocked=$cksLockVal, SecureBoot=$sbOn, $edSpec $bldSpec)"
+          }
+          Remove-Item -LiteralPath (Join-Path $espVerDir 'cks-deferred.txt') -Force -ErrorAction SilentlyContinue
+          if (-not $sbOn) {
+            if (Test-Path -LiteralPath $ownBcd) {
+              & bcdedit /store $ownBcd /deletevalue '{default}' testsigning 2>&1 | Out-Null
+              & bcdedit /store $ownBcd /deletevalue '{bootloadersettings}' testsigning 2>&1 | Out-Null
+              $oTs = (& bcdedit /store $ownBcd /set '{default}' testsigning off 2>&1) -join ' | '
+              L "v1.3 cleared BCD element 16000049 in $ownBcd for Secure Boot transition (exit $LASTEXITCODE : $oTs)"
+            }
+            & bcdedit /deletevalue '{current}' testsigning 2>&1 | Out-Null
+            & bcdedit /deletevalue '{bootloadersettings}' testsigning 2>&1 | Out-Null
+            $oCurTs = (& bcdedit /set '{current}' testsigning off 2>&1) -join ' | '
+            L "v1.3 cleared current BCD testsigning for Secure Boot transition (exit $LASTEXITCODE : $oCurTs)"
+          }
+        }
+        # Cache console-extracted \PS5WIFIFW.BIN into System32\drivers\ps5wifi_fw.bin so Wi-Fi works after warm reboots too!
+        $wifiFwDst = "$env:SystemRoot\System32\drivers\ps5wifi_fw.bin"
+        if (-not (Test-Path -LiteralPath $wifiFwDst)) {
+          $wifiCand = @("$($own.DriveLetter):\PS5WIFIFW.BIN") + @(Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.Root 'PS5WIFIFW.BIN' })
+          foreach ($wf in $wifiCand) {
+            if (Test-Path -LiteralPath $wf) {
+              Copy-Item -LiteralPath $wf -Destination $wifiFwDst -Force -ErrorAction SilentlyContinue
+              L "v1.3 Wi-Fi firmware cached from $wf to $wifiFwDst"
+              break
+            }
+          }
+        }
+        # PS5 Pro (Viola): stage all 8 viola_*.bin into System32\drivers\ BEFORE bc250kmd.sys is installed/started -> native 60-CU mode on very first boot with ZERO extra reboot!
+        $drvDir = "$env:SystemRoot\System32\drivers"
+        $vFiles = @('viola_ce.bin','viola_me.bin','viola_mec.bin','viola_mec2.bin','viola_pfp.bin','viola_rlc.bin','viola_sdma.bin','viola_sdma1.bin')
+        # v1.3 (30.11.2026): all 8 files, each via a temporary file + rename and checked by hash (before: only viola_rlc.bin was
+        # looked at and every copy was silent - a failed sdma copy was never repeated and the GPU stayed on the fallback)
+        foreach ($d in (Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) {
+          $vSrc = Join-Path $d.Root 'PSW\lib\firmware\amdgpu'
+          if (@($vFiles | Where-Object { (Test-Path -LiteralPath (Join-Path $vSrc $_)) -and (Get-Item -LiteralPath (Join-Path $vSrc $_)).Length -gt 0 }).Count -ne 8) { continue }
+          $vOk = 0
+          foreach ($vf in $vFiles) {
+            $s = Join-Path $vSrc $vf; $t = Join-Path $drvDir $vf; $h = (Get-FileHash -LiteralPath $s).Hash
+            if ((Test-Path -LiteralPath $t) -and (Get-FileHash -LiteralPath $t).Hash -eq $h) { $vOk++; continue }
+            try { Copy-Item -LiteralPath $s -Destination "$t.new" -Force -ErrorAction Stop
+                  if ((Get-FileHash -LiteralPath "$t.new").Hash -ne $h) { throw 'hash' }
+                  Move-Item -LiteralPath "$t.new" -Destination $t -Force -ErrorAction Stop; $vOk++ }
+            catch { Remove-Item -LiteralPath "$t.new" -Force -ErrorAction SilentlyContinue; L "v1.3 Viola firmware ${vf}: copy failed ($($_.Exception.Message))" }
+          }
+          L "v1.3 PS5 Pro Viola GPU firmware: $vOk/8 viola_*.bin current in $drvDir (source $vSrc)"
+          break
+        }
+      }
       if ($addedLetter) { Remove-PartitionAccessPath -InputObject $own -AccessPath "$($own.DriveLetter):\" -ErrorAction SilentlyContinue }
     } else { L "own EFI partition has no drive letter - skipped" }
     foreach ($esp in (Get-Partition | Where-Object { $_.GptType -eq $espType -and $_.DiskNumber -ne $sysPart.DiskNumber })) {
@@ -189,6 +287,18 @@ try {
     }
   }
   $trusted = (Test-Path "Cert:\LocalMachine\Root\$($x.Thumbprint)") -and (Test-Path "Cert:\LocalMachine\TrustedPublisher\$($x.Thumbprint)")
+  $drvCer = Join-Path $Payload 'certs\pswloader-driver-signer.cer'
+  if (Test-Path -LiteralPath $drvCer) {
+    $dx = New-Object Security.Cryptography.X509Certificates.X509Certificate2 $drvCer
+    if (-not (Test-Path "Cert:\LocalMachine\TrustedPublisher\$($dx.Thumbprint)")) {
+      if (Test-Path -LiteralPath $cu) { & $cu -addstore -f TrustedPublisher $drvCer 2>&1 | Out-Null }
+      if (-not (Test-Path "Cert:\LocalMachine\TrustedPublisher\$($dx.Thumbprint)")) {
+        $dst = New-Object Security.Cryptography.X509Certificates.X509Store 'TrustedPublisher', 'LocalMachine'
+        try { $dst.Open('ReadWrite'); $dst.Add($dx) } finally { $dst.Close() }
+      }
+    }
+    L "driver-signer leaf cert $($dx.Thumbprint.Substring(0,8)) trusted in TrustedPublisher"
+  }
   L "certificate $($x.Thumbprint.Substring(0,8)) trusted: $trusted"
 } catch { L ("certificate error: " + $_.Exception.Message) }
 
@@ -244,9 +354,27 @@ try {
   if (-not (Test-Path -LiteralPath $wuPol)) { New-Item -Path $wuPol -Force | Out-Null }
   New-ItemProperty -Path $wuPol -Name 'ExcludeWUDriversInQualityUpdate' -Value 1 -PropertyType DWord -Force | Out-Null
   $cs = 'HKLM:\SYSTEM\CurrentControlSet'
+  $bootBusSpec = try { [string](Get-Partition -DriveLetter $env:SystemDrive[0] -ErrorAction Stop | Get-Disk -ErrorAction Stop).BusType } catch { '' }
   foreach ($svc in 'stornvme', 'ps5nvmsi', 'ps5m2flt') {
     $ov = "$cs\Services\$svc\StartOverride"
     if (Test-Path -LiteralPath $ov) { Remove-Item -LiteralPath $ov -Recurse -Force -ErrorAction SilentlyContinue; L "removed $ov" }
+  }
+  if ($bootBusSpec -and $bootBusSpec -ne 'NVMe') {
+    $ctlKey = "$cs\Control"
+    $curBdf = 0; try { $curBdf = [int](Get-ItemProperty -LiteralPath $ctlKey -Name 'BootDriverFlags' -ErrorAction Stop).BootDriverFlags } catch { $curBdf = 0 }
+    if (($curBdf -band 0x14) -ne 0x14) {
+      New-ItemProperty -LiteralPath $ctlKey -Name 'BootDriverFlags' -Value ($curBdf -bor 0x14) -PropertyType DWord -Force | Out-Null
+    }
+    foreach ($usvc in 'USBXHCI', 'UCX01000', 'USBHUB3', 'USBSTOR', 'UASPStor') {
+      $uk = "$cs\Services\$usvc"
+      if (Test-Path -LiteralPath $uk) {
+        $uov = "$uk\StartOverride"
+        if (Test-Path -LiteralPath $uov) { Remove-Item -LiteralPath $uov -Recurse -Force -ErrorAction SilentlyContinue; L "removed $uov" }
+        New-ItemProperty -LiteralPath $uk -Name 'Start' -Value 0 -PropertyType DWord -Force | Out-Null
+        New-ItemProperty -LiteralPath $uk -Name 'BootFlags' -Value 0x14 -PropertyType DWord -Force | Out-Null
+      }
+    }
+    L "USB boot services pinned (bus=$bootBusSpec, BootDriverFlags|=0x14, StartOverride cleared)"
   }
   foreach ($svc in 'ps5nvmsi', 'ps5m2flt') {
     if (Test-Path -LiteralPath "$cs\Services\$svc") {
@@ -312,7 +440,7 @@ try {
   }
   if ($espRoot) {
     $pswEsp = Join-Path $espRoot 'PSWloader'
-    New-Item -ItemType Directory -Force -Path $pswEsp | Out-Null
+    [void][IO.Directory]::CreateDirectory($pswEsp)
     Set-Content -LiteralPath (Join-Path $pswEsp 'stage2-done.flag') -Value '1' -Encoding ASCII -NoNewline
     foreach ($sf in @('stage2-cks-try.flag', 'stage2-1cpu-tries.txt')) {
       $sfp = Join-Path $pswEsp $sf
@@ -383,4 +511,102 @@ try {
     & bcdedit.exe /enum all > (Join-Path $out 'bcd.txt') 2>$null
   }
 } catch { }
+# PSWloader v1.3: install bare-metal Software TPM 2.0 provider (ps5tpm.sys + ps5tpmd.exe)
+try {
+  $tpmSrc = Join-Path $Payload 'drivers\ps5tpm'
+  if ((Test-Path -LiteralPath (Join-Path $tpmSrc 'ps5tpm.sys')) -and (Test-Path -LiteralPath (Join-Path $tpmSrc 'ps5tpmd.exe'))) {
+    Copy-Item -LiteralPath (Join-Path $tpmSrc 'ps5tpm.sys') -Destination "$env:SystemRoot\System32\drivers\ps5tpm.sys" -Force
+    Copy-Item -LiteralPath (Join-Path $tpmSrc 'ps5tpmd.exe') -Destination "$env:SystemRoot\System32\ps5tpmd.exe" -Force
+    & sc.exe create ps5tpm type= kernel start= demand binPath= "$env:SystemRoot\System32\drivers\ps5tpm.sys" 2>&1 | Out-Null
+    & sc.exe create Ps5TpmService type= own start= auto binPath= "$env:SystemRoot\System32\ps5tpmd.exe" 2>&1 | Out-Null
+    L "v1.3 Software TPM 2.0 (ps5tpm + Ps5TpmService) installed OK"
+  }
+  # Ensure Microsoft Vulnerable Driver Blocklist is enabled (required by FACEIT, Vanguard, Javelin)
+  $ciCfg = 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Config'
+  if (-not (Test-Path -LiteralPath $ciCfg)) { New-Item -Path $ciCfg -Force | Out-Null }
+  New-ItemProperty -Path $ciCfg -Name 'VulnerableDriverBlocklistEnable' -Value 1 -PropertyType DWord -Force | Out-Null
+  L "v1.3 CI VulnerableDriverBlocklistEnable=1 set OK"
+} catch { L ("v1.3 Software TPM 2.0 / CI hardening error: " + $_.Exception.Message) }
+# PSWloader v1.4-PRE1.2: All PS5 (1022:13ED/13EE/13DD/13DE) early specialize UsbMsi (pin >1 MSI xHCI controllers to 1 MSI on CPU 0 + native UASP params before OOBE)
+try {
+  $csSpec = 'HKLM:\SYSTEM\CurrentControlSet'
+  $xhciApplied = 0
+  foreach ($d in @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'PCI\*' -and (@($_.CompatibleID) -contains 'PCI\CC_0C0330' -or $_.InstanceId -match 'VEN_1022&DEV_13[DE][DE]') })) {
+    $enumKey = "$csSpec\Enum\$($d.InstanceId)"
+    $svcName = [string](Get-ItemProperty -Path $enumKey -Name Service -ErrorAction SilentlyContinue).Service
+    if ($svcName -ne 'USBXHCI' -and $d.InstanceId -notmatch 'VEN_1022&DEV_13[DE][DE]') { continue }
+    $maxMsi = 0
+    try { $maxMsi = [int](Get-PnpDeviceProperty -InstanceId $d.InstanceId -KeyName 'DEVPKEY_PciDevice_InterruptMessageMaximum' -ErrorAction Stop).Data } catch { }
+    if ($maxMsi -gt 1 -or $d.InstanceId -match 'VEN_1022&DEV_13[DE][DE]') {
+      $msiKey = "$enumKey\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties"
+      $affKey = "$enumKey\Device Parameters\Interrupt Management\Affinity Policy"
+      if (-not (Test-Path -LiteralPath $msiKey)) { New-Item -Path $msiKey -Force | Out-Null }
+      if (-not (Test-Path -LiteralPath $affKey)) { New-Item -Path $affKey -Force | Out-Null }
+      New-ItemProperty -Path $msiKey -Name 'MSISupported' -Value 1 -PropertyType DWord -Force | Out-Null
+      New-ItemProperty -Path $msiKey -Name 'MessageNumberLimit' -Value 1 -PropertyType DWord -Force | Out-Null
+      New-ItemProperty -Path $affKey -Name 'DevicePolicy' -Value 4 -PropertyType DWord -Force | Out-Null
+      New-ItemProperty -Path $affKey -Name 'AssignmentSetOverride' -Value ([byte[]](1,0,0,0,0,0,0,0)) -PropertyType Binary -Force | Out-Null
+      $xhciApplied++
+    }
+  }
+  $usbSpec = "$csSpec\Services\USB"
+  if (-not (Test-Path -LiteralPath $usbSpec)) { New-Item -Path $usbSpec -Force | Out-Null }
+  New-ItemProperty -Path $usbSpec -Name 'DisableSelectiveSuspend' -Value 1 -PropertyType DWord -Force | Out-Null
+  if (Test-Path -LiteralPath "$csSpec\Services\UASPStor") {
+    $uaspSpec = "$csSpec\Services\UASPStor\Parameters"
+    if (-not (Test-Path -LiteralPath $uaspSpec)) { New-Item -Path $uaspSpec -Force | Out-Null }
+    New-ItemProperty -Path $uaspSpec -Name 'EnableIdlePowerManagement' -Value 0 -PropertyType DWord -Force | Out-Null
+  }
+  L "v1.3.4 specialize UsbMsi: $xhciApplied xHCI controller(s) pinned to 1 MSI on CPU 0"
+} catch { L ("v1.3.4 specialize UsbMsi error: " + $_.Exception.Message) }
+# PSWloader v1.3.4: inherit WinPE-selected UI language into C:\ProgramData\PSWloader\language.txt + HKLM\SOFTWARE\PSWloader\Language
+try {
+  $validLangs = @('en','de','es','fr','zh-CN')
+  $pdDir = "$env:ProgramData\PSWloader"
+  $langDst = Join-Path $pdDir 'language.txt'
+  $chosenLang = ''
+  if (Test-Path -LiteralPath $langDst) {
+    $cand = ([string](Get-Content -LiteralPath $langDst -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)).Trim()
+    if ($validLangs -contains $cand) { $chosenLang = $cand }
+  }
+  if (-not $chosenLang) {
+    foreach ($d in (Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) {
+      $wf = Join-Path $d.Root 'PSW\winpe-language.txt'
+      if (Test-Path -LiteralPath $wf) {
+        $cand = ([string](Get-Content -LiteralPath $wf -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)).Trim()
+        if ($validLangs -contains $cand) { $chosenLang = $cand; break }
+      }
+    }
+  }
+  if ($chosenLang) {
+    if (-not (Test-Path -LiteralPath $pdDir)) { New-Item -ItemType Directory -Force -Path $pdDir | Out-Null }
+    [IO.File]::WriteAllText($langDst, $chosenLang, [Text.UTF8Encoding]::new($false))
+    if (-not (Test-Path -LiteralPath 'HKLM:\SOFTWARE\PSWloader')) { New-Item -Path 'HKLM:\SOFTWARE\PSWloader' -Force | Out-Null }
+    New-ItemProperty -Path 'HKLM:\SOFTWARE\PSWloader' -Name 'Language' -Value $chosenLang -PropertyType String -Force | Out-Null
+    L "v1.3.4 WinPE language handoff applied: $chosenLang"
+  }
+  $diagDst = Join-Path $pdDir 'diagnostics.txt'
+  $chosenDiag = ''
+  if (Test-Path -LiteralPath $diagDst) {
+    $dcand = ([string](Get-Content -LiteralPath $diagDst -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)).Trim()
+    if ($dcand -in @('0', '1')) { $chosenDiag = $dcand }
+  }
+  if (-not $chosenDiag) {
+    foreach ($d in (Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) {
+      $df = Join-Path $d.Root 'PSW\winpe-diagnostics.txt'
+      if (Test-Path -LiteralPath $df) {
+        $dcand = ([string](Get-Content -LiteralPath $df -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)).Trim()
+        if ($dcand -in @('0', '1')) { $chosenDiag = $dcand; break }
+      }
+    }
+  }
+  if ($chosenDiag) {
+    if (-not (Test-Path -LiteralPath $pdDir)) { New-Item -ItemType Directory -Force -Path $pdDir | Out-Null }
+    [IO.File]::WriteAllText($diagDst, "$chosenDiag`n", [Text.Encoding]::ASCII)
+    if (-not (Test-Path -LiteralPath 'HKLM:\SOFTWARE\PSWloader')) { New-Item -Path 'HKLM:\SOFTWARE\PSWloader' -Force | Out-Null }
+    New-ItemProperty -Path 'HKLM:\SOFTWARE\PSWloader' -Name 'ShareDiagnostics' -Value ([int]$chosenDiag) -PropertyType DWord -Force | Out-Null
+    New-ItemProperty -Path 'HKLM:\SOFTWARE\PSWloader' -Name 'DiagnosticsPrompted' -Value 1 -PropertyType DWord -Force | Out-Null
+    L "v1.4 WinPE diagnostics handoff applied: ShareDiagnostics=$chosenDiag"
+  }
+} catch { L ("v1.3.4 WinPE language handoff error: " + $_.Exception.Message) }
 L "done"

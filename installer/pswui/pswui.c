@@ -1,11 +1,10 @@
-/* pswui.c v2.2 (PSWloader v1.4-beta-r7) - Unified Native Win32 WinPE Dashboard matching Desktop PSWloader Dashboard
- * Exact design language of PSWDashboard.ps1 (#151515 sidebar, #1B1B1B canvas, #1F1F1F cards, #303030 edges,
- * #2A2A2A hairline dividers, #3A86E0 primary accent, Segoe UI Semibold/Regular typography, calm monochrome restraint).
- * Windows PE has no PowerShell or .NET, so this stays pure Win32 + GDI + static mingw-w64 (zero runtime DLLs).
+/* pswui.c v2.5 (PSWloader v1.4) - Calm, Minimal Native Win32 WinPE Dashboard
+ * Simple compact bar by default (expandable on demand via Details / Alt+P),
+ * quiet monochrome layout, and advanced/troubleshooting tools collapsed by default.
  *
  * Usage:
  *   pswui.exe <status file> [console title prefix] [stick_drive_letter]
- *   pswui.exe <status file> --bmp <out.bmp> [lang|overview|health|monitor|installing|tools|compact] [en|de|es|fr|zh-CN]
+ *   pswui.exe <status file> --bmp <out.bmp> [lang|overview|health|monitor|installing|tools|tools_adv|compact] [en|de|es|fr|zh-CN]
  */
 #ifndef UNICODE
 #define UNICODE
@@ -17,49 +16,59 @@
 #include <wchar.h>
 #include "pswui_i18n.h"
 #include "pswui_data.h"
+#include "pswui_cjk_font.h"
 
 #ifndef PSW_UI_VERSION
-#define PSW_UI_VERSION L"PSWloader v1.4-beta-r7"
+#define PSW_UI_VERSION L"PSWloader v1.4"
 #endif
 
-#define W0 920
-#define H0 580
-#define SIDE_W 192
-#define WC 420
-#define HC 54
+#define W0 840
+#define H0 540
+#define SIDE_W 188
+#define WC 444
+#define HC 58
 #define MAXL 24
 
-/* Exact PSWDashboard.ps1 color tokens */
-#define C_BG       RGB(0x1B, 0x1B, 0x1B)
-#define C_SIDE     RGB(0x15, 0x15, 0x15)
-#define C_CARD     RGB(0x1F, 0x1F, 0x1F)
-#define C_CARD_IN  RGB(0x16, 0x16, 0x16)
-#define C_SUBCARD  RGB(0x24, 0x24, 0x24)
-#define C_EDGE     RGB(0x30, 0x30, 0x30)
-#define C_DIV      RGB(0x2A, 0x2A, 0x2A)
-#define C_GRID     RGB(0x24, 0x24, 0x24)
-#define C_BTN      RGB(0x2A, 0x2A, 0x2A)
-#define C_BTN_HOV  RGB(0x32, 0x32, 0x32)
-#define C_BTN_BDR  RGB(0x3E, 0x3E, 0x3E)
-#define C_NAV_ACT  RGB(0x20, 0x20, 0x20)
-#define C_NAV_HOV  RGB(0x1C, 0x1C, 0x1C)
-#define C_NAV_TXT  RGB(0xA9, 0xA9, 0xA4)
-#define C_TEXT     RGB(0xF2, 0xF2, 0xF0)
-#define C_BODY     RGB(0xDA, 0xDA, 0xD5)
-#define C_SUB      RGB(0x9A, 0x9A, 0x95)
-#define C_CAP      RGB(0x8A, 0x8A, 0x85)
-#define C_MUTED    RGB(0x7A, 0x7A, 0x75)
-#define C_BLUE     RGB(0x3A, 0x86, 0xE0)
-#define C_BLUE_H   RGB(0x46, 0x90, 0xE6)
-#define C_SEL_BG   RGB(0x1D, 0x2B, 0x3D)
-#define C_GRAPH_A  RGB(0x1E, 0x2C, 0x3E)
-#define C_PILL_RD_BG RGB(0x1E, 0x25, 0x30)
-#define C_PILL_RD_FG RGB(0x89, 0xB8, 0xF0)
-#define C_PILL_WR_BG RGB(0x1D, 0x27, 0x22)
-#define C_PILL_WR_FG RGB(0x7B, 0xC6, 0x7E)
-#define C_OK       RGB(0x7B, 0xC6, 0x7E)
-#define C_WARN     RGB(0xE8, 0xA3, 0x3D)
-#define C_BAD      RGB(0xE5, 0x53, 0x4B)
+/* PSWloader v1.4 calm neutral charcoal tokens (matching Windows 11 Settings / PSWDashboard) */
+#define C_SHELL      RGB(0x18, 0x18, 0x18)
+#define C_BG         RGB(0x1E, 0x1E, 0x1E)
+#define C_SIDE       RGB(0x16, 0x16, 0x16)
+#define C_SIDE_CARD  RGB(0x16, 0x16, 0x16)
+#define C_CARD       RGB(0x24, 0x24, 0x24)
+#define C_CARD_IN    RGB(0x1B, 0x1B, 0x1B)
+#define C_FOOT_BG    RGB(0x17, 0x17, 0x17)
+#define C_SUBCARD    RGB(0x20, 0x20, 0x20)
+#define C_EDGE       RGB(0x30, 0x30, 0x30)
+#define C_SHELL_EDGE RGB(0x2A, 0x2A, 0x2A)
+#define C_DIV        RGB(0x2B, 0x2B, 0x2B)
+#define C_GRID       RGB(0x23, 0x23, 0x23)
+#define C_BTN        RGB(0x2B, 0x2B, 0x2B)
+#define C_BTN_HOV    RGB(0x34, 0x34, 0x34)
+#define C_BTN_BDR    RGB(0x3B, 0x3B, 0x3B)
+#define C_NAV_ACT    RGB(0x26, 0x26, 0x26)
+#define C_NAV_ACT_BD RGB(0x26, 0x26, 0x26)
+#define C_NAV_HOV    RGB(0x20, 0x20, 0x20)
+#define C_NAV_TXT    RGB(0xB8, 0xB8, 0xB8)
+#define C_NAV_GRP    RGB(0x78, 0x78, 0x78)
+#define C_TEXT       RGB(0xF3, 0xF3, 0xF3)
+#define C_BODY       RGB(0xC6, 0xC6, 0xC6)
+#define C_SUB        RGB(0x96, 0x96, 0x96)
+#define C_CAP        RGB(0x88, 0x88, 0x88)
+#define C_MUTED      RGB(0x7A, 0x7A, 0x7A)
+#define C_BLUE       RGB(0x3B, 0x86, 0xE0)
+#define C_BLUE_H     RGB(0x4D, 0x94, 0xE8)
+#define C_BLUE_LIGHT RGB(0x76, 0xB2, 0xF2)
+#define C_BADGE_BG   RGB(0x24, 0x24, 0x24)
+#define C_BADGE_BD   RGB(0x30, 0x30, 0x30)
+#define C_SEL_BG     RGB(0x22, 0x29, 0x33)
+#define C_GRAPH_A    RGB(0x1E, 0x2C, 0x3F)
+#define C_PILL_RD_BG RGB(0x22, 0x29, 0x33)
+#define C_PILL_RD_FG RGB(0x76, 0xB2, 0xF2)
+#define C_PILL_WR_BG RGB(0x1F, 0x2B, 0x22)
+#define C_PILL_WR_FG RGB(0x6C, 0xC2, 0x7A)
+#define C_OK         RGB(0x6C, 0xC2, 0x7A)
+#define C_WARN       RGB(0xE0, 0xA3, 0x46)
+#define C_BAD        RGB(0xE0, 0x5D, 0x56)
 
 typedef enum { TAB_OVERVIEW = 0, TAB_HEALTH = 1, TAB_MON = 2, TAB_TOOLS = 3, TAB_COUNT = 4 } PswTab;
 
@@ -71,7 +80,11 @@ static int gCompatRequired = 0, gCompatScreen = 0, gCompatConfirmed = 0, gCompat
 static int gCompatReason = 0, gCompatBtn = 1;
 static DWORD gCompatShownTick = 0;
 static wchar_t gCompatDetail[96] = L"";
-static int gInstalling = 0, gCompact = 0, gScale = 96;
+static int gDiagScreen = 0, gDiagConfirmed = 0, gDiagBtn = 0;
+static DWORD gDiagShownTick = 0;
+static int gNoTargetRequired = 0, gNoTargetScreen = 0, gNoTargetBtn = 0;
+static DWORD gNoTargetShownTick = 0;
+static int gInstalling = 0, gCompact = 1, gToolsAdv = 0, gScale = 96;
 static int gPendingFocusSetup = 0;
 static PswTab gTab = TAB_OVERVIEW;
 static int gTabAutoSwitched = 0;
@@ -85,12 +98,14 @@ static RECT gRcTabs[TAB_COUNT];
 static RECT gRcCompactBtn, gRcStatusLink, gRcOverviewMon;
 static RECT gRcLangCards[LANG_COUNT], gRcLangContinue;
 static RECT gRcCompatCont, gRcCompatCancel;
-static RECT gRcHealthMon, gRcHealthZip, gRcHealthAct;
-static RECT gRcToolsVol, gRcToolsZip, gRcToolsCks, gRcToolsBot, gRcToolsLang[LANG_COUNT];
+static RECT gRcDiagKeep, gRcDiagOff;
+static RECT gRcNoTgtRescan, gRcNoTgtShut, gRcNoTgtCont;
+static RECT gRcHealthAct;
+static RECT gRcToolsVol, gRcToolsZip, gRcToolsCks, gRcToolsBot, gRcToolsDiag, gRcToolsAdv, gRcToolsLang[LANG_COUNT];
 static RECT gRcMonZip, gRcExpand;
 static int  gHasStatusLink = 0, gHasOverviewMon = 0;
-static int  gHasHealthMon = 0, gHasHealthZip = 0, gHasHealthAct = 0, gHasMonZip = 0;
-static int  gHasToolsVol = 0, gHasToolsZip = 0, gHasToolsCks = 0, gHasToolsBot = 0, gHasToolsLang = 0;
+static int  gHasHealthAct = 0, gHasMonZip = 0;
+static int  gHasToolsVol = 0, gHasToolsZip = 0, gHasToolsCks = 0, gHasToolsBot = 0, gHasToolsDiag = 0, gHasToolsAdv = 0, gHasToolsLang = 0;
 
 static int S(int v) { return MulDiv(v, gScale, 96); }
 
@@ -130,17 +145,27 @@ static HFONT try_font(int px, int weight, const wchar_t *face)
     return f;
 }
 
+static HANDLE gCjkFontHandle = NULL;
+
+static void load_embedded_cjk_font(void)
+{
+    if (gCjkFontHandle != NULL) return;
+    DWORD nFonts = 0;
+    gCjkFontHandle = AddFontMemResourceEx((PVOID)kPswCjkFontData, (DWORD)sizeof(kPswCjkFontData), NULL, &nFonts);
+}
+
 static HFONT font(int px, int weight)
 {
-    static const wchar_t * const reg[] = { L"Segoe UI", L"Segoe UI Semilight", L"Microsoft YaHei UI", L"Tahoma" };
-    static const wchar_t * const bld[] = { L"Segoe UI Semibold", L"Segoe UI", L"Microsoft YaHei UI", L"Tahoma" };
+    static const wchar_t * const reg[] = { L"Segoe UI", L"Segoe UI Semilight", L"Microsoft YaHei UI", L"Noto Sans SC", L"Tahoma" };
+    static const wchar_t * const bld[] = { L"Segoe UI Semibold", L"Segoe UI", L"Microsoft YaHei UI", L"Noto Sans SC", L"Tahoma" };
     if (gLang == LANG_ZH) {
         HFONT z = try_font(px, weight >= 600 ? 700 : 400, L"Microsoft YaHei UI");
+        if (!z) z = try_font(px, weight >= 600 ? 700 : 400, L"Noto Sans SC");
         if (z) return z;
     }
     HFONT f;
-    if (weight >= 600) { for (int i = 0; i < 4; i++) if ((f = try_font(px, i == 0 ? 600 : 700, bld[i])) != NULL) return f; }
-    else               { for (int i = 0; i < 4; i++) if ((f = try_font(px, 400, reg[i])) != NULL) return f; }
+    if (weight >= 600) { for (int i = 0; i < 5; i++) if ((f = try_font(px, i == 0 ? 600 : 700, bld[i])) != NULL) return f; }
+    else               { for (int i = 0; i < 5; i++) if ((f = try_font(px, 400, reg[i])) != NULL) return f; }
     return CreateFontW(-S(px), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Tahoma");
 }
 
@@ -193,7 +218,7 @@ static void text_right(HDC dc, HFONT f, COLORREF c, int x, int y, int w, const w
     text_box(dc, f, c, r, DT_RIGHT | DT_SINGLELINE | DT_END_ELLIPSIS, t);
 }
 
-/* 4x supersampled icons: 0=logo circle, 1=dot, 2=check, 3=warn exclamation */
+/* 4x supersampled icons: 0=modern rounded-square logo, 1=dot, 2=check, 3=warn exclamation */
 static void smooth(HDC dc, int x, int y, int size, int kind, COLORREF c, COLORREF bg)
 {
     int n = size * 4;
@@ -201,14 +226,16 @@ static void smooth(HDC dc, int x, int y, int size, int kind, COLORREF c, COLORRE
     fill(m, 0, 0, n, n, bg);
     HBRUSH br = CreateSolidBrush(c); HGDIOBJ obr = SelectObject(m, br);
     HPEN np = (HPEN)GetStockObject(NULL_PEN); HGDIOBJ op = SelectObject(m, np);
-    if (kind == 0 || kind == 1) Ellipse(m, 0, 0, n + 1, n + 1);
+    if (kind == 0 || kind == 1) {
+        Ellipse(m, 0, 0, n + 1, n + 1);
+    }
     LOGBRUSH lb = { BS_SOLID, kind == 0 ? bg : c, 0 };
     HPEN pen = ExtCreatePen(PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND,
-                            (kind == 0 ? n * 32 / 300 : n * 14 / 100), &lb, 0, NULL);
+                            (kind == 0 ? n * 28 / 300 : n * 14 / 100), &lb, 0, NULL);
     SelectObject(m, pen);
     if (kind == 0) {
-        POINT a[3] = { { n*100/300, n*90/300 }, { n*155/300, n*150/300 }, { n*100/300, n*210/300 } };
-        POINT d[3] = { { n*160/300, n*90/300 }, { n*215/300, n*150/300 }, { n*160/300, n*210/300 } };
+        POINT a[3] = { { n*98/300, n*92/300 }, { n*153/300, n*150/300 }, { n*98/300, n*208/300 } };
+        POINT d[3] = { { n*158/300, n*92/300 }, { n*213/300, n*150/300 }, { n*158/300, n*208/300 } };
         Polyline(m, a, 3); Polyline(m, d, 3);
     } else if (kind == 2) {
         POINT a[3] = { { n*18/100, n*52/100 }, { n*42/100, n*76/100 }, { n*84/100, n*26/100 } };
@@ -218,6 +245,45 @@ static void smooth(HDC dc, int x, int y, int size, int kind, COLORREF c, COLORRE
         POINT d[2] = { { n/2, n*82/100 }, { n/2, n*84/100 } }; Polyline(m, d, 2);
     }
     SelectObject(m, op); SelectObject(m, obr); DeleteObject(pen); DeleteObject(br);
+    SetStretchBltMode(dc, HALFTONE); SetBrushOrgEx(dc, 0, 0, NULL);
+    StretchBlt(dc, x, y, size, size, m, 0, 0, n, n, SRCCOPY);
+    SelectObject(m, ob); DeleteObject(b); DeleteDC(m);
+}
+
+/* 4x supersampled monochrome vector tab icons matching PSWDashboard.ps1 Modern Nav */
+static void draw_nav_icon(HDC dc, int x, int y, int size, int tab, COLORREF stroke, COLORREF bg)
+{
+    int n = size * 4;
+    HDC m = CreateCompatibleDC(dc); HBITMAP b = CreateCompatibleBitmap(dc, n, n); HGDIOBJ ob = SelectObject(m, b);
+    fill(m, 0, 0, n, n, bg);
+    LOGBRUSH lb = { BS_SOLID, stroke, 0 };
+    HPEN pen = ExtCreatePen(PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND, n * 10 / 100, &lb, 0, NULL);
+    HBRUSH nbr = (HBRUSH)GetStockObject(NULL_BRUSH);
+    HGDIOBJ op = SelectObject(m, pen), obr = SelectObject(m, nbr);
+    if (tab == TAB_OVERVIEW) {
+        int a1 = n*14/100, a2 = n*44/100, b1 = n*56/100, b2 = n*86/100, r = n*14/100;
+        RoundRect(m, a1, a1, a2, a2, r, r); RoundRect(m, b1, a1, b2, a2, r, r);
+        RoundRect(m, a1, b1, a2, b2, r, r); RoundRect(m, b1, b1, b2, b2, r, r);
+    } else if (tab == TAB_HEALTH) {
+        POINT p[6] = {
+            { n*10/100, n*53/100 }, { n*28/100, n*53/100 }, { n*40/100, n*24/100 },
+            { n*60/100, n*78/100 }, { n*73/100, n*53/100 }, { n*90/100, n*53/100 }
+        };
+        Polyline(m, p, 6);
+    } else if (tab == TAB_MON) {
+        POINT ax[3] = { { n*14/100, n*18/100 }, { n*14/100, n*84/100 }, { n*88/100, n*84/100 } };
+        POINT ln[4] = { { n*24/100, n*68/100 }, { n*44/100, n*46/100 }, { n*62/100, n*56/100 }, { n*84/100, n*28/100 } };
+        Polyline(m, ax, 3); Polyline(m, ln, 4);
+    } else {
+        int y1 = n*28/100, y2 = n*52/100, y3 = n*76/100, l = n*14/100, r = n*86/100;
+        POINT h1[2] = {{l,y1},{r,y1}}, k1[2] = {{n*36/100,y1-n*11/100},{n*36/100,y1+n*11/100}};
+        POINT h2[2] = {{l,y2},{r,y2}}, k2[2] = {{n*68/100,y2-n*11/100},{n*68/100,y2+n*11/100}};
+        POINT h3[2] = {{l,y3},{r,y3}}, k3[2] = {{n*44/100,y3-n*11/100},{n*44/100,y3+n*11/100}};
+        Polyline(m, h1, 2); Polyline(m, k1, 2);
+        Polyline(m, h2, 2); Polyline(m, k2, 2);
+        Polyline(m, h3, 2); Polyline(m, k3, 2);
+    }
+    SelectObject(m, obr); SelectObject(m, op); DeleteObject(pen);
     SetStretchBltMode(dc, HALFTONE); SetBrushOrgEx(dc, 0, 0, NULL);
     StretchBlt(dc, x, y, size, size, m, 0, 0, n, n, SRCCOPY);
     SelectObject(m, ob); DeleteObject(b); DeleteDC(m);
@@ -247,6 +313,8 @@ static int load_status_file(void)
         else if (k == L'N') { next_full = 0; next_restart = 0; }
         else if (k == L'R') { next_full = 1; next_restart = 1; }
         else if (k == L'L') { want_lang = 1; }
+        else if (k == L'T') { gNoTargetRequired = 1; }
+        else if (k == L't') { gNoTargetRequired = 0; gNoTargetScreen = 0; }
         else if (k == L'K' && len > 0) {
             wchar_t tmp[200];
             lstrcpynW(tmp, p + 1, len + 1);
@@ -285,12 +353,18 @@ static int load_status_file(void)
     if (gCompatRequired && gLangConfirmed && !gLangScreen && !gCompatConfirmed && !gCompatScreen && !next_restart && !gCompatShuttingDown) {
         gCompatScreen = 1; gCompatBtn = 1; gCompatShownTick = GetTickCount();
     }
+    if (gLangConfirmed && !gLangScreen && (!gCompatRequired || gCompatConfirmed) && !gCompatScreen && !gDiagConfirmed && !gDiagScreen && !next_restart && !gCompatShuttingDown) {
+        gDiagScreen = 1; gDiagBtn = 0; gDiagShownTick = GetTickCount();
+    }
+    if (gLangConfirmed && !gLangScreen && (!gCompatRequired || gCompatConfirmed) && !gCompatScreen && gDiagConfirmed && !gDiagScreen && gNoTargetRequired && !gNoTargetScreen && !next_restart && !gCompatShuttingDown) {
+        gNoTargetScreen = 1; gNoTargetBtn = 0; gNoTargetShownTick = GetTickCount();
+    }
     if (next_full == 0 && !next_restart) reload_diag_files();
     if (next_restart) {
-        gLangScreen = 0; gCompatScreen = 0; gFull = 1; gRestart = 1;
+        gLangScreen = 0; gCompatScreen = 0; gDiagScreen = 0; gNoTargetScreen = 0; gFull = 1; gRestart = 1;
     } else if (gCompatShuttingDown) {
-        gLangScreen = 0; gCompatScreen = 0; gFull = 1; gRestart = 0;
-    } else if (gLangScreen || gCompatScreen) {
+        gLangScreen = 0; gCompatScreen = 0; gDiagScreen = 0; gNoTargetScreen = 0; gFull = 1; gRestart = 0;
+    } else if (gLangScreen || gCompatScreen || gDiagScreen || gNoTargetScreen) {
         gFull = 1; gRestart = 0;
     } else {
         gFull = next_full; gRestart = 0;
@@ -357,150 +431,156 @@ static void format_gpu_clean(wchar_t *out, size_t cap)
         lstrcpynW(out, L"AMD Oberon (PS5)", (int)cap);
 }
 
-static int draw_speed_pill(HDC dc, HFONT f, int right_x, int y, const wchar_t *txt, COLORREF bg, COLORREF fg)
-{
-    SIZE sz = { 0, 0 };
-    HGDIOBJ o = SelectObject(dc, f);
-    GetTextExtentPoint32W(dc, txt, (int)wcslen(txt), &sz);
-    SelectObject(dc, o);
-    int pw = sz.cx + S(14);
-    RECT rp = { right_x - pw, y, right_x, y + S(19) };
-    draw_round_rect_thick(dc, rp, 8, bg, bg, 0);
-    text_box(dc, f, fg, rp, DT_CENTER | DT_VCENTER | DT_SINGLELINE, txt);
-    return rp.left - S(6);
-}
-
 /* ==== Fullscreen F (Checking), R (Restart), and L (Language Picker) ==== */
 static void paint_full_status(HDC dc, int w, int h)
 {
-    HFONT fBrand = font(32, 700), fHead = font(26, 600), fLine = font(15, 400), fStep = font(13, 400);
-    fill(dc, 0, 0, w, h, C_BG);
-    int bw = S(620), x = (w - bw) / 2, y = h / 2 - S(124);
-    if (x < S(40)) x = S(40);
-    smooth(dc, x, y, S(44), 0, C_BLUE, C_BG);
-    SIZE sz; HGDIOBJ o = SelectObject(dc, fBrand); GetTextExtentPoint32W(dc, L"PSW", 3, &sz); SelectObject(dc, o);
-    int ty = y + (S(44) - sz.cy) / 2;
-    text_xy(dc, fBrand, C_TEXT, x + S(58), ty, S(280), L"PSW");
-    text_xy(dc, fBrand, C_BLUE, x + S(58) + sz.cx, ty, S(280), L"loader");
-    y += S(78);
+    HFONT fBrand = font(22, 600), fBadge = font(12, 400), fHead = font(26, 600), fLine = font(14, 400), fStep = font(13, 400);
+    fill(dc, 0, 0, w, h, C_SHELL);
+
+    int cw = S(580);
+    if (cw > w - S(64)) cw = w - S(64);
+    int ix = (w - cw) / 2, iy = h / 2 - S(104);
+    if (iy < S(40)) iy = S(40);
+
+    smooth(dc, ix, iy, S(32), 0, C_BLUE, C_SHELL);
+    SIZE sP, sL; HGDIOBJ o = SelectObject(dc, fBrand);
+    GetTextExtentPoint32W(dc, L"PSW", 3, &sP); GetTextExtentPoint32W(dc, L"loader", 6, &sL); SelectObject(dc, o);
+    int ty = iy + (S(32) - sP.cy) / 2;
+    text_xy(dc, fBrand, C_TEXT, ix + S(44), ty, sP.cx + S(6), L"PSW");
+    text_xy(dc, fBrand, C_BLUE, ix + S(44) + sP.cx, ty, sL.cx + S(10), L"loader");
+
+    wchar_t sver[48]; extract_short_ver(PSW_UI_VERSION, sver, 48);
+    text_xy(dc, fBadge, C_MUTED, ix + S(54) + sP.cx + sL.cx, ty + S(7), S(80), sver);
+
+    int cy = iy + S(60);
     if (gCompatShuttingDown) {
-        text_xy(dc, fHead, C_TEXT, x, y, bw + S(120), tr(STR_SHUTDOWN_HEAD));
-        y += S(46);
-        RECT rs = { x, y, x + bw + S(120), y + S(70) };
-        text_box(dc, fLine, C_BODY, rs, DT_LEFT | DT_WORDBREAK, tr(STR_SHUTDOWN_SUB));
-        y += S(72);
+        text_xy(dc, fHead, C_TEXT, ix, cy, cw, tr(STR_SHUTDOWN_HEAD));
+        RECT rs = { ix, cy + S(42), ix + cw, cy + S(98) };
+        text_box(dc, fLine, C_SUB, rs, DT_LEFT | DT_WORDBREAK, tr(STR_SHUTDOWN_SUB));
     } else {
-        text_xy(dc, fHead, C_TEXT, x, y, bw + S(120), tr(gRestart ? STR_RESTART_HEAD : STR_CHECKING_HEAD));
-        y += S(46);
-        text_xy(dc, fLine, C_BODY, x, y, bw + S(160), tr(gRestart ? STR_RESTART_SUB1 : STR_CHECKING_SUB));
-        if (gRestart) { y += S(26); text_xy(dc, fLine, C_BODY, x, y, bw + S(160), tr(STR_RESTART_SUB2)); }
-        y += S(44);
+        text_xy(dc, fHead, C_TEXT, ix, cy, cw, tr(gRestart ? STR_RESTART_HEAD : STR_CHECKING_HEAD));
+        text_xy(dc, fLine, C_SUB, ix, cy + S(42), cw, tr(gRestart ? STR_RESTART_SUB1 : STR_CHECKING_SUB));
+        if (gRestart) text_xy(dc, fLine, C_MUTED, ix, cy + S(66), cw, tr(STR_RESTART_SUB2));
     }
-    int dots = (int)((GetTickCount() / 400) % 4);
-    for (int i = 0; i < 3; i++) fill(dc, x + i * S(18), y + S(4), S(8), S(8), i < dots ? C_BLUE : C_EDGE);
+
+    int py = cy + S(108);
+    fill(dc, ix, py, cw, 1, C_DIV);
+    int dots = (int)((GetTickCount() / 360) % 4);
+    for (int i = 0; i < 3; i++) {
+        smooth(dc, ix + i * S(14), py + S(21), S(7), 1, i < dots ? C_BLUE : C_EDGE, C_SHELL);
+    }
+    const wchar_t *curStep = NULL;
     if (!gRestart && !gCompatShuttingDown) {
-        const wchar_t *curStep = NULL;
         for (int k = gLines - 1; k >= 0; k--) {
-            if (gLine[k].kind == L'S' && gLine[k].text[0]) { curStep = gLine[k].text; break; }
+            if (gLine[k].kind == L'S' && gLine[k].text[0]) { curStep = tr_step(gLine[k].text); break; }
         }
-        if (curStep) text_xy(dc, fStep, C_SUB, x + S(62), y - S(1), bw - S(62), curStep);
+    } else if (gRestart) {
+        curStep = tr(STR_RESTART_HEAD);
     }
-    DeleteObject(fBrand); DeleteObject(fHead); DeleteObject(fLine); DeleteObject(fStep);
+    if (curStep) text_xy(dc, fStep, C_SUB, ix + S(52), py + S(15), cw - S(52), curStep);
+
+    DeleteObject(fBrand); DeleteObject(fBadge); DeleteObject(fHead); DeleteObject(fLine); DeleteObject(fStep);
 }
 
 static void paint_lang_picker(HDC dc, int w, int h)
 {
-    HFONT fBrand = font(28, 700), fHead = font(26, 600), fSub = font(13, 400);
+    HFONT fBrand = font(24, 600), fBadge = font(12, 400), fHead = font(25, 600), fSub = font(13, 400);
     HFONT fCard = font(14, 600), fHint = font(11, 400), fBtn = font(13, 600);
-    fill(dc, 0, 0, w, h, C_BG);
+    fill(dc, 0, 0, w, h, C_SHELL);
 
-    int cw = S(150), ch = S(136), gap = S(12);
+    int cw = S(150), ch = S(138), gap = S(12);
     int total_w = LANG_COUNT * cw + (LANG_COUNT - 1) * gap;
     int x0 = (w - total_w) / 2;
-    int cy = h / 2 - S(168);
-    if (cy < S(36)) cy = S(36);
+    int cy = h / 2 - S(172);
+    if (cy < S(32)) cy = S(32);
 
-    SIZE sP, sL; HGDIOBJ o = SelectObject(dc, fBrand);
-    GetTextExtentPoint32W(dc, L"PSW", 3, &sP); GetTextExtentPoint32W(dc, L"loader", 6, &sL); SelectObject(dc, o);
-    int bw = S(38) + S(10) + sP.cx + sL.cx, bx = (w - bw) / 2;
-    int ty = cy + (S(38) - sP.cy) / 2;
-    smooth(dc, bx, cy, S(38), 0, C_BLUE, C_BG);
-    text_xy(dc, fBrand, C_TEXT, bx + S(48), ty, sP.cx + S(8), L"PSW");
-    text_xy(dc, fBrand, C_BLUE, bx + S(48) + sP.cx, ty, sL.cx + S(12), L"loader");
+    wchar_t sver[48]; extract_short_ver(PSW_UI_VERSION, sver, 48);
+    SIZE sP, sL, sV; HGDIOBJ o = SelectObject(dc, fBrand);
+    GetTextExtentPoint32W(dc, L"PSW", 3, &sP); GetTextExtentPoint32W(dc, L"loader", 6, &sL);
+    SelectObject(dc, fBadge); GetTextExtentPoint32W(dc, sver, (int)wcslen(sver), &sV); SelectObject(dc, o);
+    int bw = S(32) + S(10) + sP.cx + sL.cx + S(10) + sV.cx, bx = (w - bw) / 2;
+    int ty = cy + (S(32) - sP.cy) / 2;
+    smooth(dc, bx, cy, S(32), 0, C_BLUE, C_SHELL);
+    text_xy(dc, fBrand, C_TEXT, bx + S(42), ty, sP.cx + S(6), L"PSW");
+    text_xy(dc, fBrand, C_BLUE, bx + S(42) + sP.cx, ty, sL.cx + S(8), L"loader");
+    text_xy(dc, fBadge, C_MUTED, bx + S(52) + sP.cx + sL.cx, ty + S(8), sV.cx + S(12), sver);
 
-    RECT rH = { S(40), cy + S(60), w - S(40), cy + S(100) };
-    text_box(dc, fHead, C_TEXT, rH, DT_CENTER | DT_SINGLELINE, tr(STR_CHOOSE_LANG));
-    RECT rSub = { S(40), cy + S(102), w - S(40), cy + S(128) };
-    text_box(dc, fSub, C_SUB, rSub, DT_CENTER | DT_SINGLELINE,
-             gHasCjkGlyphs > 0
-                 ? L"Select language  \x00B7  Sprache w\x00E4hlen  \x00B7  Elige tu idioma  \x00B7  Choisissez votre langue  \x00B7  \x9009\x62E9\x8BED\x8A00"
-                 : L"Select language  \x00B7  Sprache w\x00E4hlen  \x00B7  Elige tu idioma  \x00B7  Choisissez votre langue  \x00B7  Chinese");
+    RECT rH = { S(40), cy + S(56), w - S(40), cy + S(96) };
+    text_box(dc, fHead, C_TEXT, rH, DT_CENTER | DT_SINGLELINE, tr(STR_WELCOME_HEAD));
+    RECT rSub = { S(40), cy + S(96), w - S(40), cy + S(122) };
+    text_box(dc, fSub, C_SUB, rSub, DT_CENTER | DT_SINGLELINE, tr(STR_CHOOSE_LANG));
 
-    int cards_y = cy + S(150);
+    int cards_y = cy + S(142);
+    HFONT fCardZh = try_font(14, 700, L"Microsoft YaHei UI");
+    if (!fCardZh) fCardZh = try_font(14, 700, L"Noto Sans SC");
     for (int i = 0; i < LANG_COUNT; i++) {
         int cx = x0 + i * (cw + gap);
         RECT rc = { cx, cards_y, cx + cw, cards_y + ch };
         gRcLangCards[i] = rc;
         int sel = ((int)gLang == i), hov = (gHoverId == (100 + i));
-        COLORREF bg = sel ? C_SEL_BG : (hov ? C_SUBCARD : C_CARD);
+        COLORREF bg = sel ? C_SEL_BG : (hov ? C_BTN : C_CARD);
         COLORREF bd = sel ? C_BLUE : (hov ? C_BTN_BDR : C_EDGE);
-        draw_round_rect_thick(dc, rc, 12, bg, bd, sel ? 2 : 1);
-        int fw = S(76), fh = S(48);
+        draw_round_rect_thick(dc, rc, 10, bg, bd, sel ? 2 : 1);
+        int fw = S(74), fh = S(46);
         draw_flag(dc, i, cx + (cw - fw) / 2, cards_y + S(24), fw, fh, bg);
-        RECT rn = { cx + S(6), cards_y + S(86), cx + cw - S(6), cards_y + S(116) };
+        RECT rn = { cx + S(6), cards_y + S(84), cx + cw - S(6), cards_y + S(114) };
         const wchar_t *lbl = (i == LANG_ZH && gHasCjkGlyphs <= 0) ? L"Chinese (ZH)" : kLangNames[i];
-        text_box(dc, fCard, C_TEXT, rn, DT_CENTER | DT_SINGLELINE, lbl);
+        HFONT cf = (i == LANG_ZH && fCardZh != NULL) ? fCardZh : fCard;
+        text_box(dc, cf, sel ? RGB(0xFF, 0xFF, 0xFF) : C_BODY, rn, DT_CENTER | DT_SINGLELINE, lbl);
     }
+    if (fCardZh) DeleteObject(fCardZh);
 
-    int btnW = S(210), btnH = S(38), btnY = cards_y + ch + S(28);
+    int btnW = S(200), btnH = S(38), btnY = cards_y + ch + S(28);
     RECT rBtn = { (w - btnW) / 2, btnY, (w + btnW) / 2, btnY + btnH };
     gRcLangContinue = rBtn;
-    draw_round_rect_thick(dc, rBtn, 10, gHoverId == 200 ? C_BLUE_H : C_BLUE, C_BLUE, 1);
+    draw_round_rect_thick(dc, rBtn, 8, gHoverId == 200 ? C_BLUE_H : C_BLUE, C_BLUE, 1);
     text_box(dc, fBtn, RGB(0xFF, 0xFF, 0xFF), rBtn, DT_CENTER | DT_VCENTER | DT_SINGLELINE, tr(STR_CONTINUE));
 
-    RECT rHint = { S(40), btnY + btnH + S(14), w - S(40), btnY + btnH + S(36) };
+    RECT rHint = { S(40), btnY + btnH + S(16), w - S(40), btnY + btnH + S(36) };
     text_box(dc, fHint, C_MUTED, rHint, DT_CENTER | DT_SINGLELINE, tr(STR_LANG_HINT));
-    RECT rKeyHint = { S(40), btnY + btnH + S(38), w - S(40), btnY + btnH + S(58) };
-    text_box(dc, fHint, C_SUB, rKeyHint, DT_CENTER | DT_SINGLELINE, tr(STR_LANG_KEYS));
+    RECT rKeys = { S(40), btnY + btnH + S(38), w - S(40), btnY + btnH + S(58) };
+    text_box(dc, fHint, C_MUTED, rKeys, DT_CENTER | DT_SINGLELINE, tr(STR_LANG_KEYS));
 
-    DeleteObject(fBrand); DeleteObject(fHead); DeleteObject(fSub); DeleteObject(fCard); DeleteObject(fHint); DeleteObject(fBtn);
+    DeleteObject(fBrand); DeleteObject(fBadge); DeleteObject(fHead); DeleteObject(fSub); DeleteObject(fCard); DeleteObject(fHint); DeleteObject(fBtn);
 }
 
 static void paint_compat_warning(HDC dc, int w, int h)
 {
-    HFONT fBrand = font(26, 700), fHead = font(23, 600), fSub = font(14, 400);
-    HFONT fReason = font(14, 600), fBody = font(13, 400), fBtn = font(13, 600), fHint = font(11, 400);
-    fill(dc, 0, 0, w, h, C_BG);
+    HFONT fHead = font(22, 600), fSub = font(13, 600);
+    HFONT fReason = font(13, 600), fBody = font(13, 400), fBtn = font(13, 600), fHint = font(11, 400);
+    fill(dc, 0, 0, w, h, C_SHELL);
 
-    int cw = S(700), ch = S(390);
+    int cw = S(700), ch = S(400);
     if (cw > w - S(48)) cw = w - S(48);
     int x0 = (w - cw) / 2, y0 = (h - ch) / 2;
     if (y0 < S(28)) y0 = S(28);
 
     RECT rCard = { x0, y0, x0 + cw, y0 + ch };
-    draw_round_rect_thick(dc, rCard, 14, C_CARD, C_WARN, 1);
+    draw_round_rect_thick(dc, rCard, 16, C_CARD, C_EDGE, 1);
 
-    int pad = S(32), ix = x0 + pad, iy = y0 + S(28), iw = cw - pad * 2;
+    int pad = S(32), ix = x0 + pad, iy = y0 + S(26), iw = cw - pad * 2;
     smooth(dc, ix, iy, S(34), 3, C_WARN, C_CARD);
-    text_xy(dc, fHead, C_TEXT, ix + S(46), iy + S(1), iw - S(46), tr(STR_COMPAT_HEAD));
-    RECT rSub = { ix + S(46), iy + S(36), ix + iw, iy + S(62) };
+    text_xy(dc, fHead, C_TEXT, ix + S(46), iy, iw - S(46), tr(STR_COMPAT_HEAD));
+    RECT rSub = { ix + S(46), iy + S(33), ix + iw, iy + S(56) };
     text_box(dc, fSub, C_WARN, rSub, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS, tr(STR_COMPAT_SUB));
 
-    int ry = iy + S(74);
-    RECT rBox = { ix, ry, ix + iw, ry + S(72) };
-    draw_round_rect(dc, rBox, 10, C_CARD_IN, C_EDGE);
+    int ry = iy + S(68);
     wchar_t reasonBuf[256] = L"";
     const wchar_t *det = gCompatDetail[0] ? gCompatDetail : L"unknown";
     if (gCompatReason == 2)      swprintf(reasonBuf, 256, tr(STR_COMPAT_REASON_ED), det);
     else if (gCompatReason == 3) swprintf(reasonBuf, 256, tr(STR_COMPAT_REASON_CIP), det);
     else                         swprintf(reasonBuf, 256, tr(STR_COMPAT_REASON_OLD), det);
-    RECT rReasonTxt = { ix + S(16), ry + S(14), ix + iw - S(16), ry + S(60) };
+    RECT rReasonTxt = { ix, ry, ix + iw, ry + S(54) };
     text_box(dc, fReason, C_TEXT, rReasonTxt, DT_LEFT | DT_WORDBREAK, reasonBuf);
 
-    RECT rBody = { ix, ry + S(90), ix + iw, ry + S(188) };
+    RECT rBody = { ix, ry + S(64), ix + iw, ry + S(166) };
     text_box(dc, fBody, C_BODY, rBody, DT_LEFT | DT_WORDBREAK, tr(STR_COMPAT_BODY));
 
-    int btnW = (iw - S(16)) / 2, btnH = S(42), btnY = y0 + ch - S(94);
+    int footY = y0 + ch - S(96);
+    fill(dc, x0 + 1, footY, cw - 2, 1, C_DIV);
+    fill(dc, x0 + 2, footY + 1, cw - 4, ch - (footY - y0) - S(10), C_FOOT_BG);
+
+    int btnW = (iw - S(16)) / 2, btnH = S(40), btnY = footY + S(16);
     RECT rCont = { ix, btnY, ix + btnW, btnY + btnH };
     RECT rCanc = { ix + btnW + S(16), btnY, ix + iw, btnY + btnH };
     gRcCompatCont = rCont;
@@ -515,68 +595,225 @@ static void paint_compat_warning(HDC dc, int w, int h)
 
     draw_round_rect_thick(dc, rCanc, 10,
                           hovCanc ? C_BLUE_H : C_BLUE,
-                          selCanc ? C_TEXT : C_BLUE, selCanc ? 2 : 1);
+                          selCanc ? C_TEXT : C_BLUE_H, selCanc ? 2 : 1);
     text_box(dc, fBtn, RGB(0xFF, 0xFF, 0xFF), rCanc, DT_CENTER | DT_VCENTER | DT_SINGLELINE, tr(STR_COMPAT_CANCEL));
 
-    RECT rHint = { ix, btnY + btnH + S(16), ix + iw, btnY + btnH + S(38) };
+    RECT rHint = { ix, btnY + btnH + S(12), ix + iw, btnY + btnH + S(34) };
     text_box(dc, fHint, C_SUB, rHint, DT_CENTER | DT_SINGLELINE, tr(STR_COMPAT_KEYS));
 
-    DeleteObject(fBrand); DeleteObject(fHead); DeleteObject(fSub);
+    DeleteObject(fHead); DeleteObject(fSub);
     DeleteObject(fReason); DeleteObject(fBody); DeleteObject(fBtn); DeleteObject(fHint);
 }
 
-/* ==== Exact PSWDashboard.ps1 Left Sidebar + Content Canvas ==== */
+static void paint_diag_prompt(HDC dc, int w, int h)
+{
+    HFONT fHead = font(22, 600), fSub = font(13, 400);
+    HFONT fReason = font(13, 600), fBody = font(13, 400), fBtn = font(13, 600), fHint = font(11, 400);
+    fill(dc, 0, 0, w, h, C_SHELL);
+
+    int cw = S(700), ch = S(452);
+    if (cw > w - S(48)) cw = w - S(48);
+    int x0 = (w - cw) / 2, y0 = (h - ch) / 2;
+    if (y0 < S(28)) y0 = S(28);
+
+    RECT rCard = { x0, y0, x0 + cw, y0 + ch };
+    draw_round_rect_thick(dc, rCard, 16, C_CARD, C_EDGE, 1);
+
+    int pad = S(32), ix = x0 + pad, iy = y0 + S(26), iw = cw - pad * 2;
+    smooth(dc, ix, iy, S(34), 0, C_BLUE, C_CARD);
+    text_xy(dc, fHead, C_TEXT, ix + S(46), iy, iw - S(46), tr(STR_DIAG_HEAD));
+    RECT rSub = { ix + S(46), iy + S(33), ix + iw, iy + S(56) };
+    text_box(dc, fSub, C_BLUE_LIGHT, rSub, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS, tr(STR_DIAG_SUB));
+
+    int ry = iy + S(68);
+    RECT rHiTxt = { ix, ry, ix + iw, ry + S(78) };
+    text_box(dc, fReason, C_TEXT, rHiTxt, DT_LEFT | DT_WORDBREAK, tr(STR_DIAG_HIGHLIGHT));
+
+    RECT rBody = { ix, ry + S(86), ix + iw, ry + S(214) };
+    text_box(dc, fBody, C_BODY, rBody, DT_LEFT | DT_WORDBREAK, tr(STR_DIAG_BODY));
+
+    int footY = y0 + ch - S(96);
+    fill(dc, x0 + 1, footY, cw - 2, 1, C_DIV);
+    fill(dc, x0 + 2, footY + 1, cw - 4, ch - (footY - y0) - S(10), C_FOOT_BG);
+
+    int btnW = (iw - S(16)) / 2, btnH = S(40), btnY = footY + S(16);
+    RECT rKeep = { ix, btnY, ix + btnW, btnY + btnH };
+    RECT rOff  = { ix + btnW + S(16), btnY, ix + iw, btnY + btnH };
+    gRcDiagKeep = rKeep;
+    gRcDiagOff  = rOff;
+
+    int selKeep = (gDiagBtn == 0), hovKeep = (gHoverId == 220);
+    int selOff  = (gDiagBtn == 1), hovOff  = (gHoverId == 221);
+    draw_round_rect_thick(dc, rKeep, 10,
+                          hovKeep ? C_BLUE_H : C_BLUE,
+                          selKeep ? C_TEXT : C_BLUE_H, selKeep ? 2 : 1);
+    text_box(dc, fBtn, RGB(0xFF, 0xFF, 0xFF), rKeep, DT_CENTER | DT_VCENTER | DT_SINGLELINE, tr(STR_DIAG_KEEP));
+
+    draw_round_rect_thick(dc, rOff, 10,
+                          hovOff ? C_BTN_HOV : (selOff ? C_SEL_BG : C_BTN),
+                          selOff ? C_BLUE : (hovOff ? C_TEXT : C_BTN_BDR), selOff ? 2 : 1);
+    text_box(dc, fBtn, C_TEXT, rOff, DT_CENTER | DT_VCENTER | DT_SINGLELINE, tr(STR_DIAG_OFF));
+
+    RECT rHint = { ix, btnY + btnH + S(12), ix + iw, btnY + btnH + S(34) };
+    text_box(dc, fHint, C_SUB, rHint, DT_CENTER | DT_SINGLELINE, tr(STR_DIAG_KEYS));
+
+    DeleteObject(fHead); DeleteObject(fSub);
+    DeleteObject(fReason); DeleteObject(fBody); DeleteObject(fBtn); DeleteObject(fHint);
+}
+
+static int is_notarget_scanning(void)
+{
+    DWORD attr = GetFileAttributesW(L"X:\\PSW\\notarget-busy.flag");
+    return (attr != INVALID_FILE_ATTRIBUTES);
+}
+
+static void write_notarget_action(const char *act)
+{
+    CreateDirectoryW(L"X:\\PSW", NULL);
+    HANDLE h = CreateFileW(L"X:\\PSW\\notarget-action.txt", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    if (h != INVALID_HANDLE_VALUE) {
+        DWORD wr = 0;
+        WriteFile(h, act, (DWORD)strlen(act), &wr, NULL);
+        CloseHandle(h);
+    }
+}
+
+static void paint_notarget_screen(HDC dc, int w, int h)
+{
+    HFONT fHead = font(22, 600), fSub = font(13, 600);
+    HFONT fBody = font(13, 400), fBtn = font(13, 600), fHint = font(11, 400);
+    fill(dc, 0, 0, w, h, C_SHELL);
+
+    int cw = S(700), ch = S(390);
+    if (cw > w - S(48)) cw = w - S(48);
+    int x0 = (w - cw) / 2, y0 = (h - ch) / 2;
+    if (y0 < S(28)) y0 = S(28);
+
+    RECT rCard = { x0, y0, x0 + cw, y0 + ch };
+    draw_round_rect_thick(dc, rCard, 14, C_CARD, C_EDGE, 1);
+
+    int pad = S(32), ix = x0 + pad, iy = y0 + S(26), iw = cw - pad * 2;
+    smooth(dc, ix, iy, S(34), 3, C_WARN, C_CARD);
+    text_xy(dc, fHead, C_TEXT, ix + S(46), iy, iw - S(46), tr(STR_NOTGT_HEAD));
+    RECT rSub = { ix + S(46), iy + S(33), ix + iw, iy + S(56) };
+    text_box(dc, fSub, C_WARN, rSub, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS, tr(STR_NOTGT_SUB));
+
+    RECT rBody = { ix, iy + S(74), ix + iw, iy + S(178) };
+    text_box(dc, fBody, C_BODY, rBody, DT_LEFT | DT_WORDBREAK, tr(STR_NOTGT_BODY));
+
+    int scanning = is_notarget_scanning();
+    if (scanning) {
+        int dots = (int)((GetTickCount() / 360) % 4);
+        for (int i = 0; i < 3; i++) {
+            smooth(dc, ix + i * S(13), iy + S(198), S(7), 1, i < dots ? C_BLUE : C_EDGE, C_CARD);
+        }
+        text_xy(dc, fBody, C_BLUE_LIGHT, ix + S(48), iy + S(192), iw - S(48), tr(STR_NOTGT_SCANNING));
+    }
+
+    int footY = y0 + ch - S(96);
+    fill(dc, x0 + 1, footY, cw - 2, 1, C_DIV);
+    fill(dc, x0 + 2, footY + 1, cw - 4, ch - (footY - y0) - S(10), C_FOOT_BG);
+
+    int gap = S(12), btnW = (iw - gap * 2) / 3, btnH = S(40), btnY = footY + S(16);
+    RECT rRes = { ix, btnY, ix + btnW, btnY + btnH };
+    RECT rShu = { ix + btnW + gap, btnY, ix + btnW * 2 + gap, btnY + btnH };
+    RECT rCon = { ix + (btnW + gap) * 2, btnY, ix + iw, btnY + btnH };
+    gRcNoTgtRescan = rRes;
+    gRcNoTgtShut = rShu;
+    gRcNoTgtCont = rCon;
+
+    int selRes = (gNoTargetBtn == 0), hovRes = (gHoverId == 230);
+    int selShu = (gNoTargetBtn == 1), hovShu = (gHoverId == 231);
+    int selCon = (gNoTargetBtn == 2), hovCon = (gHoverId == 232);
+
+    draw_round_rect_thick(dc, rRes, 8,
+                          scanning ? C_BTN : (hovRes ? C_BLUE_H : C_BLUE),
+                          selRes ? C_TEXT : (scanning ? C_BTN_BDR : C_BLUE_H), selRes ? 2 : 1);
+    text_box(dc, fBtn, RGB(0xFF, 0xFF, 0xFF), rRes, DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+             scanning ? L"..." : tr(STR_NOTGT_RESCAN));
+
+    draw_round_rect_thick(dc, rShu, 8,
+                          hovShu ? C_BTN_HOV : (selShu ? C_SEL_BG : C_BTN),
+                          selShu ? C_BLUE : (hovShu ? C_TEXT : C_BTN_BDR), selShu ? 2 : 1);
+    text_box(dc, fBtn, C_TEXT, rShu, DT_CENTER | DT_VCENTER | DT_SINGLELINE, tr(STR_NOTGT_SHUTDOWN));
+
+    draw_round_rect_thick(dc, rCon, 8,
+                          hovCon ? C_BTN_HOV : (selCon ? C_SEL_BG : C_BTN),
+                          selCon ? C_WARN : (hovCon ? C_TEXT : C_BTN_BDR), selCon ? 2 : 1);
+    text_box(dc, fBtn, C_BODY, rCon, DT_CENTER | DT_VCENTER | DT_SINGLELINE, tr(STR_NOTGT_CONT));
+
+    RECT rHint = { ix, btnY + btnH + S(12), ix + iw, btnY + btnH + S(34) };
+    text_box(dc, fHint, C_SUB, rHint, DT_CENTER | DT_SINGLELINE, tr(STR_NOTGT_KEYS));
+
+    DeleteObject(fHead); DeleteObject(fSub);
+    DeleteObject(fBody); DeleteObject(fBtn); DeleteObject(fHint);
+}
+
+/* ==== Calm Left Navigation Rail + Quiet Workspace ==== */
 static void paint_sidebar_and_canvas(HDC dc, int w, int h)
 {
-    HFONT fBrand = font(20, 700), fNav = font(14, 400), fNavAct = font(14, 600);
-    HFONT fBtn = font(12, 600), fState = font(12, 400), fFoot = font(11, 400);
+    HFONT fBrand = font(17, 600), fNav = font(13, 400), fNavAct = font(13, 600);
+    HFONT fBtn = font(12, 400), fState = font(12, 600), fFoot = font(11, 400);
     int sw = S(SIDE_W);
 
-    /* Right content canvas background (#1B1B1B) and left sidebar (#151515) */
-    fill(dc, sw, 0, w - sw, h, C_BG);
     fill(dc, 0, 0, sw, h, C_SIDE);
-    fill(dc, sw - 1, 0, 1, h, C_DIV);
+    fill(dc, sw, 0, w - sw, h, C_BG);
+    fill(dc, sw, 0, 1, h, C_SHELL_EDGE);
 
-    /* Top Brand matching PSWDashboard.ps1 */
-    smooth(dc, S(18), S(20), S(30), 0, C_BLUE, C_SIDE);
-    SIZE sP; HGDIOBJ o = SelectObject(dc, fBrand); GetTextExtentPoint32W(dc, L"PSW", 3, &sP); SelectObject(dc, o);
-    text_xy(dc, fBrand, C_TEXT, S(56), S(22), S(120), L"PSW");
-    text_xy(dc, fBrand, C_BLUE, S(56) + sP.cx, S(22), S(120), L"loader");
+    /* Top Brand */
+    smooth(dc, S(16), S(20), S(24), 0, C_BLUE, C_SIDE);
+    SIZE sP; HGDIOBJ o = SelectObject(dc, fBrand);
+    GetTextExtentPoint32W(dc, L"PSW", 3, &sP); SelectObject(dc, o);
+    int bty = S(20) + (S(24) - sP.cy) / 2;
+    text_xy(dc, fBrand, C_TEXT, S(48), bty, S(80), L"PSW");
+    text_xy(dc, fBrand, C_BLUE, S(48) + sP.cx, bty, S(80), L"loader");
 
-    /* 4 clean Sidebar Navigation Items (Overview, Health, Monitor, Tools/Optionen) */
+    /* Minimal nav rail */
     const PswStrId tnames[TAB_COUNT] = { STR_TAB_OVERVIEW, STR_TAB_HEALTH, STR_TAB_MON, STR_TAB_TOOLS };
-    int ny = S(76), nh = S(38);
-    for (int i = 0; i < TAB_COUNT; i++, ny += nh) {
-        RECT rn = { 0, ny, sw - 1, ny + nh };
+    int ny = S(68), nh = S(34);
+    for (int i = 0; i < TAB_COUNT; i++) {
+        if (i == 3) {
+            fill(dc, S(16), ny + S(6), sw - S(32), 1, C_DIV);
+            ny += S(15);
+        }
+        RECT rn = { S(10), ny, sw - S(10), ny + nh };
         gRcTabs[i] = rn;
         int act = ((int)gTab == i), hov = (gHoverId == (400 + i));
         COLORREF rbg = act ? C_NAV_ACT : (hov ? C_NAV_HOV : C_SIDE);
-        if (act || hov) fill_r(dc, rn, rbg);
-        if (act) fill(dc, 0, ny, S(3), nh, C_BLUE);
-        text_xy(dc, act ? fNavAct : fNav, act ? RGB(0xFF, 0xFF, 0xFF) : C_NAV_TXT,
-                S(18), ny + S(9), sw - S(36), tr(tnames[i]));
+        if (act || hov) draw_round_rect_thick(dc, rn, 6, rbg, rbg, 0);
+        if (act) {
+            RECT rInd = { rn.left + S(2), rn.top + S(9), rn.left + S(5), rn.bottom - S(9) };
+            draw_round_rect_thick(dc, rInd, 2, C_BLUE, C_BLUE, 0);
+        }
+        COLORREF ic = act ? C_TEXT : (hov ? C_BODY : C_CAP);
+        draw_nav_icon(dc, rn.left + S(13), rn.top + S(10), S(14), i, ic, rbg);
+        text_xy(dc, act ? fNavAct : fNav, act ? C_TEXT : C_NAV_TXT,
+                rn.left + S(35), rn.top + S(8), (rn.right - rn.left) - S(46), tr(tnames[i]));
         if (i == TAB_MON && gMon.active) {
             COLORREF mc = (gMon.state == 4) ? C_BAD : (gMon.state == 3) ? C_WARN : C_OK;
-            smooth(dc, sw - S(26), ny + S(15), S(7), 1, mc, rbg);
+            smooth(dc, rn.right - S(16), rn.top + S(14), S(6), 1, mc, rbg);
         }
+        ny += nh + S(4);
     }
 
-    /* Bottom controls matching PSWDashboard.ps1: Compact view button + 8x8 status square + 2-line version */
-    gRcCompactBtn.left = S(18); gRcCompactBtn.right = sw - S(18);
-    gRcCompactBtn.top = h - S(104); gRcCompactBtn.bottom = h - S(74);
-    draw_round_rect(dc, gRcCompactBtn, 10, gHoverId == 301 ? C_BTN_HOV : C_BTN, C_BTN_BDR);
-    text_box(dc, fBtn, C_TEXT, gRcCompactBtn, DT_CENTER | DT_VCENTER | DT_SINGLELINE, tr(STR_COMPACT_BTN));
-
+    /* Quiet footer */
+    fill(dc, S(16), h - S(102), sw - S(32), 1, C_DIV);
+    int fy = h - S(89);
     COLORREF scol; const wchar_t *stxt;
     compute_overall_health(&scol, &stxt);
-    fill(dc, S(18), h - S(58), S(8), S(8), scol);
-    text_xy(dc, fState, RGB(0xC9, 0xC9, 0xC4), S(34), h - S(62), sw - S(42), stxt);
+    smooth(dc, S(16), fy + S(5), S(7), 1, scol, C_SIDE);
+    text_xy(dc, fState, C_BODY, S(29), fy + S(1), sw - S(42), stxt);
 
-    wchar_t fw[48] = L"WinPE", fsub[64];
-    extract_fw_short(gSys.bios, fw, 48);
-    swprintf(fsub, 64, L"Firmware %ls", fw);
-    text_xy(dc, fFoot, C_MUTED, S(18), h - S(40), sw - S(26), PSW_UI_VERSION);
-    text_xy(dc, fFoot, C_MUTED, S(18), h - S(24), sw - S(26), fsub);
+    wchar_t fw[32] = L"", fsub[64];
+    extract_fw_short(gSys.bios, fw, 32);
+    if (fw[0] && wcscmp(fw, L"-")) swprintf(fsub, 64, L"%ls  \x00B7  %ls", PSW_UI_VERSION, fw);
+    else lstrcpynW(fsub, PSW_UI_VERSION, 64);
+    text_xy(dc, fFoot, C_MUTED, S(16), fy + S(21), sw - S(28), fsub);
+
+    gRcCompactBtn.left = S(14); gRcCompactBtn.right = sw - S(14);
+    gRcCompactBtn.top = h - S(42); gRcCompactBtn.bottom = h - S(14);
+    draw_round_rect(dc, gRcCompactBtn, 6, gHoverId == 301 ? C_BTN_HOV : C_BTN, C_BTN_BDR);
+    text_box(dc, fBtn, C_BODY, gRcCompactBtn, DT_CENTER | DT_VCENTER | DT_SINGLELINE, tr(STR_COMPACT_BTN));
 
     DeleteObject(fBrand); DeleteObject(fNav); DeleteObject(fNavAct);
     DeleteObject(fBtn); DeleteObject(fState); DeleteObject(fFoot);
@@ -584,198 +821,149 @@ static void paint_sidebar_and_canvas(HDC dc, int w, int h)
 
 static void paint_tab_overview(HDC dc, int w, int h)
 {
-    HFONT fHead = font(24, 600), fCap = font(11, 600), fFVal = font(15, 600);
-    HFONT fBld = font(13, 600), fTxt = font(13, 400), fSub = font(12, 400), fMin = font(11, 400);
+    HFONT fHead = font(21, 600), fSec = font(13, 600), fBld = font(13, 600);
+    HFONT fTxt = font(13, 400), fSub = font(12, 400), fMin = font(11, 400);
     int x = S(SIDE_W) + S(26), cw = w - x - S(26);
     gHasStatusLink = 1;
 
-    /* Header row: Overview + right-aligned StatusBanner */
-    text_xy(dc, fHead, C_TEXT, x, S(22), S(240), tr(STR_TAB_OVERVIEW));
+    /* Quiet header */
+    text_xy(dc, fHead, C_TEXT, x, S(20), S(240), tr(STR_TAB_OVERVIEW));
     COLORREF scol; const wchar_t *stxt;
     compute_overall_health(&scol, &stxt);
-    int sx = w - S(26) - S(220);
-    fill(dc, sx, S(34), S(8), S(8), scol);
-    text_xy(dc, fTxt, C_TEXT, sx + S(16), S(29), S(130), stxt);
-    gRcStatusLink.left = w - S(26) - S(68); gRcStatusLink.right = w - S(26);
-    gRcStatusLink.top = S(26); gRcStatusLink.bottom = S(50);
-    text_right(dc, fTxt, C_BLUE, gRcStatusLink.left, S(29), S(68), tr(STR_TAB_HEALTH));
+    int rx = w - S(26);
+    gRcStatusLink.left = rx - S(130); gRcStatusLink.right = rx;
+    gRcStatusLink.top = S(20); gRcStatusLink.bottom = S(46);
+    text_right(dc, fSub, gHoverId == (400 + TAB_HEALTH) ? C_TEXT : C_BODY, rx - S(118), S(25), S(118), stxt);
+    smooth(dc, rx - S(128), S(30), S(7), 1, scol, C_BG);
 
-    /* Unified 4-column Facts strip matching PageOverview (3-line hierarchy: cap / value / muted sub) */
-    RECT rF = { x, S(68), x + cw, S(138) };
-    draw_round_rect(dc, rF, 10, C_CARD, C_EDGE);
-    wchar_t fw[32], fwSub[48], sver[48], gpuClean[48], conSub[48], setVal[48], setSub[64], rm[48], rmSub[48];
-    extract_fw_short(gSys.bios, fw, 32);
-    swprintf(fwSub, 48, L"%ls %ls", tr(STR_LBL_FIRMWARE), fw);
-    extract_short_ver(PSW_UI_VERSION, sver, 48);
-    format_gpu_clean(gpuClean, 48);
-    if (!gSys.loaded && !gSys.gpu[0]) lstrcpynW(conSub, L"AMD Zen 2", 48);
-    else swprintf(conSub, 48, L"AMD Zen 2  \x00B7  %ls", (gSys.is_pro || wcsstr(gSys.gpu, L"Viola") || wcsstr(gSys.gpu, L"13DA") || wcsstr(gSys.gpu, L"13DC")) ? L"Viola" : L"Oberon");
+    /* Single calm status banner */
+    RECT rSt = { x, S(60), x + cw, S(114) };
+    draw_round_rect(dc, rSt, 8, C_CARD, C_EDGE);
+    wchar_t mainMsg[200] = L"";
+    int msgKind = 2; /* 1=dot, 2=check, 3=warn */
+    COLORREF msgCol = C_OK;
     if (gInstalling || gMon.active) {
-        lstrcpynW(setVal, tr(STR_STATUS_INST), 48);
-        swprintf(setSub, 64, L"%.1f GB  \x00B7  %.0f MB/s", (double)gMon.written_bytes / (1024.0 * 1024.0 * 1024.0), gMon.inst_mbs > 0.5 ? gMon.inst_mbs : gMon.avg_mbs);
+        swprintf(mainMsg, 200, L"%ls  \x00B7  %.2f GB  \x00B7  %.0f MB/s  \x00B7  %02d:%02d",
+                 tr(STR_INSTALL_HEAD),
+                 (double)gMon.written_bytes / (1024.0 * 1024.0 * 1024.0),
+                 gMon.inst_mbs > 0.5 ? gMon.inst_mbs : gMon.avg_mbs,
+                 gMon.elapsed_sec / 60, gMon.elapsed_sec % 60);
+        msgKind = gMon.state == 4 ? 3 : 1;
+        msgCol = gMon.state == 4 ? C_BAD : (gMon.state == 3 ? C_WARN : C_BLUE);
+    } else if (gWarn) {
+        const wchar_t *wm = NULL;
+        for (int i = gLines - 1; i >= 0; i--) {
+            if (gLine[i].kind == L'W' && gLine[i].text[0]) { wm = tr_step(gLine[i].text); break; }
+        }
+        lstrcpynW(mainMsg, wm ? wm : tr(STR_FOOT_WARN), 200);
+        msgKind = 3; msgCol = C_WARN;
     } else if (gDone || gEnded) {
-        lstrcpynW(setVal, tr(STR_STATUS_READY), 48);
-        lstrcpynW(setSub, tr(STR_SUB_SETUP), 64);
+        lstrcpynW(mainMsg, tr(STR_FOOT_READY), 200);
+        msgKind = 2; msgCol = C_OK;
     } else {
-        lstrcpynW(setVal, tr(STR_STATUS_PREP), 48);
-        lstrcpynW(setSub, L"WinPE", 64);
+        const wchar_t *sm = NULL;
+        for (int i = gLines - 1; i >= 0; i--) {
+            if (gLine[i].text[0]) { sm = tr_step(gLine[i].text); break; }
+        }
+        lstrcpynW(mainMsg, sm ? sm : tr(STR_FOOT_WAIT), 200);
+        msgKind = 1; msgCol = C_BLUE;
     }
-    if (gSys.ram_tot > 0) {
-        swprintf(rm, 48, L"%.1f GB", (double)gSys.ram_tot / 1024.0);
-        swprintf(rmSub, 48, L"%.1f GB %ls", (double)gSys.ram_free / 1024.0, tr(STR_SUB_FREE));
-    } else {
-        wcscpy(rm, L"-"); wcscpy(rmSub, L"WinPE");
-    }
-
-    const PswStrId fcaps[4] = { STR_FACT_CONSOLE, STR_FACT_PSWLOADER, STR_FACT_SETUP, STR_FACT_RAM };
-    const wchar_t *conVal = gSys.model[0] ? gSys.model : (gSys.loaded ? (gSys.is_pro ? L"PlayStation 5 Pro" : L"PlayStation 5") : L"...");
-    const wchar_t *fvals[4] = { conVal, sver, setVal, rm };
-    const wchar_t *fsubs[4] = { conSub, fwSub, setSub, rmSub };
-    int fwcol = cw / 4;
-    for (int i = 0; i < 4; i++) {
-        int fx = x + i * fwcol;
-        if (i > 0) fill(dc, fx, rF.top + S(12), 1, S(44), C_DIV);
-        text_xy(dc, fCap,  C_CAP,  fx + S(14), rF.top + S(10), fwcol - S(20), tr(fcaps[i]));
-        text_xy(dc, fFVal, C_TEXT, fx + S(14), rF.top + S(27), fwcol - S(20), fvals[i]);
-        text_xy(dc, fMin,  C_MUTED,fx + S(14), rF.top + S(47), fwcol - S(20), fsubs[i]);
-    }
-
-    /* Slim Setup Preparation Strip (compact 2x2 step grid or single install banner with Monitor › link) */
-    RECT rP = { x, S(150), x + cw, S(226) };
-    draw_round_rect(dc, rP, 10, C_CARD, C_EDGE);
-    text_xy(dc, fCap, C_CAP, x + S(16), rP.top + S(10), cw - S(140), tr(STR_PREP_CARD));
+    smooth(dc, x + S(16), rSt.top + S(21), msgKind == 1 ? S(8) : S(12), msgKind, msgCol, C_CARD);
     if (gInstalling || gMon.active) {
-        int sy = rP.top + S(36);
-        smooth(dc, x + S(16), sy + S(3), S(12), gWarn ? 3 : 2, gWarn ? C_WARN : C_OK, C_CARD);
-        text_xy(dc, fBld, C_TEXT, x + S(35), sy, cw - S(220), tr(STR_INSTALL_HEAD));
-        gRcOverviewMon.right = x + cw - S(16); gRcOverviewMon.left = gRcOverviewMon.right - S(170);
-        gRcOverviewMon.top = rP.top + S(32); gRcOverviewMon.bottom = rP.top + S(58);
+        text_xy(dc, fBld, C_TEXT, x + S(36), rSt.top + S(17), cw - S(170), mainMsg);
+        gRcOverviewMon.right = x + cw - S(16); gRcOverviewMon.left = gRcOverviewMon.right - S(120);
+        gRcOverviewMon.top = rSt.top + S(14); gRcOverviewMon.bottom = rSt.bottom - S(14);
         gHasOverviewMon = 1;
-        text_right(dc, fTxt, C_BLUE, gRcOverviewMon.left, sy, S(170), tr(STR_CHK_MON_ACT));
+        text_right(dc, fSub, C_BLUE_LIGHT, gRcOverviewMon.left, rSt.top + S(18), S(120), tr(STR_ZIP_OPEN_MON));
     } else {
-        int start_idx = gLines > 4 ? gLines - 4 : 0;
-        int half_w = (cw - S(40)) / 2;
-        for (int n = 0; start_idx + n < gLines && n < 4; n++) {
-            int i = start_idx + n;
-            int col = n / 2, row = n % 2;
-            int sxp = x + S(16) + col * (half_w + S(16));
-            int syp = rP.top + S(30) + row * S(21);
-            int last = (i == gLines - 1), k = gLine[i].kind;
-            const wchar_t *msg = tr_step(gLine[i].text);
-            if (k == L'W') {
-                smooth(dc, sxp, syp + S(3), S(11), 3, C_WARN, C_CARD);
-                text_xy(dc, fMin, C_BODY, sxp + S(18), syp, half_w - S(20), msg);
-            } else if (k == L'D' || !last || gDone || gEnded) {
-                smooth(dc, sxp, syp + S(3), S(11), 2, C_OK, C_CARD);
-                text_xy(dc, fMin, k == L'D' ? C_TEXT : C_SUB, sxp + S(18), syp, half_w - S(20), msg);
-            } else {
-                smooth(dc, sxp + S(2), syp + S(5), S(7), 1, C_BLUE, C_CARD);
-                text_xy(dc, fMin, C_TEXT, sxp + S(18), syp, half_w - S(20), msg);
-            }
-        }
+        text_xy(dc, fTxt, C_TEXT, x + S(36), rSt.top + S(17), cw - S(52), mainMsg);
     }
 
-    /* Bottom 2-Column Split matching PageOverview (Left: HARDWARE, Right: SPEICHER) */
-    int botY = S(238), botB = h - S(22);
-    int hwW = (cw - S(12)) * 46 / 100;
-    RECT rH = { x, botY, x + hwW, botB };
-    RECT rS = { x + hwW + S(12), botY, x + cw, botB };
-    draw_round_rect(dc, rH, 10, C_CARD, C_EDGE);
-    draw_round_rect(dc, rS, 10, C_CARD, C_EDGE);
+    /* Drives card (clean list, no colorful pills) */
+    RECT rD = { x, S(126), x + cw, S(364) };
+    draw_round_rect(dc, rD, 8, C_CARD, C_EDGE);
+    text_xy(dc, fSec, C_BODY, rD.left + S(18), rD.top + S(12), cw - S(36), tr(STR_STORAGE_CAP));
 
-    /* Left Card: HARDWARE */
-    text_xy(dc, fCap, C_CAP, rH.left + S(16), rH.top + S(12), hwW - S(32), tr(STR_HW_CAP));
-    wchar_t usbm2[96];
-    const wchar_t *xhciLbl = gSys.loaded ? (gSys.xhci_1msi ? L"xHCI 1 MSI" : (gSys.xhci[0] ? gSys.xhci : L"xHCI")) : L"xHCI ...";
-    if (gSys.nvme_present) swprintf(usbm2, 96, L"%ls  \x00B7  M.2", xhciLbl);
-    else lstrcpynW(usbm2, xhciLbl, 96);
-    const wchar_t *cpuVal = gSys.cpu[0] ? gSys.cpu : (gSys.is_pro ? L"AMD Zen 2 (PS5 Pro Custom)" : L"AMD Zen 2 (PS5 Custom)");
-    const wchar_t *h_keys[5] = { tr(STR_LBL_CPU), tr(STR_LBL_GPU), tr(STR_LBL_USBM2), tr(STR_LBL_NET), tr(STR_LBL_SECURITY) };
-    const wchar_t *h_vals[4] = {
-        cpuVal,
-        gpuClean,
-        usbm2,
-        gSys.net[0] ? gSys.net : L"-"
-    };
-    int rowStep = (botB - rH.top - S(46)) / 5;
-    for (int i = 0; i < 5; i++) {
-        int ry = rH.top + S(42) + i * rowStep;
-        if (i > 0) fill(dc, rH.left + S(16), ry - S(11), hwW - S(32), 1, C_DIV);
-        text_xy(dc, fSub, C_CAP, rH.left + S(16), ry, S(86), h_keys[i]);
-        if (i < 4) {
-            text_xy(dc, fSub, C_BODY, rH.left + S(104), ry, hwW - S(120), h_vals[i]);
-        } else {
-            int dx = rH.left + S(104);
-            smooth(dc, dx, ry + S(4), S(8), 1, gSys.cks ? C_OK : C_WARN, C_CARD);
-            text_xy(dc, fSub, C_BODY, dx + S(14), ry, S(78), L"CKS 2026");
-            smooth(dc, dx + S(88), ry + S(4), S(8), 1, gSys.testsigning ? C_OK : C_WARN, C_CARD);
-            text_xy(dc, fSub, C_BODY, dx + S(102), ry, S(68), L"WinPE");
-        }
-    }
-
-    /* Right Card: STORAGE (clean monochrome rows + speed pills matching dash_overview_de.png) */
-    text_xy(dc, fCap, C_CAP, rS.left + S(16), rS.top + S(12), (rS.right - rS.left) - S(32), tr(STR_STORAGE_CAP));
-    int swCard = rS.right - rS.left;
     if (gDriveCount <= 0) {
-        text_xy(dc, fTxt, C_SUB, rS.left + S(16), rS.top + S(48), swCard - S(32), tr(STR_NO_DRIVES));
+        text_xy(dc, fSub, C_SUB, rD.left + S(18), rD.top + S(44), cw - S(36), tr(STR_NO_DRIVES));
     } else {
         int shown = gDriveCount > 3 ? 3 : gDriveCount;
-        int dStep = (botB - rS.top - S(44)) / 3;
+        int dStep = (rD.bottom - rD.top - S(42)) / 3;
         for (int i = 0; i < shown; i++) {
-            int dy = rS.top + S(42) + i * dStep;
+            int dy = rD.top + S(40) + i * dStep;
             PswDriveInfo *d = &gDrives[i];
-            if (i > 0) fill(dc, rS.left + S(16), dy - S(10), swCard - S(32), 1, C_DIV);
+            if (i > 0) fill(dc, rD.left + S(18), dy - S(8), cw - S(36), 1, C_DIV);
             COLORREF vc = (d->verdict_lvl == 2) ? C_BAD : (d->verdict_lvl == 1) ? C_WARN : C_OK;
-            smooth(dc, rS.left + S(16), dy + S(4), S(8), 1, vc, C_CARD);
+            smooth(dc, rD.left + S(18), dy + S(5), S(7), 1, vc, C_CARD);
 
-            wchar_t szStr[24], ploc[64], subInfo[96], rpill[24], wpill[24], wmsg[180];
+            wchar_t szStr[24], ploc[64], subInfo[128], spd[48], wmsg[180];
             swprintf(szStr, 24, L"%d GB", d->size_gb);
             tr_port_label(d->plabel, ploc, 64);
             const wchar_t *rlbl = !_wcsicmp(d->role, L"install") ? tr(STR_ROLE_INSTALL)
                                 : !_wcsicmp(d->role, L"target")  ? tr(STR_ROLE_TARGET) : tr(STR_ROLE_OTHER);
-            swprintf(subInfo, 96, L"%ls  \x00B7  %ls", ploc, rlbl);
-            text_xy(dc, fBld, C_TEXT, rS.left + S(32), dy, swCard - S(112), d->model);
-            text_right(dc, fMin, C_SUB, rS.right - S(78), dy + S(1), S(62), szStr);
+            swprintf(subInfo, 128, L"%ls  \x00B7  %ls", ploc, rlbl);
+            if (d->write_mbs > 0) swprintf(spd, 48, L"%d / %d MB/s", d->read_mbs, d->write_mbs);
+            else swprintf(spd, 48, L"%d MB/s", d->read_mbs);
 
-            int pr = rS.right - S(16);
-            if (d->write_mbs > 0) {
-                swprintf(wpill, 24, L"\x2191 %d MB/s", d->write_mbs);
-                pr = draw_speed_pill(dc, fMin, pr, dy + S(23), wpill, C_PILL_WR_BG, C_PILL_WR_FG);
-            }
-            swprintf(rpill, 24, L"\x2193 %d MB/s", d->read_mbs);
-            pr = draw_speed_pill(dc, fMin, pr, dy + S(23), rpill, C_PILL_RD_BG, C_PILL_RD_FG);
-            text_xy(dc, fMin, C_SUB, rS.left + S(32), dy + S(25), pr - (rS.left + S(32)) - S(4), subInfo);
+            text_xy(dc, fBld, C_TEXT, rD.left + S(33), dy, cw - S(130), d->model);
+            text_right(dc, fSub, C_SUB, rD.right - S(96), dy + S(1), S(78), szStr);
+            text_xy(dc, fMin, C_SUB, rD.left + S(33), dy + S(19), cw - S(160), subInfo);
+            text_right(dc, fMin, C_MUTED, rD.right - S(138), dy + S(19), S(120), spd);
 
             if (d->verdict_lvl > 0) {
                 format_drive_verdict(d->role, ploc, d->vcode, d->read_mbs, d->write_mbs, wmsg, 180);
-                text_xy(dc, fMin, d->verdict_lvl == 2 ? C_BAD : C_WARN, rS.left + S(32), dy + S(47), swCard - S(48), wmsg);
+                text_xy(dc, fMin, d->verdict_lvl == 2 ? C_BAD : C_WARN, rD.left + S(33), dy + S(36), cw - S(52), wmsg);
             }
         }
     }
 
-    DeleteObject(fHead); DeleteObject(fCap); DeleteObject(fFVal);
-    DeleteObject(fBld); DeleteObject(fTxt); DeleteObject(fSub); DeleteObject(fMin);
+    /* Compact System card */
+    RECT rH = { x, S(376), x + cw, h - S(20) };
+    draw_round_rect(dc, rH, 8, C_CARD, C_EDGE);
+    text_xy(dc, fSec, C_BODY, rH.left + S(18), rH.top + S(12), cw - S(36), tr(STR_HW_CAP));
+
+    wchar_t gpuClean[48], fw[32], ramStr[48], usbm2[96];
+    format_gpu_clean(gpuClean, 48);
+    extract_fw_short(gSys.bios, fw, 32);
+    if (gSys.ram_tot > 0) swprintf(ramStr, 48, L"%.1f GB (%.1f GB %ls)", (double)gSys.ram_tot / 1024.0, (double)gSys.ram_free / 1024.0, tr(STR_SUB_FREE));
+    else wcscpy(ramStr, L"-");
+    const wchar_t *xhciLbl = gSys.loaded ? (gSys.xhci_1msi ? L"xHCI OK" : tr(STR_VAL_CHECK_MSI)) : L"...";
+    if (gSys.nvme_present) swprintf(usbm2, 96, L"%ls  \x00B7  M.2 NVMe", xhciLbl);
+    else lstrcpynW(usbm2, xhciLbl, 96);
+
+    const wchar_t *conVal = gSys.model[0] ? gSys.model : (gSys.loaded ? (gSys.is_pro ? L"PlayStation 5 Pro" : L"PlayStation 5") : L"...");
+    int half = (cw - S(48)) / 2;
+    int lx = rH.left + S(18), rx2 = lx + half + S(16);
+    int r1 = rH.top + S(40), r2 = rH.top + S(71), r3 = rH.top + S(102);
+
+    text_xy(dc, fMin, C_SUB, lx, r1, S(74), tr(STR_FACT_CONSOLE));
+    text_xy(dc, fSub, C_TEXT, lx + S(78), r1, half - S(78), conVal);
+    text_xy(dc, fMin, C_SUB, rx2, r1, S(74), tr(STR_FACT_RAM));
+    text_xy(dc, fSub, C_BODY, rx2 + S(78), r1, half - S(78), ramStr);
+
+    fill(dc, rH.left + S(18), r2 - S(7), cw - S(36), 1, C_DIV);
+    text_xy(dc, fMin, C_SUB, lx, r2, S(74), tr(STR_LBL_GPU));
+    text_xy(dc, fSub, C_BODY, lx + S(78), r2, half - S(78), gpuClean);
+    text_xy(dc, fMin, C_SUB, rx2, r2, S(74), tr(STR_LBL_USBM2));
+    text_xy(dc, fSub, C_BODY, rx2 + S(78), r2, half - S(78), usbm2);
+
+    fill(dc, rH.left + S(18), r3 - S(7), cw - S(36), 1, C_DIV);
+    text_xy(dc, fMin, C_SUB, lx, r3, S(74), tr(STR_LBL_NET));
+    text_xy(dc, fSub, C_BODY, lx + S(78), r3, half - S(78), gSys.net[0] ? gSys.net : L"-");
+    text_xy(dc, fMin, C_SUB, rx2, r3, S(74), tr(STR_LBL_SECURITY));
+    smooth(dc, rx2 + S(78), r3 + S(4), S(7), 1, gSys.cks ? C_OK : C_WARN, C_CARD);
+    text_xy(dc, fSub, C_BODY, rx2 + S(90), r3, half - S(92), gSys.cks ? L"CKS 2026" : tr(STR_VAL_MISSING));
+
+    DeleteObject(fHead); DeleteObject(fSec); DeleteObject(fBld);
+    DeleteObject(fTxt); DeleteObject(fSub); DeleteObject(fMin);
 }
 
 static void paint_tab_health(HDC dc, int w, int h)
 {
-    HFONT fHead = font(24, 600), fCap = font(11, 600), fBld = font(13, 600), fTxt = font(12, 400), fBtn = font(13, 600);
+    HFONT fHead = font(21, 600), fSec = font(13, 600), fBld = font(13, 600), fTxt = font(12, 400);
     int x = S(SIDE_W) + S(26), cw = w - x - S(26);
 
-    text_xy(dc, fHead, C_TEXT, x, S(22), S(240), tr(STR_TAB_HEALTH));
-
-    /* Top-right buttons matching PageHealth (Monitor secondary + Create zip primary) */
-    gHasHealthZip = (gVolCount > 0 && !gZipBusy);
-    gRcHealthZip.right = x + cw; gRcHealthZip.left = gRcHealthZip.right - S(140);
-    gRcHealthZip.top = S(22); gRcHealthZip.bottom = S(54);
-    draw_round_rect(dc, gRcHealthZip, 10, gZipBusy ? C_BTN : (gHoverId == 501 ? C_BLUE_H : C_BLUE), C_BLUE);
-    text_box(dc, fBtn, RGB(0xFF, 0xFF, 0xFF), gRcHealthZip, DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-             gZipBusy ? L"..." : tr(STR_ZIP_BTN_SHORT));
-
-    RECT rMonBtn = { gRcHealthZip.left - S(116), S(22), gRcHealthZip.left - S(10), S(54) };
-    gRcHealthMon = rMonBtn; gHasHealthMon = 1;
-    draw_round_rect(dc, rMonBtn, 10, gHoverId == 502 ? C_BTN_HOV : C_BTN, C_BTN_BDR);
-    text_box(dc, fBtn, C_TEXT, rMonBtn, DT_CENTER | DT_VCENTER | DT_SINGLELINE, tr(STR_TAB_MON));
+    text_xy(dc, fHead, C_TEXT, x, S(20), S(240), tr(STR_TAB_HEALTH));
 
     int inst_lvl = 0, tgt_lvl = 0, has_tgt = 0;
     wchar_t inst_det[96] = L"OK", tgt_det[96];
@@ -794,70 +982,70 @@ static void paint_tab_health(HDC dc, int w, int h)
     if (!has_tgt) { tgt_lvl = 1; lstrcpynW(tgt_det, tr(STR_VAL_NOT_CONN), 96); }
 
     int any_warn = (inst_lvl > 0 || tgt_lvl > 0 || !gSys.xhci_1msi || !gSys.cks || (gMon.active && gMon.state == 4));
-    text_xy(dc, fTxt, C_SUB, x, S(60), cw, tr(any_warn ? STR_HEALTH_SUB_WARN : STR_HEALTH_SUB_READY));
+    text_xy(dc, fTxt, C_SUB, x, S(52), cw, tr(any_warn ? STR_HEALTH_SUB_WARN : STR_HEALTH_SUB_READY));
 
-    RECT cMain = { x, S(90), x + cw, h - S(22) };
-    draw_round_rect(dc, cMain, 10, C_CARD, C_EDGE);
+    RECT cMain = { x, S(82), x + cw, h - S(22) };
+    draw_round_rect(dc, cMain, 8, C_CARD, C_EDGE);
 
     int cy = cMain.top + S(16);
     if (any_warn) {
-        text_xy(dc, fCap, C_CAP, x + S(18), cy, cw - S(36), tr(STR_NEEDS_ATT));
-        cy += S(24);
+        text_xy(dc, fSec, C_BODY, x + S(18), cy, cw - S(36), tr(STR_NEEDS_ATT));
+        cy += S(26);
         int shown_bad = 0;
         for (int i = 0; i < gDriveCount && shown_bad < 2; i++) {
             PswDriveInfo *d = &gDrives[i];
             if (d->verdict_lvl <= 0) continue;
             if (shown_bad > 0) fill(dc, x + S(18), cy - S(5), cw - S(36), 1, C_DIV);
             COLORREF dc_col = (d->verdict_lvl == 2) ? C_BAD : C_WARN;
-            smooth(dc, x + S(18), cy + S(4), S(9), 1, dc_col, C_CARD);
+            smooth(dc, x + S(18), cy + S(4), S(8), 1, dc_col, C_CARD);
             wchar_t msg[180], ploc[64];
             tr_port_label(d->plabel, ploc, 64);
             format_drive_verdict(d->role, ploc, d->vcode, d->read_mbs, d->write_mbs, msg, 180);
-            text_xy(dc, fBld, C_TEXT, x + S(36), cy, S(165), !_wcsicmp(d->role, L"install") ? tr(STR_CHK_INST_DRV) : tr(STR_CHK_TGT_DRV));
-            text_xy(dc, fTxt, C_BODY, x + S(204), cy, cw - S(222), msg);
-            cy += S(30); shown_bad++;
+            text_xy(dc, fBld, C_TEXT, x + S(34), cy, S(145), !_wcsicmp(d->role, L"install") ? tr(STR_CHK_INST_DRV) : tr(STR_CHK_TGT_DRV));
+            text_xy(dc, fTxt, C_BODY, x + S(184), cy, cw - S(202), msg);
+            cy += S(28); shown_bad++;
         }
         cy += S(10);
     }
 
     int cardW = (cw - S(48)) / 2, cardH = S(196);
-    if (cy + cardH > cMain.bottom - S(34)) cardH = cMain.bottom - cy - S(34);
+    if (cy + cardH > cMain.bottom - S(18)) cardH = cMain.bottom - cy - S(18);
     RECT gL = { x + S(18), cy, x + S(18) + cardW, cy + cardH };
     RECT gR = { gL.right + S(12), cy, gL.right + S(12) + cardW, cy + cardH };
-    draw_round_rect(dc, gL, 10, C_SUBCARD, C_EDGE);
-    draw_round_rect(dc, gR, 10, C_SUBCARD, C_EDGE);
+    draw_round_rect(dc, gL, 8, C_SUBCARD, C_EDGE);
+    draw_round_rect(dc, gR, 8, C_SUBCARD, C_EDGE);
 
     int sysOk = 1 + (gSys.xhci_1msi ? 1 : 0) + (gSys.cks ? 1 : 0);
     wchar_t sysCnt[24]; swprintf(sysCnt, 24, L"%d/3 OK", sysOk);
-    text_xy(dc, fCap, C_CAP, gL.left + S(14), gL.top + S(12), S(160), tr(STR_GRP_SYSBOOT));
-    text_right(dc, fCap, sysOk == 3 ? C_OK : C_WARN, gL.right - S(94), gL.top + S(12), S(80), sysCnt);
+    text_xy(dc, fSec, C_BODY, gL.left + S(14), gL.top + S(12), S(140), tr(STR_GRP_SYSBOOT));
+    text_right(dc, fTxt, sysOk == 3 ? C_OK : C_WARN, gL.right - S(84), gL.top + S(13), S(70), sysCnt);
     wchar_t fwShort[32]; extract_fw_short(gSys.bios, fwShort, 32);
     struct { const wchar_t *n; const wchar_t *d; int lvl; } lrows[3] = {
         { tr(STR_CHK_FW),   fwShort[0] ? fwShort : L"PSWloader UEFI", 0 },
-        { tr(STR_CHK_XHCI), gSys.xhci_1msi ? L"1 MSI / CPU 0" : tr(STR_VAL_CHECK_MSI), gSys.xhci_1msi ? 0 : 1 },
-        { tr(STR_CHK_CKS),  gSys.cks ? L"PS5-CKS-2026" : tr(STR_VAL_MISSING), gSys.cks ? 0 : 1 }
+        { tr(STR_CHK_XHCI), gSys.xhci_1msi ? L"OK (1 MSI)" : tr(STR_VAL_CHECK_MSI), gSys.xhci_1msi ? 0 : 1 },
+        { tr(STR_CHK_CKS),  gSys.cks ? L"CKS 2026" : tr(STR_VAL_MISSING), gSys.cks ? 0 : 1 }
     };
-    for (int i = 0, ry = gL.top + S(42); i < 3; i++, ry += S(48)) {
+    for (int i = 0, ry = gL.top + S(44); i < 3; i++, ry += S(48)) {
         COLORREF cc = (lrows[i].lvl == 2) ? C_BAD : (lrows[i].lvl == 1) ? C_WARN : C_OK;
-        smooth(dc, gL.left + S(14), ry + S(5), S(8), 1, cc, C_SUBCARD);
-        text_xy(dc, fBld, C_BODY, gL.left + S(30), ry, cardW - S(44), lrows[i].n);
-        text_xy(dc, fTxt, C_SUB,  gL.left + S(30), ry + S(19), cardW - S(44), lrows[i].d);
+        smooth(dc, gL.left + S(14), ry + S(5), S(7), 1, cc, C_SUBCARD);
+        text_xy(dc, fBld, C_TEXT, gL.left + S(29), ry, cardW - S(42), lrows[i].n);
+        text_xy(dc, fTxt, C_SUB,  gL.left + S(29), ry + S(19), cardW - S(42), lrows[i].d);
     }
 
     int drvOk = (inst_lvl == 0 ? 1 : 0) + (tgt_lvl == 0 ? 1 : 0) + ((gMon.active && gMon.state == 4) ? 0 : 1);
     wchar_t drvCnt[24]; swprintf(drvCnt, 24, L"%d/3 OK", drvOk);
-    text_xy(dc, fCap, C_CAP, gR.left + S(14), gR.top + S(12), S(160), tr(STR_GRP_STORAGE));
-    text_right(dc, fCap, drvOk == 3 ? C_OK : (inst_lvl == 2 || tgt_lvl == 2 ? C_BAD : C_WARN), gR.right - S(94), gR.top + S(12), S(80), drvCnt);
+    text_xy(dc, fSec, C_BODY, gR.left + S(14), gR.top + S(12), S(140), tr(STR_GRP_STORAGE));
+    text_right(dc, fTxt, drvOk == 3 ? C_OK : (inst_lvl == 2 || tgt_lvl == 2 ? C_BAD : C_WARN), gR.right - S(84), gR.top + S(13), S(70), drvCnt);
     struct { const wchar_t *n; const wchar_t *d; int lvl; } rrows[3] = {
         { tr(STR_CHK_INST_DRV), inst_det, inst_lvl },
         { tr(STR_CHK_TGT_DRV),  tgt_det,  tgt_lvl },
-        { tr(STR_CHK_MON_ACT),  gMon.active ? tr(STR_MON_ACTIVE) : tr(STR_TAB_MON), gMon.active && gMon.state == 4 ? 2 : 0 }
+        { tr(STR_CHK_MON_ACT),  gMon.active ? tr(STR_MON_ACTIVE) : tr(STR_MON_WAIT_LOG), gMon.active && gMon.state == 4 ? 2 : 0 }
     };
-    for (int i = 0, ry = gR.top + S(42); i < 3; i++, ry += S(48)) {
+    for (int i = 0, ry = gR.top + S(44); i < 3; i++, ry += S(48)) {
         COLORREF cc = (rrows[i].lvl == 2) ? C_BAD : (rrows[i].lvl == 1) ? C_WARN : C_OK;
-        smooth(dc, gR.left + S(14), ry + S(5), S(8), 1, cc, C_SUBCARD);
-        text_xy(dc, fBld, i == 2 ? C_BLUE : C_BODY, gR.left + S(30), ry, cardW - S(44), rrows[i].n);
-        text_xy(dc, fTxt, C_SUB,  gR.left + S(30), ry + S(19), cardW - S(44), rrows[i].d);
+        smooth(dc, gR.left + S(14), ry + S(5), S(7), 1, cc, C_SUBCARD);
+        text_xy(dc, fBld, i == 2 ? C_BLUE_LIGHT : C_TEXT, gR.left + S(29), ry, cardW - S(42), rrows[i].n);
+        text_xy(dc, fTxt, C_SUB,  gR.left + S(29), ry + S(19), cardW - S(42), rrows[i].d);
         if (i == 2) {
             gRcHealthAct.left = gR.left + S(14); gRcHealthAct.top = ry;
             gRcHealthAct.right = gR.right - S(14); gRcHealthAct.bottom = ry + S(38);
@@ -865,50 +1053,39 @@ static void paint_tab_health(HDC dc, int w, int h)
         }
     }
 
-    if (gZipStatus[0]) {
-        text_xy(dc, fTxt, gZipOk == 0 ? C_BAD : C_SUB, x + S(18), cMain.bottom - S(28), cw - S(36), gZipStatus);
-    }
-
-    DeleteObject(fHead); DeleteObject(fCap); DeleteObject(fBld); DeleteObject(fTxt); DeleteObject(fBtn);
+    DeleteObject(fHead); DeleteObject(fSec); DeleteObject(fBld); DeleteObject(fTxt);
 }
 
 static void paint_tab_monitor(HDC dc, int w, int h)
 {
-    HFONT fHead = font(24, 600), fCap = font(11, 600), fFVal = font(17, 600), fBld = font(13, 600), fTxt = font(12, 400), fMin = font(11, 400);
+    HFONT fHead = font(21, 600), fSec = font(13, 600), fFVal = font(16, 600), fBld = font(13, 600), fTxt = font(12, 400), fMin = font(11, 400);
     int x = S(SIDE_W) + S(26), cw = w - x - S(26);
     gHasMonZip = 0;
 
-    text_xy(dc, fHead, C_TEXT, x, S(22), S(200), tr(STR_TAB_MON));
+    text_xy(dc, fHead, C_TEXT, x, S(20), S(240), tr(STR_TAB_MON));
 
     if (!gMon.active) {
-        RECT c1 = { x, S(68), x + cw, S(168) };
-        draw_round_rect(dc, c1, 10, C_CARD, C_EDGE);
-        fill(dc, x + S(18), c1.top + S(22), S(8), S(8), C_BLUE);
-        text_xy(dc, fBld, C_TEXT, x + S(34), c1.top + S(17), cw - S(52), tr(STR_MON_WAIT_HEAD));
-        RECT rs = { x + S(34), c1.top + S(44), x + cw - S(20), c1.bottom - S(16) };
+        RECT c1 = { x, S(64), x + cw, S(162) };
+        draw_round_rect(dc, c1, 8, C_CARD, C_EDGE);
+        smooth(dc, x + S(18), c1.top + S(21), S(8), 1, C_BLUE, C_CARD);
+        text_xy(dc, fBld, C_TEXT, x + S(34), c1.top + S(16), cw - S(52), tr(STR_MON_WAIT_HEAD));
+        RECT rs = { x + S(34), c1.top + S(42), x + cw - S(20), c1.bottom - S(14) };
         text_box(dc, fTxt, C_SUB, rs, DT_LEFT | DT_WORDBREAK, tr(STR_MON_WAIT_SUB));
-
-        RECT cL = { x, S(180), x + cw, h - S(22) };
-        draw_round_rect(dc, cL, 10, C_CARD, C_EDGE);
-        text_xy(dc, fCap, C_CAP, x + S(18), cL.top + S(14), cw - S(36), tr(STR_MON_LOG_CARD));
-        text_xy(dc, fTxt, C_MUTED, x + S(18), cL.top + S(44), cw - S(36), tr(STR_MON_WAIT_LOG));
     } else {
-        /* Calm right-aligned StatusBanner matching Overview (NO neon border around box!) */
         COLORREF stc = (gMon.state == 4) ? C_BAD : (gMon.state == 3) ? C_WARN : (gMon.state == 2) ? C_BLUE : C_OK;
         PswStrId sid = (gMon.state == 4) ? STR_MON_STALL : (gMon.state == 3) ? STR_MON_SLOW : (gMon.state == 2) ? STR_MON_FINAL : STR_MON_ACTIVE;
-        fill(dc, w - S(26) - S(320), S(34), S(8), S(8), stc);
-        text_xy(dc, fTxt, C_BODY, w - S(26) - S(304), S(29), S(304), tr(sid));
+        text_right(dc, fTxt, C_BODY, w - S(26) - S(290), S(26), S(290), tr(sid));
+        smooth(dc, w - S(26) - S(302), S(31), S(7), 1, stc, C_BG);
         if (gMon.state == 4 && gVolCount > 0 && !gZipBusy) {
-            gRcMonZip.left = w - S(26) - S(160); gRcMonZip.top = S(68);
-            gRcMonZip.right = w - S(26); gRcMonZip.bottom = S(98);
+            gRcMonZip.left = w - S(26) - S(156); gRcMonZip.top = S(62);
+            gRcMonZip.right = w - S(26); gRcMonZip.bottom = S(92);
             gHasMonZip = 1;
-            draw_round_rect(dc, gRcMonZip, 10, C_BTN, C_BTN_BDR);
+            draw_round_rect(dc, gRcMonZip, 6, C_BTN, C_BTN_BDR);
             text_box(dc, fTxt, C_TEXT, gRcMonZip, DT_CENTER | DT_VCENTER | DT_SINGLELINE, tr(STR_ZIP_CREATE));
         }
 
-        /* Unified 4-column Facts strip matching PageOverview (clean Phase string, no raw .exe list) */
-        RECT rF = { x, S(68), x + cw, S(136) };
-        draw_round_rect(dc, rF, 10, C_CARD, C_EDGE);
+        RECT rF = { x, S(62), x + cw, S(126) };
+        draw_round_rect(dc, rF, 8, C_CARD, C_EDGE);
         wchar_t kv[4][48];
         swprintf(kv[0], 48, L"%.2f GB", (double)gMon.written_bytes / (1024.0 * 1024.0 * 1024.0));
         swprintf(kv[1], 48, L"%.0f MB/s", gMon.inst_mbs > 0.5 ? gMon.inst_mbs : gMon.avg_mbs);
@@ -918,18 +1095,17 @@ static void paint_tab_monitor(HDC dc, int w, int h)
         int fwcol = cw / 4;
         for (int i = 0; i < 4; i++) {
             int fx = x + i * fwcol;
-            if (i > 0) fill(dc, fx, rF.top + S(12), 1, S(44), C_DIV);
-            text_xy(dc, fCap, C_CAP, fx + S(14), rF.top + S(11), fwcol - S(20), tr(kl[i]));
-            text_xy(dc, i == 2 ? fBld : fFVal, C_TEXT, fx + S(14), rF.top + S(31), fwcol - S(20), kv[i]);
+            if (i > 0) fill(dc, fx, rF.top + S(12), 1, S(40), C_DIV);
+            text_xy(dc, fMin, C_SUB, fx + S(14), rF.top + S(10), fwcol - S(20), tr(kl[i]));
+            text_xy(dc, i == 2 ? fBld : fFVal, C_TEXT, fx + S(14), rF.top + S(29), fwcol - S(20), kv[i]);
         }
 
-        /* Smooth Line-Graph Card matching PSWDashboard.ps1 Draw-Spark (#161616 inset + #3A86E0 stroke) */
-        RECT cG = { x, S(148), x + cw, S(334) };
-        draw_round_rect(dc, cG, 10, C_CARD, C_EDGE);
-        text_xy(dc, fCap, C_CAP, cG.left + S(16), cG.top + S(12), S(320), tr(STR_MON_GRAPH_CAP));
+        RECT cG = { x, S(138), x + cw, S(316) };
+        draw_round_rect(dc, cG, 8, C_CARD, C_EDGE);
+        text_xy(dc, fSec, C_BODY, cG.left + S(16), cG.top + S(12), S(280), tr(STR_MON_GRAPH_CAP));
 
-        RECT gIn = { cG.left + S(16), cG.top + S(36), cG.right - S(16), cG.bottom - S(30) };
-        draw_round_rect(dc, gIn, 8, C_CARD_IN, C_EDGE);
+        RECT gIn = { cG.left + S(16), cG.top + S(36), cG.right - S(16), cG.bottom - S(28) };
+        draw_round_rect(dc, gIn, 6, C_CARD_IN, C_EDGE);
         int gx = gIn.left + S(8), gy = gIn.top + S(10), gw = (gIn.right - gIn.left) - S(16), gh = (gIn.bottom - gIn.top) - S(20);
         fill(dc, gx, gy + gh / 2, gw, 1, C_GRID);
         fill(dc, gx, gy + gh, gw, 1, C_GRID);
@@ -964,143 +1140,199 @@ static void paint_tab_monitor(HDC dc, int w, int h)
             SelectObject(dc, op); DeleteObject(lp);
         }
         wchar_t gscale[48]; swprintf(gscale, 48, tr(STR_MON_GRAPH_AXIS), maxv);
-        text_right(dc, fMin, C_MUTED, cG.right - S(220), cG.bottom - S(22), S(204), gscale);
+        text_right(dc, fMin, C_MUTED, cG.right - S(180), cG.bottom - S(21), S(164), gscale);
 
-        /* Live Activity Card */
-        RECT cL = { x, S(346), x + cw, h - S(22) };
-        draw_round_rect(dc, cL, 10, C_CARD, C_EDGE);
-        text_xy(dc, fCap, C_CAP, cL.left + S(16), cL.top + S(12), cw - S(32), tr(STR_MON_LOG_CARD));
+        RECT cL = { x, S(328), x + cw, h - S(22) };
+        draw_round_rect(dc, cL, 8, C_CARD, C_EDGE);
+        text_xy(dc, fSec, C_BODY, cL.left + S(16), cL.top + S(12), cw - S(32), tr(STR_MON_LOG_CARD));
         int ly = cL.top + S(38);
-        int start = gMon.log_count > 5 ? gMon.log_count - 5 : 0;
-        for (int i = start; i < gMon.log_count; i++, ly += S(31)) {
+        int start = gMon.log_count > 4 ? gMon.log_count - 4 : 0;
+        for (int i = start; i < gMon.log_count; i++, ly += S(30)) {
             if (i > start) fill(dc, cL.left + S(16), ly - S(7), cw - S(32), 1, C_DIV);
             text_xy(dc, fTxt, i == gMon.log_count - 1 ? C_TEXT : C_SUB, cL.left + S(16), ly, cw - S(32), gMon.log_lines[i]);
         }
     }
 
-    DeleteObject(fHead); DeleteObject(fCap); DeleteObject(fFVal); DeleteObject(fBld); DeleteObject(fTxt); DeleteObject(fMin);
+    DeleteObject(fHead); DeleteObject(fSec); DeleteObject(fFVal); DeleteObject(fBld); DeleteObject(fTxt); DeleteObject(fMin);
 }
 
 static void paint_tab_tools(HDC dc, int w, int h)
 {
     (void)h;
-    HFONT fHead = font(24, 600), fBld = font(14, 600), fSub = font(12, 400), fBtn = font(13, 600), fPill = font(12, 600);
+    HFONT fHead = font(21, 600), fBld = font(13, 600), fSub = font(12, 400), fBtn = font(12, 600), fPill = font(11, 600), fMin = font(11, 400);
     int x = S(SIDE_W) + S(26), cw = w - x - S(26);
 
-    text_xy(dc, fHead, C_TEXT, x, S(22), S(240), tr(STR_TAB_TOOLS));
+    text_xy(dc, fHead, C_TEXT, x, S(20), S(240), tr(STR_TAB_TOOLS));
 
-    /* Exact mirror of Desktop PageTools: ONE clean card with 4 essential rows (Support-ZIP, Secure Boot + CKS, USB BOT fallback, Sprache) */
-    RECT cT = { x, S(68), x + cw, S(452) };
-    draw_round_rect(dc, cT, 10, C_CARD, C_EDGE);
-
-    int rowH = S(96), ry = cT.top;
-    gHasToolsVol = (gVolCount > 0);
-    gHasToolsZip = (gVolCount > 0 && !gZipBusy);
-    gHasToolsCks = (!gCksBusy);
-    gHasToolsBot = (!gBotBusy);
+    /* Primary settings card: ONLY everyday safe settings (Language + Anonymous Diagnostics) */
+    RECT cGen = { x, S(60), x + cw, S(204) };
+    draw_round_rect(dc, cGen, 8, C_CARD, C_EDGE);
     gHasToolsLang = 1;
+    gHasToolsDiag = 1;
+    gHasToolsAdv = 1;
 
-    /* Row 1: Support zip */
-    text_xy(dc, fBld, C_TEXT, x + S(20), ry + S(16), S(260), tr(STR_TOOLS_ZIP_TITLE));
-    RECT rzd = { x + S(20), ry + S(40), x + cw - S(290), ry + S(74) };
-    text_box(dc, fSub, C_SUB, rzd, DT_LEFT | DT_WORDBREAK, tr(STR_TOOLS_ZIP_DESC));
-    if (gZipStatus[0]) text_xy(dc, fSub, gZipOk == 0 ? C_BAD : C_BODY, x + S(20), ry + S(73), cw - S(290), gZipStatus);
-
-    gRcToolsZip.right = x + cw - S(20); gRcToolsZip.left = gRcToolsZip.right - S(124);
-    gRcToolsZip.top = ry + S(30); gRcToolsZip.bottom = ry + S(64);
-    draw_round_rect(dc, gRcToolsZip, 10, gZipBusy ? C_BTN : (gHoverId == 601 ? C_BLUE_H : C_BLUE), C_BLUE);
-    text_box(dc, fBtn, RGB(0xFF, 0xFF, 0xFF), gRcToolsZip, DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-             gZipBusy ? L"..." : tr(STR_ZIP_BTN_SHORT));
-
-    gRcToolsVol.right = gRcToolsZip.left - S(10); gRcToolsVol.left = gRcToolsVol.right - S(128);
-    gRcToolsVol.top = ry + S(30); gRcToolsVol.bottom = ry + S(64);
-    wchar_t vl[48];
-    lstrcpynW(vl, tr(STR_VAL_NO_DRIVE), 48);
-    if (gVolCount > 0) {
-        PswVolInfo *v = &gVols[gZipVolIdx % gVolCount];
-        swprintf(vl, 48, L"%lc: %ls (%.0f GB)", v->letter, v->fs, (double)v->free_mb / 1024.0);
-    }
-    draw_round_rect(dc, gRcToolsVol, 10, gHoverId == 600 ? C_BTN_HOV : C_BTN, C_BTN_BDR);
-    text_box(dc, fSub, C_TEXT, gRcToolsVol, DT_CENTER | DT_VCENTER | DT_SINGLELINE, vl);
-
-    /* Row 2: Activate Secure Boot + CKS (offline for pre-CKS Windows installs) */
-    ry += rowH;
-    fill(dc, x + S(20), ry, cw - S(40), 1, C_DIV);
-    text_xy(dc, fBld, C_TEXT, x + S(20), ry + S(16), S(320), tr(STR_TOOLS_CKS_TITLE));
-    RECT rcd = { x + S(20), ry + S(40), x + cw - S(160), ry + S(74) };
-    text_box(dc, fSub, C_SUB, rcd, DT_LEFT | DT_WORDBREAK, tr(STR_TOOLS_CKS_DESC));
-    if (gCksStatus[0]) text_xy(dc, fSub, gCksOk == 0 ? C_BAD : (gCksOk == 1 ? C_OK : C_BODY), x + S(20), ry + S(73), cw - S(160), gCksStatus);
-
-    gRcToolsCks.right = x + cw - S(20); gRcToolsCks.left = gRcToolsCks.right - S(124);
-    gRcToolsCks.top = ry + S(30); gRcToolsCks.bottom = ry + S(64);
-    draw_round_rect(dc, gRcToolsCks, 10, gCksBusy ? C_BTN : (gHoverId == 602 ? C_BLUE_H : C_BLUE), C_BLUE);
-    text_box(dc, fBtn, RGB(0xFF, 0xFF, 0xFF), gRcToolsCks, DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-             gCksBusy ? L"..." : tr(STR_TOOLS_CKS_BTN));
-
-    /* Row 3: Offline USB compatibility mode (BOT fallback toggle for external USB OS drives) */
-    ry += rowH;
-    fill(dc, x + S(20), ry, cw - S(40), 1, C_DIV);
-    text_xy(dc, fBld, C_TEXT, x + S(20), ry + S(16), S(340), tr(STR_TOOLS_BOT_TITLE));
-    RECT rbd = { x + S(20), ry + S(40), x + cw - S(160), ry + S(74) };
-    text_box(dc, fSub, C_SUB, rbd, DT_LEFT | DT_WORDBREAK, tr(STR_TOOLS_BOT_DESC));
-    if (gBotStatus[0]) text_xy(dc, fSub, gBotOk == 0 ? C_BAD : (gBotOk == 1 ? C_OK : C_BODY), x + S(20), ry + S(73), cw - S(160), gBotStatus);
-
-    gRcToolsBot.right = x + cw - S(20); gRcToolsBot.left = gRcToolsBot.right - S(124);
-    gRcToolsBot.top = ry + S(30); gRcToolsBot.bottom = ry + S(64);
-    draw_round_rect(dc, gRcToolsBot, 10, gBotBusy ? C_BTN : (gHoverId == 603 ? C_BTN_HOV : C_BTN), C_BTN_BDR);
-    text_box(dc, fBtn, C_TEXT, gRcToolsBot, DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-             gBotBusy ? L"..." : tr(STR_TOOLS_BOT_BTN));
-
-    /* Row 4: Language with exact 5 flag+code pill buttons matching dash_tools_de.png */
-    ry += rowH;
-    fill(dc, x + S(20), ry, cw - S(40), 1, C_DIV);
-    int pw = S(62), ph = S(32), pgap = S(5);
-    int px0 = (x + cw - S(20)) - (LANG_COUNT * pw + (LANG_COUNT - 1) * pgap);
-    text_xy(dc, fBld, C_TEXT, x + S(20), ry + S(18), S(220), tr(STR_TOOLS_LANG_TITLE));
-    RECT rld = { x + S(20), ry + S(42), px0 - S(14), ry + S(82) };
-    text_box(dc, fSub, C_SUB, rld, DT_LEFT | DT_WORDBREAK, tr(STR_TOOLS_LANG_DESC));
+    /* Row 1: Language */
+    int ry = cGen.top;
+    int pw = S(58), ph = S(30), pgap = S(5);
+    int px0 = (x + cw - S(18)) - (LANG_COUNT * pw + (LANG_COUNT - 1) * pgap);
+    text_xy(dc, fBld, C_TEXT, x + S(18), ry + S(15), S(180), tr(STR_TOOLS_LANG_TITLE));
+    text_xy(dc, fSub, C_SUB,  x + S(18), ry + S(36), px0 - x - S(28), tr(STR_TOOLS_LANG_DESC));
     for (int i = 0; i < LANG_COUNT; i++) {
         int px = px0 + i * (pw + pgap);
-        RECT rp = { px, ry + S(32), px + pw, ry + S(32) + ph };
+        RECT rp = { px, ry + S(21), px + pw, ry + S(21) + ph };
         gRcToolsLang[i] = rp;
         int sel = ((int)gLang == i), hov = (gHoverId == (610 + i));
         COLORREF pbg = sel ? C_SEL_BG : (hov ? C_BTN_HOV : C_SUBCARD);
         COLORREF pbd = sel ? C_BLUE : C_BTN_BDR;
-        draw_round_rect_thick(dc, rp, 10, pbg, pbd, sel ? 2 : 1);
-        draw_flag(dc, i, px + S(7), rp.top + S(8), S(21), S(15), pbg);
-        RECT rt = { px + S(32), rp.top, rp.right - S(3), rp.bottom };
+        draw_round_rect_thick(dc, rp, 6, pbg, pbd, sel ? 2 : 1);
+        draw_flag(dc, i, px + S(7), rp.top + S(8), S(19), S(13), pbg);
+        RECT rt = { px + S(30), rp.top, rp.right - S(2), rp.bottom };
         const wchar_t *code = (i == LANG_ZH && gHasCjkGlyphs > 0) ? L"\x4E2D\x6587" : kLangBadges[i];
         text_box(dc, fPill, C_TEXT, rt, DT_LEFT | DT_VCENTER | DT_SINGLELINE, code);
     }
 
-    DeleteObject(fHead); DeleteObject(fBld); DeleteObject(fSub); DeleteObject(fBtn); DeleteObject(fPill);
+    /* Row 2: Share anonymous diagnostics */
+    ry += S(72);
+    fill(dc, x + S(18), ry, cw - S(36), 1, C_DIV);
+    text_xy(dc, fBld, C_TEXT, x + S(18), ry + S(15), S(360), tr(STR_TOOLS_DIAG_TITLE));
+    text_xy(dc, fSub, C_SUB,  x + S(18), ry + S(36), cw - S(150), tr(STR_TOOLS_DIAG_DESC));
+
+    gRcToolsDiag.right = x + cw - S(18); gRcToolsDiag.left = gRcToolsDiag.right - S(96);
+    gRcToolsDiag.top = ry + S(20); gRcToolsDiag.bottom = ry + S(50);
+    draw_round_rect(dc, gRcToolsDiag, 6,
+                    gShareDiag ? (gHoverId == 604 ? C_BLUE_H : C_BLUE) : (gHoverId == 604 ? C_BTN_HOV : C_BTN),
+                    gShareDiag ? C_BLUE : C_BTN_BDR);
+    text_box(dc, fBtn, gShareDiag ? RGB(0xFF, 0xFF, 0xFF) : C_TEXT, gRcToolsDiag,
+             DT_CENTER | DT_VCENTER | DT_SINGLELINE, tr(gShareDiag ? STR_TOOLS_DIAG_ON : STR_TOOLS_DIAG_OFF));
+
+    /* Collapsible Advanced section (tucked away by default so casual users aren't tempted) */
+    int advY = S(222);
+    RECT rAdvHdr = { x, advY, x + cw, advY + S(38) };
+    gRcToolsAdv = rAdvHdr;
+    draw_round_rect(dc, rAdvHdr, 6, gHoverId == 605 ? C_CARD : C_SUBCARD, C_EDGE);
+    wchar_t advLbl[64];
+    swprintf(advLbl, 64, L"%ls  %ls", gToolsAdv ? L"\x25BE" : L"\x25B8", tr(STR_TOOLS_ADV_TITLE));
+    text_xy(dc, fSub, gToolsAdv ? C_TEXT : C_BODY, rAdvHdr.left + S(14), rAdvHdr.top + S(10), S(180), advLbl);
+    text_right(dc, fMin, C_MUTED, rAdvHdr.right - S(260), rAdvHdr.top + S(11), S(246), tr(STR_TOOLS_ADV_HINT));
+
+    if (gToolsAdv) {
+        gHasToolsVol = (gVolCount > 0);
+        gHasToolsZip = (gVolCount > 0 && !gZipBusy);
+        gHasToolsBot = (!gBotBusy);
+        gHasToolsCks = (!gCksBusy);
+
+        RECT cAdv = { x, advY + S(44), x + cw, advY + S(44) + S(246) };
+        draw_round_rect(dc, cAdv, 8, C_SUBCARD, C_EDGE);
+        int ay = cAdv.top;
+        int aRow = S(82);
+
+        /* Adv Row 1: Support ZIP (quiet secondary buttons) */
+        text_xy(dc, fBld, C_BODY, x + S(18), ay + S(11), S(240), tr(STR_TOOLS_ZIP_TITLE));
+        RECT rzd = { x + S(18), ay + S(31), x + cw - S(288), ay + S(59) };
+        text_box(dc, fMin, C_SUB, rzd, DT_LEFT | DT_WORDBREAK, tr(STR_TOOLS_ZIP_DESC));
+        if (gZipStatus[0]) text_xy(dc, fMin, gZipOk == 0 ? C_BAD : C_BODY, x + S(18), ay + S(60), cw - S(288), gZipStatus);
+
+        gRcToolsZip.right = x + cw - S(16); gRcToolsZip.left = gRcToolsZip.right - S(138);
+        gRcToolsZip.top = ay + S(24); gRcToolsZip.bottom = ay + S(54);
+        draw_round_rect(dc, gRcToolsZip, 6, gZipBusy ? C_SUBCARD : (gHoverId == 601 ? C_BTN_HOV : C_BTN), C_BTN_BDR);
+        text_box(dc, fSub, C_TEXT, gRcToolsZip, DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                 gZipBusy ? L"..." : tr(STR_ZIP_BTN_SHORT));
+
+        gRcToolsVol.right = gRcToolsZip.left - S(8); gRcToolsVol.left = gRcToolsVol.right - S(112);
+        gRcToolsVol.top = ay + S(24); gRcToolsVol.bottom = ay + S(54);
+        wchar_t vl[48];
+        lstrcpynW(vl, tr(STR_VAL_NO_DRIVE), 48);
+        if (gVolCount > 0) {
+            PswVolInfo *v = &gVols[gZipVolIdx % gVolCount];
+            swprintf(vl, 48, L"%lc: %ls (%.0fG)", v->letter, v->fs, (double)v->free_mb / 1024.0);
+        }
+        draw_round_rect(dc, gRcToolsVol, 6, gHoverId == 600 ? C_BTN_HOV : C_BTN, C_BTN_BDR);
+        text_box(dc, fMin, C_BODY, gRcToolsVol, DT_CENTER | DT_VCENTER | DT_SINGLELINE, vl);
+
+        /* Adv Row 2: Safe USB BOT / Native UASP toggle */
+        ay += aRow;
+        fill(dc, x + S(18), ay, cw - S(36), 1, C_DIV);
+        text_xy(dc, fBld, C_BODY, x + S(18), ay + S(11), S(320), tr(STR_TOOLS_BOT_TITLE));
+        RECT rbd = { x + S(18), ay + S(31), x + cw - S(140), ay + S(59) };
+        text_box(dc, fMin, C_SUB, rbd, DT_LEFT | DT_WORDBREAK, tr(STR_TOOLS_BOT_DESC));
+        if (gBotStatus[0]) text_xy(dc, fMin, gBotOk == 0 ? C_BAD : (gBotOk == 1 ? C_OK : C_BODY), x + S(18), ay + S(60), cw - S(156), gBotStatus);
+
+        gRcToolsBot.right = x + cw - S(16); gRcToolsBot.left = gRcToolsBot.right - S(110);
+        gRcToolsBot.top = ay + S(24); gRcToolsBot.bottom = ay + S(54);
+        draw_round_rect(dc, gRcToolsBot, 6, gBotBusy ? C_SUBCARD : (gHoverId == 603 ? C_BTN_HOV : C_BTN), C_BTN_BDR);
+        text_box(dc, fSub, C_TEXT, gRcToolsBot, DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                 gBotBusy ? L"..." : tr(STR_TOOLS_BOT_BTN));
+
+        /* Adv Row 3: Offline Secure Boot + CKS activation */
+        ay += aRow;
+        fill(dc, x + S(18), ay, cw - S(36), 1, C_DIV);
+        text_xy(dc, fBld, C_BODY, x + S(18), ay + S(11), S(320), tr(STR_TOOLS_CKS_TITLE));
+        RECT rcd = { x + S(18), ay + S(31), x + cw - S(140), ay + S(59) };
+        text_box(dc, fMin, C_SUB, rcd, DT_LEFT | DT_WORDBREAK, tr(STR_TOOLS_CKS_DESC));
+        if (gCksStatus[0]) text_xy(dc, fMin, gCksOk == 0 ? C_BAD : (gCksOk == 1 ? C_OK : C_BODY), x + S(18), ay + S(60), cw - S(156), gCksStatus);
+
+        gRcToolsCks.right = x + cw - S(16); gRcToolsCks.left = gRcToolsCks.right - S(110);
+        gRcToolsCks.top = ay + S(24); gRcToolsCks.bottom = ay + S(54);
+        draw_round_rect(dc, gRcToolsCks, 6, gCksBusy ? C_SUBCARD : (gHoverId == 602 ? C_BTN_HOV : C_BTN), C_BTN_BDR);
+        text_box(dc, fSub, C_TEXT, gRcToolsCks, DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                 gCksBusy ? L"..." : tr(STR_TOOLS_CKS_BTN));
+    }
+
+    DeleteObject(fHead); DeleteObject(fBld); DeleteObject(fSub); DeleteObject(fBtn); DeleteObject(fPill); DeleteObject(fMin);
 }
 
 static void paint_compact(HDC dc, int w, int h)
 {
-    HFONT fBld = font(13, 600), fSub = font(11, 400), fBtn = font(12, 600);
+    HFONT fBld = font(13, 600), fSub = font(11, 400), fBtn = font(12, 400);
     fill(dc, 0, 0, w, h, C_SIDE);
-    smooth(dc, S(14), S(13), S(28), 0, C_BLUE, C_SIDE);
+    smooth(dc, S(14), (h - S(24)) / 2, S(24), 0, C_BLUE, C_SIDE);
 
     COLORREF scol; const wchar_t *stxt;
     compute_overall_health(&scol, &stxt);
-    fill(dc, S(50), S(14), S(7), S(7), scol);
 
     wchar_t line1[96], line2[96];
+    COLORREF dotCol = scol;
+    COLORREF line2Col = (scol == C_OK ? C_SUB : C_BODY);
     if (gMon.active) {
-        swprintf(line1, 96, L"%ls  \x00B7  %.2f GB", tr(STR_INSTALL_HEAD), (double)gMon.written_bytes / (1024.0 * 1024.0 * 1024.0));
-        swprintf(line2, 96, L"%.0f MB/s  \x00B7  %02d:%02d", gMon.inst_mbs > 0.5 ? gMon.inst_mbs : gMon.avg_mbs, gMon.elapsed_sec / 60, gMon.elapsed_sec % 60);
+        lstrcpynW(line1, tr(STR_INSTALL_HEAD), 96);
+        swprintf(line2, 96, L"%.2f GB  \x00B7  %.0f MB/s  \x00B7  %02d:%02d",
+                 (double)gMon.written_bytes / (1024.0 * 1024.0 * 1024.0),
+                 gMon.inst_mbs > 0.5 ? gMon.inst_mbs : gMon.avg_mbs,
+                 gMon.elapsed_sec / 60, gMon.elapsed_sec % 60);
+        dotCol = (gMon.state == 4) ? C_BAD : (gMon.state == 3) ? C_WARN : C_BLUE;
     } else {
-        swprintf(line1, 96, L"PSWloader WinPE");
-        swprintf(line2, 96, L"%ls", stxt);
+        lstrcpynW(line1, tr(STR_WELCOME_HEAD), 96);
+        if (scol == C_BAD) {
+            lstrcpynW(line2, tr(STR_COMPACT_PROB), 96);
+        } else if (scol == C_WARN) {
+            lstrcpynW(line2, tr(STR_COMPACT_WARN), 96);
+        } else if (gDone || gEnded) {
+            lstrcpynW(line2, tr(STR_WELCOME_SUB), 96);
+        } else {
+            lstrcpynW(line2, tr(STR_FOOT_WAIT), 96);
+            dotCol = C_BLUE;
+        }
     }
-    text_xy(dc, fBld, C_TEXT, S(64), S(9),  w - S(204), line1);
-    text_xy(dc, fSub, C_SUB,  S(64), S(29), w - S(204), line2);
 
-    gRcExpand.right = w - S(14); gRcExpand.left = gRcExpand.right - S(124);
-    gRcExpand.top = S(11); gRcExpand.bottom = h - S(11);
-    draw_round_rect(dc, gRcExpand, 10, gHoverId == 302 ? C_BTN_HOV : C_BTN, C_BTN_BDR);
+    int tx = S(48), tw = w - S(156);
+    text_xy(dc, fBld, C_TEXT, tx, S(10), tw, line1);
+    smooth(dc, tx, S(34), S(6), 1, dotCol, C_SIDE);
+    text_xy(dc, fSub, line2Col, tx + S(11), S(29), tw - S(11), line2);
+
+    gRcExpand.right = w - S(12); gRcExpand.left = gRcExpand.right - S(86);
+    gRcExpand.top = S(13); gRcExpand.bottom = h - S(13);
+    draw_round_rect(dc, gRcExpand, 6, gHoverId == 302 ? C_BTN_HOV : C_BTN, C_BTN_BDR);
     text_box(dc, fBtn, C_TEXT, gRcExpand, DT_CENTER | DT_VCENTER | DT_SINGLELINE, tr(STR_EXPAND_BTN));
+
+    if (gMon.active) {
+        int barH = S(3);
+        fill(dc, 1, h - barH - 1, w - 2, barH, C_DIV);
+        double pct = gMon.finalizing ? 1.0 : ((double)gMon.written_bytes / (18.0 * 1024.0 * 1024.0 * 1024.0));
+        if (pct < 0.03) pct = 0.03;
+        if (!gMon.finalizing && pct > 0.96) pct = 0.96;
+        int fw = (int)((double)(w - 2) * pct);
+        if (fw > 0) fill(dc, 1, h - barH - 1, fw, barH, (gMon.state == 4) ? C_BAD : (gMon.state == 3 ? C_WARN : C_BLUE));
+    }
 
     HBRUSH eb = CreateSolidBrush(C_EDGE); RECT rf = { 0, 0, w, h }; FrameRect(dc, &rf, eb); DeleteObject(eb);
     DeleteObject(fBld); DeleteObject(fSub); DeleteObject(fBtn);
@@ -1108,12 +1340,14 @@ static void paint_compact(HDC dc, int w, int h)
 
 static void paint(HDC dc, int w, int h)
 {
-    gHasStatusLink = gHasOverviewMon = gHasHealthMon = gHasHealthZip = gHasHealthAct = gHasMonZip = 0;
-    gHasToolsVol = gHasToolsZip = gHasToolsCks = gHasToolsBot = gHasToolsLang = 0;
+    gHasStatusLink = gHasOverviewMon = gHasHealthAct = gHasMonZip = 0;
+    gHasToolsVol = gHasToolsZip = gHasToolsCks = gHasToolsBot = gHasToolsDiag = gHasToolsAdv = gHasToolsLang = 0;
     if (gFull) {
-        if (gLangScreen)        paint_lang_picker(dc, w, h);
-        else if (gCompatScreen) paint_compat_warning(dc, w, h);
-        else                    paint_full_status(dc, w, h);
+        if (gLangScreen)          paint_lang_picker(dc, w, h);
+        else if (gCompatScreen)   paint_compat_warning(dc, w, h);
+        else if (gDiagScreen)     paint_diag_prompt(dc, w, h);
+        else if (gNoTargetScreen) paint_notarget_screen(dc, w, h);
+        else                      paint_full_status(dc, w, h);
         return;
     }
     if (gCompact) {
@@ -1126,7 +1360,7 @@ static void paint(HDC dc, int w, int h)
     else if (gTab == TAB_MON)    paint_tab_monitor(dc, w, h);
     else if (gTab == TAB_TOOLS)  paint_tab_tools(dc, w, h);
 
-    HBRUSH eb = CreateSolidBrush(C_EDGE); RECT r = { 0, 0, w, h }; FrameRect(dc, &r, eb); DeleteObject(eb);
+    HBRUSH eb = CreateSolidBrush(C_SHELL_EDGE); RECT r = { 0, 0, w, h }; FrameRect(dc, &r, eb); DeleteObject(eb);
 }
 
 #ifndef ASFW_ANY
@@ -1207,11 +1441,11 @@ static int focus_windows_setup(HWND self)
 static int gWasMode = -1;
 static void fit(HWND hw)
 {
-    int wantMode = gFull ? (gLangScreen ? 3 : (gCompatScreen ? 4 : 1)) : (gCompact ? 2 : 0);
+    int wantMode = gFull ? (gLangScreen ? 3 : (gCompatScreen ? 4 : (gDiagScreen ? 5 : (gNoTargetScreen ? 6 : 1)))) : (gCompact ? 2 : 0);
     if (gWasMode == wantMode) return;
     gWasMode = wantMode;
     if (gFull) {
-        int interactive = (gLangScreen || gCompatScreen);
+        int interactive = (gLangScreen || gCompatScreen || gDiagScreen || gNoTargetScreen);
         SetWindowPos(hw, HWND_TOPMOST, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN),
                      interactive ? SWP_SHOWWINDOW : SWP_NOACTIVATE);
         if (interactive) force_foreground(hw);
@@ -1223,6 +1457,26 @@ static void fit(HWND hw)
     if (ww > (wa.right - wa.left) - S(20)) ww = (wa.right - wa.left) - S(20);
     if (hh > (wa.bottom - wa.top) - S(20)) hh = (wa.bottom - wa.top) - S(20);
     SetWindowPos(hw, HWND_TOPMOST, wa.left + S(20), wa.bottom - hh - S(20), ww, hh, SWP_NOACTIVATE);
+}
+
+static void confirm_diag_choice(HWND hw, int keep_on)
+{
+    save_diag_choice(keep_on);
+    gDiagConfirmed = 1;
+    gDiagScreen = 0;
+    if (gNoTargetRequired) {
+        gNoTargetScreen = 1;
+        gNoTargetBtn = 0;
+        gNoTargetShownTick = GetTickCount();
+        gFull = 1;
+        fit(hw);
+        InvalidateRect(hw, NULL, FALSE);
+        return;
+    }
+    gFull = 0;
+    fit(hw);
+    InvalidateRect(hw, NULL, FALSE);
+    gPendingFocusSetup = focus_windows_setup(hw) ? 0 : 20;
 }
 
 static void confirm_lang_picker(HWND hw)
@@ -1238,6 +1492,24 @@ static void confirm_lang_picker(HWND hw)
         InvalidateRect(hw, NULL, FALSE);
         return;
     }
+    if (!gDiagConfirmed) {
+        gDiagScreen = 1;
+        gDiagBtn = 0;
+        gDiagShownTick = GetTickCount();
+        gFull = 1;
+        fit(hw);
+        InvalidateRect(hw, NULL, FALSE);
+        return;
+    }
+    if (gNoTargetRequired) {
+        gNoTargetScreen = 1;
+        gNoTargetBtn = 0;
+        gNoTargetShownTick = GetTickCount();
+        gFull = 1;
+        fit(hw);
+        InvalidateRect(hw, NULL, FALSE);
+        return;
+    }
     gFull = 0;
     fit(hw);
     InvalidateRect(hw, NULL, FALSE);
@@ -1248,8 +1520,26 @@ static void confirm_compat_continue(HWND hw)
 {
     gCompatConfirmed = 1;
     gCompatScreen = 0;
-    gFull = 0;
     gWarn = 1;
+    if (!gDiagConfirmed) {
+        gDiagScreen = 1;
+        gDiagBtn = 0;
+        gDiagShownTick = GetTickCount();
+        gFull = 1;
+        fit(hw);
+        InvalidateRect(hw, NULL, FALSE);
+        return;
+    }
+    if (gNoTargetRequired) {
+        gNoTargetScreen = 1;
+        gNoTargetBtn = 0;
+        gNoTargetShownTick = GetTickCount();
+        gFull = 1;
+        fit(hw);
+        InvalidateRect(hw, NULL, FALSE);
+        return;
+    }
+    gFull = 0;
     fit(hw);
     InvalidateRect(hw, NULL, FALSE);
     gPendingFocusSetup = focus_windows_setup(hw) ? 0 : 20;
@@ -1305,6 +1595,17 @@ static int hit_test_id(int x, int y)
         if (pt_in(gRcCompatCancel, x, y)) return 211;
         return 0;
     }
+    if (gFull && gDiagScreen) {
+        if (pt_in(gRcDiagKeep, x, y)) return 220;
+        if (pt_in(gRcDiagOff, x, y)) return 221;
+        return 0;
+    }
+    if (gFull && gNoTargetScreen) {
+        if (!is_notarget_scanning() && pt_in(gRcNoTgtRescan, x, y)) return 230;
+        if (pt_in(gRcNoTgtShut, x, y)) return 231;
+        if (pt_in(gRcNoTgtCont, x, y)) return 232;
+        return 0;
+    }
     if (gFull) return 0;
     if (gCompact) return pt_in(gRcExpand, x, y) ? 302 : 0;
     if (pt_in(gRcCompactBtn, x, y)) return 301;
@@ -1314,16 +1615,16 @@ static int hit_test_id(int x, int y)
         if (gHasOverviewMon && pt_in(gRcOverviewMon, x, y)) return 400 + TAB_MON;
     }
     if (gTab == TAB_HEALTH) {
-        if (gHasHealthZip && pt_in(gRcHealthZip, x, y)) return 501;
-        if (gHasHealthMon && pt_in(gRcHealthMon, x, y)) return 502;
         if (gHasHealthAct && pt_in(gRcHealthAct, x, y)) return 400 + TAB_MON;
     }
     if (gTab == TAB_MON && gHasMonZip && pt_in(gRcMonZip, x, y)) return 503;
     if (gTab == TAB_TOOLS) {
+        if (gHasToolsAdv && pt_in(gRcToolsAdv, x, y)) return 605;
         if (gHasToolsVol && pt_in(gRcToolsVol, x, y)) return 600;
         if (gHasToolsZip && pt_in(gRcToolsZip, x, y)) return 601;
         if (gHasToolsCks && pt_in(gRcToolsCks, x, y)) return 602;
         if (gHasToolsBot && pt_in(gRcToolsBot, x, y)) return 603;
+        if (gHasToolsDiag && pt_in(gRcToolsDiag, x, y)) return 604;
         if (gHasToolsLang) for (int i = 0; i < LANG_COUNT; i++) if (pt_in(gRcToolsLang[i], x, y)) return 610 + i;
     }
     return 0;
@@ -1337,13 +1638,13 @@ static LRESULT CALLBACK proc(HWND hw, UINT msg, WPARAM wp, LPARAM lp)
         if (load_status_file()) { fit(hw); dirty = 1; }
         else if (gFull && !gLangScreen) dirty = 1;
 
-        if (gFull && (gLangScreen || gCompatScreen) && GetForegroundWindow() != hw) force_foreground(hw);
+        if (gFull && (gLangScreen || gCompatScreen || gDiagScreen || gNoTargetScreen) && GetForegroundWindow() != hw) force_foreground(hw);
         if (!gFull && gPendingFocusSetup > 0) {
             gPendingFocusSetup--;
             if (focus_windows_setup(hw)) gPendingFocusSetup = 0;
         }
 
-        if (++gPoll % 8 == 0) {
+        if (++gPoll % (gMon.active ? 20 : 8) == 0) {
             reload_diag_files();
             scan_writable_vols();
             if (!gMon.active) {
@@ -1351,14 +1652,17 @@ static LRESULT CALLBACK proc(HWND hw, UINT msg, WPARAM wp, LPARAM lp)
                 if (tgt) {
                     gInstalling = 1;
                     monitor_begin_target(tgt);
-                    if (!gTabAutoSwitched) { gTab = TAB_MON; gTabAutoSwitched = 1; gCompact = 0; }
-                    if (gLangScreen) confirm_lang_picker(hw);
+                    if (!gTabAutoSwitched) { gTab = TAB_MON; gTabAutoSwitched = 1; }
+                    if (gLangScreen) { save_lang_choice(gLang); gLangConfirmed = 1; gLangScreen = 0; }
+                    if (gDiagScreen || !gDiagConfirmed) confirm_diag_choice(hw, gShareDiag);
                     else fit(hw);
                 }
             }
             dirty = 1;
         }
-        if (gMon.active) { monitor_poll(); if (gTab == TAB_MON || gCompact) dirty = 1; }
+        if (gMon.active) {
+            if (monitor_poll() && (gTab == TAB_MON || gTab == TAB_OVERVIEW || gCompact)) dirty = 1;
+        }
         if (gZipBusy || gZipOk >= 0 || gCksBusy || gCksOk >= 0 || gBotBusy || gBotOk >= 0) dirty = 1;
 
         if (gConsole == NULL && gTitle[0]) {
@@ -1387,6 +1691,16 @@ static LRESULT CALLBACK proc(HWND hw, UINT msg, WPARAM wp, LPARAM lp)
             confirm_compat_continue(hw);
         } else if (id == 211) {
             trigger_compat_shutdown(hw);
+        } else if (id == 220) {
+            confirm_diag_choice(hw, 1);
+        } else if (id == 221) {
+            confirm_diag_choice(hw, 0);
+        } else if (id == 230) {
+            write_notarget_action("rescan"); InvalidateRect(hw, NULL, FALSE);
+        } else if (id == 231) {
+            write_notarget_action("shutdown"); gNoTargetScreen = 0; gNoTargetRequired = 0; trigger_compat_shutdown(hw);
+        } else if (id == 232) {
+            write_notarget_action("continue"); gNoTargetScreen = 0; gNoTargetRequired = 0; gFull = 0; fit(hw); InvalidateRect(hw, NULL, FALSE); gPendingFocusSetup = focus_windows_setup(hw) ? 0 : 20;
         } else if (id == 301) {
             gCompact = 1; fit(hw); InvalidateRect(hw, NULL, FALSE); focus_windows_setup(hw);
         } else if (id == 302) {
@@ -1401,8 +1715,10 @@ static LRESULT CALLBACK proc(HWND hw, UINT msg, WPARAM wp, LPARAM lp)
             start_activatecks_async(); InvalidateRect(hw, NULL, FALSE);
         } else if (id == 603) {
             start_usbbot_async(); InvalidateRect(hw, NULL, FALSE);
-        } else if (id == 502) {
-            gTab = TAB_MON; InvalidateRect(hw, NULL, FALSE);
+        } else if (id == 604) {
+            save_diag_choice(!gShareDiag); gDiagConfirmed = 1; InvalidateRect(hw, NULL, FALSE);
+        } else if (id == 605) {
+            gToolsAdv = !gToolsAdv; InvalidateRect(hw, NULL, FALSE);
         } else if (id >= 610 && id < 610 + LANG_COUNT) {
             gLang = (PswLang)(id - 610); save_lang_choice(gLang); InvalidateRect(hw, NULL, FALSE);
         }
@@ -1448,6 +1764,34 @@ static LRESULT CALLBACK proc(HWND hw, UINT msg, WPARAM wp, LPARAM lp)
                     else trigger_compat_shutdown(hw);
                 }
             }
+        } else if (gFull && gDiagScreen) {
+            if (wp == VK_LEFT || wp == VK_UP || wp == VK_RIGHT || wp == VK_DOWN || wp == VK_TAB) {
+                gDiagBtn = gDiagBtn ? 0 : 1;
+                InvalidateRect(hw, NULL, FALSE);
+            } else if (wp == VK_ESCAPE) {
+                if (GetTickCount() - gDiagShownTick >= 250) confirm_diag_choice(hw, 1);
+            } else if (wp == VK_RETURN || wp == VK_SPACE) {
+                if (GetTickCount() - gDiagShownTick >= 250) {
+                    confirm_diag_choice(hw, gDiagBtn == 0 ? 1 : 0);
+                }
+            }
+        } else if (gFull && gNoTargetScreen) {
+            if (wp == VK_LEFT || wp == VK_UP) {
+                gNoTargetBtn = (gNoTargetBtn + 2) % 3; InvalidateRect(hw, NULL, FALSE);
+            } else if (wp == VK_RIGHT || wp == VK_DOWN || wp == VK_TAB) {
+                int back = (wp == VK_TAB && (GetKeyState(VK_SHIFT) & 0x8000) != 0);
+                gNoTargetBtn = (gNoTargetBtn + (back ? 2 : 1)) % 3; InvalidateRect(hw, NULL, FALSE);
+            } else if (wp == VK_RETURN || wp == VK_SPACE) {
+                if (GetTickCount() - gNoTargetShownTick >= 250) {
+                    if (gNoTargetBtn == 0 && !is_notarget_scanning()) { write_notarget_action("rescan"); InvalidateRect(hw, NULL, FALSE); }
+                    else if (gNoTargetBtn == 1) { write_notarget_action("shutdown"); gNoTargetScreen = 0; gNoTargetRequired = 0; trigger_compat_shutdown(hw); }
+                    else if (gNoTargetBtn == 2) { write_notarget_action("continue"); gNoTargetScreen = 0; gNoTargetRequired = 0; gFull = 0; fit(hw); InvalidateRect(hw, NULL, FALSE); gPendingFocusSetup = focus_windows_setup(hw) ? 0 : 20; }
+                }
+            } else if (wp == VK_ESCAPE) {
+                if (GetTickCount() - gNoTargetShownTick >= 250 && !is_notarget_scanning()) {
+                    write_notarget_action("rescan"); InvalidateRect(hw, NULL, FALSE);
+                }
+            }
         } else if (!gFull && gCompact) {
             if (wp == VK_RETURN || wp == VK_SPACE || wp == 'M') {
                 gCompact = 0; fit(hw); force_foreground(hw); InvalidateRect(hw, NULL, FALSE);
@@ -1479,6 +1823,10 @@ static LRESULT CALLBACK proc(HWND hw, UINT msg, WPARAM wp, LPARAM lp)
                 start_activatecks_async(); InvalidateRect(hw, NULL, FALSE);
             } else if (wp == 'B' && gTab == TAB_TOOLS) {
                 start_usbbot_async(); InvalidateRect(hw, NULL, FALSE);
+            } else if (wp == 'D' && gTab == TAB_TOOLS) {
+                save_diag_choice(!gShareDiag); gDiagConfirmed = 1; InvalidateRect(hw, NULL, FALSE);
+            } else if (wp == 'A' && gTab == TAB_TOOLS) {
+                gToolsAdv = !gToolsAdv; InvalidateRect(hw, NULL, FALSE);
             } else if (wp == 'V' && gVolCount > 0) {
                 gZipVolIdx = (gZipVolIdx + 1) % gVolCount; InvalidateRect(hw, NULL, FALSE);
             } else if (wp == 'L') {
@@ -1555,24 +1903,30 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, LPWSTR cmd, int show)
         wchar_t sl = towupper(argv[3][0]);
         if (sl >= L'C' && sl <= L'Z' && sl != L'X') gStickLetter = sl;
     }
+    load_embedded_cjk_font();
     detect_cjk_glyphs();
     load_saved_lang();
+    if (load_saved_diag()) gDiagConfirmed = 1;
     load_status_file();
 
     if (argc >= 4 && !lstrcmpW(argv[2], L"--bmp")) {
         load_preview_samples();
         if (argc >= 6) { int l = parse_lang_str(argv[5]); if (l >= 0) gLang = (PswLang)l; }
-        gFull = 0; gLangScreen = 0; gRestart = 0; gCompact = 0; gTab = TAB_OVERVIEW;
+        gFull = 0; gLangScreen = 0; gCompatScreen = 0; gDiagScreen = 0; gRestart = 0; gCompact = 0; gToolsAdv = 0; gTab = TAB_OVERVIEW;
         if (argc >= 5) {
             if (!lstrcmpiW(argv[4], L"lang"))            { gFull = 1; gLangScreen = 1; }
             else if (!lstrcmpiW(argv[4], L"compat"))     { gFull = 1; gCompatScreen = 1; gCompatReason = 1; lstrcpynW(gCompatDetail, L"10.0.26100.1742", 96); }
+            else if (!lstrcmpiW(argv[4], L"diag"))       { gFull = 1; gDiagScreen = 1; gDiagBtn = 0; }
+            else if (!lstrcmpiW(argv[4], L"notarget"))   { gFull = 1; gNoTargetScreen = 1; gNoTargetBtn = 0; }
             else if (!lstrcmpiW(argv[4], L"checking"))   { gFull = 1; gLangScreen = 0; gRestart = 0; }
             else if (!lstrcmpiW(argv[4], L"installing")) { gInstalling = 1; gTab = TAB_MON; }
             else if (!lstrcmpiW(argv[4], L"hardware"))   { gTab = TAB_OVERVIEW; }
             else if (!lstrcmpiW(argv[4], L"health"))     { gTab = TAB_HEALTH; }
             else if (!lstrcmpiW(argv[4], L"monitor"))    { gTab = TAB_MON; }
-            else if (!lstrcmpiW(argv[4], L"tools"))      { gTab = TAB_TOOLS; }
-            else if (!lstrcmpiW(argv[4], L"compact"))    { gCompact = 1; }
+            else if (!lstrcmpiW(argv[4], L"tools"))      { gTab = TAB_TOOLS; gToolsAdv = 0; }
+            else if (!lstrcmpiW(argv[4], L"tools_adv"))  { gTab = TAB_TOOLS; gToolsAdv = 1; }
+            else if (!lstrcmpiW(argv[4], L"compact"))         { gCompact = 1; }
+            else if (!lstrcmpiW(argv[4], L"compact_welcome")) { gCompact = 1; }
         }
         return save_bmp(argv[3]);
     }
@@ -1592,7 +1946,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, LPWSTR cmd, int show)
     if (!gHwnd) return 3;
     RegisterHotKey(gHwnd, 1, MOD_ALT, 'P');
     fit(gHwnd);
-    if (gFull && (gLangScreen || gCompatScreen)) {
+    if (gFull && (gLangScreen || gCompatScreen || gDiagScreen || gNoTargetScreen)) {
         ShowWindow(gHwnd, SW_SHOW);
         force_foreground(gHwnd);
     } else {

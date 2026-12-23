@@ -737,6 +737,13 @@ $usedJson = $false
 $usedUefi = $false
 
 try {
+  if (-not $DryRun -and -not $TestBlobPath -and [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne 'S-1-5-18') {
+    if (Get-ScheduledTask -TaskName 'PSW-BluetoothSync' -ErrorAction SilentlyContinue) {
+      Write-BtLog 'bt-sync: invoked outside SYSTEM token; delegating to PSW-BluetoothSync SYSTEM task'
+      Start-ScheduledTask -TaskName 'PSW-BluetoothSync' -ErrorAction SilentlyContinue
+      exit 0
+    }
+  }
   if (-not $DryRun) {
     # Ensure Bluetooth Support Service starts automatically at Windows boot so pressing the
     # DualSense PS button reconnects immediately without opening Windows Settings first.
@@ -780,6 +787,12 @@ try {
       $usedJson = $true
       $bundle = Parse-JsonExport $JsonPath
     } else {
+      if (-not $DryRun -and $earlyAdapter) {
+        $prevSt = (Get-ItemProperty -LiteralPath $StatusKey -Name 'Status' -ErrorAction SilentlyContinue).Status
+        if ($prevSt -eq 'error' -or $prevSt -eq 'adapter-not-ready') {
+          Set-BtSyncStatus 'ok' 'cached' $earlyAdapter 0 0 0
+        }
+      }
       Write-BtLog 'bt-sync: no GameOS pairing export present'
       exit 0
     }

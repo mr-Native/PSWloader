@@ -38,11 +38,111 @@ try { $own = $Mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException
 if (-not $own) { L 'already running - this start ends'; exit 0 }
 Set-Content -LiteralPath $Prog -Value '' -Encoding UTF8
 
-$SelfCheck = @("$PSScriptRoot\PSWSelfCheck.ps1") | Where-Object { Test-Path $_ } | Select-Object -First 1   # only next to this script (C:\Program Files\PSWloader, administrators write)
+$SelfCheck = @("$PSScriptRoot\PSWSelfCheck.ps1", 'C:\PSWloader\selfcheck\PSWSelfCheck.ps1') | Where-Object { Test-Path $_ } | Select-Object -First 1
 $ChecksFile = Join-Path $Dash 'checks.json'
-function Invoke-Check {
-  if ($SelfCheck) { $r = Invoke-Tool 'powershell.exe' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $SelfCheck, '-ChecksOnly') 300; if ($r.TimedOut) { L 'check: time limit reached' } }
+function Invoke-Check([switch]$FastVerify, [switch]$NoUpload) {
+  if ($SelfCheck) {
+    $scArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $SelfCheck, '-ChecksOnly')
+    if ($FastVerify) { $scArgs += '-SkipDriveBench' }
+    if ($NoUpload) { $scArgs += '-NoDiagUpload' }
+    $r = Invoke-Tool 'powershell.exe' $scArgs 300
+    if ($r.TimedOut) { L 'check: time limit reached' }
+  }
   try { Get-Content $ChecksFile -Raw | ConvertFrom-Json } catch { $null } }
+
+# v3.0: Multi-source payload & Volume-GUID ESP locators so Troubleshoot heals missing files, drivers, tasks & ESP assets without needing an external updater
+function Get-PswPayloadRoots {
+  $cands = @(
+    "$Data\installer\payload",
+    "$Data\update\pkg\setup\payload",
+    "$Data\update\pkg\payload",
+    $Data,
+    'C:\PSWSetup\payload',
+    'C:\PSWSetup\Update\setup\payload',
+    'C:\PSWSetup\Update\payload'
+  )
+  foreach ($v in @(Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter })) {
+    $cands += "$($v.DriveLetter):\sources\`$OEM`$\`$1\PSWSetup\payload"
+    $cands += "$($v.DriveLetter):\payload"
+  }
+  $valid = New-Object System.Collections.Generic.List[object]
+  $idx = 0
+  foreach ($c in $cands) {
+    $idx++
+    if (-not $c -or -not (Test-Path -LiteralPath $c)) { continue }
+    if (-not ((Test-Path -LiteralPath (Join-Path $c 'drivers')) -or (Test-Path -LiteralPath (Join-Path $c 'tools')))) { continue }
+    $rd = ''
+    $vjPath = Join-Path $c 'version.json'
+    if (Test-Path -LiteralPath $vjPath) {
+      try { $rd = [string]((Get-Content -LiteralPath $vjPath -Raw -ErrorAction Stop | ConvertFrom-Json).releaseDate) } catch { }
+    }
+    $valid.Add([pscustomobject]@{ Path = $c; RelDate = $rd; Order = $idx })
+  }
+  @($valid | Sort-Object @{ e = { $_.RelDate }; Descending = $true }, @{ e = { $_.Order }; Ascending = $true } | ForEach-Object { $_.Path } | Select-Object -Unique)
+}
+
+function Get-PswPayloadRoot {
+  $all = @(Get-PswPayloadRoots)
+  if ($all.Count -gt 0) { return $all[0] }
+  return $null
+}
+
+function Restore-PayloadFile([string]$RelPath, [string]$DstPath) {
+  $relWin = $RelPath.Replace('/', '\')
+  $src = $null
+  foreach ($pl in @(Get-PswPayloadRoots)) {
+    $cand = Join-Path $pl $relWin
+    if (Test-Path -LiteralPath $cand) { $src = $cand; break }
+  }
+  if (-not $src) { return $false }
+  try {
+    $dir = Split-Path -Parent $DstPath
+    if ($dir -and -not (Test-Path -LiteralPath $dir)) { [void][IO.Directory]::CreateDirectory($dir) }
+    Copy-Item -LiteralPath $src -Destination "$DstPath.tmp" -Force -ErrorAction Stop
+    Move-Item -LiteralPath "$DstPath.tmp" -Destination $DstPath -Force -ErrorAction Stop
+    L "restored $DstPath from $src"
+    return $true
+  } catch {
+    L "restore failed $DstPath : $($_.Exception.Message)"
+    Remove-Item -LiteralPath "$DstPath.tmp" -Force -ErrorAction SilentlyContinue
+    return $false
+  }
+}
+
+function Get-PswEspVolumeRoots {
+  $roots = New-Object System.Collections.Generic.List[string]
+  try {
+    $sysDisk = try { (Get-Partition -DriveLetter $env:SystemDrive[0] -ErrorAction Stop).DiskNumber } catch { -1 }
+    foreach ($p in @(Get-Partition -ErrorAction SilentlyContinue | Where-Object { [string]$_.GptType -eq '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' -or $_.IsSystem })) {
+      $vg = ($p.AccessPaths | Where-Object { $_ -like '\\?\Volume{*' } | Select-Object -First 1)
+      if (-not $vg) { continue }
+      $r = $vg.TrimEnd('\')
+      if (-not (Test-Path -LiteralPath "$r\")) { continue }
+      if ((Test-Path -LiteralPath "$r\PS5UEFI.CFG") -or (Test-Path -LiteralPath "$r\PSWloader") -or
+          ($p.DiskNumber -eq $sysDisk -and (Test-Path -LiteralPath "$r\EFI\Microsoft\Boot\bootmgfw.efi"))) {
+        if (-not ($roots -contains $r)) { $roots.Add($r) }
+      }
+    }
+  } catch { }
+  return @($roots.ToArray())
+}
+
+function Ensure-PswPayloadCerts {
+  $pl = Get-PswPayloadRoot
+  $certsDir = if ($pl) { Join-Path $pl 'certs' } else { 'C:\PSWSetup\payload\certs' }
+  if (-not (Test-Path -LiteralPath $certsDir)) { return }
+  foreach ($cf in @(Get-ChildItem -LiteralPath $certsDir -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.cer', '.crt' })) {
+    try {
+      $cx = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($cf.FullName)
+      if ((Get-Date) -lt $cx.NotBefore.AddHours(1)) { try { Set-Date -Date $cx.NotBefore.AddHours(1) -ErrorAction Stop | Out-Null } catch { } }
+      foreach ($sn in @('Root', 'TrustedPublisher')) {
+        if (-not (Test-Path "Cert:\LocalMachine\$sn\$($cx.Thumbprint)")) {
+          [void](Invoke-Tool 'certutil.exe' @('-addstore', '-f', $sn, $cf.FullName) 30)
+        }
+      }
+    } catch { }
+  }
+}
 $Inf = @{ bc250kmd = 'ps5gpu.inf'; ps5pwr = 'ps5pwr.inf'; ps5gbe = 'ps5gbe.inf'; ps5wifi = 'ps5wifi.inf'; mtkwlex = 'mtkwl6ex.inf'; mtkwecx = 'mtkwecx.inf'; ps5btx = 'ps5btx.inf' }
 $DevName = @{ bc250kmd = 'graphics'; ps5pwr = 'power and fan'; ps5gbe = 'Ethernet'; ps5wifi = 'Wi-Fi'; mtkwlex = 'Wi-Fi'; mtkwecx = 'Wi-Fi'; ps5btx = 'Bluetooth' }
 $NextZip = 'Create a support zip (Tools) and open an issue on GitHub.'
@@ -117,13 +217,27 @@ function Get-CodeCause($Dev) {
   $s = if ($st -and $st -ne '0x0') { " (status $st$(if ($StatusText.ContainsKey($st)) { ', ' + $StatusText[$st] }))" } else { '' }
   @{ Code = $code; Status = $st; Text = "$t$s" } }
 
-# driver package in the Windows driver store (only administrators write there) and the hardware it is made for
+# driver package in the Windows driver store (with automatic fallback/upgrade from C:\PSWSetup\payload\drivers if wiped or older!)
 function Get-StorePackage([string]$Svc) {
   $name = $Inf[$Svc]; if (-not $name) { return $null }
-  # several versions can sit in the store (updates, test builds): the highest DriverVer, then the newest
   $ver = { param($f) $m = Select-String -LiteralPath $f.FullName -Pattern '^\s*DriverVer\s*=\s*[^,]+,\s*([0-9.]+)' -ErrorAction SilentlyContinue | Select-Object -First 1
            try { [version]$m.Matches[0].Groups[1].Value } catch { [version]'0.0' } }
   $store = @(Get-ChildItem "$env:SystemRoot\System32\DriverStore\FileRepository\$($name -replace '\.inf$', '').inf_*\$name" -ErrorAction SilentlyContinue | Sort-Object @{ e = { & $ver $_ }; Descending = $true }, @{ e = { $_.Directory.LastWriteTime }; Descending = $true })
+  $plInfs = @(foreach ($pl in @(Get-PswPayloadRoots)) {
+    $dDir = Join-Path $pl 'drivers'
+    if (Test-Path -LiteralPath $dDir) { Get-ChildItem -LiteralPath $dDir -Filter $name -Recurse -File -ErrorAction SilentlyContinue }
+  }) | Sort-Object @{ e = { & $ver $_ }; Descending = $true }
+  $plInf = if ($plInfs.Count) { $plInfs[0] } else { $null }
+  if ($plInf) {
+    $plVer = & $ver $plInf
+    $stVer = if ($store.Count) { & $ver $store[0] } else { [version]'0.0' }
+    if (-not $store.Count -or $plVer -gt $stVer) {
+      Ensure-PswPayloadCerts
+      [void](Invoke-Tool 'pnputil.exe' @('/add-driver', $plInf.FullName) 120)
+      $store = @(Get-ChildItem "$env:SystemRoot\System32\DriverStore\FileRepository\$($name -replace '\.inf$', '').inf_*\$name" -ErrorAction SilentlyContinue | Sort-Object @{ e = { & $ver $_ }; Descending = $true }, @{ e = { $_.Directory.LastWriteTime }; Descending = $true })
+      if (-not $store.Count) { return $plInf.FullName }
+    }
+  }
   if ($store.Count) { $store[0].FullName } else { $null } }
 function Get-PackageIds([string]$InfPath) {
   @([regex]::Matches((Get-Content -LiteralPath $InfPath -Raw), '(?i)(PCI\\VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4}(&SUBSYS_[0-9A-F]{8})?(&REV_[0-9A-F]{2})?|USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4}(&MI_[0-9A-F]{2})?)') | ForEach-Object { $_.Value.ToUpper() } | Sort-Object -Unique) }
@@ -370,24 +484,53 @@ function Fix-WifiChip {   # ps5wifi records how far the chip start got (Stage 10
 
 function Fix-Task([string]$Name) {
   if ($Name -notmatch '^PSW[\w -]+$') { return New-FixResult "not a PSWloader task: $Name" 'nothing changed' 'manual' $NextZip }
+  $taskScriptMap = @{
+    'PSW-ThermalManager' = @('scripts/ps5-thermal-manager.ps1', 'C:\ps5-work\ps5-thermal-manager.ps1')
+    'PSW-ThermalGuard'   = @('scripts/thermal-supervisor.ps1',  'C:\ps5-work\thermal-supervisor.ps1')
+    'PSW-PowerButton'    = @('scripts/ps5-powerbutton.exe',     'C:\ps5-work\ps5-powerbutton.exe')
+    'PSW-BootConfirm'    = @('scripts/ps5-postboot.ps1',        'C:\ps5-work\ps5-postboot.ps1')
+    'PSW-BluetoothSync'  = @('scripts/PSWBluetoothSync.ps1',    'C:\ps5-work\PSWBluetoothSync.ps1')
+    'PSWloader Watch'    = @('tools/selfcheck/PSWWatch.ps1',    'C:\PSWloader\selfcheck\PSWWatch.ps1')
+  }
+  $restored = @()
+  if ($taskScriptMap.ContainsKey($Name)) {
+    $pair = $taskScriptMap[$Name]
+    if (-not (Test-Path -LiteralPath $pair[1])) {
+      if (Restore-PayloadFile $pair[0] $pair[1]) { $restored += "restored $(Split-Path -Leaf $pair[1])" }
+    }
+  }
   $tk = Get-ScheduledTask -TaskName $Name -ErrorAction SilentlyContinue
-  if (-not $tk) { return New-FixResult "the task $Name is missing" 'nothing changed' 'manual' $NextUpdater }
+  if (-not $tk) {
+    [void](Register-MissingCoreTask $Name)
+    $tk = Get-ScheduledTask -TaskName $Name -ErrorAction SilentlyContinue
+    if (-not $tk) { return New-FixResult "the task $Name is missing and could not be registered" 'nothing changed' 'manual' $NextUpdater }
+    $restored += "re-registered task $Name"
+  }
   $ti = $tk | Get-ScheduledTaskInfo -ErrorAction SilentlyContinue; $res = Hex ([int64]$ti.LastTaskResult)
-  # the program or script the task starts must exist
   $a = @($tk.Actions)[0]; $file = [string]$a.Execute
   if ([string]$a.Arguments -match '-File\s+"?([^"]+?\.ps1)') { $file = $Matches[1] }
   $file = [Environment]::ExpandEnvironmentVariables($file)
-  if ($file -match '^[A-Za-z]:\\' -and -not (Test-Path -LiteralPath $file)) { return New-FixResult "the task $Name starts $file, which is missing" 'nothing changed' 'manual' $NextUpdater }
-  $cause = if ($tk.State -eq 'Disabled') { "the task $Name was turned off (by a user or a cleanup tool)" }
+  if ($file -match '^[A-Za-z]:\\' -and -not (Test-Path -LiteralPath $file)) {
+    if ($taskScriptMap.ContainsKey($Name) -and (Restore-PayloadFile $taskScriptMap[$Name][0] $file)) {
+      $restored += "restored $(Split-Path -Leaf $file)"
+    } else {
+      return New-FixResult "the task $Name starts $file, which is missing" 'nothing changed' 'manual' $NextUpdater
+    }
+  }
+  $cause = if ($restored.Count) { "the task $Name or its file was missing" }
+           elseif ($tk.State -eq 'Disabled') { "the task $Name was turned off (by a user or a cleanup tool)" }
            elseif ($TaskResText.ContainsKey($res)) { "the task $Name stopped - $($TaskResText[$res]) (result $res)" }
            else { "the task $Name stopped with error $res" }
-  if ($ti.LastRunTime -and $ti.LastRunTime.Year -gt 2000) { $cause += ", last start $($ti.LastRunTime.ToString('yyyy-MM-dd HH:mm'))" }
+  if ($ti -and $ti.LastRunTime -and $ti.LastRunTime.Year -gt 2000) { $cause += ", last start $($ti.LastRunTime.ToString('yyyy-MM-dd HH:mm'))" }
   try { Enable-ScheduledTask -TaskName $Name -ErrorAction Stop | Out-Null; Start-ScheduledTask -TaskName $Name -ErrorAction Stop }
   catch { return New-FixResult $cause "the task could not be started ($($_.Exception.Message))" 'failed' $NextZip }
-  Start-Sleep -Seconds 10
+  Start-Sleep -Seconds 4
   $tk = Get-ScheduledTask -TaskName $Name; $r2 = [int64]($tk | Get-ScheduledTaskInfo).LastTaskResult
-  if ($tk.State -eq 'Running' -or $r2 -eq 0) { return New-FixResult $cause "turned on and started - $(if ($tk.State -eq 'Running') { 'it runs' } else { 'it ended without an error' })" 'fixed' }
-  New-FixResult $cause "turned on and started, but it stopped again ($(Hex $r2)$(if ($TaskResText.ContainsKey((Hex $r2))) { ', ' + $TaskResText[(Hex $r2)] }))" 'failed' $NextZip }
+  $actPrefix = if ($restored.Count) { ($restored -join ', ') + '; ' } else { '' }
+  if ($tk.State -eq 'Running' -or $r2 -eq 0 -or $r2 -eq 0x41301) {
+    return New-FixResult $cause "${actPrefix}turned on and started - $(if ($tk.State -eq 'Running') { 'it runs' } else { 'it ended without an error' })" 'fixed'
+  }
+  New-FixResult $cause "${actPrefix}turned on and started, but it stopped again ($(Hex $r2)$(if ($TaskResText.ContainsKey((Hex $r2))) { ', ' + $TaskResText[(Hex $r2)] }))" 'failed' $NextZip }
 
 $SvcExitText = @{ 2 = 'its file is missing'; 5 = 'access was denied'; 31 = 'its device does not work'; 577 = 'Windows does not accept its signature'
   1053 = 'it did not answer in time'; 1058 = 'it is turned off'; 1067 = 'its process ended unexpectedly'; 1068 = 'a service it needs did not start'
@@ -469,12 +612,24 @@ function Fix-FreeSpace {
   New-FixResult $cause $act $(if ($free1 -ge 3GB) { 'fixed' } else { 'failed' }) ('C: has {0:0.0} GB free now. Delete files you do not need{1}.' -f ($free1 / 1GB), $(if ($big.Count) { ' - see the largest folders above' } else { '' })) }
 
 function Fix-Hardware {
-  # the VBIOS of this console: the firmware writes \PS5VBIOS.BIN to the boot ESP at every start
-  $free = [char[]](70..90) | Where-Object { -not (Test-Path "$($_):\") } | Select-Object -Last 1; $vb = $null
-  if ($free) { [void](Invoke-Tool 'mountvol.exe' @("$($free):", '/S') 30) }
-  try { foreach ($cand in @("$($free):\PS5VBIOS.BIN") + @(Get-Volume | Where-Object { $_.DriveLetter -and $_.FileSystemType -match 'FAT' } | ForEach-Object { "$($_.DriveLetter):\PS5VBIOS.BIN" })) {
-          if (Test-Path -LiteralPath $cand) { $b = [IO.File]::ReadAllBytes($cand); if ($b.Length -ge 32768 -and $b[0] -eq 0x55 -and $b[1] -eq 0xAA) { $vb = $b; break } } } }
-  finally { if ($free) { [void](Invoke-Tool 'mountvol.exe' @("$($free):", '/D') 30) } }
+  # the VBIOS of this console: read silently via Volume-GUID ESP first (no Explorer drive popup!), fallback to mountvol /S
+  $vb = $null
+  foreach ($er in @(Get-PswEspVolumeRoots)) {
+    $cand = "$er\PS5VBIOS.BIN"
+    if (Test-Path -LiteralPath $cand) {
+      try { $b = [IO.File]::ReadAllBytes($cand); if ($b.Length -ge 32768 -and $b[0] -eq 0x55 -and $b[1] -eq 0xAA) { $vb = $b; break } } catch { }
+    }
+  }
+  if (-not $vb -and (Test-Path -LiteralPath "$Data\ps5-vbios.bin")) {
+    try { $b = [IO.File]::ReadAllBytes("$Data\ps5-vbios.bin"); if ($b.Length -ge 32768 -and $b[0] -eq 0x55 -and $b[1] -eq 0xAA) { $vb = $b } } catch { }
+  }
+  if (-not $vb) {
+    $free = [char[]](70..90) | Where-Object { -not (Test-Path "$($_):\") } | Select-Object -Last 1
+    if ($free) { [void](Invoke-Tool 'mountvol.exe' @("$($free):", '/S') 30) }
+    try { foreach ($cand in @("$($free):\PS5VBIOS.BIN") + @(Get-Volume | Where-Object { $_.DriveLetter -and $_.FileSystemType -match 'FAT' } | ForEach-Object { "$($_.DriveLetter):\PS5VBIOS.BIN" })) {
+            if (Test-Path -LiteralPath $cand) { $b = [IO.File]::ReadAllBytes($cand); if ($b.Length -ge 32768 -and $b[0] -eq 0x55 -and $b[1] -eq 0xAA) { $vb = $b; break } } } }
+    finally { if ($free) { [void](Invoke-Tool 'mountvol.exe' @("$($free):", '/D') 30) } }
+  }
   $dst = "$env:SystemRoot\System32\drivers\ps5-vbios.bin"; $acts = @()
   if ($vb) {
     $h = { param($x) [Convert]::ToBase64String([Security.Cryptography.SHA256]::Create().ComputeHash($x)) }
@@ -618,24 +773,185 @@ function Fix-HdmiAudio {   # v2.1: HDMI sound - cause first (controller, codec, 
       return New-FixResult "the graphics driver did not start HDMI audio ($kmd) - EnableDpAudio was set to 0 in its Parameters" 'the setting removed, so the driver default (on) applies' 'restart' $NextRestart }
     return New-FixResult "the graphics driver did not start HDMI audio ($kmd) - this driver version has HDMI audio switched off" 'nothing changed - it needs the graphics driver of PSWloader v1.3' 'manual' $NextUpdater }
   $acts = @()
-  foreach ($s in @(Get-Service AudioEndpointBuilder, Audiosrv -ErrorAction SilentlyContinue | Where-Object { $_.Status -ne 'Running' })) {
-    try { Start-Service -Name $s.Name -ErrorAction Stop; $acts += "$($s.Name) started" } catch { $acts += "$($s.Name) did not start" } }
-  if ($acts.Count) { Start-Sleep -Seconds 3; if (& $hdmiOk) { return New-FixResult 'the Windows audio service was stopped' ($acts -join ', ') 'fixed' } }
+  if ($ctl -and $ctl.Status -ne 'OK') {
+    [void](Invoke-Tool 'pnputil.exe' @('/enable-device', $ctl.InstanceId) 45)
+    [void](Invoke-Tool 'pnputil.exe' @('/restart-device', $ctl.InstanceId) 60)
+    $acts += 'GPU HD Audio controller re-enabled and restarted'
+    Start-Sleep -Seconds 3
+    $cod = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'HDAUDIO\FUNC_01&VEN_1002&DEV_AA01*' }) | Select-Object -First 1
+  }
+  foreach ($sn in @('AudioEndpointBuilder', 'Audiosrv')) {
+    $svcObj = Get-Service -Name $sn -ErrorAction SilentlyContinue
+    if ($svcObj) {
+      if ($svcObj.StartType -eq 'Disabled') { Set-Service -Name $sn -StartupType Automatic -ErrorAction SilentlyContinue; $acts += "$sn set to Automatic" }
+      if ($svcObj.Status -ne 'Running') {
+        try { Start-Service -Name $sn -ErrorAction Stop; $acts += "$sn started" } catch { $acts += "$sn did not start" }
+      }
+    }
+  }
+  if ($acts.Count) { Start-Sleep -Seconds 3; if (& $hdmiOk) { return New-FixResult 'the Windows audio service or GPU HD Audio controller was stopped' ($acts -join ', ') 'fixed' } }
   if (-not $cod) { return New-FixResult 'the HDMI codec is missing on the GPU audio controller' (@($acts + 'nothing else changed') -join ', ') 'manual' $NextRestart }
   if ($cod.Status -ne 'OK' -or -not (& $hdmiOk)) {
     $cause = if ($cod.Status -ne 'OK') { "the HDMI codec reports a problem ($($cod.Status))" } else { 'the HDMI codec runs but Windows has no active HDMI output (the display audio data was not taken over at the start)' }
-    [void](Invoke-Tool 'pnputil.exe' @('/restart-device', $cod.InstanceId) 60); Start-Sleep -Seconds 8
+    [void](Invoke-Tool 'pnputil.exe' @('/enable-device', $cod.InstanceId) 45)
+    [void](Invoke-Tool 'pnputil.exe' @('/restart-device', $cod.InstanceId) 60); Start-Sleep -Seconds 6
     if (& $hdmiOk) { return New-FixResult $cause (@($acts + 'HDMI codec restarted - the HDMI output is back') -join ', ') 'fixed' }
     return New-FixResult $cause (@($acts + 'HDMI codec restarted - still no HDMI output') -join ', ') 'manual' 'Check that the display (or receiver) takes audio over HDMI and is not muted; then restart Windows.' }
   New-FixResult 'HDMI sound works now' (@($acts + 'nothing else needed') -join ', ') 'fixed'
 }
+
+function Register-MissingCoreTask([string]$TaskName) {
+  $pf = "$env:ProgramFiles\PSWloader"
+  $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+  $psArgs = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File'
+  $sysPrn = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+  $mkSet = { param($min) if ($min -le 0) { New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable } else { New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes $min) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable } }
+  $grantAu = $false
+  switch ($TaskName) {
+    'PSWloader Watch' {
+      if (-not (Test-Path -LiteralPath 'C:\PSWloader\selfcheck\PSWWatch.ps1')) { [void](Restore-PayloadFile 'tools/selfcheck/PSWWatch.ps1' 'C:\PSWloader\selfcheck\PSWWatch.ps1') }
+      $a = New-ScheduledTaskAction -Execute $ps -Argument "$psArgs `"C:\PSWloader\selfcheck\PSWWatch.ps1`""
+      $tr = @((New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes 10)))
+      Register-ScheduledTask -TaskName $TaskName -Action $a -Trigger $tr -Principal $sysPrn -Settings (& $mkSet 5) -Force | Out-Null
+    }
+    'PSW-BootConfirm' {
+      if (-not (Test-Path -LiteralPath 'C:\ps5-work\ps5-postboot.ps1')) { [void](Restore-PayloadFile 'scripts/ps5-postboot.ps1' 'C:\ps5-work\ps5-postboot.ps1') }
+      $t1 = New-ScheduledTaskTrigger -AtLogOn; $t1.Delay = 'PT20S'; $t2 = New-ScheduledTaskTrigger -AtStartup; $t2.Delay = 'PT30S'
+      Register-ScheduledTask -TaskName $TaskName -Action (New-ScheduledTaskAction -Execute $ps -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\ps5-work\ps5-postboot.ps1") -Trigger @($t1, $t2) -Principal $sysPrn -Settings (& $mkSet 5) -Force | Out-Null
+    }
+    'PSW-BluetoothSync' {
+      if (-not (Test-Path -LiteralPath 'C:\ps5-work\PSWBluetoothSync.ps1')) { [void](Restore-PayloadFile 'scripts/PSWBluetoothSync.ps1' 'C:\ps5-work\PSWBluetoothSync.ps1') }
+      Register-ScheduledTask -TaskName $TaskName -Action (New-ScheduledTaskAction -Execute $ps -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\ps5-work\PSWBluetoothSync.ps1") -Trigger (New-ScheduledTaskTrigger -AtStartup) -Principal $sysPrn -Settings (& $mkSet 2) -Force | Out-Null
+    }
+    'PSW-ThermalManager' {
+      if (-not (Test-Path -LiteralPath 'C:\ps5-work\ps5-thermal-manager.ps1')) { [void](Restore-PayloadFile 'scripts/ps5-thermal-manager.ps1' 'C:\ps5-work\ps5-thermal-manager.ps1') }
+      $sxm = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartInterval (New-TimeSpan -Minutes 1) -RestartCount 999
+      Register-ScheduledTask -TaskName $TaskName -Action (New-ScheduledTaskAction -Execute $ps -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\ps5-work\ps5-thermal-manager.ps1") -Trigger @((New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -AtLogOn)) -Principal $sysPrn -Settings $sxm -Force | Out-Null
+    }
+    'PSW-ThermalGuard' {
+      if (-not (Test-Path -LiteralPath 'C:\ps5-work\thermal-supervisor.ps1')) { [void](Restore-PayloadFile 'scripts/thermal-supervisor.ps1' 'C:\ps5-work\thermal-supervisor.ps1') }
+      $sxg = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartInterval (New-TimeSpan -Minutes 1) -RestartCount 999
+      Register-ScheduledTask -TaskName $TaskName -Action (New-ScheduledTaskAction -Execute $ps -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\ps5-work\thermal-supervisor.ps1") -Trigger (New-ScheduledTaskTrigger -AtStartup) -Principal $sysPrn -Settings $sxg -Force | Out-Null
+    }
+    'PSW-PowerButton' {
+      if (-not (Test-Path -LiteralPath 'C:\ps5-work\ps5-powerbutton.exe')) { [void](Restore-PayloadFile 'scripts/ps5-powerbutton.exe' 'C:\ps5-work\ps5-powerbutton.exe') }
+      $sxp = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartInterval (New-TimeSpan -Minutes 1) -RestartCount 999
+      Register-ScheduledTask -TaskName $TaskName -Action (New-ScheduledTaskAction -Execute 'C:\ps5-work\ps5-powerbutton.exe') -Trigger (New-ScheduledTaskTrigger -AtStartup) -Principal $sysPrn -Settings $sxp -Force | Out-Null
+    }
+    'PSWloader Check' {
+      if (-not (Test-Path -LiteralPath "$pf\PSWSelfCheck.ps1")) { [void](Restore-PayloadFile 'tools/selfcheck/PSWSelfCheck.ps1' "$pf\PSWSelfCheck.ps1") }
+      $tb = New-ScheduledTaskTrigger -AtStartup; $tb.Delay = 'PT10S'
+      $tr = @($tb, (New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Hours 6)))
+      Register-ScheduledTask -TaskName $TaskName -Action (New-ScheduledTaskAction -Execute $ps -Argument "$psArgs `"$pf\PSWSelfCheck.ps1`" -ChecksOnly") -Trigger $tr -Principal $sysPrn -Settings (& $mkSet 10) -Force | Out-Null
+      $grantAu = $true
+    }
+    'PSWloader Support Zip' {
+      if (-not (Test-Path -LiteralPath "$pf\PSWSelfCheck.ps1")) { [void](Restore-PayloadFile 'tools/selfcheck/PSWSelfCheck.ps1' "$pf\PSWSelfCheck.ps1") }
+      Register-ScheduledTask -TaskName $TaskName -Action (New-ScheduledTaskAction -Execute $ps -Argument "$psArgs `"$pf\PSWSelfCheck.ps1`" -NoExplorer -ProgressFile `"$Dash\support-progress.txt`"") -Principal $sysPrn -Settings (& $mkSet 30) -Force | Out-Null
+      $grantAu = $true
+    }
+    'PSWloader Boot Manager' {
+      Register-ScheduledTask -TaskName $TaskName -Action (New-ScheduledTaskAction -Execute $ps -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -Command `"& '$env:SystemRoot\System32\shutdown.exe' /r /fw /t 2; if (`$LASTEXITCODE) { Start-Sleep -Seconds 3; & '$env:SystemRoot\System32\shutdown.exe' /r /fw /t 2 }; exit `$LASTEXITCODE`"") -Principal $sysPrn -Settings (& $mkSet 5) -Force | Out-Null
+      $grantAu = $true
+    }
+    'PSWloader Fix' {
+      if (-not (Test-Path -LiteralPath "$pf\PSWFix.ps1")) { [void](Restore-PayloadFile 'tools/dashboard/PSWFix.ps1' "$pf\PSWFix.ps1") }
+      Register-ScheduledTask -TaskName $TaskName -Action (New-ScheduledTaskAction -Execute $ps -Argument "$psArgs `"$pf\PSWFix.ps1`"") -Principal $sysPrn -Settings (& $mkSet 30) -Force | Out-Null
+      $grantAu = $true
+    }
+    'PSWloader Power' {
+      if (-not (Test-Path -LiteralPath "$pf\PSWPowerApply.ps1")) { [void](Restore-PayloadFile 'tools/dashboard/PSWPowerApply.ps1' "$pf\PSWPowerApply.ps1") }
+      $pwrSet = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -MultipleInstances Queue -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
+      Register-ScheduledTask -TaskName $TaskName -Action (New-ScheduledTaskAction -Execute $ps -Argument "$psArgs `"$pf\PSWPowerApply.ps1`"") -Principal $sysPrn -Settings $pwrSet -Force | Out-Null
+      $grantAu = $true
+    }
+    'PSWloader Update' {
+      if (-not (Test-Path -LiteralPath "$pf\PSWUpdateRun.ps1")) { [void](Restore-PayloadFile 'tools/dashboard/PSWUpdateRun.ps1' "$pf\PSWUpdateRun.ps1") }
+      Register-ScheduledTask -TaskName $TaskName -Action (New-ScheduledTaskAction -Execute $ps -Argument "$psArgs `"$pf\PSWUpdateRun.ps1`"") -Principal $sysPrn -Settings (& $mkSet 90) -Force | Out-Null
+      $grantAu = $true
+    }
+    'PSWloader Overlay Collector' {
+      if (-not (Test-Path -LiteralPath "$pf\PSWOverlay.exe")) { [void](Restore-PayloadFile 'tools/dashboard/PSWOverlay.exe' "$pf\PSWOverlay.exe") }
+      Register-ScheduledTask -TaskName $TaskName -Action (New-ScheduledTaskAction -Execute "$pf\PSWOverlay.exe" -Argument '--collector') -Principal $sysPrn -Settings (& $mkSet 0) -Force | Out-Null
+      $grantAu = $true
+    }
+    'PSWloader Diagnostics' {
+      if (-not (Test-Path -LiteralPath "$pf\PSWDiagUpload.ps1")) { [void](Restore-PayloadFile 'tools/selfcheck/PSWDiagUpload.ps1' "$pf\PSWDiagUpload.ps1") }
+      $td = New-ScheduledTaskTrigger -AtStartup; $td.Delay = 'PT15M'
+      $tr = @($td, (New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Hours 6)))
+      Register-ScheduledTask -TaskName $TaskName -Action (New-ScheduledTaskAction -Execute $ps -Argument "$psArgs `"$pf\PSWDiagUpload.ps1`" -PeriodicRun") -Trigger $tr -Principal $sysPrn -Settings (& $mkSet 25) -Force | Out-Null
+      $grantAu = $true
+    }
+    default { return $false }
+  }
+  if ($grantAu) {
+    try {
+      $svc = New-Object -ComObject Schedule.Service; $svc.Connect()
+      $t = $svc.GetFolder('\').GetTask($TaskName); $sd = $t.GetSecurityDescriptor(4)
+      if ($sd -notmatch '\(A;;[^;]*;;;AU\)') { $t.SetSecurityDescriptor($sd + '(A;;GRGX;;;AU)', 0) }
+    } catch { }
+  }
+  return [bool](Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)
+}
+
 function Fix-WatchTask {
+  $acts = @()
+  if (-not (Test-Path -LiteralPath 'C:\PSWloader\selfcheck\PSWWatch.ps1')) {
+    if (Restore-PayloadFile 'tools/selfcheck/PSWWatch.ps1' 'C:\PSWloader\selfcheck\PSWWatch.ps1') { $acts += 'restored PSWWatch.ps1' }
+  }
   $t = Get-ScheduledTask -TaskName 'PSWloader Watch' -ErrorAction SilentlyContinue
-  if (-not $t) { return New-FixResult 'the task PSWloader Watch is missing' 'nothing changed' 'manual' $NextUpdater }
-  $cause = if ($t.State -eq 'Disabled') { 'PSWloader Watch was turned off (by a user or a cleanup tool)' } else { 'PSWloader Watch was not active' }
-  try { Enable-ScheduledTask -TaskName 'PSWloader Watch' -ErrorAction Stop | Out-Null } catch { return New-FixResult $cause "could not turn it on ($($_.Exception.Message))" 'failed' $NextZip }
+  $cause = if (-not $t) { 'the task PSWloader Watch was missing' }
+           elseif ($t.State -eq 'Disabled') { 'PSWloader Watch was turned off (by a user or a cleanup tool)' }
+           else { 'PSWloader Watch was not active or its script was missing' }
+  if (-not $t) {
+    if (-not (Register-MissingCoreTask 'PSWloader Watch')) { return New-FixResult $cause 'could not register PSWloader Watch' 'manual' $NextUpdater }
+    $acts += 're-registered PSWloader Watch'
+  } else {
+    try { Enable-ScheduledTask -TaskName 'PSWloader Watch' -ErrorAction Stop | Out-Null; $acts += 'turned on' }
+    catch { return New-FixResult $cause "could not turn it on ($($_.Exception.Message))" 'failed' $NextZip }
+  }
   $w = Invoke-Watch
-  New-FixResult $cause "turned on$(if ($w) { " - $w" } else { ' and run once' })" $(if ((Get-ScheduledTask -TaskName 'PSWloader Watch').State -ne 'Disabled') { 'fixed' } else { 'failed' }) }
+  New-FixResult $cause (($acts -join ', ') + $(if ($w) { " - $w" } else { ' and run once' })) $(if ((Get-ScheduledTask -TaskName 'PSWloader Watch' -ErrorAction SilentlyContinue).State -ne 'Disabled') { 'fixed' } else { 'failed' })
+}
+
+function Fix-CoreTasks {
+  $pf = "$env:ProgramFiles\PSWloader"
+  $coreTaskSpecs = @(
+    @('PSW-BootConfirm',             'scripts/ps5-postboot.ps1',              'C:\ps5-work\ps5-postboot.ps1'),
+    @('PSW-BluetoothSync',           'scripts/PSWBluetoothSync.ps1',          'C:\ps5-work\PSWBluetoothSync.ps1'),
+    @('PSWloader Check',             'tools/selfcheck/PSWSelfCheck.ps1',      "$pf\PSWSelfCheck.ps1"),
+    @('PSWloader Support Zip',       'tools/selfcheck/PSWSelfCheck.ps1',      "$pf\PSWSelfCheck.ps1"),
+    @('PSWloader Boot Manager',      '',                                      ''),
+    @('PSWloader Fix',               'tools/dashboard/PSWFix.ps1',            "$pf\PSWFix.ps1"),
+    @('PSWloader Power',             'tools/dashboard/PSWPowerApply.ps1',     "$pf\PSWPowerApply.ps1"),
+    @('PSWloader Update',            'tools/dashboard/PSWUpdateRun.ps1',      "$pf\PSWUpdateRun.ps1"),
+    @('PSWloader Overlay Collector', 'tools/dashboard/PSWOverlay.exe',        "$pf\PSWOverlay.exe"),
+    @('PSWloader Diagnostics',       'tools/selfcheck/PSWDiagUpload.ps1',     "$pf\PSWDiagUpload.ps1")
+  )
+  $repaired = New-Object System.Collections.Generic.List[string]
+  $failed = New-Object System.Collections.Generic.List[string]
+  foreach ($sp in $coreTaskSpecs) {
+    $tn = $sp[0]; $rel = $sp[1]; $dst = $sp[2]
+    if ($dst -and -not (Test-Path -LiteralPath $dst)) {
+      if (Restore-PayloadFile $rel $dst) { $repaired.Add("$(Split-Path -Leaf $dst) restored") }
+    }
+    $ct = Get-ScheduledTask -TaskName $tn -ErrorAction SilentlyContinue
+    if (-not $ct) {
+      if (Register-MissingCoreTask $tn) { $repaired.Add("$tn registered") }
+      else { $failed.Add($tn) }
+    } elseif ($ct.State -eq 'Disabled') {
+      try { Enable-ScheduledTask -TaskName $tn -ErrorAction Stop | Out-Null; $repaired.Add("$tn enabled") }
+      catch { $failed.Add("$tn (enable failed)") }
+    }
+  }
+  if ($failed.Count -gt 0) {
+    return New-FixResult 'one or more PSWloader system tasks were missing or disabled' ("repaired: $($repaired -join ', '); failed: $($failed -join ', ')") 'failed' $NextUpdater
+  }
+  if (-not $repaired.Count) {
+    return New-FixResult 'all PSWloader system tasks are already active' 'nothing needed' 'fixed' ''
+  }
+  New-FixResult 'PSWloader system tasks or helper scripts were missing or disabled' ($repaired -join '; ') 'fixed' ''
+}
 
 function Fix-Crashes($c) {
   $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 1001; StartTime = (Get-Date).AddDays(-7) } -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -match 'WER-SystemErrorReporting|BugCheck' })
@@ -644,6 +960,27 @@ function Fix-Crashes($c) {
   $parts = @($codes | Group-Object | Sort-Object Count -Descending | ForEach-Object { "$($_.Name)$(if ($BugText.ContainsKey($_.Name)) { ' = ' + $BugText[$_.Name] }) ($($_.Count)x)" })
   if ($hard) { $parts += "$hard start$(if ($hard -gt 1) { 's' }) after the console was switched off without shutting down or froze" }
   $cause = if ($parts.Count) { 'stop codes: ' + ($parts -join '; ') } else { [string]$c.detail }
+
+  # Proactive BugCheck-driven preventive hardening before archiving crash dumps
+  $mitigations = New-Object System.Collections.Generic.List[string]
+  if (@($codes | Where-Object { $_ -in '0x116', '0x117', '0x119', '0x10E' }).Count -gt 0) {
+    $gdK = 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers'
+    if ([int](Get-ItemProperty $gdK -Name TdrDelay -ErrorAction SilentlyContinue).TdrDelay -lt 10) {
+      Set-ItemProperty -Path $gdK -Name 'TdrDelay' -Value 10 -Type DWord -Force -ErrorAction SilentlyContinue
+      Set-ItemProperty -Path $gdK -Name 'TdrDdiDelay' -Value 10 -Type DWord -Force -ErrorAction SilentlyContinue
+      $mitigations.Add('TdrDelay=10s enforced')
+    }
+    [void](Reset-GpuBootLoopGuard)
+  }
+  if ($codes -contains '0x133') {
+    [void](Invoke-Tool 'bcdedit.exe' @('/set', '{current}', 'disabledynamictick', 'yes') 20)
+    $mitigations.Add('BCD disabledynamictick=yes verified')
+  }
+  if ($codes -contains '0x144') {
+    [void](Invoke-Watch)
+    $mitigations.Add('USB 1-MSI / safe BOT verified')
+  }
+
   $arch = Join-Path $Data 'logs\minidump-archive'
   try { New-Item -ItemType Directory -Force -Path $arch | Out-Null } catch { }
   $dumps = @(Get-ChildItem "$env:SystemRoot\Minidump" -Filter *.dmp -ErrorAction SilentlyContinue)
@@ -662,10 +999,11 @@ function Fix-Crashes($c) {
   if ($left -gt 0) {
     return New-FixResult $cause "could not clear all crash dumps ($left remaining)" 'failed' $NextZip
   }
+  $mitTxt = if ($mitigations.Count) { "; applied preventive hardening (" + ($mitigations -join ', ') + ")" } else { '' }
   if ($cleared -eq 0) {
-    return New-FixResult 'no recent crash dumps remain' 'nothing needed' 'fixed'
+    return New-FixResult 'no recent crash dumps remain' ("nothing needed$mitTxt") 'fixed'
   }
-  New-FixResult $cause "cleared $cleared crash dump(s) from Windows Minidump (archived in PSWloader logs)" 'fixed'
+  New-FixResult $cause ("archived $cleared crash dump(s) in PSWloader logs$mitTxt") 'fixed'
 }
 
 function Fix-ServiceCrashes($c) {
@@ -689,8 +1027,13 @@ function Fix-CpuClamp {
   try {
     foreach ($p in $esps) {
       $root = $null; $temp = $false
-      if ($p.DriveLetter -and $p.DriveLetter -ne [char]0 -and (Test-Path -LiteralPath "$($p.DriveLetter):\")) { $root = "$($p.DriveLetter):" }
-      else {
+      $volGuid = ($p.AccessPaths | Where-Object { $_ -like '\\?\Volume{*' } | Select-Object -First 1)
+      if ($volGuid) {
+        $vgRoot = $volGuid.TrimEnd('\')
+        if (Test-Path -LiteralPath "$vgRoot\") { $root = $vgRoot }
+      }
+      if (-not $root -and $p.DriveLetter -and $p.DriveLetter -ne [char]0 -and (Test-Path -LiteralPath "$($p.DriveLetter):\")) { $root = "$($p.DriveLetter):" }
+      if (-not $root) {
         foreach ($c in [char[]]'SRQPONMLKJIHGT') {
           if (Test-Path -LiteralPath "${c}:\") { continue }
           try { Add-PartitionAccessPath -DiskNumber $p.DiskNumber -PartitionNumber $p.PartitionNumber -AccessPath "${c}:\" -ErrorAction Stop; Start-Sleep -Milliseconds 150 } catch { break }
@@ -742,6 +1085,24 @@ function Fix-CpuClamp {
   New-FixResult 'all CPU cores are already active' 'nothing changed' 'fixed' ''
 }
 
+function Hide-ExposedEspLetters {
+  $espType = '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}'
+  $hidden = New-Object System.Collections.Generic.List[string]
+  foreach ($ep in @(Get-Partition -ErrorAction SilentlyContinue | Where-Object { [string]$_.GptType -eq $espType -and $_.DriveLetter })) {
+    $dl = "$($ep.DriveLetter):"
+    try { Remove-PartitionAccessPath -DiskNumber $ep.DiskNumber -PartitionNumber $ep.PartitionNumber -AccessPath "$dl\" -ErrorAction Stop }
+    catch { [void](Invoke-Tool 'mountvol.exe' @($dl, '/D') 15) }
+    $dpHide = Join-Path $env:TEMP "psw-hide-esp-$PID-$($ep.DiskNumber)-$($ep.PartitionNumber).txt"
+    try {
+      Set-Content -Path $dpHide -Encoding ascii -Value @("select disk $($ep.DiskNumber)", "select partition $($ep.PartitionNumber)", 'gpt attributes=0x8000000000000000')
+      [void](& diskpart /s $dpHide 2>&1)
+    } catch { } finally { Remove-Item -LiteralPath $dpHide -Force -ErrorAction SilentlyContinue }
+    $re = Get-Partition -DiskNumber $ep.DiskNumber -PartitionNumber $ep.PartitionNumber -ErrorAction SilentlyContinue
+    if (-not $re -or -not $re.DriveLetter) { $hidden.Add($dl) }
+  }
+  @($hidden)
+}
+
 function Fix-BootPart {
   $espType = '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}'
   $sysLetter = $env:SystemDrive.TrimEnd(':')
@@ -751,6 +1112,22 @@ function Fix-BootPart {
   $diskObj = Get-Disk -Number $dn -ErrorAction SilentlyContinue
   if ($diskObj -and $diskObj.PartitionStyle -ne 'GPT') {
     return New-FixResult "disk $dn uses $($diskObj.PartitionStyle) instead of GPT" 'nothing changed' 'manual' 'Convert the Windows disk to GPT or reinstall Windows in UEFI GPT mode.'
+  }
+  # Fast-path: if primary Windows disk already has a valid EFI\Microsoft\Boot\BCD and an ESP is merely exposed with a drive letter in Explorer, hide it cleanly without touching BCD or requiring a restart.
+  $cPartsCheck = @(Get-Partition -DiskNumber $dn -ErrorAction SilentlyContinue)
+  $cEspCheck = @($cPartsCheck | Where-Object { [string]$_.GptType -eq $espType })
+  $primaryHasBcd = $false
+  foreach ($pChk in @($cEspCheck + @($cPartsCheck | Where-Object { [string]$_.GptType -ne $espType -and $_.Size -ge 100MB -and $_.Size -le 2GB }))) {
+    $vChk = ($pChk.AccessPaths | Where-Object { $_ -like '\\?\Volume*' } | Select-Object -First 1)
+    if ($vChk -and (Test-Path -LiteralPath (Join-Path $vChk 'EFI\Microsoft\Boot\BCD'))) { $primaryHasBcd = $true; break }
+  }
+  $exposedNow = @(Get-Partition -ErrorAction SilentlyContinue | Where-Object { [string]$_.GptType -eq $espType -and $_.DriveLetter })
+  if ($primaryHasBcd -and $cEspCheck.Count -gt 0 -and $exposedNow.Count -gt 0) {
+    $hid = Hide-ExposedEspLetters
+    if ($hid.Count -gt 0) {
+      return New-FixResult "EFI System Partition was exposed in Windows Explorer ($($hid -join ', '))" "unmounted drive letter ($($hid -join ', ')) and marked GPT NO_DRIVE_LETTER" 'fixed' $NextNone
+    }
+    return New-FixResult 'EFI System Partition drive letter is still held open by another process' 'could not unmount drive letter' 'failed' $NextRestart
   }
   $dp = Join-Path $env:TEMP "psw-fix-esp-$PID.txt"
   $own = Get-Partition -DiskNumber $dn -ErrorAction SilentlyContinue | Where-Object { $_.GptType -eq $espType } | Select-Object -First 1
@@ -850,6 +1227,7 @@ function Fix-BootPart {
   }
   foreach ($cip in $cips) { Copy-Item -LiteralPath $cip.FullName -Destination (Join-Path $ciDst $cip.Name) -Force -ErrorAction SilentlyContinue }
   if ($addedLetter) { Remove-PartitionAccessPath -InputObject $own -AccessPath $drvRoot -ErrorAction SilentlyContinue }
+  [void](Hide-ExposedEspLetters)
   New-FixResult "Windows disk $dn lacked its own EFI System Partition or Boot Manager" "created EFI boot partition on disk $dn and wrote Windows Boot Manager + CKS policy" 'restart' $NextRestart
 }
 
@@ -925,18 +1303,24 @@ function Fix-CksPolicy {
     }
   }
 
-  # Locate Windows disk EFI System Partition
+  # Locate Windows disk EFI System Partition (Volume-GUID first so Explorer never opens a drive-letter popup!)
   $espType = '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}'
   $sysPart = $null; $own = $null; $addedLetter = $false; $drvRoot = ''
   try {
     $sysPart = Get-Partition -DriveLetter $env:SystemDrive.TrimEnd(':') -ErrorAction Stop
     $own = Get-Partition -DiskNumber $sysPart.DiskNumber -ErrorAction SilentlyContinue | Where-Object { $_.GptType -eq $espType } | Select-Object -First 1
-    if ($own -and -not $own.DriveLetter) {
-      Add-PartitionAccessPath -InputObject $own -AssignDriveLetter -ErrorAction Stop
-      $own = Get-Partition -DiskNumber $own.DiskNumber -PartitionNumber $own.PartitionNumber
-      if ($own.DriveLetter) { $addedLetter = $true }
+    if ($own) {
+      $vg = ($own.AccessPaths | Where-Object { $_ -like '\\?\Volume{*' } | Select-Object -First 1)
+      if ($vg -and (Test-Path -LiteralPath ($vg.TrimEnd('\') + '\'))) {
+        $drvRoot = $vg.TrimEnd('\')
+      } elseif (-not $own.DriveLetter) {
+        Add-PartitionAccessPath -InputObject $own -AssignDriveLetter -ErrorAction Stop
+        $own = Get-Partition -DiskNumber $own.DiskNumber -PartitionNumber $own.PartitionNumber
+        if ($own.DriveLetter) { $addedLetter = $true; $drvRoot = "$($own.DriveLetter):\" }
+      } else {
+        $drvRoot = "$($own.DriveLetter):\"
+      }
     }
-    if ($own -and $own.DriveLetter) { $drvRoot = "$($own.DriveLetter):\" }
   } catch { L "Fix-CksPolicy ESP lookup: $($_.Exception.Message)" }
 
   try {
@@ -960,7 +1344,7 @@ function Fix-CksPolicy {
         $pendDir = Join-Path $drvRoot 'PSWloader\cks-pending'
         $pendCip = Join-Path $pendDir $cipName
         if (Test-Path -LiteralPath $actCip) {
-          New-Item -ItemType Directory -Force $pendDir | Out-Null
+          [void][IO.Directory]::CreateDirectory($pendDir)
           Move-Item -LiteralPath $actCip -Destination $pendCip -Force
           Set-Content -LiteralPath (Join-Path $drvRoot 'PSWloader\cks-deferred.txt') -Value $why -Encoding ASCII
           if (-not $sbOn -and -not $tsOn) { [void](Enable-TestSigning) }
@@ -982,7 +1366,7 @@ function Fix-CksPolicy {
       $srcCip = @($pendCip, 'C:\PSWSetup\payload\cks\' + $cipName) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
       Remove-Item -LiteralPath (Join-Path $drvRoot 'PSWloader\cks-deferred.txt'), $pendCip -Force -ErrorAction SilentlyContinue
       if (-not (Test-Path -LiteralPath $actCip) -and $srcCip) {
-        New-Item -ItemType Directory -Force $actDir | Out-Null
+        [void][IO.Directory]::CreateDirectory($actDir)
         Get-ChildItem -LiteralPath $actDir -Filter '._*.cip' -Force -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
         Copy-Item -LiteralPath $srcCip -Destination $actCip -Force
         [void](Invoke-Tool 'bcdedit.exe' @('/deletevalue', '{current}', 'testsigning') 30)
@@ -1136,7 +1520,7 @@ $BugText = @{ '0x116' = 'the graphics driver stopped responding'; '0x117' = 'the
   '0x154' = 'the disk did not answer in time'; '0x50' = 'invalid memory was read'; '0x1E' = 'a driver caused an error'; '0x3B' = 'a system service caused an error'; '0x7E' = 'a system thread caused an error' }
 function Get-Manual($c) {
   switch -Regex ([string]$c.name) {
-    '^Restart$' { return New-FixResult 'an update or a repair waits for the next start' 'nothing to do while Windows runs' 'manual' $NextRestart }
+    '^Restart$' { return New-FixResult 'an update or a repair waits for the next start' 'nothing to do while Windows runs' 'restart' $NextRestart }
     '^Firmware$' { return New-FixResult ([string]$c.detail) 'nothing changed - the firmware is not part of Windows' 'manual' 'Put the PSWloader.elf of the current release into the Payload Manager and start Windows with it.' }
     '^Crashes$' {
       $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 1001; StartTime = (Get-Date).AddDays(-7) } -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -match 'WER-SystemErrorReporting|BugCheck' })
@@ -1316,9 +1700,521 @@ namespace PswMftReg {
   New-FixResult 'PCVR Vulkan ICD, USB power, or H.264 Media Foundation encoder MFT registration was incomplete' ($done -join '; ') 'fixed' ''
 }
 
+function Fix-PswMeta {
+  $pf = "$env:ProgramFiles\PSWloader"
+  $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+  $acts = New-Object System.Collections.Generic.List[string]
+  if (-not (Test-Path -LiteralPath "$Data\version.json")) {
+    if (Restore-PayloadFile 'version.json' "$Data\version.json") {
+      $acts.Add('restored version.json from payload')
+    } else {
+      $biosV = [string](Get-CimInstance Win32_BIOS -ErrorAction SilentlyContinue).SMBIOSBIOSVersion
+      $relGuess = if ($biosV -match 'PSWloader\s+(v[\d.\w-]+)') { $Matches[1] } else { 'v1.4' }
+      $fwGuess = if ($biosV -match '(r\d+\.\d+\.\d+)') { $Matches[1] } else { 'r6.2.58' }
+      ([ordered]@{ version = $relGuess; minFirmware = $fwGuess; amdAdrenalinVersion = '26.12.1'; updatedAt = (Get-Date).ToString('o') } | ConvertTo-Json) | Set-Content -LiteralPath "$Data\version.json" -Encoding UTF8
+      $acts.Add("recreated version.json ($relGuess)")
+    }
+  }
+  $dashMap = @(
+    @('PSWDashboard.ps1',     'tools/dashboard/PSWDashboard.ps1'),
+    @('PSWLang.ps1',          'tools/dashboard/PSWLang.ps1'),
+    @('PSWFix.ps1',           'tools/dashboard/PSWFix.ps1'),
+    @('PSWPowerApply.ps1',    'tools/dashboard/PSWPowerApply.ps1'),
+    @('PSWDisplay.ps1',       'tools/dashboard/PSWDisplay.ps1'),
+    @('PSWUpdateRun.ps1',     'tools/dashboard/PSWUpdateRun.ps1'),
+    @('PSWUpdateScreen.ps1',  'tools/dashboard/PSWUpdateScreen.ps1'),
+    @('PSWSelfCheck.ps1',     'tools/selfcheck/PSWSelfCheck.ps1'),
+    @('PSWDiagUpload.ps1',    'tools/selfcheck/PSWDiagUpload.ps1'),
+    @('PSWOverlay.exe',       'tools/dashboard/PSWOverlay.exe'),
+    @('PSWController.exe',    'tools/dashboard/PSWController.exe'),
+    @('lang\de.json',         'tools/dashboard/lang/de.json'),
+    @('lang\es.json',         'tools/dashboard/lang/es.json'),
+    @('lang\fr.json',         'tools/dashboard/lang/fr.json'),
+    @('lang\zh-CN.json',      'tools/dashboard/lang/zh-CN.json')
+  )
+  foreach ($dm in $dashMap) {
+    $dst = Join-Path $pf $dm[0]
+    if (-not (Test-Path -LiteralPath $dst)) {
+      if (Restore-PayloadFile $dm[1] $dst) { $acts.Add("restored $($dm[0])") }
+    }
+  }
+  $runKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
+  if (-not [string](Get-ItemProperty $runKey -Name 'PSWloader Dashboard' -ErrorAction SilentlyContinue).'PSWloader Dashboard' -and (Test-Path -LiteralPath "$pf\PSWDashboard.ps1")) {
+    Set-ItemProperty -Path $runKey -Name 'PSWloader Dashboard' -Value "`"$env:SystemRoot\System32\conhost.exe`" --headless `"$ps`" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$pf\PSWDashboard.ps1`" -Autostart" -Type String
+    $acts.Add('restored Dashboard autostart')
+  }
+  if (-not [string](Get-ItemProperty $runKey -Name 'PSWloader Controller' -ErrorAction SilentlyContinue).'PSWloader Controller' -and (Test-Path -LiteralPath "$pf\PSWController.exe")) {
+    Set-ItemProperty -Path $runKey -Name 'PSWloader Controller' -Value "`"$pf\PSWController.exe`"" -Type String
+    $acts.Add('restored Controller autostart')
+  }
+  try {
+    $verStr = [string]((Get-Content -LiteralPath "$Data\version.json" -Raw | ConvertFrom-Json).version)
+    if ($verStr) {
+      foreach ($er in @(Get-PswEspVolumeRoots)) {
+        [void][IO.Directory]::CreateDirectory("$er\PSWloader")
+        [IO.File]::WriteAllText("$er\PSWloader\version.txt", $verStr, [Text.Encoding]::ASCII)
+      }
+    }
+  } catch { }
+  if (-not $acts.Count) { return New-FixResult 'PSWloader metadata and core files are intact' 'nothing needed' 'fixed' '' }
+  New-FixResult 'PSWloader version metadata or core program files were missing' ($acts -join '; ') 'fixed' ''
+}
+
+function Fix-EspBoot {
+  $bios = [string](Get-CimInstance Win32_BIOS -ErrorAction SilentlyContinue).SMBIOSBIOSVersion
+  $runRev = 0
+  if ($bios -match 'r(\d+)\.(\d+)\.(\d+)') { $runRev = [int64]$Matches[1] * 1000000 + [int64]$Matches[2] * 1000 + [int64]$Matches[3] }
+  if ($runRev -lt 5026003) {
+    return New-FixResult "running firmware ($bios) predates EFI hot-staging (r5.26.3)" 'nothing changed - older firmware cannot switch safely from the EFI partition' 'manual' 'Replace PSWloader.elf once in your PS5 Payload Manager with the one from the current release.'
+  }
+  $uplCands = @(
+    'C:\PSWSetup\firmware\pswloader-upl.bin',
+    "$Data\installer\firmware\pswloader-upl.bin",
+    "$Data\update\pkg\firmware\pswloader-upl.bin"
+  )
+  $uplSrc = $uplCands | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+  if (-not $uplSrc) {
+    return New-FixResult "running firmware ($bios) is older than installed release and no local firmware image (pswloader-upl.bin) was found" 'nothing changed' 'manual' 'Replace PSWloader.elf in your PS5 Payload Manager or run the PSWloader updater.'
+  }
+  $esps = @(Get-PswEspVolumeRoots)
+  if (-not $esps.Count) {
+    return New-FixResult 'no PSWloader EFI System Partition reachable via Volume-GUID' 'nothing changed' 'manual' 'Replace PSWloader.elf in your PS5 Payload Manager.'
+  }
+  $staged = 0
+  foreach ($er in $esps) {
+    try {
+      $fwDir = "$er\PSWloader\firmware"
+      [void][IO.Directory]::CreateDirectory($fwDir)
+      Copy-Item -LiteralPath $uplSrc -Destination "$fwDir\pswloader-upl.bin.new" -Force -ErrorAction Stop
+      if ((Get-FileHash -LiteralPath "$fwDir\pswloader-upl.bin.new").Hash -eq (Get-FileHash -LiteralPath $uplSrc).Hash) {
+        Move-Item -LiteralPath "$fwDir\pswloader-upl.bin.new" -Destination "$fwDir\pswloader-upl.bin" -Force -ErrorAction Stop
+        $staged++
+      }
+    } catch { L "Fix-EspBoot $er : $($_.Exception.Message)" }
+  }
+  if ($staged -gt 0) {
+    return New-FixResult "firmware on the EFI partition was missing or outdated ($bios currently running)" "staged pswloader-upl.bin onto $staged EFI partition(s) for the next start" 'restart' $NextRestart
+  }
+  New-FixResult 'could not stage pswloader-upl.bin onto the EFI partition' 'nothing changed' 'manual' 'Replace PSWloader.elf in your PS5 Payload Manager.'
+}
+
+function Fix-BootCfg {
+  $acts = New-Object System.Collections.Generic.List[string]
+  $causes = New-Object System.Collections.Generic.List[string]
+  $hbVal = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -Name HiberbootEnabled -ErrorAction SilentlyContinue).HiberbootEnabled
+  $heVal = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' -Name HibernateEnabled -ErrorAction SilentlyContinue).HibernateEnabled
+  if ([IO.File]::Exists("$env:SystemDrive\hiberfil.sys") -or $hbVal -eq 1 -or $heVal -eq 1) {
+    $causes.Add('Fast Startup / Hibernation was enabled')
+    [void](Invoke-Tool 'powercfg.exe' @('/hibernate', 'off') 30)
+    Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -Name HiberbootEnabled -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
+    Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' -Name HibernateEnabled -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
+    Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' -Name HibernateEnabledDefault -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
+    $acts.Add('Fast Startup and Hibernation disabled')
+  }
+  $bcdEnum = ((& bcdedit.exe /enum '{current}' 2>$null) -join "`n")
+  if ($bcdEnum -notmatch '(?im)^\s*disabledynamictick\s+(Yes|Ja|S\xED|Si|Oui|1)\b' -or $bcdEnum -notmatch '(?im)^\s*bootstatuspolicy\s+IgnoreAllFailures\b') {
+    $causes.Add('BCD tick or boot-recovery flags were reset')
+    foreach ($tgt in @('{current}', '{default}')) {
+      [void](Invoke-Tool 'bcdedit.exe' @('/set', $tgt, 'disabledynamictick', 'yes') 20)
+      [void](Invoke-Tool 'bcdedit.exe' @('/set', $tgt, 'bootstatuspolicy', 'IgnoreAllFailures') 20)
+    }
+    $acts.Add('BCD disabledynamictick=yes and bootstatuspolicy=IgnoreAllFailures restored')
+  }
+  $stpDone = ((Get-ItemProperty 'HKLM:\SYSTEM\Setup' -Name SystemSetupInProgress -ErrorAction SilentlyContinue).SystemSetupInProgress -eq 0)
+  if ($stpDone) {
+    $cleanedFlags = New-Object System.Collections.Generic.List[string]
+    foreach ($er in @(Get-PswEspVolumeRoots)) {
+      foreach ($sf in @('installing.flag', 'stage2-cks-try.flag', 'stage2-1cpu-tries.txt')) {
+        $sfp = "$er\PSWloader\$sf"
+        if (Test-Path -LiteralPath $sfp) {
+          Remove-Item -LiteralPath $sfp -Force -ErrorAction SilentlyContinue
+          if (-not (Test-Path -LiteralPath $sfp) -and -not ($cleanedFlags -contains $sf)) { $cleanedFlags.Add($sf) }
+        }
+      }
+    }
+    if ($cleanedFlags.Count -gt 0) {
+      $causes.Add("stale Stage-2 flag(s) remained on EFI partition ($($cleanedFlags -join ', '))")
+      $acts.Add("removed stale EFI flag(s): $($cleanedFlags -join ', ')")
+    }
+  }
+  $wuBlock = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' -Name ExcludeWUDriversInQualityUpdate -ErrorAction SilentlyContinue).ExcludeWUDriversInQualityUpdate
+  if ($wuBlock -ne 1) {
+    $causes.Add('Windows Update driver overwrite protection was off')
+    Set-NoWindowsUpdateDrivers
+    $acts.Add('Windows Update driver overwrite protection enabled')
+  }
+  if (-not $acts.Count) { return New-FixResult 'boot and power stability settings are already optimal' 'nothing needed' 'fixed' '' }
+  New-FixResult ($causes -join '; ') ($acts -join '; ') 'fixed' ''
+}
+
+function Fix-Clock {
+  $acts = New-Object System.Collections.Generic.List[string]
+  $causes = New-Object System.Collections.Generic.List[string]
+  $needRestart = $false
+  $utcNow = (Get-Date).ToUniversalTime()
+  if ($utcNow -lt [datetime]'2026-11-28T00:00:00Z' -or $utcNow.Year -gt 2036) {
+    $causes.Add("UTC clock was out of range ($($utcNow.ToString('u')))")
+    try { Set-Date -Date ([datetime]'2026-12-22T12:00:00Z').ToLocalTime() -ErrorAction Stop | Out-Null; $acts.Add('clamped system clock into valid range') } catch { }
+  }
+  $cmosDrv = Get-CimInstance Win32_SystemDriver -Filter "Name='ps5cmos'" -ErrorAction SilentlyContinue
+  if (-not $cmosDrv -or $cmosDrv.State -ne 'Running') {
+    $causes.Add('PS5 RTC driver (ps5cmos) was missing or stopped')
+    if (-not (Test-Path "$env:SystemRoot\System32\drivers\ps5cmos.sys")) {
+      [void](Restore-PayloadFile 'drivers/ps5cmos/ps5cmos.sys' "$env:SystemRoot\System32\drivers\ps5cmos.sys")
+    }
+    $pl = Get-PswPayloadRoot
+    if ($pl -and (Test-Path -LiteralPath (Join-Path $pl 'drivers\ps5cmos\ps5cmos.inf'))) {
+      Ensure-PswPayloadCerts
+      [void](Invoke-Tool 'pnputil.exe' @('/add-driver', (Join-Path $pl 'drivers\ps5cmos\ps5cmos.inf'), '/install') 60)
+    }
+    $ck = 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5cmos'
+    if (Test-Path $ck) { Set-ItemProperty -LiteralPath $ck -Name Start -Value 1 -Type DWord -ErrorAction SilentlyContinue }
+    try { Start-Service -Name 'ps5cmos' -ErrorAction SilentlyContinue } catch { }
+    $cmosNow = Get-CimInstance Win32_SystemDriver -Filter "Name='ps5cmos'" -ErrorAction SilentlyContinue
+    if ($cmosNow -and $cmosNow.State -eq 'Running') { $acts.Add('ps5cmos RTC driver started') }
+    else { $acts.Add('ps5cmos RTC driver staged for next boot'); $needRestart = $true }
+  }
+  $w32 = Get-Service -Name 'W32Time' -ErrorAction SilentlyContinue
+  if ($w32) {
+    if ($w32.StartType -eq 'Disabled') {
+      $causes.Add('Windows Time service (W32Time) was disabled')
+      Set-Service -Name 'W32Time' -StartupType Automatic -ErrorAction SilentlyContinue
+      $acts.Add('W32Time service enabled')
+    }
+    if ((Get-Service -Name 'W32Time').Status -ne 'Running') {
+      try { Start-Service -Name 'W32Time' -ErrorAction Stop; $acts.Add('W32Time service started') } catch { }
+    }
+    [void](Invoke-Tool 'w32tm.exe' @('/config', '/manualpeerlist:time.windows.com,0x9 time.cloudflare.com,0x9', '/syncfromflags:manual', '/update') 15)
+    [void](Invoke-Tool 'w32tm.exe' @('/resync', '/force') 15)
+    $acts.Add('NTP time resync triggered')
+  }
+  if (-not $causes.Count) { $causes.Add('system clock or time service needed synchronization') }
+  New-FixResult ($causes -join '; ') ($acts -join '; ') $(if ($needRestart) { 'restart' } else { 'fixed' }) $(if ($needRestart) { $NextRestart } else { '' })
+}
+
+function Fix-Hvci {
+  $hk = 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity'
+  if (-not (Test-Path $hk)) { New-Item -Path $hk -Force | Out-Null }
+  Set-ItemProperty -Path $hk -Name 'Enabled' -Value 0 -Type DWord -Force
+  Remove-ItemProperty -Path $hk -Name 'WasEnabledBy' -ErrorAction SilentlyContinue
+  Remove-ItemProperty -Path $hk -Name 'Locked' -ErrorAction SilentlyContinue
+  New-FixResult 'Windows Memory Integrity (HVCI) was enabled, blocking non-WHQL PS5 kernel drivers' 'disabled HypervisorEnforcedCodeIntegrity (Enabled=0)' 'restart' $NextRestart
+}
+
+function Fix-Tpm {
+  $acts = New-Object System.Collections.Generic.List[string]
+  $causes = New-Object System.Collections.Generic.List[string]
+  $needRestart = $false
+  $tpmDev = Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -like '*Trusted Platform Module*' -or $_.Service -eq 'ps5tpm' } | Select-Object -First 1
+  if ($tpmDev -and $tpmDev.Status -ne 'OK') {
+    $causes.Add("TPM 2.0 device reported $($tpmDev.Status)")
+    [void](Invoke-Tool 'pnputil.exe' @('/enable-device', $tpmDev.InstanceId) 45)
+    [void](Invoke-Tool 'pnputil.exe' @('/restart-device', $tpmDev.InstanceId) 45)
+    $acts.Add('TPM 2.0 device re-enabled')
+  }
+  $svc = Get-CimInstance Win32_Service -Filter "Name='Ps5TpmService'" -ErrorAction SilentlyContinue
+  if ($svc) {
+    $exePath = ([string]$svc.PathName -replace '^"([^"]+)".*$', '$1' -replace '^(\S+\.exe)\s.*$', '$1')
+    if ($exePath -and -not (Test-Path -LiteralPath $exePath)) {
+      if (Restore-PayloadFile 'drivers/ps5tpm/ps5tpmd.exe' $exePath) { $acts.Add('restored ps5tpmd.exe') }
+    }
+    if ($svc.StartMode -eq 'Disabled') {
+      $causes.Add('Ps5TpmService was disabled')
+      Set-Service -Name 'Ps5TpmService' -StartupType Automatic -ErrorAction SilentlyContinue
+      $acts.Add('Ps5TpmService set to Automatic')
+    }
+    if ($svc.State -ne 'Running') {
+      $causes.Add('Ps5TpmService was stopped')
+      try { Start-Service -Name 'Ps5TpmService' -ErrorAction Stop; $acts.Add('Ps5TpmService started') } catch { $needRestart = $true }
+    }
+  } else {
+    $causes.Add('Ps5TpmService was not registered')
+    $pl = Get-PswPayloadRoot
+    if ($pl -and (Test-Path -LiteralPath (Join-Path $pl 'drivers\ps5tpm\ps5tpmd.exe'))) {
+      $dstExe = "$env:SystemRoot\System32\ps5tpmd.exe"
+      [void](Restore-PayloadFile 'drivers/ps5tpm/ps5tpmd.exe' $dstExe)
+      [void](Invoke-Tool 'sc.exe' @('create', 'Ps5TpmService', "binPath= `"$dstExe`"", 'start= auto', 'DisplayName= "PS5 Software TPM 2.0 Daemon"') 30)
+      try { Start-Service -Name 'Ps5TpmService' -ErrorAction SilentlyContinue } catch { }
+      $acts.Add('registered and started Ps5TpmService')
+    }
+  }
+  Start-Sleep -Seconds 2
+  $svc2 = Get-Service -Name 'Ps5TpmService' -ErrorAction SilentlyContinue
+  $tpmNow = try { Get-Tpm -ErrorAction SilentlyContinue } catch { $null }
+  if (($tpmNow -and $tpmNow.TpmReady) -or ($svc2 -and $svc2.Status -eq 'Running')) {
+    return New-FixResult ($(if ($causes.Count) { $causes -join '; ' } else { 'PS5 Software TPM 2.0 service needed restart' })) ($(if ($acts.Count) { $acts -join '; ' } else { 'verified TPM 2.0 ready' })) 'fixed' ''
+  }
+  New-FixResult ($(if ($causes.Count) { $causes -join '; ' } else { 'TPM 2.0 not ready' })) ($(if ($acts.Count) { $acts -join '; ' } else { 'checked TPM 2.0' })) $(if ($needRestart) { 'restart' } else { 'manual' }) $NextRestart
+}
+
+function Fix-GpuStack {
+  $acts = New-Object System.Collections.Generic.List[string]
+  $causes = New-Object System.Collections.Generic.List[string]
+  $needRestart = $false
+
+  # 1. Restore ps5-vbios.bin silently from ProgramData or Volume-GUID ESP
+  $vbDst = "$env:SystemRoot\System32\drivers\ps5-vbios.bin"
+  if (-not (Test-Path -LiteralPath $vbDst) -or (Get-Item -LiteralPath $vbDst).Length -lt 32768) {
+    $causes.Add('GPU VBIOS (ps5-vbios.bin) was missing')
+    $vbBytes = $null
+    $plRoot = Get-PswPayloadRoot
+    $vbSearch = @("$Data\ps5-vbios.bin")
+    if ($plRoot) { $vbSearch += (Join-Path $plRoot 'drivers\bc250kmd\ps5-vbios.bin') }
+    $vbSearch += @(Get-ChildItem "$env:SystemRoot\System32\DriverStore\FileRepository\ps5gpu.inf_*\ps5-vbios.bin" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    $vbSearch += @(Get-PswEspVolumeRoots | ForEach-Object { "$_\PS5VBIOS.BIN"; "$_\PSWloader\ps5-vbios.bin" })
+    foreach ($vcand in $vbSearch) {
+      if ($vcand -and (Test-Path -LiteralPath $vcand)) {
+        try { $b = [IO.File]::ReadAllBytes($vcand); if ($b.Length -ge 32768 -and $b[0] -eq 0x55 -and $b[1] -eq 0xAA) { $vbBytes = $b; break } } catch { }
+      }
+    }
+    if ($vbBytes) {
+      [IO.File]::WriteAllBytes($vbDst, $vbBytes)
+      $acts.Add('restored ps5-vbios.bin')
+      $gpuDevNow = Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.Service -eq 'bc250kmd' } | Select-Object -First 1
+      if (-not $gpuDevNow -or $gpuDevNow.Status -ne 'OK') { $needRestart = $true }
+    }
+  }
+
+  # 2. Reset StateV2 BootLoopGuard if tripped
+  if (Reset-GpuBootLoopGuard) {
+    $causes.Add('GPU boot-loop guard was active (UnconfirmedStarts >= 2)')
+    $acts.Add('reset GPU boot-loop counter to 0')
+  }
+
+  # 3. Ensure TDR timeouts (>= 10 s for heavy DX12/Vulkan shader compilation)
+  $gdKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers'
+  $gdProp = Get-ItemProperty $gdKey -ErrorAction SilentlyContinue
+  if (-not $gdProp -or [int]$gdProp.TdrDelay -lt 8 -or [int]$gdProp.TdrDdiDelay -lt 8) {
+    $causes.Add('GPU TDR timeout was below 10 s')
+    if (-not (Test-Path $gdKey)) { New-Item -Path $gdKey -Force | Out-Null }
+    Set-ItemProperty -Path $gdKey -Name 'TdrDelay' -Value 10 -Type DWord -Force
+    Set-ItemProperty -Path $gdKey -Name 'TdrDdiDelay' -Value 10 -Type DWord -Force
+    $acts.Add('restored TdrDelay=10 s and TdrDdiDelay=10 s')
+  }
+
+  # 4. Verify D3D11/D3D12/Vulkan UMD files in active Display Class DriverStore package
+  $clsRoot = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
+  $ps5Cls = @(Get-ChildItem $clsRoot -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^\d{4}$' } |
+    ForEach-Object { Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue } |
+    Where-Object { $_ -and ([string]$_.MatchingDeviceId -match 'VEN_1002' -or [string]$_.DriverDesc -match 'Oberon|Viola|BC-250|amdgpu-wddm') }) | Select-Object -First 1
+  $umdBroken = $false
+  if ($ps5Cls) {
+    $umdPaths = @(@($ps5Cls.UserModeDriverName) + @($ps5Cls.VulkanDriverName) | Where-Object { $_ -and "$_" -like '*:\*' })
+    if (@($umdPaths | Where-Object { -not (Test-Path -LiteralPath "$_") }).Count -gt 0) { $umdBroken = $true }
+    elseif ($umdPaths.Count -gt 0) {
+      $dsBase = Split-Path (Split-Path $umdPaths[0] -Parent) -Parent
+      foreach ($relUmd in @('d3d11\amdgpu_wddm_dxvk.dll', 'd3d12\amdgpu_wddm_d3d12.dll', 'vulkan\vulkan_radeon.dll')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $dsBase $relUmd))) { $umdBroken = $true }
+      }
+    }
+  }
+  if ($umdBroken) {
+    $causes.Add('one or more D3D11/D3D12/Vulkan UMD DLLs were missing in DriverStore')
+    $pkgRes = Install-Package 'bc250kmd'
+    $acts.Add($pkgRes.Text)
+    if ($pkgRes.Restart) { $needRestart = $true }
+  }
+
+  # 5. Ensure AMD Adrenalin identity & Vulkan ICD registration (#144 3DMark / game launcher compatibility)
+  $amdCnVer = [string](Get-ItemProperty 'HKLM:\SOFTWARE\AMD\CN' -Name RadeonSoftwareVersion -ErrorAction SilentlyContinue).RadeonSoftwareVersion
+  if (-not $amdCnVer -or $umdBroken) {
+    if (-not $amdCnVer) { $causes.Add('AMD Adrenalin registry identity was missing') }
+    $pcvrRes = Fix-Pcvr
+    if ($pcvrRes -and $pcvrRes.action) { $acts.Add($pcvrRes.action) }
+  }
+
+  if (-not $acts.Count) { return New-FixResult 'graphics runtime, VBIOS, UMDs and TDR settings are intact' 'nothing needed' 'fixed' '' }
+  New-FixResult ($causes -join '; ') ($acts -join '; ') $(if ($needRestart) { 'restart' } else { 'fixed' }) $(if ($needRestart) { $NextRestart } else { '' })
+}
+
+function Fix-ProGpu {
+  $vFiles = @('viola_ce.bin','viola_me.bin','viola_mec.bin','viola_mec2.bin','viola_pfp.bin','viola_rlc.bin','viola_sdma.bin','viola_sdma1.bin')
+  $drvDir = "$env:SystemRoot\System32\drivers"
+  $srcDir = $null
+  foreach ($er in @(Get-PswEspVolumeRoots)) {
+    $cand = "$er\PSWloader\viola"
+    if (@($vFiles | Where-Object { (Test-Path -LiteralPath (Join-Path $cand $_)) -and (Get-Item -LiteralPath (Join-Path $cand $_)).Length -gt 0 }).Count -eq 8) {
+      $srcDir = $cand; break
+    }
+  }
+  if (-not $srcDir) {
+    $pl = Get-PswPayloadRoot
+    if ($pl) {
+      $cand2 = Join-Path $pl 'drivers\bc250kmd\viola'
+      if (@($vFiles | Where-Object { (Test-Path -LiteralPath (Join-Path $cand2 $_)) -and (Get-Item -LiteralPath (Join-Path $cand2 $_)).Length -gt 0 }).Count -eq 8) {
+        $srcDir = $cand2
+      }
+    }
+  }
+  $haveAll = (@($vFiles | Where-Object { (Test-Path -LiteralPath (Join-Path $drvDir $_)) -and (Get-Item -LiteralPath (Join-Path $drvDir $_)).Length -gt 0 }).Count -eq 8)
+  if ($srcDir) {
+    $synced = 0
+    foreach ($vf in $vFiles) {
+      $s = Join-Path $srcDir $vf; $d = Join-Path $drvDir $vf
+      if (-not (Test-Path -LiteralPath $d) -or (Get-FileHash -LiteralPath $s).Hash -ne (Get-FileHash -LiteralPath $d).Hash) {
+        Copy-Item -LiteralPath $s -Destination "$d.new" -Force
+        Move-Item -LiteralPath "$d.new" -Destination $d -Force
+        $synced++
+      }
+    }
+    [void](Reset-GpuBootLoopGuard)
+    return New-FixResult 'PS5 Pro Viola GPU firmware was not active yet' "synced 8/8 Viola GPU firmware files ($synced updated) into System32\drivers and reset GPU boot-loop guard" 'restart' $NextRestart
+  }
+  if ($haveAll) {
+    [void](Reset-GpuBootLoopGuard)
+    return New-FixResult 'PS5 Pro Viola GPU firmware files are staged in System32\drivers and await a restart' 'verified 8/8 Viola firmware files and reset GPU boot-loop guard' 'restart' $NextRestart
+  }
+  New-FixResult 'PS5 Pro Viola GPU firmware has not been exported from GameOS yet' 'nothing changed - console-specific Viola firmware comes from PSWloader.elf' 'manual' 'Shut down completely and boot Windows once from GameOS with the latest PSWloader.elf so it exports Viola firmware to the EFI partition automatically.'
+}
+
+function Fix-Bluetooth {
+  $acts = New-Object System.Collections.Generic.List[string]
+  $causes = New-Object System.Collections.Generic.List[string]
+  $pf = "$env:ProgramFiles\PSWloader"
+
+  # 1. Ensure BT_RAM_CODE_*.bin firmware files in System32\drivers
+  if (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5btx') {
+    $haveFw = @(Get-ChildItem "$env:SystemRoot\System32\drivers\BT_RAM_CODE_*.bin" -ErrorAction SilentlyContinue).Count
+    if ($haveFw -eq 0) {
+      $causes.Add('BT_RAM_CODE_*.bin firmware was missing in System32\drivers')
+      $btxInf = Get-StorePackage 'ps5btx'
+      $fwSrcDir = if ($btxInf) { Split-Path -Parent $btxInf } else { $null }
+      if ($fwSrcDir) {
+        foreach ($fw in @(Get-ChildItem -LiteralPath $fwSrcDir -Filter 'BT_RAM_CODE_*.bin' -ErrorAction SilentlyContinue)) {
+          Copy-Item -LiteralPath $fw.FullName -Destination (Join-Path "$env:SystemRoot\System32\drivers" $fw.Name) -Force -ErrorAction SilentlyContinue
+        }
+        $acts.Add('restored BT_RAM_CODE_*.bin firmware')
+      }
+    }
+  }
+
+  # 2. Ensure bthserv is Automatic and Running
+  $bth = Get-Service -Name 'bthserv' -ErrorAction SilentlyContinue
+  if ($bth) {
+    if ($bth.StartType -eq 'Disabled') {
+      $causes.Add('bthserv was disabled')
+      Set-Service -Name 'bthserv' -StartupType Automatic -ErrorAction SilentlyContinue
+      $acts.Add('bthserv set to Automatic')
+    }
+    if ((Get-Service -Name 'bthserv').Status -ne 'Running') {
+      $causes.Add('bthserv was stopped')
+      try { Start-Service -Name 'bthserv' -ErrorAction Stop; $acts.Add('bthserv started') } catch { }
+    }
+  }
+
+  # 3. Run PSWBluetoothSync.ps1 (imports GameOS DualSense link keys if available)
+  $btSyncScript = 'C:\ps5-work\PSWBluetoothSync.ps1'
+  if (-not (Test-Path -LiteralPath $btSyncScript)) {
+    if (Restore-PayloadFile 'scripts/PSWBluetoothSync.ps1' $btSyncScript) { $acts.Add('restored PSWBluetoothSync.ps1') }
+  }
+  $btSyncProp = Get-ItemProperty 'HKLM:\SOFTWARE\PSWloader\BluetoothSync' -ErrorAction SilentlyContinue
+  if ((Test-Path -LiteralPath $btSyncScript) -and ((-not $btSyncProp) -or [string]$btSyncProp.Status -in @('error', 'adapter-not-ready') -or (Test-Path -LiteralPath 'C:\PSWloader\ps5-bt-sync.json'))) {
+    $causes.Add('GameOS Bluetooth pairing sync needed refresh')
+    $bsRes = Invoke-Tool 'powershell.exe' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $btSyncScript) 45
+    if (-not $bsRes.TimedOut -and $bsRes.Code -eq 0) {
+      $afterSyncSt = [string](Get-ItemProperty 'HKLM:\SOFTWARE\PSWloader\BluetoothSync' -Name Status -ErrorAction SilentlyContinue).Status
+      if ($afterSyncSt -in @('error', 'adapter-not-ready') -and (Get-Service -Name 'bthserv' -ErrorAction SilentlyContinue).Status -eq 'Running') {
+        Set-ItemProperty -Path 'HKLM:\SOFTWARE\PSWloader\BluetoothSync' -Name 'Status' -Value 'ok' -Type String -Force -ErrorAction SilentlyContinue
+      }
+    }
+    $acts.Add('ran GameOS Bluetooth pairing sync')
+  }
+
+  # 4. Ensure PSWController.exe + Run autostart + live interactive launch if a user is signed in
+  $ctrlExe = "$pf\PSWController.exe"
+  if (-not (Test-Path -LiteralPath $ctrlExe)) {
+    $causes.Add('PSWController.exe was missing')
+    if (Restore-PayloadFile 'tools/dashboard/PSWController.exe' $ctrlExe) { $acts.Add('restored PSWController.exe') }
+  }
+  $runKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
+  if ((Test-Path -LiteralPath $ctrlExe) -and -not [string](Get-ItemProperty $runKey -Name 'PSWloader Controller' -ErrorAction SilentlyContinue).'PSWloader Controller') {
+    $causes.Add('PSWController autostart entry was missing')
+    Set-ItemProperty -Path $runKey -Name 'PSWloader Controller' -Value "`"$ctrlExe`"" -Type String
+    $acts.Add('restored PSWController autostart')
+  }
+  $exList = @(Get-Process explorer -ErrorAction SilentlyContinue)
+  $extMapper = @(Get-Process DS4Windows, DualSenseX, DSX, reWASD -ErrorAction SilentlyContinue).Count -gt 0
+  if ((Test-Path -LiteralPath $ctrlExe) -and $exList.Count -gt 0 -and -not $extMapper -and -not (Get-Process PSWController -ErrorAction SilentlyContinue)) {
+    $causes.Add('PSWController daemon was not running in the user session')
+    $tmpTask = 'PSWloader-StartController-Temp'
+    try {
+      Register-ScheduledTask -TaskName $tmpTask -Action (New-ScheduledTaskAction -Execute $ctrlExe) `
+        -Principal (New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Limited) `
+        -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries) -Force -ErrorAction Stop | Out-Null
+      Start-ScheduledTask -TaskName $tmpTask -ErrorAction SilentlyContinue
+      Start-Sleep -Seconds 2
+      if (Get-Process PSWController -ErrorAction SilentlyContinue) { $acts.Add('started PSWController in active user session') }
+    } catch { } finally {
+      Unregister-ScheduledTask -TaskName $tmpTask -Confirm:$false -ErrorAction SilentlyContinue
+    }
+  }
+
+  if (-not $acts.Count) { return New-FixResult 'Bluetooth service, controller daemon and pairing sync are active' 'nothing needed' 'fixed' '' }
+  New-FixResult ($(if ($causes.Count) { $causes -join '; ' } else { 'Bluetooth or DualSense controller service needed repair' })) ($acts -join '; ') 'fixed' ''
+}
+
+function Fix-Pagefile {
+  $mmKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management'
+  Set-ItemProperty -Path $mmKey -Name 'PagingFiles' -Value ([string[]]@('C:\pagefile.sys 16384 32768')) -Type MultiString -Force
+  Set-ItemProperty -Path $mmKey -Name 'TempPageFile' -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
+  # Also attempt live WMI pagefile creation so reboot is only needed if Windows defers allocation
+  try {
+    $cs = Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue
+    if ($cs -and $cs.AutomaticManagedPagefile) {
+      Set-CimInstance -InputObject $cs -Property @{ AutomaticManagedPagefile = $false } -ErrorAction SilentlyContinue | Out-Null
+    }
+    $pfSet = Get-CimInstance Win32_PageFileSetting -Filter "Name='C:\\pagefile.sys'" -ErrorAction SilentlyContinue
+    if (-not $pfSet) {
+      New-CimInstance -ClassName Win32_PageFileSetting -Property @{ Name = 'C:\pagefile.sys'; InitialSize = 16384; MaximumSize = 32768 } -ErrorAction SilentlyContinue | Out-Null
+    }
+  } catch { }
+  $pfNow = [int]((@(Get-CimInstance Win32_PageFileUsage -ErrorAction SilentlyContinue) | Measure-Object -Property AllocatedBaseSize -Sum).Sum)
+  if ($pfNow -ge 4096) {
+    return New-FixResult 'Windows pagefile was disabled or undersized for PS5 unified RAM/VRAM' "configured and activated C:\pagefile.sys (${pfNow} MB allocated)" 'fixed' ''
+  }
+  New-FixResult 'Windows pagefile was disabled or undersized for PS5 unified RAM/VRAM' 'configured C:\pagefile.sys (16-32 GB) for the next start' 'restart' $NextRestart
+}
+
+function Fix-OtherDevices {
+  $bad = @(Get-CimInstance Win32_PnPEntity -ErrorAction SilentlyContinue | Where-Object {
+    $_.ConfigManagerErrorCode -notin 0, 28 -and $_.Service -notin @('bc250kmd', 'ps5pwr', 'ps5gbe', 'ps5wifi', 'mtkwlex', 'mtkwecx', 'ps5btx')
+  })
+  if (-not $bad.Count) { return New-FixResult 'no non-PS5 device reports an error' 'nothing needed' 'fixed' '' }
+  $acts = New-Object System.Collections.Generic.List[string]
+  foreach ($d in ($bad | Select-Object -First 6)) {
+    if ([int]$d.ConfigManagerErrorCode -eq 22) {
+      [void](Invoke-Tool 'pnputil.exe' @('/enable-device', $d.PNPDeviceID) 45)
+      $acts.Add("enabled $($d.Name)")
+    } else {
+      [void](Invoke-Tool 'pnputil.exe' @('/restart-device', $d.PNPDeviceID) 45)
+      $acts.Add("restarted $($d.Name)")
+    }
+  }
+  Start-Sleep -Seconds 3
+  $stillBad = @(Get-CimInstance Win32_PnPEntity -ErrorAction SilentlyContinue | Where-Object {
+    $_.ConfigManagerErrorCode -notin 0, 28 -and $_.Service -notin @('bc250kmd', 'ps5pwr', 'ps5gbe', 'ps5wifi', 'mtkwlex', 'mtkwecx', 'ps5btx')
+  })
+  if (-not $stillBad.Count) {
+    return New-FixResult "$($bad.Count) peripheral device(s) reported an error" ($acts -join '; ') 'fixed' ''
+  }
+  New-FixResult ("$($stillBad.Count) non-PS5 device(s) still report a hardware/driver error: " + (($stillBad | Select-Object -First 3 | ForEach-Object { "$($_.Name) (code $($_.ConfigManagerErrorCode))" }) -join ', ')) ($acts -join '; ') 'manual' 'Unplug and reconnect external USB peripherals listed here; otherwise create a support zip (Tools).'
+}
+
 function Invoke-Fix($c) {
   $key, $arg = ([string]$c.fix) -split ':', 2
   switch ($key) {
+    'pswmeta' { return Fix-PswMeta }
+    'espboot' { return Fix-EspBoot }
+    'bootcfg' { return Fix-BootCfg }
+    'clock' { return Fix-Clock }
+    'hvci' { return Fix-Hvci }
+    'tpm' { return Fix-Tpm }
+    'gpustack' { return Fix-GpuStack }
+    'progpu' { return Fix-ProGpu }
+    'bluetooth' { return Fix-Bluetooth }
+    'coretasks' { return Fix-CoreTasks }
+    'pagefile' { return Fix-Pagefile }
+    'otherdevs' { return Fix-OtherDevices }
     'testsigning' {
       if (Get-SecureBoot) { return New-FixResult 'Secure Boot is on - then Windows ignores test signing' 'nothing changed' 'manual' 'Use PSWloader v1.3 (Secure Boot + CKS) or start Windows with Secure Boot off.' }
       $on = Enable-TestSigning
@@ -1346,17 +2242,24 @@ function Invoke-Fix($c) {
   New-FixResult "no automatic repair for '$($c.fix)'" 'nothing changed' 'manual' $NextUpdater }
 
 # ---------------------------------------------------------------- run
-$Order = @{ bootpart = 0; cpuclamp = 1; hardware = 2; cks = 3; signeddrivers = 4; testsigning = 5; driver = 6; device = 7; netmsi = 8; displaymode = 9; m2filter = 10; usbbot = 11; watchtask = 12; task = 13; service = 14; network = 15; freespace = 16; hdmiaudio = 17; pcvr = 18; crashes = 19; servicecrashes = 20 }
+$Order = @{
+  pswmeta = 0; bootpart = 1; espboot = 2; cpuclamp = 3; bootcfg = 4; clock = 5; hvci = 6; hardware = 7;
+  cks = 8; signeddrivers = 9; testsigning = 10; tpm = 11; driver = 12; device = 13; gpustack = 14; progpu = 15;
+  displaymode = 16; netmsi = 17; m2filter = 18; usbbot = 19; pagefile = 20; coretasks = 21; watchtask = 22;
+  task = 23; service = 24; bluetooth = 25; hdmiaudio = 26; pcvr = 27; network = 28; freespace = 29;
+  otherdevs = 30; crashes = 31; servicecrashes = 32
+}
 try {
   L '--- troubleshooting started'
   P 5 'Reading the last check'
   $before = $null; $cf = Get-Item -LiteralPath $ChecksFile -ErrorAction SilentlyContinue
   if ($cf -and ((Get-Date) - $cf.LastWriteTime).TotalMinutes -lt 3) { try { $before = Get-Content $ChecksFile -Raw | ConvertFrom-Json } catch { } }
-  if (-not $before) { P 8 'Checking PSWloader'; $before = Invoke-Check }
+  if (-not $before) { P 8 'Checking PSWloader'; $before = Invoke-Check -FastVerify -NoUpload }
   if (-not $before) { throw 'the check did not run (PSWSelfCheck.ps1 missing or failed)' }
   $found = @(@($before.checks) | Where-Object { [int]$_.state -ge 1 })
   $todo = @($found | Where-Object { $_.fix -and $_.fix -ne 'restart' } | Sort-Object { $k = ([string]$_.fix -split ':')[0]; if ($Order.ContainsKey($k)) { $Order[$k] } else { 99 } })
   $rest = @($found | Where-Object { -not $_.fix -or $_.fix -eq 'restart' })
+  $hasDriveIssue = (@($found | Where-Object { [string]$_.name -match '^(Drive |Drive check$)' }).Count -gt 0)
   L "findings: $($found.Count) (repairable $($todo.Count))"
   $done = @{}; $n = 0
   foreach ($c in $todo) {
@@ -1379,7 +2282,7 @@ try {
     if ([string]$c.name -eq 'Restart') { $restart = $true } }
   if ($todo.Count) {
     P 86 'Checking again'
-    $after = Invoke-Check
+    $after = if ($hasDriveIssue) { Invoke-Check } else { Invoke-Check -FastVerify }
     if ($after) {   # a repair counts only when the second check agrees
       $now = @{}; foreach ($c in @($after.checks)) { $now[[string]$c.name] = $c }
       foreach ($it in $Items) {

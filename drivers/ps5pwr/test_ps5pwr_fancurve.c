@@ -11,17 +11,17 @@ static uint64_t le_of_be(uint64_t id) { uint64_t r = 0; for (int i = 0; i < 8; i
 int main(void)
 {
     struct ps5_fc_curve c; ps5_fc_board_curve(&c, 0);
-    /* v1.36.19 Default (whisper-quiet GameOS-like curve with smoothed 88..94 C ramp):
-     * 10%@55, 10%@72, 14%@79, 20%@84, 28%@88, 38%@91, 55%@94, 100%@97 */
+    /* v1.36.20 Default (whisper-quiet GameOS-like curve below 84 C with stronger 88..96 C ramp):
+     * 10%@55, 10%@72, 14%@79, 20%@84, 42%@88, 68%@91, 88%@93, 100%@96 */
     CHECK(ps5_fc_interpolate(&c, 40000) == 26);
     CHECK(ps5_fc_interpolate(&c, 55000) == 26);
     CHECK(ps5_fc_interpolate(&c, 72000) == 26);
     CHECK(ps5_fc_interpolate(&c, 79000) == 36);
     CHECK(ps5_fc_interpolate(&c, 84000) == 51);
-    CHECK(ps5_fc_interpolate(&c, 88000) == 71);
-    CHECK(ps5_fc_interpolate(&c, 91000) == 97);
-    CHECK(ps5_fc_interpolate(&c, 94000) == 140);
-    CHECK(ps5_fc_interpolate(&c, 97000) == 255);
+    CHECK(ps5_fc_interpolate(&c, 88000) == 107);
+    CHECK(ps5_fc_interpolate(&c, 91000) == 173);
+    CHECK(ps5_fc_interpolate(&c, 93000) == 224);
+    CHECK(ps5_fc_interpolate(&c, 96000) == 255);
     CHECK(ps5_fc_interpolate(&c, 98000) == 255);
 
     /* Legacy presets 0/1/2 all normalize to the single GameOS-quiet Default curve */
@@ -29,7 +29,7 @@ int main(void)
     ps5_fc_preset_curve(&ce, PS5_FC_PRESET_EFFICIENCY, 0);
     ps5_fc_preset_curve(&co, PS5_FC_PRESET_OC, 0);
     CHECK(memcmp(&ce, &c, sizeof(c)) == 0 && memcmp(&co, &c, sizeof(c)) == 0);
-    CHECK(ps5_fc_interpolate(&ce, 72000) == 26 && ps5_fc_interpolate(&co, 88000) == 71);
+    CHECK(ps5_fc_interpolate(&ce, 72000) == 26 && ps5_fc_interpolate(&co, 88000) == 107);
 
     ps5_fc_board_curve(&c, 40);   /* board minimum from servo table raises low points */
     CHECK(c.pwm[0] == 40 && c.pwm[1] == 40);

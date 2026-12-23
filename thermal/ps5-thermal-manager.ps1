@@ -1,4 +1,4 @@
-﻿# ps5-thermal-manager.ps1 v1.13.0 - heat and clock management for PS5 native Windows (description below the changelog).
+﻿# ps5-thermal-manager.ps1 v1.18.1 - heat and clock management for PS5 native Windows (description below the changelog).
 # Changelog:
 #   v1.13.0: Windows power settings control the CPU clock again. (1) The "Maximum processor state" of the active plan stays the
 #     user's: the manager no longer sets it to the preset value at every start and to 100 % at stop - it writes
@@ -169,6 +169,129 @@ param([int]$FanTargetC = 60, [int]$TargetC = 83, [int]$MinMhz = 1000, [int]$MaxM
       [ValidateRange(-1, 4)][int]$CpuBoost = -1, [int]$GuardC = 0, [string]$GuardFile = 'C:\ps5-work\thermal-guard-limit.txt',
       [ValidateSet('', 'efficiency', 'standard', 'oc')][string]$SetPreset = '', [string[]]$SetSetting = @(), [double]$TempDeadbandC = 1.0)
 $ErrorActionPreference = 'Stop'
+function Get-Crc32([byte[]]$Bytes, [int]$Count) {   # CRC-32 IEEE 802.3 (zlib / gBS->CalculateCrc32)
+  if (-not $script:CrcTable) { $script:CrcTable = [uint32[]]::new(256)
+    for ($i = 0; $i -lt 256; $i++) { $c = [uint32]$i; for ($k = 0; $k -lt 8; $k++) { if ($c -band 1) { $c = [uint32]([uint32]3988292384 -bxor ($c -shr 1)) } else { $c = [uint32]($c -shr 1) } }; $script:CrcTable[$i] = $c } }
+  $crc = [uint32]::MaxValue
+  for ($i = 0; $i -lt $Count; $i++) { $crc = [uint32]($script:CrcTable[[int](($crc -bxor [uint32]$Bytes[$i]) -band [uint32]255)] -bxor ($crc -shr 8)) }
+  return [uint32]($crc -bxor [uint32]::MaxValue)
+}
+function ConvertFrom-Ps5Settings([byte[]]$b) {   # mirrors ps5_settings_parse(): $null unless the crc32 line matches
+  $r = [ordered]@{ preset = 'standard'; lang = 'en'; fastboot = '0'; bootorder = 'internal'; pstates = ''; refresh = 'native'; diag = ''; vram = ''; fantarget = ''; fanmin = ''; extra = @() }   # v1.10.0: pstates '' = absent (firmware default, 1 since v1.3)
+  $known = 'preset', 'lang', 'fastboot', 'bootorder', 'pstates', 'refresh', 'diag', 'vram', 'fantarget', 'fanmin'
+  $i = 0; $n = $b.Length
+  while ($i -lt $n) {
+    $start = $i; while ($i -lt $n -and $b[$i] -ne 10) { $i++ }; $end = $i; if ($i -lt $n) { $i++ }
+    if ($end -gt $start -and $b[$end - 1] -eq 13) { $end-- }
+    $line = [Text.Encoding]::ASCII.GetString($b, $start, $end - $start)
+    $eq = $line.IndexOf('='); if ($eq -lt 0 -or $line.StartsWith('#')) { continue }
+    $k = $line.Substring(0, $eq); $v = $line.Substring($eq + 1).TrimEnd(' ', "`t")
+    if ($k -ceq 'crc32') { if ($v -match '^[0-9A-Fa-f]{8}$' -and [Convert]::ToUInt32($v, 16) -eq (Get-Crc32 $b $start)) { return $r } else { return $null } }
+    if ($k -ceq 'preset' -and $v -cin 'efficiency', 'standard', 'oc') { $r.preset = $v }
+    elseif ($k -ceq 'lang' -and $v -cin 'en', 'de') { $r.lang = $v }
+    elseif ($k -ceq 'fastboot' -and $v -cin '0', '1') { $r.fastboot = $v }
+    elseif ($k -ceq 'bootorder' -and $v -cin 'internal', 'usb') { $r.bootorder = $v }
+    elseif ($k -ceq 'pstates' -and $v -cin '0', '1') { $r.pstates = $v }
+    elseif ($k -ceq 'refresh' -and $v -cin 'native', 'max') { $r.refresh = $v }
+    elseif ($k -ceq 'diag' -and $v -cin 'once', 'off', 'full') { $r.diag = $v }
+    elseif ($k -ceq 'vram' -and $v -match '^\d{1,5}$' -and ([int]$v -eq 0 -or ([int]$v -ge 1024 -and [int]$v -le 8192 -and ([int]$v % 512) -eq 0))) { $r.vram = if ([int]$v -eq 0) { '' } else { $v } }
+    elseif ($k -ceq 'fantarget' -and $v -match '^\d{1,2}$' -and ([int]$v -eq 0 -or ([int]$v -ge 50 -and [int]$v -le 85))) { $r.fantarget = if ([int]$v -eq 0) { '' } else { $v } }
+    elseif ($k -ceq 'fanmin' -and $v -match '^\d{1,2}$' -and ([int]$v -eq 0 -or ([int]$v -ge 10 -and [int]$v -le 60))) { $r.fanmin = if ([int]$v -eq 0) { '' } else { $v } }
+    elseif ($k -cnotin $known) { $r.extra += $line }   # unknown key: kept verbatim
+  }
+  return $null
+}
+function ConvertTo-Ps5Settings($s) {   # mirrors ps5_settings_format(): CRLF, upper-case hex
+  $t = "# PSWloader settings v1`r`npreset=$($s.preset)`r`nlang=$($s.lang)`r`nfastboot=$($s.fastboot)`r`nbootorder=$($s.bootorder)`r`n"
+  if ($s.pstates -cin '0', '1') { $t += "pstates=$($s.pstates)`r`n" }   # v1.10.0: kept as found (v1.3 firmware default is 1, an explicit 0 must survive)
+  if ($s.refresh -eq 'max') { $t += "refresh=max`r`n" }   # v1.2: only when max
+  if ($s.diag -cin 'once', 'off', 'full') { $t += "diag=$($s.diag)`r`n" }   # v1.3: only when set
+  if ($s.vram -match '^\d{4}$' -and [int]$s.vram -ge 1024 -and [int]$s.vram -le 8192 -and ([int]$s.vram % 512) -eq 0) { $t += "vram=$($s.vram)`r`n" }   # v1.11: only when set
+  if ($s.fantarget -match '^\d{2}$' -and [int]$s.fantarget -ge 50 -and [int]$s.fantarget -le 85) { $t += "fantarget=$($s.fantarget)`r`n" }
+  if ($s.fanmin -match '^\d{2}$' -and [int]$s.fanmin -ge 10 -and [int]$s.fanmin -le 60) { $t += "fanmin=$($s.fanmin)`r`n" }
+  foreach ($x in @($s.extra)) { if ($x) { $t += "$x`r`n" } }   # v1.6.9: unknown keys passed through
+  $b = [Text.Encoding]::ASCII.GetBytes($t)
+  return [Text.Encoding]::ASCII.GetBytes($t + ('crc32={0:X8}' -f (Get-Crc32 $b $b.Length)) + "`r`n")
+}
+function Get-EspRoots([switch]$BootDiskOnly) {   # \\?\Volume{..} roots of the ESPs, boot disk first (fast MountedDevices-bound cache for BootDiskOnly)
+  $cacheFile = 'C:\ProgramData\PSWloader\boot-esp-volume.txt'
+  $cSig = ''
+  if ($BootDiskOnly) {
+    try {
+      $cBytes = [byte[]](Get-ItemProperty 'HKLM:\SYSTEM\MountedDevices' -Name "\DosDevices\$($env:SystemDrive)" -ErrorAction Stop)."\DosDevices\$($env:SystemDrive)"
+      if ($cBytes -and $cBytes.Length -gt 0) { $cSig = [BitConverter]::ToString($cBytes) }
+      if ($cSig -and [IO.File]::Exists($cacheFile)) {
+        $raw = ([IO.File]::ReadAllText($cacheFile, [Text.Encoding]::ASCII)).Trim()
+        $idx = $raw.IndexOf('|')
+        if ($idx -gt 0 -and $raw.Substring(0, $idx) -ceq $cSig) {
+          $vol = $raw.Substring($idx + 1).TrimEnd('\')
+          if ($vol -like '\\?\Volume{*}' -and ([IO.Directory]::Exists("$vol\EFI\Microsoft\Boot") -or [IO.File]::Exists("$vol\PS5UEFI.CFG") -or [IO.File]::Exists("$vol\EFI\BOOT\BOOTX64.EFI"))) {
+            return @($vol)
+          }
+        }
+      }
+    } catch { }
+  }
+  $esp = '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}'; $cands = @()
+  try { $d = (Get-Partition -DriveLetter ($env:SystemDrive.TrimEnd(':')) -ErrorAction Stop).DiskNumber; $cands += Get-Partition -DiskNumber $d | Where-Object { $_.GptType -eq $esp } } catch { }
+  if (-not $BootDiskOnly) { try { $cands += Get-Partition -ErrorAction Stop | Where-Object { $_.GptType -eq $esp } } catch { } }
+  $roots = @($cands | ForEach-Object { $_.AccessPaths | Where-Object { $_ -like '\\?\Volume*' } | Select-Object -First 1 } | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\') } | Select-Object -Unique)
+  if ($BootDiskOnly -and $roots.Count -eq 1 -and $cSig) {
+    try {
+      $cd = Split-Path -Parent $cacheFile; if (-not [IO.Directory]::Exists($cd)) { [void][IO.Directory]::CreateDirectory($cd) }
+      [IO.File]::WriteAllText($cacheFile, "$cSig|$($roots[0])`r`n", [Text.Encoding]::ASCII)
+    } catch { }
+  }
+  $roots
+}
+$Ps5SettingValues = [ordered]@{ preset = @('efficiency', 'standard', 'oc'); lang = @('en', 'de'); fastboot = @('0', '1'); bootorder = @('internal', 'usb'); pstates = @('0', '1'); refresh = @('native', 'max'); diag = @('off', 'once', 'full'); vram = @('0','1024','1536','2048','2560','3072','3584','4096','4608','5120','5632','6144','6656','7168','7680','8192'); fantarget = (@('0') + @(50..85 | ForEach-Object { [string]$_ })); fanmin = (@('0') + @(10..60 | ForEach-Object { [string]$_ })) }
+function Write-Ps5Settings([hashtable]$Changes) {   # same sequence as the firmware (Ps5BootWindows.c r5.7)
+  $norm = @{}
+  foreach ($k in $Changes.Keys) {
+    if (-not $Ps5SettingValues.Contains($k) -or $Ps5SettingValues[$k] -cnotcontains $Changes[$k]) {
+      throw "invalid setting $k=$($Changes[$k]) - allowed: $(($Ps5SettingValues.Keys | ForEach-Object { "$_=" + ($Ps5SettingValues[$_] -join '|') }) -join ', ')"
+    }
+    $norm[$k] = if ($k -cin 'vram', 'fantarget', 'fanmin' -and $Changes[$k] -ceq '0') { '' } else { $Changes[$k] }
+  }
+  $roots = @(Get-EspRoots -BootDiskOnly); if ($roots.Count -ne 1) { throw "expected exactly one ESP on the boot disk, found $($roots.Count)" }
+  $r = $roots[0]; $cur = $null
+  foreach ($f in 'PS5UEFI.CFG', 'PS5UEFI.NEW', 'PS5UEFI.BAK') { try { $cur = ConvertFrom-Ps5Settings ([IO.File]::ReadAllBytes("$r\$f")) } catch { }; if ($cur) { break } }
+  if (-not $cur) { $cur = [ordered]@{ preset = 'standard'; lang = 'en'; fastboot = '0'; bootorder = 'internal'; pstates = ''; refresh = 'native'; diag = ''; vram = ''; fantarget = ''; fanmin = ''; extra = @() } }
+  $diff = @($norm.Keys | Where-Object { $cur[$_] -cne $norm[$_] })
+  if (-not $diff.Count -and ([IO.File]::Exists("$r\PS5UEFI.CFG"))) { return "unchanged ($(($Changes.Keys | ForEach-Object { "$_=$($Changes[$_])" }) -join ' '))" }
+  foreach ($k in $norm.Keys) { $cur[$k] = $norm[$k] }
+  $bytes = ConvertTo-Ps5Settings $cur
+  if ([IO.File]::Exists("$r\PS5UEFI.NEW")) { [IO.File]::Delete("$r\PS5UEFI.NEW") }
+  $fs = [IO.File]::Open("$r\PS5UEFI.NEW", 'CreateNew', 'Write'); $fs.Write($bytes, 0, $bytes.Length); $fs.Flush($true); $fs.Close()
+  $back = ConvertFrom-Ps5Settings ([IO.File]::ReadAllBytes("$r\PS5UEFI.NEW"))
+  if (-not $back -or @($norm.Keys | Where-Object { $back[$_] -cne $norm[$_] }).Count) { throw 'read back of PS5UEFI.NEW failed - CFG left untouched' }
+  if ([IO.File]::Exists("$r\PS5UEFI.BAK")) { [IO.File]::Delete("$r\PS5UEFI.BAK") }
+  if ([IO.File]::Exists("$r\PS5UEFI.CFG")) { [IO.File]::Move("$r\PS5UEFI.CFG", "$r\PS5UEFI.BAK") }
+  [IO.File]::Move("$r\PS5UEFI.NEW", "$r\PS5UEFI.CFG")
+  return "written preset=$($cur.preset) lang=$($cur.lang) fastboot=$($cur.fastboot) bootorder=$($cur.bootorder) pstates=$($cur.pstates) refresh=$($cur.refresh) diag=$($cur.diag) to $r\PS5UEFI.CFG"
+}
+function Write-LogRow([string]$Row) {   # v1.8.1: never throws - shared append, 3 tries 50 ms apart, else the row is dropped
+  for ($try = 0; $try -lt 3; $try++) {
+    try {
+      $fs = New-Object IO.FileStream($Log, [IO.FileMode]::Append, [IO.FileAccess]::Write, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+      try { $bytes = [Text.Encoding]::ASCII.GetBytes($Row + "`r`n"); $fs.Write($bytes, 0, $bytes.Length) } finally { $fs.Dispose() }
+      return
+    } catch { Start-Sleep -Milliseconds 50 }
+  }
+}
+# Fast non-preset -SetSetting path (e.g. vram=6144): skips WMI/C#/IOCTL/file-hash startup (~4.5 s -> <50 ms)
+if ($SetSetting.Count -and -not $SetPreset) {
+  $fastCh = @{}
+  foreach ($kv in ($SetSetting -split ',')) {
+    if ($kv -notmatch '^\s*(\w+)\s*=\s*(\S+)\s*$') { throw "bad -SetSetting '$kv' (key=value)" }
+    $fastCh[$Matches[1].ToLower()] = $Matches[2]
+  }
+  if (-not $fastCh.ContainsKey('preset')) {
+    $m = Write-Ps5Settings $fastCh
+    ([ordered]@{ event = 'set_setting'; changes = $fastCh; result = $m; guard_c = $null; boost_exit = $false; at = (Get-Date).ToString('o') } | ConvertTo-Json -Compress) | ForEach-Object { Write-LogRow $_ }
+    $m; return
+  }
+}
 try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = [System.Diagnostics.ProcessPriorityClass]::BelowNormal } catch { }
 foreach ($cand in @($Driver, 'C:\ProgramData\PSWloader\tools\ps5pwr\ps5pwr.ps1', 'C:\BC250\drivers\ps5pwr\v1.9\ps5pwr.ps1', 'C:\BC250\drivers\ps5pwr\v1.8.2\ps5pwr.ps1', 'C:\BC250\drivers\ps5pwr\v1.7\ps5pwr.ps1', 'C:\BC250\drivers\ps5pwr\v1.6\ps5pwr.ps1')) { if (Test-Path $cand) { $Driver = $cand; break } }
 # v1.3.8: capability of the LOADED ps5pwr: SHA256 of the image named in the service ImagePath, and the file must not be
@@ -249,56 +372,6 @@ $PresetTable = @{
   oc         = @{ BridgeCpuMhz = 3500; MaxMhz = $stockGpuMax; TargetC = 91; FanTargetC = 80; CpuMaxPercent = 100; CpuBoost = 4; CpuHighC = 92; CpuLowC = 86; GuardC = 95
                   OcFmaxMhz = 0; IdleMhz = 1000; WinMode = 'always'; BapmPct = $(if ($isPs5Pro) { 100 } else { 85 }) }   # v1.13.2: headroom for 40-CU sustained load without premature throttling
 }
-function Get-Crc32([byte[]]$Bytes, [int]$Count) {   # CRC-32 IEEE 802.3 (zlib / gBS->CalculateCrc32)
-  if (-not $script:CrcTable) { $script:CrcTable = [uint32[]]::new(256)
-    for ($i = 0; $i -lt 256; $i++) { $c = [uint32]$i; for ($k = 0; $k -lt 8; $k++) { if ($c -band 1) { $c = [uint32]([uint32]3988292384 -bxor ($c -shr 1)) } else { $c = [uint32]($c -shr 1) } }; $script:CrcTable[$i] = $c } }
-  $crc = [uint32]::MaxValue
-  for ($i = 0; $i -lt $Count; $i++) { $crc = [uint32]($script:CrcTable[[int](($crc -bxor [uint32]$Bytes[$i]) -band [uint32]255)] -bxor ($crc -shr 8)) }
-  return [uint32]($crc -bxor [uint32]::MaxValue)
-}
-function ConvertFrom-Ps5Settings([byte[]]$b) {   # mirrors ps5_settings_parse(): $null unless the crc32 line matches
-  $r = [ordered]@{ preset = 'standard'; lang = 'en'; fastboot = '0'; bootorder = 'internal'; pstates = ''; refresh = 'native'; diag = ''; vram = ''; fantarget = ''; fanmin = ''; extra = @() }   # v1.10.0: pstates '' = absent (firmware default, 1 since v1.3)
-  $known = 'preset', 'lang', 'fastboot', 'bootorder', 'pstates', 'refresh', 'diag', 'vram', 'fantarget', 'fanmin'
-  $i = 0; $n = $b.Length
-  while ($i -lt $n) {
-    $start = $i; while ($i -lt $n -and $b[$i] -ne 10) { $i++ }; $end = $i; if ($i -lt $n) { $i++ }
-    if ($end -gt $start -and $b[$end - 1] -eq 13) { $end-- }
-    $line = [Text.Encoding]::ASCII.GetString($b, $start, $end - $start)
-    $eq = $line.IndexOf('='); if ($eq -lt 0 -or $line.StartsWith('#')) { continue }
-    $k = $line.Substring(0, $eq); $v = $line.Substring($eq + 1).TrimEnd(' ', "`t")
-    if ($k -ceq 'crc32') { if ($v -match '^[0-9A-Fa-f]{8}$' -and [Convert]::ToUInt32($v, 16) -eq (Get-Crc32 $b $start)) { return $r } else { return $null } }
-    if ($k -ceq 'preset' -and $v -cin 'efficiency', 'standard', 'oc') { $r.preset = $v }
-    elseif ($k -ceq 'lang' -and $v -cin 'en', 'de') { $r.lang = $v }
-    elseif ($k -ceq 'fastboot' -and $v -cin '0', '1') { $r.fastboot = $v }
-    elseif ($k -ceq 'bootorder' -and $v -cin 'internal', 'usb') { $r.bootorder = $v }
-    elseif ($k -ceq 'pstates' -and $v -cin '0', '1') { $r.pstates = $v }
-    elseif ($k -ceq 'refresh' -and $v -cin 'native', 'max') { $r.refresh = $v }
-    elseif ($k -ceq 'diag' -and $v -cin 'once', 'off', 'full') { $r.diag = $v }
-    elseif ($k -ceq 'vram' -and $v -match '^\d{1,5}$' -and ([int]$v -eq 0 -or ([int]$v -ge 1024 -and [int]$v -le 8192 -and ([int]$v % 512) -eq 0))) { $r.vram = if ([int]$v -eq 0) { '' } else { $v } }
-    elseif ($k -ceq 'fantarget' -and $v -match '^\d{1,2}$' -and ([int]$v -eq 0 -or ([int]$v -ge 50 -and [int]$v -le 85))) { $r.fantarget = if ([int]$v -eq 0) { '' } else { $v } }
-    elseif ($k -ceq 'fanmin' -and $v -match '^\d{1,2}$' -and ([int]$v -eq 0 -or ([int]$v -ge 10 -and [int]$v -le 60))) { $r.fanmin = if ([int]$v -eq 0) { '' } else { $v } }
-    elseif ($k -cnotin $known) { $r.extra += $line }   # unknown key: kept verbatim
-  }
-  return $null
-}
-function ConvertTo-Ps5Settings($s) {   # mirrors ps5_settings_format(): CRLF, upper-case hex
-  $t = "# PSWloader settings v1`r`npreset=$($s.preset)`r`nlang=$($s.lang)`r`nfastboot=$($s.fastboot)`r`nbootorder=$($s.bootorder)`r`n"
-  if ($s.pstates -cin '0', '1') { $t += "pstates=$($s.pstates)`r`n" }   # v1.10.0: kept as found (v1.3 firmware default is 1, an explicit 0 must survive)
-  if ($s.refresh -eq 'max') { $t += "refresh=max`r`n" }   # v1.2: only when max
-  if ($s.diag -cin 'once', 'off', 'full') { $t += "diag=$($s.diag)`r`n" }   # v1.3: only when set
-  if ($s.vram -match '^\d{4}$' -and [int]$s.vram -ge 1024 -and [int]$s.vram -le 8192 -and ([int]$s.vram % 512) -eq 0) { $t += "vram=$($s.vram)`r`n" }   # v1.11: only when set
-  if ($s.fantarget -match '^\d{2}$' -and [int]$s.fantarget -ge 50 -and [int]$s.fantarget -le 85) { $t += "fantarget=$($s.fantarget)`r`n" }
-  if ($s.fanmin -match '^\d{2}$' -and [int]$s.fanmin -ge 10 -and [int]$s.fanmin -le 60) { $t += "fanmin=$($s.fanmin)`r`n" }
-  foreach ($x in @($s.extra)) { if ($x) { $t += "$x`r`n" } }   # v1.6.9: unknown keys passed through
-  $b = [Text.Encoding]::ASCII.GetBytes($t)
-  return [Text.Encoding]::ASCII.GetBytes($t + ('crc32={0:X8}' -f (Get-Crc32 $b $b.Length)) + "`r`n")
-}
-function Get-EspRoots([switch]$BootDiskOnly) {   # \\?\Volume{..} roots of the ESPs, boot disk first
-  $esp = '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}'; $cands = @()
-  try { $d = (Get-Partition -DriveLetter C -ErrorAction Stop).DiskNumber; $cands += Get-Partition -DiskNumber $d | Where-Object { $_.GptType -eq $esp } } catch { }
-  if (-not $BootDiskOnly) { try { $cands += Get-Partition -ErrorAction Stop | Where-Object { $_.GptType -eq $esp } } catch { } }
-  @($cands | ForEach-Object { $_.AccessPaths | Where-Object { $_ -like '\\?\Volume*' } | Select-Object -First 1 } | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\') } | Select-Object -Unique)
-}
 function Read-PresetFile {   # r5.7 order: PS5UEFI.CFG > .NEW > .BAK (crc checked) > legacy PS5POWER.CFG
   $roots = Get-EspRoots
   foreach ($root in $roots) { foreach ($f in 'PS5UEFI.CFG', 'PS5UEFI.NEW', 'PS5UEFI.BAK') {
@@ -308,32 +381,6 @@ function Read-PresetFile {   # r5.7 order: PS5UEFI.CFG > .NEW > .BAK (crc checke
     try { $t = [IO.File]::ReadAllText("$root\PS5POWER.CFG") } catch { continue }
     if ($t -match 'preset=(efficiency|standard|oc|power)\b') { return @($Matches[1].ToLower(), "PS5POWER.CFG (legacy) $root") } }
   return $null
-}
-$Ps5SettingValues = [ordered]@{ preset = @('efficiency', 'standard', 'oc'); lang = @('en', 'de'); fastboot = @('0', '1'); bootorder = @('internal', 'usb'); pstates = @('0', '1'); refresh = @('native', 'max'); diag = @('off', 'once', 'full'); vram = @('0','1024','1536','2048','2560','3072','3584','4096','4608','5120','5632','6144','6656','7168','7680','8192'); fantarget = (@('0') + @(50..85 | ForEach-Object { [string]$_ })); fanmin = (@('0') + @(10..60 | ForEach-Object { [string]$_ })) }
-function Write-Ps5Settings([hashtable]$Changes) {   # same sequence as the firmware (Ps5BootWindows.c r5.7)
-  $norm = @{}
-  foreach ($k in $Changes.Keys) {
-    if (-not $Ps5SettingValues.Contains($k) -or $Ps5SettingValues[$k] -cnotcontains $Changes[$k]) {
-      throw "invalid setting $k=$($Changes[$k]) - allowed: $(($Ps5SettingValues.Keys | ForEach-Object { "$_=" + ($Ps5SettingValues[$_] -join '|') }) -join ', ')"
-    }
-    $norm[$k] = if ($k -cin 'vram', 'fantarget', 'fanmin' -and $Changes[$k] -ceq '0') { '' } else { $Changes[$k] }
-  }
-  $roots = @(Get-EspRoots -BootDiskOnly); if ($roots.Count -ne 1) { throw "expected exactly one ESP on the boot disk, found $($roots.Count)" }
-  $r = $roots[0]; $cur = $null
-  foreach ($f in 'PS5UEFI.CFG', 'PS5UEFI.NEW', 'PS5UEFI.BAK') { try { $cur = ConvertFrom-Ps5Settings ([IO.File]::ReadAllBytes("$r\$f")) } catch { }; if ($cur) { break } }
-  if (-not $cur) { $cur = [ordered]@{ preset = 'standard'; lang = 'en'; fastboot = '0'; bootorder = 'internal'; pstates = ''; refresh = 'native'; diag = ''; vram = ''; fantarget = ''; fanmin = ''; extra = @() } }
-  $diff = @($norm.Keys | Where-Object { $cur[$_] -cne $norm[$_] })
-  if (-not $diff.Count -and ([IO.File]::Exists("$r\PS5UEFI.CFG"))) { return "unchanged ($(($Changes.Keys | ForEach-Object { "$_=$($Changes[$_])" }) -join ' '))" }
-  foreach ($k in $norm.Keys) { $cur[$k] = $norm[$k] }
-  $bytes = ConvertTo-Ps5Settings $cur
-  if ([IO.File]::Exists("$r\PS5UEFI.NEW")) { [IO.File]::Delete("$r\PS5UEFI.NEW") }
-  $fs = [IO.File]::Open("$r\PS5UEFI.NEW", 'CreateNew', 'Write'); $fs.Write($bytes, 0, $bytes.Length); $fs.Flush($true); $fs.Close()
-  $back = ConvertFrom-Ps5Settings ([IO.File]::ReadAllBytes("$r\PS5UEFI.NEW"))
-  if (-not $back -or @($norm.Keys | Where-Object { $back[$_] -cne $norm[$_] }).Count) { throw 'read back of PS5UEFI.NEW failed - CFG left untouched' }
-  if ([IO.File]::Exists("$r\PS5UEFI.BAK")) { [IO.File]::Delete("$r\PS5UEFI.BAK") }
-  if ([IO.File]::Exists("$r\PS5UEFI.CFG")) { [IO.File]::Move("$r\PS5UEFI.CFG", "$r\PS5UEFI.BAK") }
-  [IO.File]::Move("$r\PS5UEFI.NEW", "$r\PS5UEFI.CFG")
-  return "written preset=$($cur.preset) lang=$($cur.lang) fastboot=$($cur.fastboot) bootorder=$($cur.bootorder) pstates=$($cur.pstates) refresh=$($cur.refresh) diag=$($cur.diag) to $r\PS5UEFI.CFG"
 }
 function Write-PresetFile([string]$p) { Write-Ps5Settings @{ preset = $p } }
 function Read-PresetVar {    # UEFI variable Ps5PowerPreset (volatile, set by 1360uefi), needs SeSystemEnvironmentPrivilege
@@ -403,15 +450,6 @@ function Get-OcSetting([string]$name) {   # REG_DWORD under ps5pwr\Parameters, 0
   if ($v -gt [int32]::MaxValue) { $v -= 4294967296 }; if ($v -lt [int32]::MinValue) { return 0 }; return [int32]$v
 }
 function Exit-Boost { if (Test-BoostMark) { try { & $Driver -BoostExit | Out-Null } catch { }; Remove-Item $boostMark -EA SilentlyContinue; return $true }; return $false }
-function Write-LogRow([string]$Row) {   # v1.8.1: never throws - shared append, 3 tries 50 ms apart, else the row is dropped
-  for ($try = 0; $try -lt 3; $try++) {
-    try {
-      $fs = New-Object IO.FileStream($Log, [IO.FileMode]::Append, [IO.FileAccess]::Write, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
-      try { $bytes = [Text.Encoding]::ASCII.GetBytes($Row + "`r`n"); $fs.Write($bytes, 0, $bytes.Length) } finally { $fs.Dispose() }
-      return
-    } catch { Start-Sleep -Milliseconds 50 }
-  }
-}
 function W2($o) { try { $o['at'] = (Get-Date).ToString('o'); Write-LogRow ($o | ConvertTo-Json -Compress -Depth 4) } catch { } }   # v1.7.0: before W exists
 if ($SetSetting.Count) {
   $ch = @{}; foreach ($kv in ($SetSetting -split ',')) { if ($kv -notmatch '^\s*(\w+)\s*=\s*(\S+)\s*$') { throw "bad -SetSetting '$kv' (key=value)" }; $ch[$Matches[1].ToLower()] = $Matches[2] }
@@ -556,13 +594,16 @@ if ($DriverHasBridge) {   # v1.12.0: the driver owns the window; the plan's mini
   Set-BridgeReg 'BridgeCpuMaxMhz' $BridgeCpuMhz; Set-BridgeReg 'BridgeGpuMaxMhz' $MaxMhz; Set-BridgeReg 'BridgeGpuMinMhz' 500; Set-BridgeReg 'CpuBridgePause' 0
 }
 if ($CpuBoost -ge 0) {
-  $eppVal = if ($Preset -eq 'efficiency') { 70 } else { 50 }
-  $incVal = if ($Preset -eq 'efficiency') { 65 } else { 55 }
+  $eppVal = if ($Preset -eq 'efficiency') { 70 } elseif ($Preset -eq 'oc') { 0 } else { 30 }
+  $incVal = if ($Preset -eq 'efficiency') { 65 } elseif ($Preset -eq 'oc') { 30 } else { 45 }
+  $minCores = if ($Preset -eq 'oc') { 100 } else { 10 }
+  $aspmVal = if ($Preset -eq 'oc') { 0 } else { 1 }
   foreach ($ac in '/setacvalueindex', '/setdcvalueindex') {
     powercfg $ac scheme_current sub_processor PERFBOOSTMODE $CpuBoost | Out-Null
-    powercfg $ac scheme_current sub_processor CPMINCORES 10 | Out-Null
+    powercfg $ac scheme_current sub_processor CPMINCORES $minCores | Out-Null
     powercfg $ac scheme_current sub_processor 36687f9e-e3a5-4dbf-b1dc-15eb381c6863 $eppVal | Out-Null
     powercfg $ac scheme_current sub_processor 06cadf0e-64ed-448a-8927-ce7bf90eb35d $incVal | Out-Null
+    powercfg $ac scheme_current SUB_PCIEXPRESS ASPM $aspmVal | Out-Null
     powercfg $ac scheme_current sub_processor 4009efa7-e72d-4cba-9edf-91084ea8cbc3 2 | Out-Null
     powercfg $ac scheme_current sub_processor 12a0ab44-fe28-4fa9-b3bd-4b64f44960a6 25 | Out-Null
     powercfg $ac scheme_current sub_processor d8edeb9b-95cf-4f95-a73c-b061973693c8 1 | Out-Null
@@ -596,9 +637,10 @@ if ($bapmBoost) {   # v1.6.3: BAPM weights exactly as PS5 Linux mp1_init, once p
         # post-BAPM clock and immediately restore $MaxMhz so standard/oc do not stay stuck at 1994 MHz for the whole boot.
         if ($gpu -and $ba.gfxclk -and $ba.gfxclk.status -eq 0 -and [int]$ba.gfxclk.mhz -gt 0) {
           $gpuSet = [int]$ba.gfxclk.mhz
-          if ($gpuSet -ne $MaxMhz) {
-            $r0 = Request-Gpu $MaxMhz
-            if ($r0 -and $r0.request.status -eq 0) { W ([ordered]@{ event = 'gpu_restore_post_bapm'; from = $gpuSet; to = $MaxMhz; readback = $r0.readback.mhz }); $gpuSet = $MaxMhz; $limit = [double]$MaxMhz }
+          $bootMhz = if ($IdleMhz -gt 0) { $IdleMhz } else { $MaxMhz }
+          if ($gpuSet -ne $bootMhz) {
+            $r0 = Request-Gpu $bootMhz
+            if ($r0 -and $r0.request.status -eq 0) { W ([ordered]@{ event = 'gpu_restore_post_bapm'; from = $gpuSet; to = $bootMhz; readback = $r0.readback.mhz }); $gpuSet = $bootMhz; $limit = [double]$MaxMhz }
           }
         } }
   catch { W ([ordered]@{ event = 'bapm_init_error'; error = $_.Exception.Message }) }
@@ -606,7 +648,7 @@ if ($bapmBoost) {   # v1.6.3: BAPM weights exactly as PS5 Linux mp1_init, once p
 $holdWanted = ($Preset -eq 'oc' -and $Hold -and $DriverHasHold -and -not $NoHold -and -not $DriverHasBridge)   # v1.6.13; v1.6.15: opt-in -Hold
 $autoWin = ($DriverHasCpb -and $DriverHasBoost -and $WinMode -in 'cpu', 'always' -and -not $NoAutoWindow -and -not $holdWanted -and -not $DriverHasBridge)   # v1.9.0; v1.10.0 WinMode
 $cpuCtr = $null; try { $cpuCtr = New-Object Diagnostics.PerformanceCounter('Processor Information', '% Processor Time', '_Total'); [void]$cpuCtr.NextValue() } catch { try { $cpuCtr = New-Object Diagnostics.PerformanceCounter('Processor', '% Processor Time', '_Total'); [void]$cpuCtr.NextValue() } catch { $cpuCtr = $null } }   # time, not Utility (Utility scales with clock / 1596 MHz nominal: 2x at boost)
-$cpuLow = 0; $gpuIdle = $false; $gpuQuiet = 0
+$cpuLow = 0; $gpuIdle = ($IdleMhz -gt 0); $gpuQuiet = 0
 function Enter-BoostWin {   # v1.11.1: the window ceiling follows the hardware (PS5 Pro GPU 2350)
   if ($isPs5Pro -and ($LoadedPs5Pwr.caps -band 0x400)) {
     $bw = try { & $Driver -BoostWindow $stockGpuMax 3500 | ConvertFrom-Json } catch { $null }
@@ -812,7 +854,7 @@ while ($true) {
       }
       elseif (-not $script:vrActive -and $bp -lt 40) {
         $gpuQuiet++
-        if (-not $gpuIdle -and $gpuQuiet -ge 25) {
+        if (-not $gpuIdle -and $gpuQuiet -ge 30) {
           $gpuIdle = $true
           W ([ordered]@{ event = 'gpu_dpm'; state = 'idle'; gfx_busy_permille = $bp; to = $IdleMhz })
         }
@@ -886,13 +928,13 @@ while ($true) {
         $script:cpuWakeTicks = 0
       }
     }
-    if ($DriverHasBridge -and $WinMode -ne 'off') {   # v1.18.0: only pause CPU boost bridge when GPU is truly saturated (>=93% for 6s); resume promptly <82%
-      $brPauseThresh = if ($script:vrActive) { 800 } else { 930 }
-      $brResumeThresh = if ($script:vrActive) { 650 } else { 820 }
+    if ($DriverHasBridge -and $WinMode -ne 'off') {   # v1.18.1: pause CPU boost bridge promptly at >=85% GPU busy (eliminates 2050-2094 MHz GPU start lag); resume cleanly <75%
+      $brPauseThresh = if ($script:vrActive) { 800 } else { 850 }
+      $brResumeThresh = if ($script:vrActive) { 650 } else { 750 }
       if ($bp -ge $brPauseThresh) { $brHigh++; $brLow = 0 } elseif ($bp -lt $brResumeThresh) { $brLow++; $brHigh = 0 } else { $brHigh = 0; $brLow = 0 }
       $brElapsed = ((Get-Date) - $brLast).TotalSeconds
       $pureCpuLoad = ($bp -lt 300 -and $cpuPct -ge 50)
-      if (-not $brPaused -and $brHigh -ge 3) { Set-BridgeReg 'CpuBridgePause' 1; $brPaused = $true; $brLast = Get-Date; W ([ordered]@{ event = 'bridge_pause'; reason = 'gpu_saturated'; gfx_busy_permille = $bp; tctl_c = $t }) }
+      if (-not $brPaused -and $brHigh -ge 1) { Set-BridgeReg 'CpuBridgePause' 1; $brPaused = $true; $brLast = Get-Date; W ([ordered]@{ event = 'bridge_pause'; reason = 'gpu_saturated'; gfx_busy_permille = $bp; tctl_c = $t }) }
       elseif ($brPaused -and (($pureCpuLoad -and $brLow -ge 2) -or ($brLow -ge 3 -and $brElapsed -ge 10))) { Set-BridgeReg 'CpuBridgePause' 0; $brPaused = $false; $brLast = Get-Date; W ([ordered]@{ event = 'bridge_resume'; reason = $(if ($pureCpuLoad) { 'cpu_load' } else { 'gpu_idle' }); gfx_busy_permille = $bp; cpu_pct = [Math]::Round($cpuPct, 1); tctl_c = $t }) }
     }
   }

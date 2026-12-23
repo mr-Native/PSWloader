@@ -1,4 +1,4 @@
-/* PSWSetup.exe v0.3.0 (v0.3.0: PSWloader names) - launcher of "PSWloader Setup". Runs, from its own folder:
+/* PSWSetup.exe v0.7.3 (PSWloader v1.4) - launcher of "PSWloader Setup". Runs, from its own folder:
  *   powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<dir>\engine\PSWSetup.ps1" -Mode Install [options]
  * Options: /quiet (no dialogs, restarts by itself), /detect, /uninstall; anything else is passed to the engine verbatim
  * (e.g. -Include Remote). Elevation via manifest (requireAdministrator). Exit code = engine exit code (0, 3010, 1, 2). */
@@ -25,7 +25,7 @@ int wmain(int argc, wchar_t **argv)
     }
     GetSystemDirectoryW(ps, MAX_PATH); wcscat(ps, L"\\WindowsPowerShell\\v1.0\\powershell.exe");
     swprintf(cmd, 8192, L"\"%ls\" -NoProfile -ExecutionPolicy Bypass -File \"%ls\" -Mode %ls%ls", ps, engine, mode, extra);
-    wprintf(L"PSWloader Setup 0.3.0\n%ls\n\n", cmd);
+    wprintf(L"PSWloader Setup 0.7.3 (v1.4)\n%ls\n\n", cmd);
     STARTUPINFOW si = { sizeof si }; PROCESS_INFORMATION pi;
     if (!CreateProcessW(ps, cmd, NULL, NULL, FALSE, 0, NULL, dir, &si, &pi)) { msg(L"Could not start Windows PowerShell.", MB_ICONERROR, quiet); return 1; }
     WaitForSingleObject(pi.hProcess, INFINITE);
@@ -36,11 +36,11 @@ int wmain(int argc, wchar_t **argv)
         if (MessageBoxW(NULL, L"Step done. Windows must restart.\nAfter the restart the setup continues by itself (log: C:\\PSWSetup\\logs\\).\n\nRestart now?",
                         L"PSWloader Setup", MB_YESNO | MB_ICONINFORMATION) == IDYES) {
             wchar_t sd[MAX_PATH]; GetSystemDirectoryW(sd, MAX_PATH); wcscat(sd, L"\\shutdown.exe");
-            wchar_t sc[] = L"shutdown.exe /r /t 5"; STARTUPINFOW s2 = { sizeof s2 }; PROCESS_INFORMATION p2;
+            wchar_t sc[] = L"shutdown.exe /r /t 0"; STARTUPINFOW s2 = { sizeof s2 }; PROCESS_INFORMATION p2;
             if (CreateProcessW(sd, sc, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &s2, &p2)) { CloseHandle(p2.hProcess); CloseHandle(p2.hThread); }
         }
     } else if (rc == 0) msg(L"Done. Everything is installed.\nLog: C:\\PSWSetup\\logs\\", MB_ICONINFORMATION, quiet);
-    else if (rc == 2) msg(L"This PC is not supported (needs the PSWloader firmware, Windows 11, Secure Boot off).\nDetails: C:\\PSWSetup\\logs\\", MB_ICONWARNING, quiet);
+    else if (rc == 2) msg(L"This PC is not supported (needs the PSWloader v1.4 firmware and Windows 11 Pro, Enterprise, or Education).\nDetails: C:\\PSWSetup\\logs\\", MB_ICONWARNING, quiet);
     else msg(L"Setup stopped with an error.\nDetails: C:\\PSWSetup\\logs\\", MB_ICONERROR, quiet);
     return (int)rc;
 }

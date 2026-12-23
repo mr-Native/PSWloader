@@ -202,4 +202,131 @@ static __inline int ps5_bt_parse_read_bd_addr_ev(const unsigned char *buf,
     return 1;
 }
 
+#define PS5_BT_HID_CACHE_MAX         16u
+
+struct ps5_bt_hid_cache {
+    unsigned char valid[PS5_BT_HID_CACHE_MAX];
+    unsigned char mac_msb[PS5_BT_HID_CACHE_MAX][6];
+    unsigned int  next_slot;
+};
+
+static __inline void ps5_bt_hid_cache_init(struct ps5_bt_hid_cache *c)
+{
+    if (!c) return;
+    for (unsigned int i = 0; i < PS5_BT_HID_CACHE_MAX; i++) {
+        c->valid[i] = 0u;
+        for (int k = 0; k < 6; k++) c->mac_msb[i][k] = 0u;
+    }
+    c->next_slot = 0u;
+}
+
+static __inline void ps5_bt_hid_cache_add_lsb(struct ps5_bt_hid_cache *c, const unsigned char bdaddr_lsb[6])
+{
+    unsigned char msb[6];
+    if (!c || !bdaddr_lsb) return;
+    msb[0] = bdaddr_lsb[5]; msb[1] = bdaddr_lsb[4]; msb[2] = bdaddr_lsb[3];
+    msb[3] = bdaddr_lsb[2]; msb[4] = bdaddr_lsb[1]; msb[5] = bdaddr_lsb[0];
+    if (!ps5_bt_mac_valid(msb)) return;
+    for (unsigned int i = 0; i < PS5_BT_HID_CACHE_MAX; i++) {
+        if (c->valid[i] && ps5_bt_mac_equal(c->mac_msb[i], msb)) return;
+    }
+    unsigned int slot = c->next_slot % PS5_BT_HID_CACHE_MAX;
+    c->valid[slot] = 1u;
+    for (int k = 0; k < 6; k++) c->mac_msb[slot][k] = msb[k];
+    c->next_slot = (slot + 1u) % PS5_BT_HID_CACHE_MAX;
+}
+
+static __inline int ps5_bt_hid_cache_has_lsb(const struct ps5_bt_hid_cache *c,
+                                             const unsigned char bdaddr_lsb[6],
+                                             unsigned char out_msb[6])
+{
+    unsigned char msb[6];
+    if (!c || !bdaddr_lsb) return 0;
+    msb[0] = bdaddr_lsb[5]; msb[1] = bdaddr_lsb[4]; msb[2] = bdaddr_lsb[3];
+    msb[3] = bdaddr_lsb[2]; msb[4] = bdaddr_lsb[1]; msb[5] = bdaddr_lsb[0];
+    if (!ps5_bt_mac_valid(msb)) return 0;
+    for (unsigned int i = 0; i < PS5_BT_HID_CACHE_MAX; i++) {
+        if (c->valid[i] && ps5_bt_mac_equal(c->mac_msb[i], msb)) {
+            if (out_msb) {
+                for (int k = 0; k < 6; k++) out_msb[k] = msb[k];
+            }
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Observe an incoming HCI event before delivery to BthMini.
+ * Tracks HID-class peers (and DualSense / Wireless Controller names).
+ * Returns 1 and writes MSB-first peer MAC to out_paired_msb when HCI_EV_LINK_KEY_NOTIFY (0x18)
+ * fires for a tracked HID peer, so the caller can pre-seed HIDBTH VirtuallyCabled=1 BEFORE
+ * BthMini/hidbth.sys enumerates the device (preventing the 26s HidBth Event 4 auto-unpair loop). */
+static __inline int ps5_bt_hid_cache_observe_event(struct ps5_bt_hid_cache *c,
+                                                   const unsigned char *ev,
+                                                   unsigned int len,
+                                                   unsigned char out_paired_msb[6])
+{
+    if (!c || !ev || len < 2u) return 0;
+    unsigned char evt = ev[0];
+
+    if (evt == 0x04u && len >= 12u) { /* HCI_EV_CONN_REQUEST */
+        unsigned int cod = (unsigned int)ev[8] | ((unsigned int)ev[9] << 8) | ((unsigned int)ev[10] << 16);
+        if (ps5_bt_is_hid_class(cod)) ps5_bt_hid_cache_add_lsb(c, &ev[2]);
+        return 0;
+    }
+
+    if (evt == 0x02u && len >= 3u) { /* HCI_EV_INQUIRY_RESULT (Core Spec parallel arrays) */
+        unsigned int n = ev[2];
+        if (n > 0u && len >= 3u + n * 14u) {
+            unsigned int cod_base = 3u + n * 9u;
+            for (unsigned int i = 0; i < n; i++) {
+                unsigned int co = cod_base + i * 3u;
+                unsigned int cod = (unsigned int)ev[co] | ((unsigned int)ev[co + 1u] << 8) | ((unsigned int)ev[co + 2u] << 16);
+                if (ps5_bt_is_hid_class(cod)) ps5_bt_hid_cache_add_lsb(c, &ev[3u + i * 6u]);
+            }
+        }
+        return 0;
+    }
+
+    if (evt == 0x22u && len >= 3u) { /* HCI_EV_INQUIRY_RESULT_WITH_RSSI (Core Spec parallel arrays) */
+        unsigned int n = ev[2];
+        if (n > 0u && len >= 3u + n * 14u) {
+            unsigned int cod_base = 3u + n * 8u;
+            for (unsigned int i = 0; i < n; i++) {
+                unsigned int co = cod_base + i * 3u;
+                unsigned int cod = (unsigned int)ev[co] | ((unsigned int)ev[co + 1u] << 8) | ((unsigned int)ev[co + 2u] << 16);
+                if (ps5_bt_is_hid_class(cod)) ps5_bt_hid_cache_add_lsb(c, &ev[3u + i * 6u]);
+            }
+        }
+        return 0;
+    }
+
+    if (evt == 0x2Fu && len >= 17u) { /* HCI_EV_EXT_INQUIRY_RESULT */
+        if (ev[2] >= 1u) {
+            unsigned int cod = (unsigned int)ev[12] | ((unsigned int)ev[13] << 8) | ((unsigned int)ev[14] << 16);
+            if (ps5_bt_is_hid_class(cod)) ps5_bt_hid_cache_add_lsb(c, &ev[3]);
+        }
+        return 0;
+    }
+
+    if (evt == 0x07u && len >= 10u && ev[2] == 0u) { /* HCI_EV_REMOTE_NAME_REQ_COMPLETE */
+        char name[64];
+        unsigned int avail = len - 9u;
+        unsigned int max_c = avail < 63u ? avail : 63u;
+        unsigned int i;
+        for (i = 0; i < max_c && ev[9u + i] != 0u; i++) name[i] = (char)ev[9u + i];
+        name[i] = '\0';
+        if (ps5_bt_detect_dualsense_pid(name) != 0u || ps5_bt_contains_ci(name, "wireless controller")) {
+            ps5_bt_hid_cache_add_lsb(c, &ev[3]);
+        }
+        return 0;
+    }
+
+    if (evt == 0x18u && len >= 25u) { /* HCI_EV_LINK_KEY_NOTIFY */
+        return ps5_bt_hid_cache_has_lsb(c, &ev[2], out_paired_msb);
+    }
+
+    return 0;
+}
+
 #endif /* PS5BTX_BTSYNC_H */

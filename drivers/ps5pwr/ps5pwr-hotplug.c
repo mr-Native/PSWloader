@@ -568,13 +568,27 @@ int ps5_hp_audio_refresh(struct ps5_hp *hp, const struct ps5_icc_io *io, struct 
     if (!hp || !io || !packet) return PS5_HP_BUILD_FAIL;
     if (verde(hp)) return 0;   /* VERDE does not use FLAVA3 stage 12/13 audio config */
     seq = hp->unplug_seq;
+    /* v1.36.22 (#145): quiesce FLAVA3 audio (mute 0x70a8[2]=1, disable Audio InfoFrame 0x7203[4]=0)
+     * before re-running stages 12+13 so runtime mode switches (e.g. 1080p60 -> 1440p120) always get
+     * a clean mute -> reconfig -> latch -> unmute edge. Leaves flava3-video.c stage 12 untouched. */
+    if (!ps5_hdmi_commands_init(packet, 2) &&
+        !ps5_hdmi_commands_mask(packet, 0x70a8, 0x04, 0x04) &&
+        !ps5_hdmi_commands_mask(packet, 0x7203, 0x00, 0x10)) {
+        if (gate && gate(ctx, 0, 12u, 0)) return PS5_HP_ABORT_STOP;
+        int qr = ps5_hdmi_commands_submit(io, packet, ps5_hp_note, hp);
+        int unplug = hp->unplug_seq != seq;
+        if (gate) gate(ctx, 0, 12u, 1);
+        ps5_hp_log(hp->log_ctx, "hotplug: audio refresh quiesce result %d", qr);
+        if (unplug) return PS5_HP_ABORT_UNPLUG;
+        /* Ignore non-fatal quiesce failure and still attempt Linux stage 12+13 below. */
+    }
     for (unsigned i = 0; i < 2u; i++) {
         unsigned stage = audio_stages[i];
         int r, unplug;
-        if (gate && gate(ctx, i, stage, 0)) { result = PS5_HP_ABORT_STOP; break; }
+        if (gate && gate(ctx, i + 1u, stage, 0)) { result = PS5_HP_ABORT_STOP; break; }
         r = send_stage(hp, io, stage, packet, 0, 0, 0);
         unplug = hp->unplug_seq != seq;
-        if (gate) gate(ctx, i, stage, 1);
+        if (gate) gate(ctx, i + 1u, stage, 1);
         ps5_hp_log(hp->log_ctx, "hotplug: audio refresh stage %u result %d", stage, r);
         if (r) { result = r; break; }
         if (unplug) { result = PS5_HP_ABORT_UNPLUG; break; }

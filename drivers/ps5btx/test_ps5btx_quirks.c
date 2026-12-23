@@ -8,6 +8,32 @@
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
 
+static void make_ds_acl(unsigned char out[87], unsigned char vf0, unsigned char vf1, unsigned char vf2,
+                        unsigned char lb_setup, unsigned char r, unsigned char g, unsigned char b)
+{
+    memset(out, 0, 87);
+    out[0] = 0x02; out[1] = 0x00; out[2] = 83; out[3] = 0;   /* handle 0x0002, acl_len 83 */
+    out[4] = 79;   out[5] = 0;    out[6] = 0x42; out[7] = 0; /* l2_len 79, cid 0x0042 */
+    out[8] = 0xA2;
+    unsigned char *p = &out[9];
+    p[0] = 0x31; p[1] = 0x10; p[2] = 0x10;
+    p[3] = vf0; p[4] = vf1; p[41] = vf2; p[44] = lb_setup;
+    p[47] = r; p[48] = g; p[49] = b;
+    unsigned int crc = ps5_ds_bt_crc32(p, 74);
+    p[74] = (unsigned char)(crc & 0xFFu);
+    p[75] = (unsigned char)((crc >> 8) & 0xFFu);
+    p[76] = (unsigned char)((crc >> 16) & 0xFFu);
+    p[77] = (unsigned char)((crc >> 24) & 0xFFu);
+}
+
+static int check_ds_crc(const unsigned char acl[87])
+{
+    const unsigned char *p = &acl[9];
+    unsigned int got = (unsigned int)p[74] | ((unsigned int)p[75] << 8) |
+                       ((unsigned int)p[76] << 16) | ((unsigned int)p[77] << 24);
+    return got == ps5_ds_bt_crc32(p, 74);
+}
+
 int main(void)
 {
     struct ps5_iw620_bt_quirks q;
@@ -109,6 +135,148 @@ int main(void)
         unsigned char ev[14] = { 0x0E, 12, 1, 0x03, 0x20, 0x00, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0 };
         CHECK(ps5_iw620_bt_filter_event(&q, ev, sizeof(ev), 100, cmd) == PS5_BT_PASS);
         CHECK(ev[6] == 0xFF && ev[7] == 0xFF);
+    }
+
+    /* 8. Encryption-before-ACL gate: exact DualSense handle 0x0001 race from PS5 lab */
+    {
+        struct ps5_enc_gate g;
+        unsigned short h = 0, psm = 0;
+        ps5_enc_gate_init(&g);
+
+        /* ACL Connection Complete for handle 0x0001, bdaddr 2f:e2:08:46:c7:bc */
+        unsigned char conn[13] = { 0x03, 0x0B, 0x00, 0x01, 0x00, 0x2F, 0xE2, 0x08, 0x46, 0xC7, 0xBC, 0x01, 0x00 };
+        ps5_enc_gate_on_event(&g, conn, sizeof(conn), 1000);
+        CHECK(ps5_enc_is_handle_active(&g, 0x0001));
+
+        /* Unencrypted SDP Conn Req (PSM 0x0001) MUST pass through immediately */
+        unsigned char sdp_req[16] = { 0x01, 0x20, 0x0C, 0x00, 0x08, 0x00, 0x01, 0x00, 0x02, 0x01, 0x04, 0x00, 0x01, 0x00, 0x40, 0x00 };
+        CHECK(ps5_enc_gate_should_hold(&g, sdp_req, sizeof(sdp_req), 1010, 0, &h, &psm) == 0);
+
+        /* Link Key Request arrives for bdaddr */
+        unsigned char lk_req[8] = { 0x17, 0x06, 0x2F, 0xE2, 0x08, 0x46, 0xC7, 0xBC };
+        ps5_enc_gate_on_event(&g, lk_req, sizeof(lk_req), 1050);
+
+        /* DualSense sends L2CAP Conn Req PSM 0x0011 (HID Control) BEFORE Encryption Change */
+        unsigned char hid_req[16] = { 0x01, 0x20, 0x0C, 0x00, 0x08, 0x00, 0x01, 0x00, 0x02, 0x04, 0x04, 0x00, 0x11, 0x00, 0x41, 0x00 };
+        CHECK(ps5_enc_gate_should_hold(&g, hid_req, sizeof(hid_req), 1060, 0, &h, &psm) == 1);
+        CHECK(h == 0x0001 && psm == 0x0011);
+        CHECK(ps5_enc_gate_poll_release(&g, 0x0001, 1060, 1065) == 0);
+
+        /* Subsequent non-signaling ACL packet on same handle with deferred pkt MUST hold for FIFO order */
+        unsigned char data_pkt[10] = { 0x01, 0x20, 0x06, 0x00, 0x02, 0x00, 0x41, 0x00, 0xAA, 0xBB };
+        CHECK(ps5_enc_gate_should_hold(&g, data_pkt, sizeof(data_pkt), 1061, 1, &h, &psm) == 1);
+        CHECK(ps5_enc_gate_should_hold(&g, data_pkt, sizeof(data_pkt), 1061, 0, &h, &psm) == 0);
+
+        /* Encryption Change (status=0, handle=0x0001, enc=1) arrives at t=1062 */
+        unsigned char enc_ev[6] = { 0x08, 0x04, 0x00, 0x01, 0x00, 0x01 };
+        ps5_enc_gate_on_event(&g, enc_ev, sizeof(enc_ev), 1062);
+
+        /* Still held during settle window (< 60 ms) */
+        CHECK(ps5_enc_gate_poll_release(&g, 0x0001, 1060, 1062) == 0);
+        CHECK(ps5_enc_gate_poll_release(&g, 0x0001, 1060, 1121) == 0);
+        CHECK(ps5_enc_gate_should_hold(&g, hid_req, sizeof(hid_req), 1121, 0, &h, &psm) == 1);
+
+        /* Released cleanly once settle window passes (>= 60 ms) */
+        CHECK(ps5_enc_gate_poll_release(&g, 0x0001, 1060, 1122) == 1);
+        CHECK(ps5_enc_gate_should_hold(&g, hid_req, sizeof(hid_req), 1122, 0, &h, &psm) == 0);
+
+        /* Encryption Change=0 resets encrypted state */
+        unsigned char enc_off[6] = { 0x08, 0x04, 0x00, 0x01, 0x00, 0x00 };
+        ps5_enc_gate_on_event(&g, enc_off, sizeof(enc_off), 1200);
+        CHECK(ps5_enc_gate_should_hold(&g, hid_req, sizeof(hid_req), 1205, 0, &h, &psm) == 1);
+
+        /* Timeout fallback releases after PS5_ENC_WAIT_TIMEOUT_MS (600 ms) */
+        CHECK(ps5_enc_gate_poll_release(&g, 0x0001, 1205, 1804) == 0);
+        CHECK(ps5_enc_gate_poll_release(&g, 0x0001, 1205, 1805) == 2);
+
+        /* Disconnect clears handle slot */
+        unsigned char disc[6] = { 0x05, 0x04, 0x00, 0x01, 0x00, 0x16 };
+        ps5_enc_gate_on_event(&g, disc, sizeof(disc), 1900);
+        CHECK(!ps5_enc_is_handle_active(&g, 0x0001));
+
+        /* HID Interrupt (PSM 0x0013) is held even if ConnComplete/LinkKeyReq wasn't seen yet */
+        unsigned char hid_intr[16] = { 0x02, 0x20, 0x0C, 0x00, 0x08, 0x00, 0x01, 0x00, 0x02, 0x05, 0x04, 0x00, 0x13, 0x00, 0x42, 0x00 };
+        CHECK(ps5_enc_gate_should_hold(&g, hid_intr, sizeof(hid_intr), 2000, 0, &h, &psm) == 1);
+        CHECK(h == 0x0002 && psm == 0x0013);
+        CHECK(ps5_enc_gate_poll_release(&g, 0x0002, 2000, 2599) == 0);
+        CHECK(ps5_enc_gate_poll_release(&g, 0x0002, 2000, 2600) == 2);
+
+        /* Non-HID PSM (e.g. A2DP 0x0019) passes if no auth seen, holds once HCI_OP_SET_CONN_ENCRYPT sent */
+        unsigned char a2dp_req[16] = { 0x03, 0x20, 0x0C, 0x00, 0x08, 0x00, 0x01, 0x00, 0x02, 0x06, 0x04, 0x00, 0x19, 0x00, 0x43, 0x00 };
+        CHECK(ps5_enc_gate_should_hold(&g, a2dp_req, sizeof(a2dp_req), 3000, 0, &h, &psm) == 0);
+        unsigned char set_enc_cmd[6] = { 0x13, 0x04, 0x03, 0x03, 0x00, 0x01 };
+        ps5_enc_gate_on_cmd(&g, set_enc_cmd, sizeof(set_enc_cmd));
+        CHECK(ps5_enc_gate_should_hold(&g, a2dp_req, sizeof(a2dp_req), 3001, 0, &h, &psm) == 1);
+        CHECK(h == 0x0003 && psm == 0x0019);
+    }
+
+    /* 9. DualSense BT Output Report 0x31 lightbar policy filter */
+    {
+        struct ps5_ds_led_policy pol;
+        unsigned char acl[87];
+        unsigned int pkt_rgb = 0;
+        ps5_ds_led_policy_init(&pol);
+        pol.target_rgb = 0x0032C3FFu;
+        pol.prev_rgb   = 0x0030B8F0u;
+
+        /* owner_active=0 -> completely transparent (DS4Windows / DSX compatibility) */
+        pol.owner_active = 0;
+        make_ds_acl(acl, 0x03, 0x04, 0x00, 0x00, 0xFF, 0x00, 0x00);
+        CHECK(ps5_ds_led_filter_acl(&pol, acl, sizeof(acl), 0, &pkt_rgb) == 0);
+        CHECK(acl[9 + 47] == 0xFF && acl[9 + 48] == 0x00 && acl[9 + 49] == 0x00);
+
+        /* Mode 0 (default: PSWloader overrides): game sends red + rumble -> RGB overwritten, rumble kept, CRC valid */
+        pol.owner_active = 1;
+        pol.allow_game_led = 0;
+        make_ds_acl(acl, 0x03, 0x04 | 0x10, 0x00, 0x00, 0xFF, 0x00, 0x00);
+        CHECK(ps5_ds_led_filter_acl(&pol, acl, sizeof(acl), 0, &pkt_rgb) == 2);
+        CHECK(pkt_rgb == 0x00FF0000u);
+        CHECK(acl[9 + 3] == 0x03); /* rumble untouched */
+        CHECK(acl[9 + 4] == 0x14); /* player LED & lightbar flags untouched */
+        CHECK(acl[9 + 47] == 0x32 && acl[9 + 48] == 0xC3 && acl[9 + 49] == 0xFF);
+        CHECK(check_ds_crc(acl));
+        CHECK(pol.overridden_count == 1);
+
+        /* Mode 0: PSWloader's own matching RGB packet is untouched */
+        make_ds_acl(acl, 0x00, 0x04, 0x00, 0x00, 0x32, 0xC3, 0xFF);
+        CHECK(ps5_ds_led_filter_acl(&pol, acl, sizeof(acl), 0, &pkt_rgb) == 0);
+
+        /* Mode 0: fade-out allowed during 3s connect grace, stripped afterwards */
+        make_ds_acl(acl, 0x00, 0x00, 0x02, 0x02, 0x00, 0x00, 0x00);
+        CHECK(ps5_ds_led_filter_acl(&pol, acl, sizeof(acl), 1, &pkt_rgb) == 0);
+        CHECK(acl[9 + 41] == 0x02);
+        CHECK(ps5_ds_led_filter_acl(&pol, acl, sizeof(acl), 0, &pkt_rgb) == 2);
+        CHECK(acl[9 + 41] == 0x00 && check_ds_crc(acl));
+
+        /* Mode 0: pure rumble packet without lightbar flags -> untouched */
+        make_ds_acl(acl, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00);
+        CHECK(!ps5_ds_bt_is_led_acl(acl, sizeof(acl)));
+        CHECK(ps5_ds_led_filter_acl(&pol, acl, sizeof(acl), 0, &pkt_rgb) == 0);
+
+        /* Mode 1 ("Let game decide"): own target_rgb & prev_rgb pass undetected */
+        pol.allow_game_led = 1;
+        pol.game_led_count = 0;
+        make_ds_acl(acl, 0x00, 0x04, 0x00, 0x00, 0x32, 0xC3, 0xFF);
+        CHECK(ps5_ds_led_filter_acl(&pol, acl, sizeof(acl), 0, &pkt_rgb) == 0);
+        make_ds_acl(acl, 0x00, 0x04, 0x00, 0x00, 0x30, 0xB8, 0xF0);
+        CHECK(ps5_ds_led_filter_acl(&pol, acl, sizeof(acl), 0, &pkt_rgb) == 0);
+        CHECK(pol.game_led_count == 0);
+
+        /* Mode 1: connect-grace fade-out does NOT trigger false game detection */
+        make_ds_acl(acl, 0x00, 0x00, 0x02, 0x02, 0x00, 0x00, 0x00);
+        CHECK(ps5_ds_led_filter_acl(&pol, acl, sizeof(acl), 1, &pkt_rgb) == 0);
+        CHECK(pol.game_led_count == 0);
+
+        /* Mode 1: game sends different color -> packet untouched, game_led_count incremented */
+        make_ds_acl(acl, 0x00, 0x04, 0x00, 0x00, 0x00, 0xFF, 0x44);
+        CHECK(ps5_ds_led_filter_acl(&pol, acl, sizeof(acl), 0, &pkt_rgb) == 1);
+        CHECK(acl[9 + 47] == 0x00 && acl[9 + 48] == 0xFF && acl[9 + 49] == 0x44);
+        CHECK(pol.game_led_count == 1 && pol.game_led_rgb == 0x0000FF44u);
+
+        /* Mode 1: game sends same RGB alongside rumble (vf0 != 0) -> still detected */
+        make_ds_acl(acl, 0x01, 0x04, 0x00, 0x00, 0x32, 0xC3, 0xFF);
+        CHECK(ps5_ds_led_filter_acl(&pol, acl, sizeof(acl), 0, &pkt_rgb) == 1);
+        CHECK(pol.game_led_count == 2);
     }
 
     if (fails) { fprintf(stderr, "ps5btx_quirks: %d FAIL\n", fails); return 1; }

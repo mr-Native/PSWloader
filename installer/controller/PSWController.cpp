@@ -45,9 +45,13 @@ constexpr uint16_t PID_DUALSENSE_EDGE  = 0x0DF2u;
 
 constexpr wchar_t MUTEX_NAME[]         = L"Local\\PSWloaderController";
 constexpr wchar_t EVENT_STOP_NAME[]    = L"Local\\PSWloaderControllerStop";
+constexpr wchar_t EVENT_DISCONNECT_NAME[] = L"Local\\PSWloaderControllerDisconnect";
+constexpr DWORD   IOCTL_BTH_DISCONNECT_DEVICE_CODE = 0x0041000Cu;
 constexpr wchar_t REG_CTRL_KEY[]       = L"Software\\PSWloader\\Controller";
+constexpr wchar_t REG_CTRL_KEY_LM[]    = L"SOFTWARE\\PSWloader\\Controller";
 constexpr wchar_t REG_CTRL_STATUS[]    = L"Software\\PSWloader\\Controller\\Status";
 constexpr wchar_t REG_CONSOLE_LED[]    = L"SYSTEM\\CurrentControlSet\\Services\\ps5pwr\\Parameters\\Led";
+constexpr wchar_t REG_DS_LED[]         = L"SYSTEM\\CurrentControlSet\\Services\\ps5btx\\Parameters\\DualSenseLed";
 
 // Overlay shared memory structs (matching PSWOverlay.cpp exactly)
 constexpr uint32_t SHM_MAGIC           = 0x5053574Fu; // 'PSWO'
@@ -134,6 +138,7 @@ struct ControllerConfig {
   uint32_t flowSpeed      = 40;         // 1..100 %
   uint32_t desktopControl = 1;          // 0/1
   uint32_t cursorSpeed    = 100;        // 20..200 %
+  uint32_t allowGameLed   = 0;          // 0=PSWloader overrides (default), 1=Let game control LED
 
   // Console LED state (HKLM\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters\Led)
   uint32_t consoleColor      = 3;       // 0=blue, 1=white, 2=amber, 3=ice (default), 4=mix
@@ -266,7 +271,8 @@ bool ReadRegDword(HKEY root, const wchar_t* subkey, const wchar_t* name, uint32_
 void WriteStatusToRegistry(bool connected, uint32_t count, const wchar_t* transport,
                            uint32_t batteryPct, bool charging, bool gameMode,
                            const std::wstring& gameExe, uint32_t currentRgb, bool manualEnabled,
-                           const std::wstring& yieldedTo) {
+                           const std::wstring& yieldedTo, bool gameOwnsLed = false,
+                           uint32_t gameLedRgb = 0, bool batteryKnown = false) {
   HKEY hk = nullptr;
   if (RegCreateKeyExW(HKEY_CURRENT_USER, REG_CTRL_STATUS, 0, nullptr,
                       REG_OPTION_VOLATILE, KEY_SET_VALUE, nullptr, &hk, nullptr) != ERROR_SUCCESS) {
@@ -283,28 +289,136 @@ void WriteStatusToRegistry(bool connected, uint32_t count, const wchar_t* transp
   setDw(L"Count", count);
   setSz(L"Transport", transport ? transport : L"");
   setDw(L"BatteryPct", batteryPct);
+  setDw(L"BatteryKnown", (connected && batteryKnown) ? 1u : 0u);
   setDw(L"Charging", charging ? 1u : 0u);
   setDw(L"GameModeActive", gameMode ? 1u : 0u);
   setSz(L"ActiveGameExe", gameExe.c_str());
   setSz(L"YieldedTo", yieldedTo.c_str());
   setDw(L"CurrentRgb", currentRgb);
+  setDw(L"GameOwnsLed", gameOwnsLed ? 1u : 0u);
+  setDw(L"GameLedRgb", gameLedRgb & 0xFFFFFFu);
   setDw(L"DesktopActive", (manualEnabled && !gameMode && yieldedTo.empty()) ? 1u : 0u);
   setDw(L"Pid", GetCurrentProcessId());
   RegCloseKey(hk);
 }
 
+// Kernel bridge to ps5btx Parameters\DualSenseLed (Users read/set value ACL created by ps5btx v0.10.13+)
+class DsLedBridge {
+public:
+  DsLedBridge() = default;
+  ~DsLedBridge() { Close(); }
+
+  void SyncPolicy(uint32_t allowGameLed, bool ownerActive, ULONGLONG nowMs) {
+    if (!EnsureOpen(nowMs)) return;
+    if (!syncedOnce_ || lastAllow_ != allowGameLed) {
+      SetDw(L"AllowGameLed", allowGameLed ? 1u : 0u);
+      lastAllow_ = allowGameLed;
+    }
+    uint32_t actDw = ownerActive ? 1u : 0u;
+    if (!syncedOnce_ || lastActive_ != actDw) {
+      SetDw(L"OwnerActive", actDw);
+      lastActive_ = actDw;
+    }
+    if (!syncedOnce_ || (nowMs - lastBeatMs_) >= 2000ULL) {
+      lastBeatMs_ = nowMs;
+      beatSeq_++;
+      if (beatSeq_ == 0u) beatSeq_ = 1u;
+      SetDw(L"OwnerBeat", beatSeq_);
+    }
+    syncedOnce_ = true;
+  }
+
+  void SyncTargetRgb(uint32_t rgb, ULONGLONG nowMs) {
+    rgb &= 0xFFFFFFu;
+    if (!EnsureOpen(nowMs)) return;
+    if (!hasRgb_ || lastRgb_ != rgb) {
+      uint32_t prev = hasRgb_ ? lastRgb_ : rgb;
+      SetDw(L"PrevRgb", prev);
+      SetDw(L"TargetRgb", rgb);
+      lastRgb_ = rgb;
+      hasRgb_ = true;
+    }
+  }
+
+  bool PollGameLed(uint32_t& outCount, uint32_t& outRgb, ULONGLONG nowMs) {
+    if (!EnsureOpen(nowMs)) return false;
+    uint32_t cnt = 0, rgb = 0;
+    if (!GetDw(L"GameLedCount", cnt)) return false;
+    (void)GetDw(L"GameLedRgb", rgb);
+    outCount = cnt;
+    outRgb = rgb & 0xFFFFFFu;
+    return true;
+  }
+
+  void ReleaseOwner() {
+    if (hk_) {
+      SetDw(L"OwnerActive", 0u);
+      lastActive_ = 0u;
+    }
+  }
+
+  bool IsKernelAvailable() const { return hk_ != nullptr; }
+
+private:
+  bool EnsureOpen(ULONGLONG nowMs) {
+    if (hk_) return true;
+    if (lastOpenTryMs_ > 0ULL && (nowMs - lastOpenTryMs_) < 2000ULL) return false;
+    lastOpenTryMs_ = nowMs;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, REG_DS_LED, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &hk_) != ERROR_SUCCESS) {
+      hk_ = nullptr;
+      return false;
+    }
+    syncedOnce_ = false;
+    hasRgb_ = false;
+    return true;
+  }
+  void Close() {
+    if (hk_) { RegCloseKey(hk_); hk_ = nullptr; }
+  }
+  void SetDw(const wchar_t* name, DWORD v) {
+    if (hk_) RegSetValueExW(hk_, name, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&v), sizeof(v));
+  }
+  bool GetDw(const wchar_t* name, uint32_t& out) {
+    if (!hk_) return false;
+    DWORD type = 0, val = 0, cb = sizeof(val);
+    if (RegQueryValueExW(hk_, name, nullptr, &type, reinterpret_cast<LPBYTE>(&val), &cb) == ERROR_SUCCESS &&
+        type == REG_DWORD) {
+      out = val;
+      return true;
+    }
+    return false;
+  }
+
+  HKEY hk_ = nullptr;
+  ULONGLONG lastOpenTryMs_ = 0;
+  ULONGLONG lastBeatMs_ = 0;
+  uint32_t beatSeq_ = 0;
+  uint32_t lastAllow_ = 0;
+  uint32_t lastActive_ = 0;
+  uint32_t lastRgb_ = 0;
+  bool syncedOnce_ = false;
+  bool hasRgb_ = false;
+};
+
 ControllerConfig LoadConfig() {
   ControllerConfig c;
-  ReadRegDword(HKEY_CURRENT_USER, REG_CTRL_KEY, L"LedMode", c.ledMode);
+  auto readCtrl = [](const wchar_t* name, uint32_t& out) {
+    if (!ReadRegDword(HKEY_CURRENT_USER, REG_CTRL_KEY, name, out)) {
+      ReadRegDword(HKEY_LOCAL_MACHINE, REG_CTRL_KEY_LM, name, out);
+    }
+  };
+  readCtrl(L"LedMode", c.ledMode);
   if (c.ledMode > 2u) c.ledMode = 0u;
-  ReadRegDword(HKEY_CURRENT_USER, REG_CTRL_KEY, L"StaticColor", c.staticColor);
-  ReadRegDword(HKEY_CURRENT_USER, REG_CTRL_KEY, L"Brightness", c.brightness);
+  readCtrl(L"StaticColor", c.staticColor);
+  readCtrl(L"Brightness", c.brightness);
   c.brightness = std::min<uint32_t>(c.brightness, 100u);
-  ReadRegDword(HKEY_CURRENT_USER, REG_CTRL_KEY, L"FlowSpeed", c.flowSpeed);
+  readCtrl(L"FlowSpeed", c.flowSpeed);
   c.flowSpeed = std::clamp<uint32_t>(c.flowSpeed, 1u, 100u);
-  ReadRegDword(HKEY_CURRENT_USER, REG_CTRL_KEY, L"DesktopControl", c.desktopControl);
-  ReadRegDword(HKEY_CURRENT_USER, REG_CTRL_KEY, L"CursorSpeed", c.cursorSpeed);
+  readCtrl(L"DesktopControl", c.desktopControl);
+  readCtrl(L"CursorSpeed", c.cursorSpeed);
   c.cursorSpeed = std::clamp<uint32_t>(c.cursorSpeed, 20u, 200u);
+  readCtrl(L"AllowGameLed", c.allowGameLed);
+  c.allowGameLed = c.allowGameLed ? 1u : 0u;
 
   ReadRegDword(HKEY_LOCAL_MACHINE, REG_CONSOLE_LED, L"Color", c.consoleColor);
   if (c.consoleColor > 4u) c.consoleColor = 3u;
@@ -641,7 +755,8 @@ struct DualSenseState {
   bool ps = false, touchpadBtn = false, mute = false;
   TouchFinger touch[2];
   bool hasTouch = false;
-  uint32_t batteryPct = 100;
+  uint32_t batteryPct = 0;
+  bool hasBattery = false;
   bool charging = false;
   bool valid = false;
 };
@@ -694,12 +809,14 @@ bool ParseDualSenseInput(const uint8_t* buf, size_t len, bool isBt, DualSenseSta
     uint8_t batByte = p[52];
     uint8_t batLvl = batByte & 0x0Fu;
     uint8_t chgState = (batByte >> 4) & 0x0Fu;
-    st.charging = (chgState == 1u || chgState == 2u);
     if (chgState == 2u) {
-      st.batteryPct = 100;
+      st.charging = false;
+      st.batteryPct = 100u;
     } else {
-      st.batteryPct = std::min<uint32_t>(100u, uint32_t(batLvl) * 10u + 5u);
+      st.charging = (chgState == 1u);
+      st.batteryPct = (batLvl >= 10u) ? 100u : std::min<uint32_t>(100u, uint32_t(batLvl) * 10u + 5u);
     }
+    st.hasBattery = true;
     st.valid = true;
     return true;
   }
@@ -732,6 +849,7 @@ bool ParseDualSenseInput(const uint8_t* buf, size_t len, bool isBt, DualSenseSta
     st.touchpadBtn = (b2 & BTN2_TOUCHPAD) != 0;
     st.mute     = (b2 & BTN2_MUTE) != 0;
     st.hasTouch = false;
+    st.hasBattery = false;
     st.valid = true;
     return true;
   }
@@ -1090,6 +1208,9 @@ public:
 
   bool ReadyForLedUpdates() const { return initStage_ >= 2; }
   bool NeedsColor(RgbColor target) const { return !hasSentColor_ || lastSentColor_ != target; }
+  void InvalidateColor() { hasSentColor_ = false; }
+  ULONGLONG LastColorSentMs() const { return lastSentColorMs_; }
+  void MarkColorSentNow(ULONGLONG nowMs) { lastSentColorMs_ = nowMs; }
 
   // Non-blocking overlapped HID read; returns true if a fresh input report was parsed
   bool PollInput(DualSenseState& outState, ULONGLONG nowMs) {
@@ -1186,6 +1307,7 @@ private:
   ULONGLONG initFadeMs_ = 0;
   ULONGLONG lastBtFeatureRetryMs_ = 0;
   RgbColor lastSentColor_{};
+  ULONGLONG lastSentColorMs_ = 0;
   bool hasSentColor_ = false;
   bool dead_ = false;
 };
@@ -1255,6 +1377,141 @@ std::vector<DiscoveredHid> EnumerateDualSense() {
 }
 
 // ---------------------------------------------------------------------------
+// Bluetooth Disconnect Helper (dynamic BluetoothAPIs.dll / bthprops.cpl)
+// ---------------------------------------------------------------------------
+uint64_t ExtractBtMacFromHidPath(const std::wstring& path) {
+  std::wstring low = ToLowerW(path);
+  size_t pos = 0;
+  while ((pos = low.find(L'&', pos)) != std::wstring::npos) {
+    size_t start = pos + 1;
+    if (start + 12 <= low.size()) {
+      wchar_t endCh = (start + 12 < low.size()) ? low[start + 12] : L'\0';
+      if (endCh == L'_' || endCh == L'#' || endCh == L'&' || endCh == L'\0') {
+        bool allHex = true;
+        uint64_t val = 0;
+        for (size_t i = 0; i < 12; ++i) {
+          wchar_t ch = low[start + i];
+          uint64_t digit = 0;
+          if (ch >= L'0' && ch <= L'9') digit = uint64_t(ch - L'0');
+          else if (ch >= L'a' && ch <= L'f') digit = uint64_t(ch - L'a' + 10);
+          else { allHex = false; break; }
+          val = (val << 4) | digit;
+        }
+        if (allHex && val != 0) return val;
+      }
+    }
+    pos = start;
+  }
+  return 0;
+}
+
+void DisconnectDualSenseBluetooth(const std::vector<uint64_t>& knownAddrs) {
+  HMODULE mod = LoadLibraryW(L"BluetoothAPIs.dll");
+  if (!mod) mod = LoadLibraryW(L"bthprops.cpl");
+  if (!mod) return;
+
+  struct PswBtFindRadioParams {
+    DWORD dwSize;
+  };
+  struct PswBtDeviceSearchParams {
+    DWORD dwSize;
+    BOOL fReturnAuthenticated;
+    BOOL fReturnRemembered;
+    BOOL fReturnUnknown;
+    BOOL fReturnConnected;
+    BOOL fIssueInquiry;
+    UCHAR cTimeoutMultiplier;
+    HANDLE hRadio;
+  };
+  struct PswBtAddress {
+    union {
+      uint64_t ullLong;
+      BYTE rgBytes[6];
+    };
+  };
+  struct PswBtDeviceInfo {
+    DWORD dwSize;
+    PswBtAddress Address;
+    ULONG ulClassofDevice;
+    BOOL fConnected;
+    BOOL fRemembered;
+    BOOL fAuthenticated;
+    SYSTEMTIME stLastSeen;
+    SYSTEMTIME stLastUsed;
+    WCHAR szName[248];
+  };
+
+  using FnFindFirstRadio = HANDLE (WINAPI*)(const PswBtFindRadioParams*, HANDLE*);
+  using FnFindNextRadio  = BOOL (WINAPI*)(HANDLE, HANDLE*);
+  using FnFindRadioClose = BOOL (WINAPI*)(HANDLE);
+  using FnFindFirstDev   = HANDLE (WINAPI*)(const PswBtDeviceSearchParams*, PswBtDeviceInfo*);
+  using FnFindNextDev    = BOOL (WINAPI*)(HANDLE, PswBtDeviceInfo*);
+  using FnFindDevClose   = BOOL (WINAPI*)(HANDLE);
+
+  auto pFindFirstRadio = reinterpret_cast<FnFindFirstRadio>(reinterpret_cast<void*>(GetProcAddress(mod, "BluetoothFindFirstRadio")));
+  auto pFindNextRadio  = reinterpret_cast<FnFindNextRadio>(reinterpret_cast<void*>(GetProcAddress(mod, "BluetoothFindNextRadio")));
+  auto pFindRadioClose = reinterpret_cast<FnFindRadioClose>(reinterpret_cast<void*>(GetProcAddress(mod, "BluetoothFindRadioClose")));
+  auto pFindFirstDev   = reinterpret_cast<FnFindFirstDev>(reinterpret_cast<void*>(GetProcAddress(mod, "BluetoothFindFirstDevice")));
+  auto pFindNextDev    = reinterpret_cast<FnFindNextDev>(reinterpret_cast<void*>(GetProcAddress(mod, "BluetoothFindNextDevice")));
+  auto pFindDevClose   = reinterpret_cast<FnFindDevClose>(reinterpret_cast<void*>(GetProcAddress(mod, "BluetoothFindDeviceClose")));
+
+  if (pFindFirstRadio && pFindRadioClose) {
+    PswBtFindRadioParams rp{};
+    rp.dwSize = sizeof(rp);
+    HANDLE hRadio = nullptr;
+    HANDLE hRadioFind = pFindFirstRadio(&rp, &hRadio);
+    if (hRadioFind) {
+      do {
+        std::vector<uint64_t> toDisconnect = knownAddrs;
+        if (pFindFirstDev && pFindNextDev && pFindDevClose) {
+          PswBtDeviceSearchParams sp{};
+          sp.dwSize = sizeof(sp);
+          sp.fReturnAuthenticated = TRUE;
+          sp.fReturnRemembered = TRUE;
+          sp.fReturnUnknown = FALSE;
+          sp.fReturnConnected = TRUE;
+          sp.fIssueInquiry = FALSE;
+          sp.cTimeoutMultiplier = 0;
+          sp.hRadio = hRadio;
+          PswBtDeviceInfo di{};
+          di.dwSize = sizeof(di);
+          HANDLE hDevFind = pFindFirstDev(&sp, &di);
+          if (hDevFind) {
+            do {
+              if (!di.fConnected || di.Address.ullLong == 0) continue;
+              std::wstring nm = ToLowerW(di.szName);
+              bool match = (nm.find(L"wireless controller") != std::wstring::npos) ||
+                           (nm.find(L"dualsense") != std::wstring::npos);
+              if (!match) {
+                for (uint64_t ka : knownAddrs) {
+                  if (ka == di.Address.ullLong) { match = true; break; }
+                }
+              }
+              if (match) {
+                bool exists = false;
+                for (uint64_t x : toDisconnect) if (x == di.Address.ullLong) { exists = true; break; }
+                if (!exists) toDisconnect.push_back(di.Address.ullLong);
+              }
+            } while (pFindNextDev(hDevFind, &di));
+            pFindDevClose(hDevFind);
+          }
+        }
+        for (uint64_t addr : toDisconnect) {
+          if (addr == 0) continue;
+          DWORD bytesRet = 0;
+          DeviceIoControl(hRadio, IOCTL_BTH_DISCONNECT_DEVICE_CODE, &addr, sizeof(addr),
+                          nullptr, 0, &bytesRet, nullptr);
+        }
+        CloseHandle(hRadio);
+        hRadio = nullptr;
+      } while (pFindNextRadio && pFindNextRadio(hRadioFind, &hRadio));
+      pFindRadioClose(hRadioFind);
+    }
+  }
+  FreeLibrary(mod);
+}
+
+// ---------------------------------------------------------------------------
 // Hidden Message Window for Instant WM_DEVICECHANGE Hotplug + Stop Event
 // ---------------------------------------------------------------------------
 std::atomic<bool> g_running{ true };
@@ -1278,24 +1535,32 @@ LRESULT CALLBACK HotplugWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 void ControllerWorker(HANDLE stopEvent) {
   GameDetector gameDetector;
   DesktopMapper mapper;
+  DsLedBridge dsLed;
   std::vector<std::unique_ptr<DualSenseDevice>> devices;
+  HANDLE disconnectEvent = CreateEventW(nullptr, FALSE, FALSE, EVENT_DISCONNECT_NAME);
+  ULONGLONG disconnectSuppressUntilMs = 0;
 
   ControllerConfig cfg = LoadConfig();
-  bool manualDesktopOverride = true;
+  bool manualDesktopOverride = (cfg.desktopControl != 0);
   ULONGLONG lastCfgLoadMs = GetTickCount64();
   ULONGLONG lastScanMs = 0;
   ULONGLONG lastGameCheckMs = 0;
   ULONGLONG lastExtCheckMs = 0;
   ULONGLONG lastLedTickMs = 0;
+  ULONGLONG lastGameLedPollMs = 0;
   ULONGLONG lastStatusWriteMs = 0;
   ULONGLONG flashUntilMs = 0;
   bool gameModeActive = false;
+  bool gameOwnsLed = false;
+  uint32_t baselineGameLedCount = 0;
+  uint32_t gameLedRgb = 0;
   std::wstring activeGameExe;
   std::wstring yieldedToApp;
   double flowHueDeg = 195.0; // Start on Iceblue hue!
   ULONGLONG lastFlowMs = GetTickCount64();
   RgbColor currentTargetRgb = ComputeConsoleSyncRgb(cfg);
-  uint32_t lastBatPct = 100;
+  uint32_t lastBatPct = 0;
+  bool hasValidBat = false;
   bool lastCharging = false;
 
   while (g_running.load()) {
@@ -1306,14 +1571,38 @@ void ControllerWorker(HANDLE stopEvent) {
 
     ULONGLONG now = GetTickCount64();
 
+    // Handle explicit Bluetooth disconnect request from Dashboard
+    if (disconnectEvent && WaitForSingleObject(disconnectEvent, 0) == WAIT_OBJECT_0) {
+      std::vector<uint64_t> btAddrs;
+      for (const auto& d : devices) {
+        if (d->IsBluetooth()) {
+          uint64_t mac = ExtractBtMacFromHidPath(d->Path());
+          if (mac != 0) btAddrs.push_back(mac);
+        }
+      }
+      mapper.ReleaseAll();
+      devices.erase(std::remove_if(devices.begin(), devices.end(),
+        [](const std::unique_ptr<DualSenseDevice>& d) { return d->IsBluetooth(); }), devices.end());
+      if (devices.empty()) {
+        hasValidBat = false;
+        lastBatPct = 0;
+        lastCharging = false;
+      }
+      disconnectSuppressUntilMs = now + 4500ULL;
+      DisconnectDualSenseBluetooth(btAddrs);
+      lastStatusWriteMs = 0;
+    }
+
     // 0. Yield completely to any third-party controller software (DS4Windows, DualSenseX, DSX, reWASD, etc.)
     if (now - lastExtCheckMs >= 1200ULL) {
       lastExtCheckMs = now;
       std::wstring ext = DetectExternalControllerSoftware();
       if (!ext.empty() && yieldedToApp.empty()) {
         // Release all synthetic keys and close all HID handles immediately so external app has exclusive control
+        dsLed.ReleaseOwner();
         mapper.ReleaseAll();
         devices.clear();
+        gameOwnsLed = false;
       }
       if (ext.empty() && !yieldedToApp.empty()) {
         g_rescanNeeded.store(true);
@@ -1337,6 +1626,13 @@ void ControllerWorker(HANDLE stopEvent) {
       if (nc.desktopControl != cfg.desktopControl) {
         manualDesktopOverride = (nc.desktopControl != 0);
       }
+      if (nc.allowGameLed != cfg.allowGameLed) {
+        uint32_t cnt = 0, grgb = 0;
+        if (dsLed.PollGameLed(cnt, grgb, now)) baselineGameLedCount = cnt;
+        gameOwnsLed = false;
+        gameLedRgb = 0;
+        for (auto& d : devices) d->InvalidateColor();
+      }
       cfg = nc;
     }
 
@@ -1349,6 +1645,7 @@ void ControllerWorker(HANDLE stopEvent) {
 
       auto found = EnumerateDualSense();
       for (const auto& f : found) {
+        if (f.isBt && now < disconnectSuppressUntilMs) continue;
         bool exists = false;
         for (const auto& d : devices) {
           if (_wcsicmp(d->Path().c_str(), f.path.c_str()) == 0) { exists = true; break; }
@@ -1365,6 +1662,9 @@ void ControllerWorker(HANDLE stopEvent) {
       }
       if (devices.empty()) {
         mapper.ReleaseAll();
+        hasValidBat = false;
+        lastBatPct = 0;
+        lastCharging = false;
       }
     }
 
@@ -1375,6 +1675,16 @@ void ControllerWorker(HANDLE stopEvent) {
       gameModeActive = gameDetector.IsGameActive(activeGameExe);
       if (gameModeActive && !prevGame) {
         mapper.ReleaseAll();
+        uint32_t cnt = 0, grgb = 0;
+        if (dsLed.PollGameLed(cnt, grgb, now)) baselineGameLedCount = cnt;
+        gameOwnsLed = false;
+        gameLedRgb = 0;
+      } else if (!gameModeActive && prevGame) {
+        if (gameOwnsLed) {
+          gameOwnsLed = false;
+          gameLedRgb = 0;
+          for (auto& d : devices) d->InvalidateColor();
+        }
       }
     }
 
@@ -1410,18 +1720,51 @@ void ControllerWorker(HANDLE stopEvent) {
       lastFlowMs = now;
     }
 
-    // 5. Drive Lightbar RGB (throttled to ~28 Hz in RGB Flow so BT HID stays crisp & lag-free)
-    ULONGLONG ledMinInterval = (cfg.ledMode == 2u) ? 35ULL : 45ULL;
-    bool ledTickDue = (now - lastLedTickMs >= ledMinInterval);
-    for (auto& d : devices) {
-      if (d->IsDead()) continue;
-      if (!d->ReadyForLedUpdates()) {
-        d->InitLedIfNeeded(currentTargetRgb, now);
-      } else if (ledTickDue && d->NeedsColor(currentTargetRgb)) {
-        d->SendLightbarColor(currentTargetRgb);
+    // 5. Sync kernel LED policy & detect game LED writes when "Let game decide" is enabled
+    dsLed.SyncPolicy(cfg.allowGameLed, !devices.empty(), now);
+    if (cfg.allowGameLed != 0u && gameModeActive && !devices.empty() && (now - lastGameLedPollMs >= 120ULL)) {
+      lastGameLedPollMs = now;
+      uint32_t cnt = 0, grgb = 0;
+      if (dsLed.PollGameLed(cnt, grgb, now)) {
+        if (cnt != baselineGameLedCount) {
+          gameOwnsLed = true;
+          gameLedRgb = grgb;
+        }
       }
     }
-    if (ledTickDue) lastLedTickMs = now;
+
+    // 5b. Drive Lightbar RGB (throttled to ~28 Hz in RGB Flow so BT HID stays crisp & lag-free)
+    //     When allowGameLed == 0 (default), ps5btx v0.10.13 overwrites game BT LED packets in-flight
+    //     AND USB/legacy BT periodically re-asserts during games so Static/Default never stays stuck.
+    //     When allowGameLed == 1 and a game actually wrote a custom LED colour, pause all LED writes.
+    ULONGLONG ledMinInterval = (cfg.ledMode == 2u) ? 35ULL : 45ULL;
+    bool ledTickDue = (now - lastLedTickMs >= ledMinInterval);
+    if (!gameOwnsLed) {
+      bool anySent = false;
+      for (auto& d : devices) {
+        if (d->IsDead()) continue;
+        if (!d->ReadyForLedUpdates()) {
+          dsLed.SyncTargetRgb(currentTargetRgb.toDword(), now);
+          d->InitLedIfNeeded(currentTargetRgb, now);
+          d->MarkColorSentNow(now);
+          anySent = true;
+        } else if (ledTickDue) {
+          bool needReassert = (cfg.allowGameLed == 0u) && gameModeActive &&
+                              (!d->IsBluetooth() || !dsLed.IsKernelAvailable()) &&
+                              ((now - d->LastColorSentMs()) >= 350ULL);
+          if (d->NeedsColor(currentTargetRgb) || needReassert) {
+            dsLed.SyncTargetRgb(currentTargetRgb.toDword(), now);
+            if (d->SendLightbarColor(currentTargetRgb)) {
+              d->MarkColorSentNow(now);
+              anySent = true;
+            }
+          }
+        }
+      }
+      if (ledTickDue || anySent) lastLedTickMs = now;
+    } else if (ledTickDue) {
+      lastLedTickMs = now;
+    }
 
     // 6. Poll DualSense Input & Run Desktop Control (only when enabled AND not in a game)
     bool desktopActive = (cfg.desktopControl != 0) && manualDesktopOverride && !gameModeActive;
@@ -1431,8 +1774,11 @@ void ControllerWorker(HANDLE stopEvent) {
       if (devices[i]->PollInput(st, now) && st.valid) {
         anyInput = true;
         if (i == 0) {
-          lastBatPct = st.batteryPct;
-          lastCharging = st.charging;
+          if (st.hasBattery) {
+            lastBatPct = st.batteryPct;
+            lastCharging = st.charging;
+            hasValidBat = true;
+          }
           if (mapper.Process(st, now, cfg.cursorSpeed, desktopActive)) {
             manualDesktopOverride = !manualDesktopOverride;
             if (!manualDesktopOverride) mapper.ReleaseAll();
@@ -1448,17 +1794,21 @@ void ControllerWorker(HANDLE stopEvent) {
       bool conn = !devices.empty();
       const wchar_t* tr = conn ? (devices[0]->IsBluetooth() ? L"Bluetooth" : L"USB") : L"";
       WriteStatusToRegistry(conn, static_cast<uint32_t>(devices.size()), tr,
-                            conn ? lastBatPct : 0u, conn && lastCharging,
-                            gameModeActive, activeGameExe, currentTargetRgb.toDword(),
-                            (cfg.desktopControl != 0) && manualDesktopOverride, yieldedToApp);
+                            (conn && hasValidBat) ? lastBatPct : 0u, conn && hasValidBat && lastCharging,
+                            gameModeActive, activeGameExe,
+                            gameOwnsLed ? gameLedRgb : currentTargetRgb.toDword(),
+                            (cfg.desktopControl != 0) && manualDesktopOverride, yieldedToApp,
+                            gameOwnsLed, gameLedRgb, conn && hasValidBat);
     }
 
     // Sleep 6ms (~166Hz poll) when connected, 80ms when waiting for a controller (0% idle CPU!)
     Sleep(devices.empty() ? 80 : (anyInput ? 4 : 8));
   }
 
+  dsLed.ReleaseOwner();
   mapper.ReleaseAll();
-  WriteStatusToRegistry(false, 0, L"", 0, false, false, L"", 0, false, L"");
+  WriteStatusToRegistry(false, 0, L"", 0, false, false, L"", 0, false, L"", false, 0, false);
+  if (disconnectEvent) CloseHandle(disconnectEvent);
 }
 
 } // namespace
@@ -1471,6 +1821,19 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
       SetEvent(ev);
       CloseHandle(ev);
     }
+    return 0;
+  }
+
+  // Handle --disconnect cleanly (signal running daemon or disconnect directly)
+  if (lpCmdLine && wcsstr(lpCmdLine, L"--disconnect")) {
+    HANDLE ev = OpenEventW(EVENT_MODIFY_STATE, FALSE, EVENT_DISCONNECT_NAME);
+    if (ev) {
+      SetEvent(ev);
+      CloseHandle(ev);
+      Sleep(150);
+      return 0;
+    }
+    DisconnectDualSenseBluetooth({});
     return 0;
   }
 

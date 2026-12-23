@@ -1098,7 +1098,17 @@ static void test_hp_audio_refresh(void)
     memset(&cap, 0, sizeof cap);
     mock_reset(); hp_setup(PS5_HP_PICK, 0);
     CHECK(ps5_hp_audio_refresh(&HP, &IO, &PKT, audio_cap_gate, &cap) == 0);
-    CHECK(cap.n == 2 && cap.st[0] == 12 && cap.st[1] == 13);
+    /* v1.36.22 (#145): quiesce (mute 0x70a8[2]=1, clear 0x7203[4]) + stage 12 + stage 13 */
+    CHECK(cap.n == 3 && cap.st[0] == 12 && cap.st[1] == 12 && cap.st[2] == 13);
+    CHECK(M.submits == 3);
+    static const uint8_t mute_70a8[4] = { 0x70, 0xa8, 0x04, 0x04 };
+    static const uint8_t clr_7203[4]  = { 0x72, 0x03, 0x00, 0x10 };
+    int saw_mute = 0, saw_clr = 0;
+    for (unsigned j = 0; j + 4 <= M.sub_len[0]; j++) {
+        if (!memcmp(M.sub[0] + j, mute_70a8, 4)) saw_mute = 1;
+        if (!memcmp(M.sub[0] + j, clr_7203, 4)) saw_clr = 1;
+    }
+    CHECK(saw_mute && saw_clr);
     /* VERDE: no-op returning 0 with zero stages */
     mock_reset(); hp_setup(PS5_HP_PICK, 0);
     HP.cfg.converter = PS5_HP_CONVERTER_VERDE;

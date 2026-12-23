@@ -257,19 +257,27 @@ try {
 
     # firmware logs of this start (EFI system partition), kept before the next start overwrites them
     $u = Join-Path $Dir 'uefi'; New-Item -ItemType Directory -Force -Path $u | Out-Null
-    # PSWloader v1.2: an ESP that already has a drive letter is used as it is (mountvol /s fails then, no logs were collected)
-    $letter = $null; $espTemp = $false
-    $sp = Get-Partition -ErrorAction SilentlyContinue | Where-Object { $_.IsSystem } | Select-Object -First 1
-    if ($sp -and $sp.DriveLetter -and $sp.DriveLetter -ne [char]0) { $letter = [string]$sp.DriveLetter }
-    else { foreach ($c in [char[]]'SRQPONMLKJIHGT') { if (-not (Test-Path "${c}:\")) { $letter = $c; $espTemp = $true; break } } }
-    if ($letter) {
-      if ($espTemp) { mountvol "${letter}:" /s 2>$null | Out-Null }
-      if (Test-Path "${letter}:\") {
+    # PSWloader v1.4: access ESP silently via Volume-GUID (\\?\Volume{...}) first so Windows Explorer never shows a Local Disk (S:) popup every 10 minutes
+    $espRoot = $null; $letter = $null; $espTemp = $false
+    foreach ($sp in @(Get-Partition -ErrorAction SilentlyContinue | Where-Object { [string]$_.GptType -eq '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' -or $_.IsSystem })) {
+      $vg = ($sp.AccessPaths | Where-Object { $_ -like '\\?\Volume{*' } | Select-Object -First 1)
+      if ($vg -and (Test-Path -LiteralPath ($vg.TrimEnd('\') + '\'))) { $espRoot = $vg.TrimEnd('\'); break }
+      if (-not $espRoot -and $sp.DriveLetter -and $sp.DriveLetter -ne [char]0 -and (Test-Path -LiteralPath "$($sp.DriveLetter):\")) { $espRoot = "$($sp.DriveLetter):" }
+    }
+    if (-not $espRoot) {
+      foreach ($c in [char[]]'SRQPONMLKJIHGT') { if (-not (Test-Path "${c}:\")) { $letter = $c; $espTemp = $true; break } }
+      if ($letter) {
+        mountvol "${letter}:" /s 2>$null | Out-Null
+        if (Test-Path "${letter}:\") { $espRoot = "${letter}:" } else { $espTemp = $false }
+      }
+    }
+    if ($espRoot) {
+      try {
         # the firmware writes its logs only into prepared slot files (16-byte marker + 64 KiB ring, it never creates files
         # before Windows): create missing ones, so every later start and restart leaves its log here
         foreach ($n in 'PS5UEFI.LOG', 'PS5WARM.LOG', 'PS5RESCU.LOG') {
-          $p = "${letter}:\$n"
-          if (-not (Test-Path $p)) {
+          $p = "$espRoot\$n"
+          if (-not (Test-Path -LiteralPath $p)) {
             $b = New-Object byte[] 65568; [Text.Encoding]::ASCII.GetBytes('PS5LOGFILE1').CopyTo($b, 0)
             try { [IO.File]::WriteAllBytes($p, $b); W "     created the firmware log slot $n on the EFI partition" } catch { W "     could not create $n : $($_.Exception.Message)" }
           }
@@ -278,10 +286,10 @@ try {
         $tag = '{0:yyyy-MM-dd_HH-mm-ss}' -f $boot; $got = @(); $hashes = @{}
         if ($st -and $st.fwlogs) { foreach ($pr in $st.fwlogs.PSObject.Properties) { $hashes[$pr.Name] = $pr.Value } }
         foreach ($n in 'PS5UEFI.LOG', 'PS5WARM.LOG', 'PS5RESCU.LOG', 'PS5DIAG.LOG') {
-          $p = "${letter}:\$n"
-          if (-not (Test-Path $p)) { continue }
-          $h = (Get-FileHash $p -Algorithm SHA256).Hash
-          if ($hashes[$n] -ne $h) { Copy-Item $p (Join-Path $u "$tag-$n") -Force; $got += $n; $hashes[$n] = $h }
+          $p = "$espRoot\$n"
+          if (-not (Test-Path -LiteralPath $p)) { continue }
+          $h = (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash
+          if ($hashes[$n] -ne $h) { Copy-Item -LiteralPath $p -Destination (Join-Path $u "$tag-$n") -Force; $got += $n; $hashes[$n] = $h }
         }
         $fwlogs = $hashes
         # #130: clean stale CKS deferred marker / pending policy on ESP once CKS is actively enforced
@@ -290,10 +298,10 @@ try {
             $ciChk = CiTool.exe --list-policies -json 2>$null | ConvertFrom-Json
             $cpChk = $ciChk.Policies | Where-Object { $_.PolicyID -eq 'c8424424-16cb-4e5f-a0d9-4b7ddf387bfe' -and $_.IsEnforced } | Select-Object -First 1
             if ($cpChk) {
-              $defP = "${letter}:\PSWloader\cks-deferred.txt"
-              $pendP = "${letter}:\PSWloader\cks-pending\{C8424424-16CB-4E5F-A0D9-4B7DDF387BFE}.cip"
-              if (Test-Path $defP) { Remove-Item -LiteralPath $defP -Force -ErrorAction SilentlyContinue; W "     removed stale cks-deferred.txt on ESP (CKS active)" }
-              if (Test-Path $pendP) { Remove-Item -LiteralPath $pendP -Force -ErrorAction SilentlyContinue; W "     removed stale cks-pending policy on ESP (CKS active)" }
+              $defP = "$espRoot\PSWloader\cks-deferred.txt"
+              $pendP = "$espRoot\PSWloader\cks-pending\{C8424424-16CB-4E5F-A0D9-4B7DDF387BFE}.cip"
+              if (Test-Path -LiteralPath $defP) { Remove-Item -LiteralPath $defP -Force -ErrorAction SilentlyContinue; W "     removed stale cks-deferred.txt on ESP (CKS active)" }
+              if (Test-Path -LiteralPath $pendP) { Remove-Item -LiteralPath $pendP -Force -ErrorAction SilentlyContinue; W "     removed stale cks-pending policy on ESP (CKS active)" }
             }
           } catch { }
         }
@@ -302,7 +310,7 @@ try {
           $stpW = Get-ItemProperty 'HKLM:\SYSTEM\Setup' -ErrorAction SilentlyContinue
           if ($stpW -and [int]$stpW.SystemSetupInProgress -eq 0 -and [int]$stpW.OOBEInProgress -eq 0) {
             foreach ($sfW in @('installing.flag', 'stage2-done.flag', 'stage2-cks-try.flag', 'stage2-1cpu-tries.txt')) {
-              $sfpW = "${letter}:\PSWloader\$sfW"
+              $sfpW = "$espRoot\PSWloader\$sfW"
               if (Test-Path -LiteralPath $sfpW) {
                 Remove-Item -LiteralPath $sfpW -Force -ErrorAction SilentlyContinue
                 W "     removed stale \PSWloader\$sfW on ESP (Setup complete)"
@@ -310,8 +318,9 @@ try {
             }
           }
         } catch { }
-        if ($espTemp) { mountvol "${letter}:" /d 2>$null | Out-Null }
         W "     firmware logs of this start: $(if ($got) { $got -join ', ' } else { 'unchanged since the last start' })"
+      } finally {
+        if ($espTemp -and $letter) { mountvol "${letter}:" /d 2>$null | Out-Null }
       }
     }
     Get-ChildItem $u -File | Sort-Object Name -Descending | Select-Object -Skip 30 | Remove-Item -Force
@@ -596,6 +605,31 @@ namespace PswMftReg {
         if ($fgPid -ne 0 -and $tp.Id -eq $fgPid) { continue }
         $h = [PswWatchTrim.Native]::OpenProcess(0x0500, $false, $tp.Id)
         if ($h -ne [IntPtr]::Zero) { [void][PswWatchTrim.Native]::SetProcessWorkingSetSize($h, [IntPtr](-1), [IntPtr](-1)); [void][PswWatchTrim.Native]::CloseHandle($h) }
+      }
+    }
+  } catch { }
+
+  # v1.8.2 (PSWloader v1.4): Lightweight E2EE heartbeat every >=8 min when anonymous diagnostics are enabled & prompted
+  try {
+    $dReg = Get-ItemProperty $pswKey -ErrorAction SilentlyContinue
+    if ($dReg -and [int]$dReg.DiagnosticsPrompted -eq 1 -and ($null -eq $dReg.ShareDiagnostics -or [int]$dReg.ShareDiagnostics -ne 0)) {
+      $needHb = $true
+      $stHbPath = "$env:ProgramData\PSWloader\diagnostics-status.json"
+      if (Test-Path -LiteralPath $stHbPath) {
+        try {
+          $stHb = Get-Content -LiteralPath $stHbPath -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
+          if ($stHb -and $stHb.lastHeartbeatUtc) {
+            $hbAgeMin = ((Get-Date).ToUniversalTime() - ([datetime]$stHb.lastHeartbeatUtc).ToUniversalTime()).TotalMinutes
+            if ($hbAgeMin -lt 8.0) { $needHb = $false }
+          }
+        } catch { }
+      }
+      if ($needHb) {
+        $hbScript = @("$env:ProgramFiles\PSWloader\PSWDiagUpload.ps1", 'C:\PSWloader\selfcheck\PSWDiagUpload.ps1') | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+        if ($hbScript) {
+          $psHb = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -WindowStyle Hidden -PassThru -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "`"$hbScript`"", '-Heartbeat')
+          if ($psHb) { [void]$psHb.WaitForExit(35000) }
+        }
       }
     }
   } catch { }

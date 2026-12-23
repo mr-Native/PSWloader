@@ -376,6 +376,60 @@ function L([string]$Text) {
   if ($Text -match '^(\d+) of 60 compute units active$' -and $script:PswLangMap.ContainsKey('{0} of 60 compute units active')) {
     return ($script:PswLangMap['{0} of 60 compute units active'] -f $Matches[1])
   }
+  if ($Text -match '^Version (.+) is installed\.$' -and $script:PswLangMap.ContainsKey('Version {0} is installed.')) {
+    return ($script:PswLangMap['Version {0} is installed.'] -f $Matches[1])
+  }
+  if ($Text -match '^Version (.+) is installed, but core files are missing \((.+)\)\. Run Troubleshoot to restore\.$' -and $script:PswLangMap.ContainsKey('Version {0} is installed, but core files are missing ({1}). Run Troubleshoot to restore.')) {
+    return ($script:PswLangMap['Version {0} is installed, but core files are missing ({1}). Run Troubleshoot to restore.'] -f $Matches[1], $Matches[2])
+  }
+  if ($Text -match '^(\d+) of 16 CPU threads active \(check BCD numproc or Stage-2 EFI flags - run Troubleshoot\)\.$' -and $script:PswLangMap.ContainsKey('{0} of 16 CPU threads active (check BCD numproc or Stage-2 EFI flags - run Troubleshoot).')) {
+    return ($script:PswLangMap['{0} of 16 CPU threads active (check BCD numproc or Stage-2 EFI flags - run Troubleshoot).'] -f $Matches[1])
+  }
+  if ($Text -match '^EFI System Partition and Windows Boot Manager verified on disk (\d+)\.$' -and $script:PswLangMap.ContainsKey('EFI System Partition and Windows Boot Manager verified on disk {0}.')) {
+    return ($script:PswLangMap['EFI System Partition and Windows Boot Manager verified on disk {0}.'] -f $Matches[1])
+  }
+  if ($Text -match '^PS5 RTC driver active, UTC clock valid \((.+)\)\.$' -and $script:PswLangMap.ContainsKey('PS5 RTC driver active, UTC clock valid ({0}).')) {
+    return ($script:PswLangMap['PS5 RTC driver active, UTC clock valid ({0}).'] -f $Matches[1])
+  }
+  if ($Text -match '^VBIOS, D3D11/D3D12/Vulkan UMDs, TDR \((\d+) s\) and Adrenalin (.+) verified\.$' -and $script:PswLangMap.ContainsKey('VBIOS, D3D11/D3D12/Vulkan UMDs, TDR ({0} s) and Adrenalin {1} verified.')) {
+    return ($script:PswLangMap['VBIOS, D3D11/D3D12/Vulkan UMDs, TDR ({0} s) and Adrenalin {1} verified.'] -f $Matches[1], $Matches[2])
+  }
+  if ($Text -match '^Bluetooth service, DualSense controller daemon and pairing sync ready(.*)\.$' -and $script:PswLangMap.ContainsKey('Bluetooth service, DualSense controller daemon and pairing sync ready{0}.')) {
+    return ($script:PswLangMap['Bluetooth service, DualSense controller daemon and pairing sync ready{0}.'] -f $Matches[1])
+  }
+  if ($Text -match '^(\d+) PSWloader task\(s\) need repair: (.+)\. Run Troubleshoot to restore\.$' -and $script:PswLangMap.ContainsKey('{0} PSWloader task(s) need repair: {1}. Run Troubleshoot to restore.')) {
+    return ($script:PswLangMap['{0} PSWloader task(s) need repair: {1}. Run Troubleshoot to restore.'] -f $Matches[1], $Matches[2])
+  }
+  if ($Text -match '^All (\d+) PSWloader system tasks are registered and active\.$' -and $script:PswLangMap.ContainsKey('All {0} PSWloader system tasks are registered and active.')) {
+    return ($script:PswLangMap['All {0} PSWloader system tasks are registered and active.'] -f $Matches[1])
+  }
+  if ($Text -match '^The task (.+) is missing - run Troubleshoot to restore it\.$' -and $script:PswLangMap.ContainsKey('The task {0} is missing - run Troubleshoot to restore it.')) {
+    return ($script:PswLangMap['The task {0} is missing - run Troubleshoot to restore it.'] -f $Matches[1])
+  }
+  if ($Text -match '^Pagefile active \((.+) GB allocated\)\.$' -and $script:PswLangMap.ContainsKey('Pagefile active ({0} GB allocated).')) {
+    return ($script:PswLangMap['Pagefile active ({0} GB allocated).'] -f $Matches[1])
+  }
+  if ($Text -match '^Pagefile is small \((.+) MB allocated\) - games using shared VRAM can run out of memory\. Run Troubleshoot to expand\.$' -and $script:PswLangMap.ContainsKey('Pagefile is small ({0} MB allocated) - games using shared VRAM can run out of memory. Run Troubleshoot to expand.')) {
+    return ($script:PswLangMap['Pagefile is small ({0} MB allocated) - games using shared VRAM can run out of memory. Run Troubleshoot to expand.'] -f $Matches[1])
+  }
+  if ($Text -match '^All (\d+) PS5/platform drivers are validly signed \(CKS/WHQL\)\.$' -and $script:PswLangMap.ContainsKey('All {0} PS5/platform drivers are validly signed (CKS/WHQL).')) {
+    return ($script:PswLangMap['All {0} PS5/platform drivers are validly signed (CKS/WHQL).'] -f $Matches[1])
+  }
+  if ($Text -match '^(.+) signed, authorized & enforced \((.+)\)\.$' -and $script:PswLangMap.ContainsKey('{0} signed, authorized & enforced ({1}).')) {
+    return ($script:PswLangMap['{0} signed, authorized & enforced ({1}).'] -f $Matches[1], $Matches[2])
+  }
+  if ($Text -match '^(.+): write (.+) MB/s, read (.+) MB/s \(verified\)\.$' -and $script:PswLangMap.ContainsKey('{0}: write {1} MB/s, read {2} MB/s (verified).')) {
+    return ($script:PswLangMap['{0}: write {1} MB/s, read {2} MB/s (verified).'] -f $Matches[1], $Matches[2], $Matches[3])
+  }
+  if ($Text -match '^EFI System Partition is exposed in Explorer as drive (.+) - run Troubleshoot to hide it safely\.$' -and $script:PswLangMap.ContainsKey('EFI System Partition is exposed in Explorer as drive {0} - run Troubleshoot to hide it safely.')) {
+    return ($script:PswLangMap['EFI System Partition is exposed in Explorer as drive {0} - run Troubleshoot to hide it safely.'] -f $Matches[1])
+  }
+  if ($Text -match '^(.+)\. Run Troubleshoot to (?:fix|repair|restore)\.$') {
+    $clauses = @($Matches[1] -split ';\s*')
+    $trClauses = @($clauses | ForEach-Object { L $_ })
+    $suffix = if ($script:PswLangMap.ContainsKey('Run Troubleshoot to repair.')) { $script:PswLangMap['Run Troubleshoot to repair.'] } else { 'Run Troubleshoot to repair.' }
+    return (($trClauses -join '; ') + '. ' + $suffix)
+  }
   return $Text
 }
 

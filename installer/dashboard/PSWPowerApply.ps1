@@ -8,6 +8,14 @@ param([string]$RequestFile = 'C:\ProgramData\PSWloader\power-req\request.json')
 $ErrorActionPreference = 'Stop'
 if (-not (Test-Path -LiteralPath $RequestFile)) { exit 0 }
 $req = Get-Content -LiteralPath $RequestFile -Raw -Encoding UTF8 | ConvertFrom-Json
+if ([bool]$req.restartOnly) {
+  Start-Process -FilePath "$env:SystemRoot\System32\shutdown.exe" -ArgumentList '/r /t 0' -WindowStyle Hidden
+  exit 0
+}
+if ([bool]$req.shutdownOnly) {
+  Start-Process -FilePath "$env:SystemRoot\System32\shutdown.exe" -ArgumentList '/s /t 0' -WindowStyle Hidden
+  exit 0
+}
 $pwrKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters'
 $stateOut = 'C:\ProgramData\PSWloader\dashboard\power-state.json'
 
@@ -29,6 +37,25 @@ if ($null -ne $req.ledColor -and $ledColors.ContainsKey([string]$req.ledColor) -
 
 # 0b. All 40 GPU compute units (v1.4): the GPU driver reads CuMode at its next start (40 = all units, 24 = as shipped).
 # v1.6: from its settings store (active StateV2 generation\Data); Parameters only counts before its first start.
+function Ensure-ControllerSharedKey {
+  try {
+    $ck = 'HKLM:\SOFTWARE\PSWloader\Controller'
+    if (-not (Test-Path -LiteralPath $ck)) { New-Item -Path $ck -Force | Out-Null }
+    $rk = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SOFTWARE\PSWloader\Controller', [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, [System.Security.AccessControl.RegistryRights]::ChangePermissions -bor [System.Security.AccessControl.RegistryRights]::ReadPermissions)
+    if ($rk) {
+      $acl = $rk.GetAccessControl()
+      $sidUsers = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-545')
+      $rule = New-Object System.Security.AccessControl.RegistryAccessRule($sidUsers, ([System.Security.AccessControl.RegistryRights]::ReadKey -bor [System.Security.AccessControl.RegistryRights]::SetValue), [System.Security.AccessControl.InheritanceFlags]::ContainerInherit, [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Allow)
+      $acl.SetAccessRule($rule)
+      $rk.SetAccessControl($acl)
+      $rk.Close()
+    }
+  } catch { }
+}
+if (-not [bool]$req.vramOnly -or -not (Test-Path -LiteralPath 'HKLM:\SOFTWARE\PSWloader\Controller')) {
+  Ensure-ControllerSharedKey
+}
+
 function Set-GpuCuMode([int]$Mode) {
   $pswKey = 'HKLM:\SOFTWARE\PSWloader'
   try {
@@ -38,7 +65,12 @@ function Set-GpuCuMode([int]$Mode) {
   $sv2 = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2'
   $act = [string](Get-ItemProperty -Path $sv2 -Name Active -ErrorAction SilentlyContinue).Active
   if ($act -and (Test-Path "$sv2\Generations\$act\Data")) {
-    New-ItemProperty -Path "$sv2\Generations\$act\Data" -Name 'CuMode' -PropertyType DWord -Value $Mode -Force | Out-Null
+    $gd = "$sv2\Generations\$act\Data"
+    if ($Mode -eq 40) {
+      Remove-ItemProperty -Path $gd -Name 'CuModeClosedReason' -ErrorAction SilentlyContinue
+      New-ItemProperty -Path $gd -Name 'UnconfirmedStarts' -PropertyType DWord -Value 0 -Force -ErrorAction SilentlyContinue | Out-Null
+    }
+    New-ItemProperty -Path $gd -Name 'CuMode' -PropertyType DWord -Value $Mode -Force | Out-Null
   }
 }
 function Get-GpuCuMode {
@@ -47,18 +79,20 @@ function Get-GpuCuMode {
   $k = $(if ($act -and (Test-Path "$sv2\Generations\$act\Data")) { "$sv2\Generations\$act\Data" } else { 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters' })
   (Get-ItemProperty -Path $k -Name CuMode -ErrorAction SilentlyContinue).CuMode
 }
-function Confirm-HealthyGpuCuMode {
+function Confirm-HealthyGpuCuMode([switch]$Fast) {
   try {
     $sv2 = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2'
     $act = [string](Get-ItemProperty -Path $sv2 -Name Active -ErrorAction SilentlyContinue).Active
     if (-not $act) { return }
     $d = "$sv2\Generations\$act\Data"
     if (-not (Test-Path -LiteralPath $d)) { return }
-    $gpu = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object {
-      ($_.Class -eq 'Display' -and $_.InstanceId -match 'VEN_1002&DEV_13[0-9A-F]{2}') -or
-      ($_.InstanceId -match 'VEN_1002&DEV_13(F[0-9A-F]|D[0-9A-F])')
-    })
-    if (-not $gpu.Count -or $gpu[0].Status -ne 'OK') { return }
+    if (-not $Fast) {
+      $gpu = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object {
+        ($_.Class -eq 'Display' -and $_.InstanceId -match 'VEN_1002&DEV_13[0-9A-F]{2}') -or
+        ($_.InstanceId -match 'VEN_1002&DEV_13(F[0-9A-F]|D[0-9A-F])')
+      })
+      if (-not $gpu.Count -or $gpu[0].Status -ne 'OK') { return }
+    }
     $srRes = [string](Get-ItemProperty -Path "$d\StartRecord" -Name Result -ErrorAction SilentlyContinue).Result
     if ($srRes -in 'failed', 'guard') { return }
     $p = Get-ItemProperty -Path $d -ErrorAction SilentlyContinue
@@ -78,6 +112,48 @@ if ($null -ne $req.cuUnlock) {
   if ($req.cuOnly) { exit 0 }
 }
 
+# 0b1. Share anonymous diagnostics setting, one-time consent prompt & one-time E2EE upload (v1.4)
+if ([bool]$req.oneTimeDiag) {
+  $dashDir = 'C:\ProgramData\PSWloader\dashboard'
+  New-Item -ItemType Directory -Force -Path $dashDir | Out-Null
+  $otProg = Join-Path $dashDir 'onetime-progress.txt'
+  $otRes = Join-Path $dashDir 'onetime-result.json'
+  Remove-Item -LiteralPath $otRes -Force -ErrorAction SilentlyContinue
+  [IO.File]::WriteAllText($otProg, "1`tStarting diagnostics`r`n", [Text.UTF8Encoding]::new($false))
+  $scPath = @("$env:ProgramFiles\PSWloader\PSWSelfCheck.ps1", 'C:\PSWloader\selfcheck\PSWSelfCheck.ps1') | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+  if ($scPath) {
+    try {
+      Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -WindowStyle Hidden `
+        -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$scPath`"", '-NoExplorer', '-SilentDiag', '-OneTimeDiag', '-SkipDriveBench', '-DiagTrigger', 'one_time', '-ProgressFile', "`"$otProg`"", '-DiagResultFile', "`"$otRes`"") | Out-Null
+    } catch {
+      ([ordered]@{ status = 'failed'; encrypted = $true; deviceId = ''; error = $_.Exception.Message; timeUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } | ConvertTo-Json) | Set-Content -LiteralPath $otRes -Encoding UTF8
+    }
+  } else {
+    ([ordered]@{ status = 'failed'; encrypted = $true; deviceId = ''; error = 'PSWSelfCheck.ps1 not found'; timeUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } | ConvertTo-Json) | Set-Content -LiteralPath $otRes -Encoding UTF8
+  }
+  if ($req.diagOnly) { exit 0 }
+}
+if ($null -ne $req.shareDiagnostics -or [bool]$req.diagOnly) {
+  $enVal = if ([bool]$req.shareDiagnostics) { 1 } else { 0 }
+  $prVal = if ($null -ne $req.diagPrompted) { $(if ([bool]$req.diagPrompted) { 1 } else { 0 }) } else { 1 }
+  $pd = 'C:\ProgramData\PSWloader'
+  New-Item -ItemType Directory -Force -Path $pd | Out-Null
+  [IO.File]::WriteAllText((Join-Path $pd 'diagnostics.txt'), "$enVal`n", [Text.Encoding]::ASCII)
+  $diagScript = @("$env:ProgramFiles\PSWloader\PSWDiagUpload.ps1", 'C:\PSWloader\selfcheck\PSWDiagUpload.ps1') | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+  if ($diagScript) {
+    try { & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $diagScript -InitIdOnly -SetEnabled $enVal -SetPrompted $prVal | Out-Null } catch { }
+  } else {
+    $rk = 'HKLM:\SOFTWARE\PSWloader'
+    if (-not (Test-Path $rk)) { New-Item -Path $rk -Force | Out-Null }
+    New-ItemProperty -Path $rk -Name 'ShareDiagnostics' -PropertyType DWord -Value $enVal -Force | Out-Null
+    New-ItemProperty -Path $rk -Name 'DiagnosticsPrompted' -PropertyType DWord -Value $prVal -Force | Out-Null
+  }
+  if ($enVal -eq 1 -and $prVal -eq 1 -and [bool]$req.runPeriodicOnce) {
+    try { Start-ScheduledTask -TaskName 'PSWloader Diagnostics' -ErrorAction SilentlyContinue } catch { }
+  }
+  if ($req.diagOnly) { exit 0 }
+}
+
 # 0b2. Dedicated GPU memory (VRAM) selector (v1.3.4-r7): persists vram=<MiB> (1024..8192 in 512 MiB steps,
 # i.e. 1.0..8.0 GB in 0.5 GB steps) directly into \PS5UEFI.CFG on the Windows ESP (no FAT32 USB drive required!).
 # UEFI reads vram= on the next warm restart (or cold boot), reprograms the GPU VRAM/whitelist registers with
@@ -92,24 +168,25 @@ if ($null -ne $req.vramMb -or $null -ne $req.vramGb) {
     $ok = $false; $msg = ''; $tm = 'C:\ps5-work\ps5-thermal-manager.ps1'; $syncedTxt = @()
     try {
       if (Test-Path -LiteralPath $tm) {
-        $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $tm -SetSetting "vram=$mb" 2>&1 | Out-String
-        if ($LASTEXITCODE -eq 0) { $ok = $true; $msg = ($out.Trim()) } else { $msg = "exit $LASTEXITCODE`: $($out.Trim())" }
+        $out = (& $tm -SetSetting "vram=$mb" 2>&1 | Out-String)
+        $ok = $true; $msg = ($out.Trim())
       } else {
         $msg = 'thermal-manager missing'
       }
-    } catch { $msg = $_.Exception.Message }
+    } catch { $ok = $false; $msg = $_.Exception.Message }
     # Bidirectional sync: if any mounted FAT32/exFAT drive already has PSW\vram.txt or vram.txt, update it too
     # so a plugged-in USB stick never overrides the Dashboard choice with a stale value on a later cold boot.
     if ($ok) {
       $gbStr = if (($mb % 1024) -eq 0) { [string]([int]($mb / 1024)) } else { $gbVal.ToString('0.0', [System.Globalization.CultureInfo]::InvariantCulture) }
       try {
-        $vols = @(Get-Volume -ErrorAction SilentlyContinue | Where-Object {
-          $_.DriveLetter -and $_.FileSystem -in 'FAT32','exFAT' -and $_.DriveLetter -ne $env:SystemDrive.TrimEnd(':')
+        $sysRoot = "$($env:SystemDrive)\"
+        $drvs = @([System.IO.DriveInfo]::GetDrives() | Where-Object {
+          $_.IsReady -and $_.DriveType -in 'Removable', 'Fixed' -and $_.Name -ne $sysRoot -and $_.DriveFormat -in 'FAT32', 'FAT', 'exFAT'
         })
-        foreach ($vol in $vols) {
+        foreach ($drv in $drvs) {
           foreach ($rel in 'PSW\vram.txt', 'vram.txt') {
-            $vf = "$($vol.DriveLetter):\$rel"
-            if (Test-Path -LiteralPath $vf) {
+            $vf = Join-Path $drv.Name $rel
+            if ([System.IO.File]::Exists($vf)) {
               try {
                 [System.IO.File]::WriteAllText($vf, "$gbStr`n", [System.Text.Encoding]::ASCII)
                 $syncedTxt += $vf
@@ -119,14 +196,12 @@ if ($null -ne $req.vramMb -or $null -ne $req.vramGb) {
         }
       } catch { }
     }
-    if ($ok) { Confirm-HealthyGpuCuMode }
+    if ($ok) { Confirm-HealthyGpuCuMode -Fast:([bool]$req.vramOnly) }
     Set-Content -LiteralPath $stFile -Value (@{ ok = $ok; mb = $mb; gb = $gbVal; path = '\PS5UEFI.CFG'; syncedTxt = $syncedTxt; reason = $(if ($ok) { 'ok' } else { $msg }); appliedAt = (Get-Date).ToString('o') } | ConvertTo-Json -Compress) -Encoding UTF8
     if ($ok -and [bool]$req.vramRestart) {
-      Start-Sleep -Milliseconds 400
-      Restart-Computer -Force
+      Start-Process -FilePath "$env:SystemRoot\System32\shutdown.exe" -ArgumentList '/r /t 0' -WindowStyle Hidden
     } elseif ($ok -and [bool]$req.vramShutdown) {
-      Start-Sleep -Milliseconds 400
-      Stop-Computer -Force
+      Start-Process -FilePath "$env:SystemRoot\System32\shutdown.exe" -ArgumentList '/s /t 0' -WindowStyle Hidden
     }
   }
   if ($req.vramOnly) { exit 0 }

@@ -30,8 +30,13 @@ try {
     try {
       foreach ($p in $esps) {
         $root = $null; $temp = $false
-        if ($p.DriveLetter -and $p.DriveLetter -ne [char]0 -and (Test-Path -LiteralPath "$($p.DriveLetter):\")) { $root = "$($p.DriveLetter):" }
-        else {
+        $volGuid = ($p.AccessPaths | Where-Object { $_ -like '\\?\Volume{*' } | Select-Object -First 1)
+        if ($volGuid) {
+          $vgRoot = $volGuid.TrimEnd('\')
+          if (Test-Path -LiteralPath "$vgRoot\") { $root = $vgRoot }
+        }
+        if (-not $root -and $p.DriveLetter -and $p.DriveLetter -ne [char]0 -and (Test-Path -LiteralPath "$($p.DriveLetter):\")) { $root = "$($p.DriveLetter):" }
+        if (-not $root) {
           foreach ($c in [char[]]'SRQPONMLKJIHGT') {
             if (Test-Path -LiteralPath "${c}:\") { continue }
             try { Add-PartitionAccessPath -DiskNumber $p.DiskNumber -PartitionNumber $p.PartitionNumber -AccessPath "${c}:\" -ErrorAction Stop; Start-Sleep -Milliseconds 150 } catch { break }
@@ -118,22 +123,64 @@ try {
   try {
     $cuP0 = Get-ItemProperty $d -ErrorAction SilentlyContinue
     $pswK = 'HKLM:\SOFTWARE\PSWloader'
-    if ($cuP0 -and $null -ne $cuP0.CuModeClosedReason) {
-      if (Test-Path $pswK) { New-ItemProperty -Path $pswK -Name 'CuUnlock' -PropertyType DWord -Value 0 -Force | Out-Null }
-    } elseif ($cuP0 -and $cuP0.CuMode -eq 40) {
+    if ($cuP0 -and $cuP0.CuMode -eq 40) {
+      Remove-ItemProperty -Path $d -Name 'CuModeClosedReason' -ErrorAction SilentlyContinue
       if (-not (Test-Path $pswK)) { New-Item -Path $pswK -Force | Out-Null }
       if ((Get-ItemProperty -Path $pswK -Name 'CuUnlock' -ErrorAction SilentlyContinue).CuUnlock -ne 1) {
         New-ItemProperty -Path $pswK -Name 'CuUnlock' -PropertyType DWord -Value 1 -Force | Out-Null
       }
-    } elseif ($cuP0 -and $null -eq $cuP0.CuMode) {
+    } elseif ($cuP0 -and $null -ne $cuP0.CuModeClosedReason) {
+      if (Test-Path $pswK) { New-ItemProperty -Path $pswK -Name 'CuUnlock' -PropertyType DWord -Value 0 -Force | Out-Null }
+    } elseif ($cuP0 -and $cuP0.CuMode -ne 40) {
       $cuOpt = (Get-ItemProperty -Path $pswK -Name 'CuUnlock' -ErrorAction SilentlyContinue).CuUnlock
       if ($cuOpt -eq 1) {
         $pwrPr = ''
         try { $pwrPr = [string](Get-Content 'C:\ProgramData\PSWloader\dashboard\power-state.json' -Raw -ErrorAction Stop | ConvertFrom-Json).powerPreset } catch { }
         if ($pwrPr -ne 'efficiency') {
           New-ItemProperty -Path $d -Name 'CuMode' -PropertyType DWord -Value 40 -Force | Out-Null
-          L "cumode: restored 40 CU opt-in on new StateV2 generation $a (active at next start)"
+          L "cumode: restored 40 CU opt-in on StateV2 generation $a (active at next start)"
         }
+      }
+    }
+  } catch { }
+  # v1.4: ensure shared HKLM:\SOFTWARE\PSWloader\Controller key is writable by Users and seed kernel DualSenseLed before login
+  try {
+    $ckLm = 'HKLM:\SOFTWARE\PSWloader\Controller'
+    if (-not (Test-Path -LiteralPath $ckLm)) { New-Item -Path $ckLm -Force | Out-Null }
+    $rkCtrl = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SOFTWARE\PSWloader\Controller', [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, [System.Security.AccessControl.RegistryRights]::ChangePermissions -bor [System.Security.AccessControl.RegistryRights]::ReadPermissions)
+    if ($rkCtrl) {
+      $aclC = $rkCtrl.GetAccessControl()
+      $sidU = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-545')
+      $ruleC = New-Object System.Security.AccessControl.RegistryAccessRule($sidU, ([System.Security.AccessControl.RegistryRights]::ReadKey -bor [System.Security.AccessControl.RegistryRights]::SetValue), [System.Security.AccessControl.InheritanceFlags]::ContainerInherit, [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Allow)
+      $aclC.SetAccessRule($ruleC)
+      $rkCtrl.SetAccessControl($aclC)
+      $rkCtrl.Close()
+    }
+    $cpLm = Get-ItemProperty -LiteralPath $ckLm -ErrorAction SilentlyContinue
+    $dsK = 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5btx\Parameters\DualSenseLed'
+    if ($cpLm -and (Test-Path -LiteralPath $dsK)) {
+      if ($null -ne $cpLm.AllowGameLed) { Set-ItemProperty -Path $dsK -Name 'AllowGameLed' -Value ($(if ([int]$cpLm.AllowGameLed -ne 0) { 1 } else { 0 })) -Type DWord -Force -ErrorAction SilentlyContinue }
+      $ergb = $null
+      $lMode = if ($null -ne $cpLm.LedMode) { [int]$cpLm.LedMode } else { -1 }
+      $lBr = if ($null -ne $cpLm.Brightness) { [Math]::Max(0, [Math]::Min(100, [int]$cpLm.Brightness)) / 100.0 } else { 1.0 }
+      if ($lMode -eq 1 -and $null -ne $cpLm.StaticColor) {
+        $sc = [int]$cpLm.StaticColor
+        $sr = [int][Math]::Round(((($sc -shr 16) -band 0xFF) * $lBr))
+        $sg = [int][Math]::Round(((($sc -shr 8) -band 0xFF) * $lBr))
+        $sb = [int][Math]::Round((($sc -band 0xFF) * $lBr))
+        $ergb = (($sr -band 0xFF) -shl 16) -bor (($sg -band 0xFF) -shl 8) -bor ($sb -band 0xFF)
+      } elseif ($null -ne $cpLm.EffectiveRgb) {
+        $ergb = ([int]$cpLm.EffectiveRgb) -band 0xFFFFFF
+      } elseif ($lMode -eq 0) {
+        $conLed = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters\Led' -ErrorAction SilentlyContinue
+        $cr = if ($conLed -and $null -ne $conLed.R) { [int]$conLed.R -band 0xFF } else { 0x32 }
+        $cg = if ($conLed -and $null -ne $conLed.G) { [int]$conLed.G -band 0xFF } else { 0xC3 }
+        $cb = if ($conLed -and $null -ne $conLed.B) { [int]$conLed.B -band 0xFF } else { 0xFF }
+        $ergb = (([int][Math]::Round($cr * $lBr) -band 0xFF) -shl 16) -bor (([int][Math]::Round($cg * $lBr) -band 0xFF) -shl 8) -bor ([int][Math]::Round($cb * $lBr) -band 0xFF)
+      }
+      if ($null -ne $ergb) {
+        Set-ItemProperty -Path $dsK -Name 'TargetRgb' -Value ([int]$ergb) -Type DWord -Force -ErrorAction SilentlyContinue
+        Set-ItemProperty -Path $dsK -Name 'PrevRgb' -Value ([int]$ergb) -Type DWord -Force -ErrorAction SilentlyContinue
       }
     }
   } catch { }
@@ -322,6 +369,11 @@ try {
             if (Get-Command Get-Partition -ErrorAction SilentlyContinue) {
               $espParts = @(Get-Partition -ErrorAction SilentlyContinue | Where-Object { $_.GptType -eq '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' })
               foreach ($ep in $espParts) {
+                $vg = ($ep.AccessPaths | Where-Object { $_ -like '\\?\Volume{*' } | Select-Object -First 1)
+                if ($vg -and (Test-Path -LiteralPath ($vg.TrimEnd('\') + '\'))) {
+                  $cands.Add(($vg.TrimEnd('\') + '\PSWloader\viola'))
+                  continue
+                }
                 if ($ep.DriveLetter) {
                   $cands.Add("$($ep.DriveLetter):\PSWloader\viola")
                   continue
@@ -336,12 +388,15 @@ try {
                 }
               }
             }
-            $sFree = [char[]](70..82) | Where-Object { -not (Test-Path "$($_):\") } | Select-Object -Last 1
-            if ($sFree) {
-              $null = & mountvol.exe "$($sFree):" /S 2>&1
-              if ($LASTEXITCODE -eq 0 -and (Test-Path "$($sFree):\")) {
-                $mountedEsp += [pscustomobject]@{ Mountvol = "$($sFree):" }
-                $cands.Add("$($sFree):\PSWloader\viola")
+            $hasValidViola = @($cands | Where-Object { @($vFiles | Where-Object { $vfName = $_; (Test-Path -LiteralPath (Join-Path $_ $vfName)) }).Count -eq 8 }).Count -gt 0
+            if (-not $hasValidViola) {
+              $sFree = [char[]](70..82) | Where-Object { -not (Test-Path "$($_):\") } | Select-Object -Last 1
+              if ($sFree) {
+                $null = & mountvol.exe "$($sFree):" /S 2>&1
+                if ($LASTEXITCODE -eq 0 -and (Test-Path "$($sFree):\")) {
+                  $mountedEsp += [pscustomobject]@{ Mountvol = "$($sFree):" }
+                  $cands.Add("$($sFree):\PSWloader\viola")
+                }
               }
             }
             foreach ($vSrc in $cands) {
@@ -487,3 +542,199 @@ try {
     }
   }
 } catch { L "ERROR $($_.Exception.Message)"; exit 1 }
+
+# v1.3: sync PS5 Pro native Viola GPU firmware (viola_*.bin dumped by PSWloader.elf to USB PSW\lib\firmware\amdgpu\) into System32\drivers\
+try {
+  $drvDir = Join-Path $env:SystemRoot 'System32\drivers'
+  $vFiles = @('viola_ce.bin','viola_me.bin','viola_mec.bin','viola_mec2.bin','viola_pfp.bin','viola_rlc.bin','viola_sdma.bin','viola_sdma1.bin')
+  # v1.3 (30.11.2026): every boot - all 8 files compared by hash with the copy on the stick (also picks up new microcode after a
+  # system software update), each one via a temporary file + rename; before only a missing viola_rlc.bin triggered a copy
+  foreach ($drv in [System.IO.DriveInfo]::GetDrives()) {
+    if (-not $drv.IsReady) { continue }
+    $src = Join-Path $drv.RootDirectory.FullName 'PSW\lib\firmware\amdgpu'
+    if (@($vFiles | Where-Object { (Test-Path -LiteralPath (Join-Path $src $_)) -and (Get-Item -LiteralPath (Join-Path $src $_)).Length -gt 0 }).Count -ne 8) { continue }
+    foreach ($vf in $vFiles) {
+      $s = Join-Path $src $vf; $t = Join-Path $drvDir $vf; $h = (Get-FileHash -LiteralPath $s).Hash
+      if ((Test-Path -LiteralPath $t) -and (Get-FileHash -LiteralPath $t).Hash -eq $h) { continue }
+      try { Copy-Item -LiteralPath $s -Destination "$t.new" -Force -ErrorAction Stop
+            if ((Get-FileHash -LiteralPath "$t.new").Hash -ne $h) { throw 'hash' }
+            Move-Item -LiteralPath "$t.new" -Destination $t -Force -ErrorAction Stop }
+      catch { Remove-Item -LiteralPath "$t.new" -Force -ErrorAction SilentlyContinue }
+    }
+    break
+  }
+} catch { }
+
+# v1.3.4: enforce Salina PCIe No-ASPM and disable firmware power saving on MediaTek MT7921/MT7922/MT7925 (Slim/CFI-1200/Pro) matching ps5-linux e59a8838
+try {
+  $netCls = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}'
+  Get-ChildItem -LiteralPath $netCls -ErrorAction SilentlyContinue | ForEach-Object {
+    $cid = (Get-ItemProperty -LiteralPath $_.PSPath -Name ComponentId -ErrorAction SilentlyContinue).ComponentId
+    if ($cid -and ($cid -match 'VEN_14C3&DEV_(7961|7921|7922|7925|0608|0616)')) {
+      $noAspm = @{ LowPowerEnable='0'; AutoTxPowerSave='0'; UAPSDSupport='0'; TxKeepL0='1'; DeInitLP='1'; PMEnable='0'; EnablePcieSwitch='0'; ConnIdleTimeForL1='0'; FwStallRecovery='1'; '*WakeOnMagicPacket'='0'; WakeOnPattern='0' }
+      foreach ($kv in $noAspm.GetEnumerator()) {
+        $cur = (Get-ItemProperty -LiteralPath $_.PSPath -Name $kv.Key -ErrorAction SilentlyContinue).($kv.Key)
+        if ("$cur" -ne $kv.Value) {
+          New-ItemProperty -LiteralPath $_.PSPath -Name $kv.Key -Value $kv.Value -PropertyType String -Force -ErrorAction SilentlyContinue | Out-Null
+        }
+      }
+      $pnpCur = (Get-ItemProperty -LiteralPath $_.PSPath -Name PnPCapabilities -ErrorAction SilentlyContinue).PnPCapabilities
+      if ($null -eq $pnpCur -or [int]$pnpCur -ne 24) {
+        New-ItemProperty -LiteralPath $_.PSPath -Name PnPCapabilities -Value 24 -PropertyType DWord -Force -ErrorAction SilentlyContinue | Out-Null
+      }
+    }
+  }
+} catch { }
+
+# v1.3.4: sync GameOS Bluetooth pairings (DualSense / headsets) handoff into Windows BTHPORT registry
+try {
+  $btSync = 'C:\ps5-work\PSWBluetoothSync.ps1'
+  if (Test-Path -LiteralPath $btSync) { & $btSync *>$null }
+} catch { }
+
+# v1.3.4: sync Windows system clock from read-only PS5 hardware RTC (ps5pwr) at boot when offline (no active NTP sync)
+try {
+  $upMs = [Environment]::TickCount
+  if ($upMs -ge 0 -and $upMs -lt 180000) {
+    $pp = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters' -ErrorAction SilentlyContinue
+    if ($pp -and [int]$pp.RtcValid -eq 1 -and [int64]$pp.RtcUtcEpoch -ge 1704067200 -and [int64]$pp.RtcUtcEpoch -le 2524608000) {
+      $rtcUtc = [DateTimeOffset]::FromUnixTimeSeconds([int64]$pp.RtcUtcEpoch).UtcDateTime
+      $driftSec = [math]::Abs(([DateTime]::UtcNow - $rtcUtc).TotalSeconds)
+      if ($driftSec -gt 60 -and $driftSec -lt 315360000) {
+        $w32src = ((& w32tm.exe /query /source 2>$null) -join ' ').Trim()
+        if (-not $w32src -or ($w32src -notmatch '(\.|,0x)')) {
+          Set-Date -Date ($rtcUtc.ToLocalTime()) -ErrorAction SilentlyContinue | Out-Null
+        }
+      }
+    }
+  }
+} catch { }
+
+# v1.3 (#108): publish world-readable security status cache for non-elevated PSWloader Dashboard
+try {
+  $sb = $false; try { $sb = [bool](Confirm-SecureBootUEFI) } catch { }
+  $ts = $false; try { $ts = ((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control' -Name SystemStartOptions -ErrorAction SilentlyContinue).SystemStartOptions -match 'TESTSIGNING') } catch { }
+  $cksLicVal = -1
+  try {
+    if (-not ('PswPostbootNative.Slc' -as [type])) {
+      Add-Type -Namespace PswPostbootNative -Name Slc -MemberDefinition '[DllImport("Slc.dll", CharSet = CharSet.Unicode)] public static extern int SLGetWindowsInformationDWORD(string pwszValueName, out uint pdwValue);' -ErrorAction Stop
+    }
+    [uint32]$cksOutVal = 0
+    $hr = [PswPostbootNative.Slc]::SLGetWindowsInformationDWORD('CodeIntegrity-AllowConfigurablePolicy-CustomKernelSigners', [ref]$cksOutVal)
+    $cksLicVal = if ($hr -eq 0) { [int]$cksOutVal } else { 0 }
+  } catch { }
+  $cksLockVal = -1
+  try {
+    $lv = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Protected' -Name CustomKernelSignerLockedEnabled -ErrorAction Stop).CustomKernelSignerLockedEnabled
+    if ($null -ne $lv) { $cksLockVal = [int]$lv }
+  } catch { }
+  $cksOk = $false; $cksName = 'Not installed'; $cksAuth = $false; $cksEnf = $false; $cksReason = 'CKS 2026 policy not installed'; $epPolActive = $false
+  try {
+    $ci = CiTool.exe --list-policies -json 2>$null | ConvertFrom-Json
+    $cp = $ci.Policies | Where-Object { $_.FriendlyName -like '*PS5-CKS*' } | Select-Object -First 1
+    $epPol = $ci.Policies | Where-Object { $_.PolicyID -eq '60fd87f8-4593-44a0-91b0-2e0da022f248' -and $_.IsEnforced } | Select-Object -First 1
+    $epPolActive = [bool]$epPol
+    if ($cp) {
+      $cksName = [string]$cp.FriendlyName
+      $cksAuth = [bool]$cp.IsAuthorized
+      $cksEnf  = [bool]$cp.IsEnforced
+      $cksOk   = [bool]($cp.IsSignedPolicy -and $cp.IsEnforced -and $cp.IsAuthorized -and ($cksLockVal -eq 1))
+      $cksReason = if ($cksOk) { "$cksName active (signed, authorized & enforced)" }
+                   elseif ($cksLicVal -eq 0) { "$cksName not authorized (CustomKernelSigners=0 - update Windows to April 2026+ 26100.8328+ / Pro+)" }
+                   elseif ($cksLockVal -ne 1) { "Compatibility mode (Test Signing ON) - CustomKernelSignerLockedEnabled=$cksLockVal (PSWloader USB -> Tools -> Activate Secure Boot + CKS enables CKS without losing files)" }
+                   elseif ($epPolActive -and -not $ts) { "Blocked by enforced Microsoft Endpoint Security Policy ({60fd87f8}, ver $($epPol.VersionString)) - use Troubleshoot compat mode" }
+                   else { "$cksName not enforced (IsAuthorized=$cksAuth, IsEnforced=$cksEnf)" }
+    } elseif ($epPolActive -and ($cksLockVal -eq 1) -and -not $ts) {
+      $cksReason = "Blocked by enforced Microsoft Endpoint Security Policy ({60fd87f8}, ver $($epPol.VersionString))"
+    } elseif ($cksLicVal -eq 0 -and $ts) {
+      $cksReason = 'Compatibility mode (Test Signing ON) - Windows CustomKernelSigners=0 (needs April 2026+ update / Pro+)'
+    } elseif ($cksLicVal -eq 1 -and $cksLockVal -ne 1 -and $ts) {
+      $cksReason = "Compatibility mode (Test Signing ON) - CustomKernelSignerLockedEnabled=$cksLockVal (PSWloader USB -> Tools -> Activate Secure Boot + CKS enables CKS without losing files)"
+    }
+  } catch { }
+  New-Item -ItemType Directory -Force 'C:\ProgramData\PSWloader' | Out-Null
+  [ordered]@{
+    SecureBoot               = $sb
+    TestSigning              = $ts
+    CksLicensed              = ($cksLicVal -eq 1)
+    CksLicenseValue          = $cksLicVal
+    CksLockedEnabled         = $cksLockVal
+    CksActive                = $cksOk
+    CksAuthorized            = $cksAuth
+    CksEnforced              = $cksEnf
+    EndpointSecurityEnforced = $epPolActive
+    CksName                  = $cksName
+    CksReason                = $cksReason
+    Updated                  = (Get-Date).ToString('s')
+  } | ConvertTo-Json -Compress | Set-Content -LiteralPath 'C:\ProgramData\PSWloader\security-status.json' -Encoding UTF8
+} catch { }
+
+# v1.4: protect USB boot-critical services from PnP StartOverride demotion on non-NVMe (USB SSD) boot disks
+try {
+  $bootBusPb = try { [string](Get-Partition -DriveLetter $env:SystemDrive[0] -ErrorAction Stop | Get-Disk -ErrorAction Stop).BusType } catch { '' }
+  if ($bootBusPb -and $bootBusPb -ne 'NVMe') {
+    $csPb = 'HKLM:\SYSTEM\CurrentControlSet'
+    $ctlPb = "$csPb\Control"
+    $curBdfPb = 0; try { $curBdfPb = [int](Get-ItemProperty -LiteralPath $ctlPb -Name 'BootDriverFlags' -ErrorAction Stop).BootDriverFlags } catch { $curBdfPb = 0 }
+    if (($curBdfPb -band 0x14) -ne 0x14) {
+      New-ItemProperty -LiteralPath $ctlPb -Name 'BootDriverFlags' -Value ($curBdfPb -bor 0x14) -PropertyType DWord -Force | Out-Null
+    }
+    foreach ($usvc in 'USBXHCI', 'UCX01000', 'USBHUB3', 'USBSTOR', 'UASPStor') {
+      $uk = "$csPb\Services\$usvc"
+      if (Test-Path -LiteralPath $uk) {
+        $uov = "$uk\StartOverride"
+        if (Test-Path -LiteralPath $uov) { Remove-Item -LiteralPath $uov -Recurse -Force -ErrorAction SilentlyContinue }
+        New-ItemProperty -LiteralPath $uk -Name 'Start' -Value 0 -PropertyType DWord -Force | Out-Null
+        New-ItemProperty -LiteralPath $uk -Name 'BootFlags' -Value 0x14 -PropertyType DWord -Force | Out-Null
+      }
+    }
+  }
+} catch { }
+
+# v1.3/v1.4: clear install-time fast-restart flag (\PSWloader\installing.flag) on the booted OS disk's own ESP only AFTER OOBE & Setup have completely finished (via Volume GUID so Explorer shows no Local Disk S: popup)
+try {
+  $stp = Get-ItemProperty 'HKLM:\SYSTEM\Setup' -ErrorAction SilentlyContinue
+  if ($stp -and [int]$stp.SystemSetupInProgress -eq 0 -and [int]$stp.OOBEInProgress -eq 0) {
+    $sysPartPb = Get-Partition -DriveLetter $env:SystemDrive[0] -ErrorAction SilentlyContinue
+    $sysDiskNum = if ($sysPartPb) { $sysPartPb.DiskNumber } else { $null }
+    $espRoots = @()
+    foreach ($ep in @(Get-Partition -ErrorAction SilentlyContinue | Where-Object { ($null -eq $sysDiskNum -or $_.DiskNumber -eq $sysDiskNum) -and ([string]$_.GptType -eq '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' -or $_.IsSystem) })) {
+      $vg = ($ep.AccessPaths | Where-Object { $_ -like '\\?\Volume{*' } | Select-Object -First 1)
+      if ($vg) { $vgr = $vg.TrimEnd('\'); if (Test-Path -LiteralPath "$vgr\") { $espRoots += $vgr } }
+    }
+    if ($espRoots.Count -gt 0) {
+      foreach ($er in $espRoots) {
+        foreach ($sf in @('installing.flag', 'stage2-done.flag', 'stage2-cks-try.flag', 'stage2-1cpu-tries.txt')) {
+          $sfp = "$er\PSWloader\$sf"
+          if (Test-Path -LiteralPath $sfp) { Remove-Item -LiteralPath $sfp -Force -ErrorAction SilentlyContinue }
+        }
+      }
+    } else {
+      & mountvol.exe S: /S 2>&1 | Out-Null
+      foreach ($sf in @('installing.flag', 'stage2-done.flag', 'stage2-cks-try.flag', 'stage2-1cpu-tries.txt')) {
+        $sfp = "S:\PSWloader\$sf"
+        if (Test-Path -LiteralPath $sfp) { Remove-Item -LiteralPath $sfp -Force -ErrorAction SilentlyContinue }
+      }
+      & mountvol.exe S: /D 2>&1 | Out-Null
+    }
+  }
+} catch { }
+
+# v1.3: detect wedged IW620 Wi-Fi firmware (0x2003 after warm reboot/update) and notify user that a cold boot is required
+try {
+  $wp = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5wifi\Parameters' -ErrorAction SilentlyContinue
+  if ($wp -and $wp.Stage -eq 5 -and $wp.LastErr -eq 8195 -and $wp.HwSpecRecovery -eq 0) {
+    $dlg = 'C:\ProgramData\PSWloader\updater\PSWDialog.ps1'
+    if (Test-Path -LiteralPath $dlg) {
+      $spec = Join-Path $env:TEMP 'psw-wifi-coldboot.txt'
+      @(
+        'PSWloader v1.4 - Wi-Fi Cold Restart Required'
+        'Wi-Fi requires a full cold restart'
+        'OK'
+        ''
+        'The PS5 Wi-Fi 6 chip (IW620) did not respond after the warm restart (error 0x2003, no Wi-Fi networks visible). Because the IW620 hardware has no PCIe reset, please shut down Windows completely and start again via PSWloader in GameOS to restore Wi-Fi.'
+      ) -join "`n" | Set-Content -LiteralPath $spec -Encoding UTF8
+      Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$dlg`" -Spec `"$spec`"" -WindowStyle Hidden
+    }
+  }
+} catch { }

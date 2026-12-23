@@ -1,133 +1,130 @@
-<img alt="PSWloader - native Windows 11 on the PS5" src="docs/img/pswloader-banner.svg">
-
-<p>
-  <a href="https://discord.gg/ZjMVUx9AzB"><img alt="Discord" src="docs/img/badge-discord.svg"></a>
-  <a href="https://x.com/mrNative_"><img alt="X" src="docs/img/badge-x.svg"></a>
+<p align="center">
+  <img alt="PSWloader - Native Windows 11 on PS5" src="docs/img/pswloader-banner.svg" width="100%">
 </p>
 
-# PSWloader
+<p align="center"><a href="https://github.com/mr-Native/PSWloader/releases/latest" title="Stable Release"><img src="https://img.shields.io/github/v/release/mr-Native/PSWloader?style=flat-square&color=3A86E0&label=stable" alt=""></a> <a href="https://github.com/mr-Native/PSWloader/releases" title="Beta / Pre-release"><img src="https://img.shields.io/github/v/release/mr-Native/PSWloader?include_prereleases&sort=date&style=flat-square&color=8957E5&label=beta" alt=""></a> <a href="https://github.com/mr-Native/PSWloader/releases" title="Downloads"><img src="https://img.shields.io/github/downloads/mr-Native/PSWloader/total?style=flat-square&color=238636" alt=""></a> <a href="https://github.com/mr-Native/PSWloader/stargazers" title="Stars"><img src="https://img.shields.io/github/stars/mr-Native/PSWloader?style=flat-square&color=D29922" alt=""></a> <a href="https://discord.gg/ZjMVUx9AzB" title="Discord"><img src="https://img.shields.io/badge/Discord-5865F2?style=flat-square&logo=discord&logoColor=white" alt=""></a> <a href="https://x.com/mrNative_" title="X"><img src="https://img.shields.io/badge/%40mrNative__-000000?style=flat-square&logo=x&logoColor=white" alt=""></a> <a href="https://buymeacoffee.com/mrnative" title="Buy Me a Coffee"><img src="https://img.shields.io/badge/Buy_Me_a_Coffee-FFDD00?style=flat-square&logo=buymeacoffee&logoColor=000000" alt=""></a></p>
 
-Native Windows 11 on the PlayStation 5.
+<p align="center">
+  <a href="#installation">Install</a> ·
+  <a href="#updating">Update</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#troubleshooting--reporting-problems">Troubleshooting</a>
+</p>
 
-PSWloader is a payload that boots a custom UEFI firmware on the PS5. The firmware starts the normal Windows Boot
-Manager, and Windows runs directly on the console's hardware, no virtual machine.
-The Windows kernel is used as Microsoft ships it, PatchGuard stays on, and Windows runs with Secure Boot and TPM 2.0 on and test mode off. The PS5-specific parts are the firmware, the ACPI tables and a set of Windows drivers.
+---
 
-## Supported PS5 System Software
+PSWloader boots a custom UEFI firmware on the PlayStation 5 so you can run **stock Windows 11 directly on the console's hardware** - no virtual machine, no modified Windows kernel. PatchGuard, Secure Boot, and TPM 2.0 stay turned on, and Windows Test Mode stays off. The PS5-specific parts live inside the UEFI firmware, ACPI tables, and a set of signed Windows drivers.
 
-- **10.00 – 13.60:** Tested and running stable 
-- **8.xx – 9.xx:** Not supported - does not work due to missing bypervisor-reborn / upstream support.
-- **3.00 – 7.61:** Technically implemented in the payload, but **not officially supported**, previous tests have shown that there are technical challenges that cannot be investigated without physical hardware.
+Tested and maintained on a PS5 Fat running system software **13.60**.
+
+## Compatibility
+
+| Console | System Software | GPU |
+| --- | --- | --- |
+| **PS5 Fat / Slim** | **10.00 - 13.60** | AMD Oberon (36 CU, optional 40 CU toggle) |
+| **PS5 Pro** | **11.00 - 13.60** | AMD Viola (native 60 CU) |
+
+`8.xx - 9.xx` is not supported (no upstream hypervisor support). `3.00 - 7.61` is unverified / experimental and is currently not prioritized.
 
 ## Features
 
-- Latest stock Windows 11 from the official Microsoft ISO
-- Secure Boot and TPM 2.0 on, test mode off: the PS5 drivers are signed with PSWloader's own key (Custom Kernel Signers)
-- GPU driver (AMD Oberon, AMD Viola on PS5 Pro): 6 GB default dedicated VRAM (10.33 GB GPU pool), DirectX 11, DirectX 12 Ultimate (Feature Level 12_2), Vulkan, OpenGL 4.6, PCVR / VR support (Vulkan ICD, H.264 hardware encoder, ADL) and optional all 40 GPU compute units on PS5 Fat/Slim
-- HDMI output with HDMI audio, high-refresh TMDS (up to 600 MHz), DisplayID 1.3/2.0 and native HDMI 2.1 FRL (4K@100 / 4K@120 on FLAVA3)
-- All 8 CPU cores / 16 threads; Windows power plans set the CPU clock, boost up to about 3.5 GHz
-- Install to an internal M.2 SSD or a USB drive
-- Wired Ethernet, on-board Wi-Fi (2.4 GHz / 5 GHz), Bluetooth, USB devices
-- Console power button controls: 1× short press = reboot, hold ≥ 2 s = clean shutdown, 3× within 5 s = blind Display Rescue, 5× within 5 s = reboot to UEFI Boot Manager
-- Automatic fan control, power profiles *Performance* and *Efficiency*
-- Firmware setup with boot order, display and power settings and a system check
-- Restart from Windows boots straight back into Windows, without GameOS
-- **PSWloader Dashboard** in Windows (English, Deutsch, Español, Français, 简体中文): hardware overview with live DXGI VRAM readout, power profiles, fan curve, 40 GPU compute units switch, console light colour, health check with integrated troubleshooting & crash clearing, support zip and in-app updates
+Everything needed for daily desktop use and gaming comes in one package:
 
-PSWloader is tested and built on a PS5 Fat with system software 13.60.
+- **Graphics & Display:** DirectX 12 Ultimate (`12_2`), DirectX 11, Vulkan, and OpenGL 4.6 with 6 GB default dedicated VRAM (10.33 GB GPU pool). Includes HDMI 2.1 FRL (`4K@100` / `4K@120` on FLAVA3), high-refresh TMDS (up to 600 MHz), DisplayID 1.3/2.0, HDMI audio, PCVR/VR support (Vulkan ICD, H.264 encoder, ADL), and a lightweight game-only FPS overlay.
+- **CPU, Storage & Networking:** All 8 cores / 16 threads with standard Windows power plans (boosting up to ~3.5 GHz), internal M.2 SSD or external USB SSD support, Gigabit Ethernet, on-board Wi-Fi (2.4 GHz / 5 GHz / Wi-Fi 7), and safe USB BOT default with optional Native UASP.
+- **Bluetooth & DualSense:** Automatic GameOS-to-Windows pairing sync so your DualSense connects without re-pairing. Customizable RGB lightbar (`Default`, `Static`, `RGB Flow`), accurate battery display, quick disconnect, and desktop navigation.
+- **Cooling & Power Controls:** Named multi-profile fan curves that apply across UEFI and Windows, *Performance* and *Efficiency* profiles, and straight restarts from Windows back into Windows without visiting GameOS. Console power button shortcuts: `1×` press = reboot, hold `≥ 2 s` = shutdown, `3×` in 5 s = Blind Display Rescue, `5×` in 5 s = UEFI Boot Manager.
+- **PSWloader Dashboard (EN / DE / ES / FR / 简体中文):** Clean modern interface with a live Classic design switch under *Tools*, live hardware & DXGI VRAM readout, 6-pillar Healthcheck & self-healing Troubleshoot v3.0, in-app updates, and optional encrypted diagnostics under **Settings → Support**.
+- **Guided Windows Setup:** Simplified WinPE dashboard that stays calm until installation starts, guards against missing target drives, and installs all PS5 drivers automatically before your first desktop sign-in.
 
 ## Requirements
 
-- A PS5 (Fat / Slim / Pro) that can run payloads through a Payload Manager
-- **Installer drive:** USB drive (16 GB or more) for the official Windows 11 ISO — at least a **USB 3.0 flash drive** is recommended. Slower USB 2.0 drives can work technically, but may cause very long installation times or setup timeouts.
-- **Windows 11 Pro, Enterprise (including LTSC 2024) or Education.** Windows 11 Home cannot use PSWloader's own driver signature (Custom
-  Kernel Signers is not available on Home).
-- **Target drive:** A **second** drive for Windows — an **internal M.2 SSD** or an external **USB SSD** is strongly recommended. Other USB drives (such as flash drives or HDDs) can work technically, but may lead to very slow installation, poor performance, or stability issues. **Note:** An internal M.2 SSD cannot hold PS5 GameOS M.2 Extended Storage games and Windows at the same time — move any games on that M.2 SSD back to Console Storage (or another USB drive) in GameOS before installing Windows onto it.
-- Windows To Go is **not** supported
+- A **PS5 (Fat, Slim, or Pro)** that can run payloads through a Payload Manager
+- **Windows 11 Pro, Enterprise (including LTSC 2024), or Education** - Windows 11 Home does **not** support Custom Kernel Signers, so PSWloader's drivers cannot load on Home
+- **Installer USB drive (16 GB+):** USB 3.0 or faster recommended (USB 2.0 can work, but installs take much longer and may time out)
+- **Second target drive for Windows:** internal **M.2 SSD** or external **USB SSD** (Windows To Go is not supported). An internal M.2 SSD **cannot** be shared with PS5 GameOS **M.2 Extended Storage** games - move those games back to Console Storage or another drive first.
 - HDMI display and USB keyboard
 
 ## Installation
 
-Before starting, configure these two **PS5 GameOS settings**:
+First, change two settings in **PS5 GameOS**:
 - **Settings → System → Power Saving → Features Available in Rest Mode → Supply Power to USB Ports → Always**
 - **Settings → System → HDMI → Enable HDMI Device Link → Off**
 
-Download the files from the [latest release](../../releases/latest).
+Then download the files from the [latest release](https://github.com/mr-Native/PSWloader/releases/latest):
 
-1. Write the Windows 11 ISO to the USB drive (using Rufus or another flashing tool). In Rufus, uncheck all options in the *Customize Windows installation?* window.
-2. Extract `pswloader-v*-Install-Files.zip` to the root of the USB drive.
-3. Install **PSWloader** directly from the Payload Manager catalog (**Loaders → PSWloader**, synced automatically from the latest stable release) — or copy `PSWloader.elf` manually into your Payload Manager folder (required for pre-releases/betas).
-4. Plug in the Windows USB installer drive and your target drive, then start **PSWloader.elf**. When the orange light stays on, wake the console.
-5. On the PSWloader screen press `DEL` and pick the Windows USB installer drive. On an NTFS drive the console restarts once by itself.
-6. Install Windows as usual. If Setup asks about an upgrade, choose **No**. On the internal M.2 SSD, ignore the two tiny reserved partitions (~33 MB and ~17 MB) - they belong to PlayStation (GameOS) and must stay untouched; only delete any other existing partitions and install into the unallocated space. **Warning:** If the M.2 SSD was used as PS5 **M.2 Extended Storage**, its games will be erased — move them off in GameOS first.
-7. Setup restarts come back through PSWloader by themselves and Setup continues automatically (you can unplug the USB installer drive after the first restart). If a restart ever ends in GameOS, start **PSWloader.elf** again.
-8. Before the first sign-in Windows shows **"Just a moment..."** while all PS5 drivers and tools install automatically. This usually takes 5-15 minutes; do not switch the console off. On the first sign-in, confirm the restart prompt to activate all drivers.
-9. Press `ESC` on the PSWloader screen to open the UEFI menu: under *Boot → Boot order*, move the installed Windows drive to the top if needed. Optionally turn on **Fast boot** (shorter start screen).
+1. Write the official Microsoft Windows 11 ISO to your installer USB drive (e.g. with Rufus - uncheck every option in *Customize Windows installation?*).
+2. Extract `pswloader-v*-Install-Files.zip` directly to the **root** of that USB drive.
+3. Install **PSWloader** from the Payload Manager catalog (**Loaders → PSWloader**), or copy `PSWloader.elf` manually into your Payload Manager folder (needed for betas/pre-releases).
+4. Plug in both the installer USB drive and your target drive, then launch **PSWloader.elf**. The console enters Rest Mode - wait until the orange LED stops blinking and stays **solid orange**, then press the PS button to wake it. Waking it too early drops back to GameOS.
+5. On the PSWloader screen press `DEL` and choose the Windows USB installer drive. If the drive is formatted as NTFS, the console restarts once automatically.
+6. Run Windows Setup as usual. If asked to upgrade, select **No**. On an internal M.2 SSD, leave the two small PlayStation partitions (~33 MB and ~17 MB) alone and install into the unallocated space.
+7. Setup restarts come straight back through PSWloader (you can unplug the installer drive after the first restart). If you ever land back in GameOS, run **PSWloader.elf** again.
+8. Before first sign-in, Windows sits on **"Just a moment..."** for roughly **5-15 minutes** while drivers and tools finish installing - leave the console powered on. After signing in, accept the restart prompt to activate everything.
+9. Optionally press `ESC` at startup to open the UEFI menu, set your Windows drive first under *Boot → Boot order*, or enable **Fast boot**.
 
-**Please read carefully (Kernel Anti-Cheat Games):**
-PSWloader runs Windows the way it is meant to run: with Secure Boot, TPM 2.0 (a software TPM in the firmware) and its own signed drivers (Custom Kernel Signers, CKS) - no test mode. Most anti-cheat systems, such as Easy Anti-Cheat, BattlEye or Vanguard, still refuse these drivers because they only trust drivers signed through Microsoft's developer program, which costs a few hundred euros every year. If you would like to see anti-cheat games on PSWloader one day, you can help cover this via [Buy Me a Coffee](https://buymeacoffee.com/mrnative). Please keep in mind: this is the hurdle we know about today - once it is cleared, we can look at whatever technical hurdles come next, so there is no guarantee that it will work.
+## Updating
 
-PSWloader does not write to the console's flash or to internal Console Storage / savegames. On the internal M.2 SSD Windows only sees the area
-behind GameOS, and writes into the GameOS area are blocked. However, installing Windows onto an M.2 SSD **cannot** share it with GameOS M.2 Extended Storage games — move those games off in GameOS first, and back up anything important before installing anyway.
+- **From v1.3 or newer:** Updates run in place - no reinstall needed. Open **PSWloader Dashboard → Updates → Check for updates**, or extract `pswloader-v*-Updater.zip` and run `PSWUpdater-v*.exe` as Administrator. Firmware updates land on the EFI partition automatically; only replace `PSWloader.elf` when a release specifically asks for it.
+- **From v1.2 or older:** A clean reinstall is required because `v1.3+` switched to Secure Boot, TPM 2.0, and Custom Kernel Signers. Back up your data first and follow the [Installation](#installation) steps above.
 
-## Troubleshooting
+## Troubleshooting & Reporting Problems
 
-Fixes for common problems, known issues and how to collect logs (**Support zip** in Windows or an empty `pswloader.txt` on a FAT32 USB drive if Windows does not start) are in **[docs/troubleshooting.md](docs/troubleshooting.md)**.
+If something goes wrong in Windows, open **PSWloader Dashboard → Settings → Support**:
 
-## Updating an existing installation
+- Keep **Share anonymous diagnostics** on, or click **Send once** (*Share One Time Diagnostics to report Problems*) to upload a single end-to-end encrypted report without turning on background diagnostics.
+- Once the server confirms receipt, your random **16-character Diagnostics ID** appears. It contains no personal data and is safe to paste directly into a GitHub issue or Discord ticket. (If the console is offline, **Create manual Support zip** appears automatically on the same page.)
+- If Windows never boots or you get a black screen, drop an empty `pswloader.txt` into the root of a FAT32 USB drive, start `PSWloader.elf`, wait 1-2 minutes, and attach the log file to your report.
 
-**From v1.2 or older to v1.3: install Windows again.** v1.3 changes how Windows starts (Secure Boot, TPM 2.0, signed
-drivers), so an older installation cannot be updated in place. Back up your files, then follow the installation steps
-above with the new files. The v1.3 `PSWloader.elf` still starts older installations until you have reinstalled.
+<details>
+<summary><b>Common quick fixes</b></summary>
 
-**From v1.3 on**, PSWloader checks for a new release when you sign in and offers to install it, and the PSWloader
-Dashboard can look for updates too (see [docs/updating.md](docs/updating.md)). Later firmware updates come with the
-update and need no new `PSWloader.elf`; replace the ELF only when a release says so.
+- **Black screen / No Signal:** Press the console power button **3× within 5 seconds** to run Blind Display Rescue and reset the video output.
+- **Drops back to GameOS after launching `PSWloader.elf`:** Make sure you waited until the orange LED stopped blinking and stayed **solid orange** before pressing the PS button.
+- **Crash or won't enter Rest Mode:** `kstuff` and `etaHEN` patch the kernel and are incompatible with PSWloader. Remove them from autoload, reboot, and launch `PSWloader.elf` again.
+- **Target drive missing in Setup:** Make sure it's plugged in before starting PSWloader and formatted cleanly (Windows can't install onto the installer drive itself).
 
+More details and step-by-step recovery notes are in **[docs/troubleshooting.md](docs/troubleshooting.md)**.
+
+</details>
+
+## Good to Know
+
+- **Kernel Anti-Cheat games:** PSWloader keeps Secure Boot, TPM 2.0, and signed drivers enabled, but anti-cheat systems like Easy Anti-Cheat, BattlEye, and Vanguard only trust drivers signed through Microsoft's paid developer program (EV signing). If you'd like to help cover that step, donations go toward it via [Buy Me a Coffee](https://buymeacoffee.com/mrnative) - though even after signing, additional technical hurdles may remain, so there's no guarantee every anti-cheat game will work.
+- **Storage safety:** PSWloader never writes to the PS5's flash, internal Console Storage, or savegames. On an internal M.2 SSD, Windows only sees the space behind GameOS and writes to the GameOS region are blocked. Just remember that **M.2 Extended Storage** games cannot share the SSD with Windows.
 
 ## Support
 
-If you enjoy this project and want to support my work, I'd be really happy if you bought me a coffee: https://buymeacoffee.com/mrnative
+If PSWloader is useful to you, you can support development at **[buymeacoffee.com/mrnative](https://buymeacoffee.com/mrnative)**. If you make a video or guide about it, a link back to this repo and the Buy Me a Coffee page is always appreciated.
 
-If you're a content creator showcasing PSWloader, it would be great if you could link this GitHub repository as well as my [Buy Me a Coffee](https://buymeacoffee.com/mrnative) page and give it a quick mention.
+**Thanks to our supporters:** [melongasoil](https://instagram.com/melongasoil), nolla58, blackie chan, [Raiyan Hussain](https://buymeacoffee.com/raiyanhuss7), [the_mentoe](https://x.com/the_mentoe), W, Davuuud, Matrixburn & everyone else helping keep this going.
 
-**Thanks to our Supporters!:** [melongasoil](https://instagram.com/melongasoil), nolla58, blackie chan, [Raiyan Hussain](https://buymeacoffee.com/raiyanhuss7), [the_mentoe](https://x.com/the_mentoe), W, Davuuud, Matrixburn & all other supporters
+<details>
+<summary><b>Building from source</b></summary>
 
-## Building from source
+- **Firmware:** EDK2 at `ec82c96152507d64055a8965fe261fb9aaca3279` with `firmware/edk2/*.diff` applied, then `EDK2=/path/to/edk2 firmware/build-vN.sh <version>`. Stage 1: `firmware/build-bootstrap.py`.
+- **Payload:** [ps5-linux-loader](https://github.com/ps5-linux/ps5-linux-loader) at `14276a7` plus `pswloader/pswloader-v1.3-from-upstream-14276a7.patch`, built with `ps5-payload-sdk`.
+- **Drivers:** `drivers/<name>/build.sh` (`clang` and `lld-link` against the WDK NuGet packages). Release signing keys are private; self-builds need your own CKS and Secure Boot keys.
+- **Installer:** `installer/launcher/build.sh` and `installer/tools/make-payload.py`.
+- **GPU patch series:** maintained separately at [mr-Native/nagi-ps5-patches](https://github.com/mr-Native/nagi-ps5-patches) (tag `pswloader-v1.4`).
 
-- **Firmware**: EDK2 at `ec82c96152507d64055a8965fe261fb9aaca3279` with `firmware/edk2/*.diff` applied, then
-  `EDK2=/path/to/edk2 firmware/build-vN.sh <version>`. Stage 1: `firmware/build-bootstrap.py`.
-- **Payload**: [ps5-linux-loader](https://github.com/ps5-linux/ps5-linux-loader) at `14276a7` plus
-  `pswloader/pswloader-v1.3-from-upstream-14276a7.patch`, built with the ps5-payload-sdk.
-- **Drivers**: `drivers/<name>/build.sh` (clang and lld-link against the WDK NuGet packages). Release builds are signed
-  with PSWloader's Custom Kernel Signers key, which is not part of the repository; for your own builds use your own key
-  and Secure Boot keys.
-- **Installer**: `installer/launcher/build.sh` and `installer/tools/make-payload.py`.
+</details>
 
 ## Credits
 
+Thanks to **D-Ogi** and the **[NAGi (`amdgpu-wddm`)](https://github.com/D-Ogi/amdgpu-wddm)** project, which serves as the foundation for PSWloader's Windows GPU driver stack. Full hardware-accelerated DirectX 12, DirectX 11, Vulkan, and OpenGL on the PS5 would not have been possible without it.
+
+PSWloader also builds on the work of:
+
 - [PS5 Linux](https://github.com/ps5-linux) and [ps5-linux-loader](https://github.com/ps5-linux/ps5-linux-loader)
-- [amdgpu-wddm](https://github.com/D-Ogi/amdgpu-wddm) by D-Ogi, the base of the GPU driver
-- [ps5-hackintosh](https://github.com/rodri0x/ps5-hackintosh)
-- [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk)
-- [EDK2](https://github.com/tianocore/edk2), [LVGL](https://github.com/lvgl/lvgl) and
-  [LvglPkg](https://github.com/hamitcan99/LvglPkg)
-- The Linux `amdgpu` driver, Mesa, DXVK and vkd3d-proton
+- [ps5-hackintosh](https://github.com/rodri0x/ps5-hackintosh) and [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk)
+- [EDK2](https://github.com/tianocore/edk2), [LVGL](https://github.com/lvgl/lvgl), and [LvglPkg](https://github.com/hamitcan99/LvglPkg)
+- Linux `amdgpu`, Mesa, DXVK, and vkd3d-proton
 
-### How it was made
-
-This project was developed with Claude doing the heavy lifting. Claude had full control of a hardware lab around the
-console: it could cut the PS5's power through a smart plug and read its power draw live, press the console's power
-button with a Fingerbot, watch the HDMI output through a capture card, start payloads in GameOS remotely and log into
-Windows over SSH. With no serial port on the PS5, early firmware stages reported their progress as patterns in the
-power draw. Every hardware detail in this repository was measured on the console this way.
+*How it was made:* Most of the low-level hardware bring-up and driver work was built with Claude operating an automated lab rig around the console (smart plug with live power monitoring, Fingerbot on the power button, HDMI capture card, remote payload launch, and SSH into Windows). Without a serial port on the PS5, early boot stages signaled progress via power-draw patterns, and every hardware quirk in this repo was measured on real hardware that way.
 
 ## License
 
-PolyForm Noncommercial 1.0.0 (no commercial use), see [LICENSE](LICENSE). Exceptions are marked in the files: `drivers/ps5gbe`, `drivers/ps5pwr`, `drivers/ps5wifi`, `drivers/ps5btx`
-and `firmware/atom-host/kmd-*.h` are GPL-2.0-only, `firmware/ps5-led.h` is GPL-2.0-only or PolyForm Noncommercial, the payload patch is GPL-3.0, and the GPU driver keeps the PolyForm
-Noncommercial license of amdgpu-wddm. Third-party components and their licenses are listed in
-[THIRD-PARTY.md](THIRD-PARTY.md).
+PolyForm Noncommercial 1.0.0 - see [LICENSE](LICENSE). Exceptions are marked per file (`drivers/ps5gbe`, `drivers/ps5pwr`, `drivers/ps5wifi`, `drivers/ps5btx`, and `firmware/atom-host/kmd-*.h` are GPL-2.0-only; `firmware/ps5-led.h` is GPL-2.0-only or PolyForm Noncommercial; the payload patch is GPL-3.0; the GPU driver keeps `amdgpu-wddm`'s PolyForm Noncommercial license). Third-party components are listed in [THIRD-PARTY.md](THIRD-PARTY.md).
 
-Windows is a trademark of Microsoft. PlayStation and PS5 are trademarks of Sony Interactive Entertainment. This project
-is not affiliated with either.
+<sub>Windows is a trademark of Microsoft. PlayStation and PS5 are trademarks of Sony Interactive Entertainment. This project is not affiliated with either.</sub>

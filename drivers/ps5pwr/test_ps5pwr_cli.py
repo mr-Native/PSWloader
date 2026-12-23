@@ -199,11 +199,11 @@ class CliIoctlPath(unittest.TestCase):
     def test_driver_uses_shared_table_and_version_constants(self):
         self.assertIn('ps5_smu_oc_decode(in->op, in->mhz, &arg, &queue)', DRV)
         self.assertIn('#define PS5PWR_VER_MINOR 36u', DRV)
-        self.assertIn('#define PS5PWR_VER_PATCH 19u', DRV)
-        self.assertIn('DriverVer   = 12/16/2026,1.36.19.0', (HERE / 'ps5pwr.inf').read_text())
+        self.assertIn('#define PS5PWR_VER_PATCH 22u', DRV)
+        self.assertIn('DriverVer   = 12/22/2026,1.36.22.0', (HERE / 'ps5pwr.inf').read_text())
         # v1.17.0: PS5 Linux fan curve in the driver (caps 0x2000), switched by Parameters\FanCurve
         self.assertIn('0x2000u | 0x4000u | 0x8000u | 0x10000u | 0x20000u | 0x40000u | 0x80000u)', DRV)
-        self.assertIn('#define PS5PWR_CAPS (0x10000000u | 0x8000000u | 0x4000000u | 0x2000000u | 0x1000000u | 0x800000u | 0x400000u | 0x200000u | 0x100000u |', DRV)   # v1.36.0: per-core MP1 CPU P-states, read-only PS5 RTC, VERDE HDR EDID strip + storm guard, buzzer IOCTL
+        self.assertIn('#define PS5PWR_CAPS (0x20000000u | 0x10000000u | 0x8000000u | 0x4000000u | 0x2000000u | 0x1000000u | 0x800000u | 0x400000u | 0x200000u | 0x100000u |', DRV)   # v1.36.0+: per-core MP1 CPU P-states, read-only PS5 RTC, VERDE HDR EDID strip + storm guard, buzzer IOCTL, HP_AUDIO_REFRESH
         self.assertIn('reg_dword(L"FanCurve", 1)', DRV)
         # v1.17.1: fc_service runs on the ticks where it reads FanCurve itself (1.17.0 never read it), and no
         # registry write happens while icc_lock (a FAST_MUTEX, APC_LEVEL) is held

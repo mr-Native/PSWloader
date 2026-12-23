@@ -194,6 +194,7 @@ echo format quick fs=ntfs label=Windows
 echo assign letter=%W%
 ) > X:\psw-part.txt
 type X:\psw-part.txt >> %LOG%
+if "!TUSB!"=="1" fsutil behavior set DisableDeleteNotify 1 >> %LOG% 2>&1
 echo Partitioning disk %TARGET% ...
 diskpart /s X:\psw-part.txt >> %LOG% 2>&1 || ( echo diskpart failed & goto fail_auto )
 
@@ -220,7 +221,17 @@ if "!TUSB!"=="1" call :bootcritical_usb %W% || ( echo USB boot-critical driver s
 bcdboot %W%:\Windows /s %S%: /f UEFI >> %LOG% 2>&1 || ( echo bcdboot failed & goto fail_auto )
 rem PS5 boot options (same values PSWSetup sets): test signing for our drivers, no dynamic tick (freeze ~9 min after start otherwise)
 set "BCD=%S%:\EFI\Microsoft\Boot\BCD"
-bcdedit /store %BCD% /set {default} testsigning on >> %LOG% 2>&1 || ( echo bcdedit testsigning failed & goto fail_auto )
+rem v1.3 CKS (#108): testsigning stays OFF for CKS-eligible builds; pswcks --deploy checks target OS build/edition
+rem (requires April 2026 KB5083631 / 26100.8328+ and non-Home) and defers .cip to PSWloader\cks-pending\ if ineligible
+if exist "%SRC%\PSW\pswcks.exe" (
+  "%SRC%\PSW\pswcks.exe" --deploy "%SRC%" "%W%:" "%S%:" >> %LOG% 2>&1
+  echo v1.3 pswcks --deploy finished for %W%: -> %S%: >> %LOG%
+) else if exist "%SRC%\PSW\cks\{C8424424-16CB-4E5F-A0D9-4B7DDF387BFE}.cip" (
+  mkdir %S%:\EFI\Microsoft\Boot\CiPolicies\Active 2> nul
+  del /a /f %S%:\EFI\Microsoft\Boot\CiPolicies\Active\._*.cip > nul 2>&1
+  copy /y "%SRC%\PSW\cks\{C8424424-16CB-4E5F-A0D9-4B7DDF387BFE}.cip" %S%:\EFI\Microsoft\Boot\CiPolicies\Active\ >> %LOG% 2>&1
+  echo v1.3 CKS policy copied to %S%:\EFI\Microsoft\Boot\CiPolicies\Active\ >> %LOG%
+)
 bcdedit /store %BCD% /set {default} disabledynamictick yes >> %LOG% 2>&1 || ( echo bcdedit disabledynamictick failed & goto fail_auto )
 bcdedit /store %BCD% /set {default} bootstatuspolicy IgnoreAllFailures >> %LOG% 2>&1 || ( echo bcdedit bootstatuspolicy failed & goto fail_auto )
 bcdedit /store %BCD% /enum {default} >> %LOG% 2>&1
@@ -258,6 +269,13 @@ if exist "X:\PSW\language.txt" (
 ) else if exist "%SRC%\PSW\winpe-language.txt" (
   mkdir %W%:\ProgramData\PSWloader 2> nul
   copy /y "%SRC%\PSW\winpe-language.txt" %W%:\ProgramData\PSWloader\language.txt >> %LOG% 2>&1
+)
+if exist "X:\PSW\diagnostics.txt" (
+  mkdir %W%:\ProgramData\PSWloader 2> nul
+  copy /y "X:\PSW\diagnostics.txt" %W%:\ProgramData\PSWloader\diagnostics.txt >> %LOG% 2>&1
+) else if exist "%SRC%\PSW\winpe-diagnostics.txt" (
+  mkdir %W%:\ProgramData\PSWloader 2> nul
+  copy /y "%SRC%\PSW\winpe-diagnostics.txt" %W%:\ProgramData\PSWloader\diagnostics.txt >> %LOG% 2>&1
 )
 mkdir %W%:\ProgramData\PSWloader\install 2> nul
 for %%F in ("X:\PSW\winpe-telemetry.json" "X:\PSW\drives.json" "X:\PSW\sysinfo.json" "X:\PSW\install-monitor.log" "X:\PSW\install-timeline.csv") do (

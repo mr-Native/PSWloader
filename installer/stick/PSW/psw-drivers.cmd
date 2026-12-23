@@ -34,7 +34,30 @@ rem manager API), certutil only if present.
 rem v1.2: the stick's disk number -> pswdisk ExcludeDisk, the stick stays a USB disk. v1.1: pswdisk + X:\PSWDRV.
 setlocal enabledelayedexpansion
 rem v2.5: the window shows who it is and what happens (it used to stay empty, so it was unclear whether it hung)
-set "PSWVER=v1.2"
+set "PSWVER=v1.4"
+rem v1.3 gate: refuse to start installer if running UEFI firmware is older than r6.0.0
+rem Firmware revision from BIOSVersion/SystemBiosVersion (Windows Setup itself runs without Secure Boot: Windows PE cannot use CKS)
+set "PSWSB="
+for /f "tokens=2,*" %%A in ('reg query "HKLM\SYSTEM\CurrentControlSet\Control\SecureBoot\State" /v UEFISecureBootEnabled 2^>nul') do if /i "%%A"=="REG_DWORD" set "PSWSB=%%B"
+if /i "!PSWSB!"=="0x1" goto v13_fw_ok
+set "PSWBIOS="
+for /f "tokens=2,*" %%A in ('reg query "HKLM\HARDWARE\DESCRIPTION\System\BIOS" /v BIOSVersion 2^>nul') do if /i "%%A"=="REG_SZ" set "PSWBIOS=%%B"
+if defined PSWBIOS if not "!PSWBIOS:r6.=!"=="!PSWBIOS!" goto v13_fw_ok
+for /f "tokens=2,*" %%A in ('reg query "HKLM\HARDWARE\DESCRIPTION\System" /v SystemBiosVersion 2^>nul') do if /i "%%A"=="REG_MULTI_SZ" set "PSWBIOS=%%B"
+if defined PSWBIOS if not "!PSWBIOS:r6.=!"=="!PSWBIOS!" goto v13_fw_ok
+:v13_fw_too_old
+set "UI=X:\psw-ui.txt"
+> "%UI%" echo HPSWloader - Firmware Update Required
+>> "%UI%" echo SPSWloader.elf (r6.0.0+) is required for this installer
+>> "%UI%" echo WDetected firmware: !PSWBIOS! (SecureBoot=!PSWSB!)
+>> "%UI%" echo WPlease update PSWloader.elf in your PS5 Payload Manager first.
+>> "%UI%" echo WNote: The latest PSWloader.elf is backwards-compatible with v1.0.5, v1.2, and v1.3.
+>> "%UI%" echo E
+if exist "X:\PSW\pswui.exe" ( start "" "X:\PSW\pswui.exe" "%UI%" "PSWloader - Firmware Update Required" ) else if exist "%~1\PSW\pswui.exe" ( start "" "%~1\PSW\pswui.exe" "%UI%" "PSWloader - Firmware Update Required" ) else if exist "%~d0\PSW\pswui.exe" start "" "%~d0\PSW\pswui.exe" "%UI%" "PSWloader - Firmware Update Required"
+:v13_fw_hold
+ping -n 10 127.0.0.1 >nul
+goto v13_fw_hold
+:v13_fw_ok
 title PSWloader %PSWVER% - Windows Setup
 echo.
 echo   Welcome to PSWloader %PSWVER%
@@ -42,6 +65,13 @@ echo.
 echo   Loading the PS5 drivers for Windows Setup ...
 set "SRC=%~1"
 if not defined SRC set "SRC=%~d0"
+if /i not "%~d0"=="X:" (
+  if not exist X:\PSW mkdir X:\PSW > nul 2>&1
+  echo %SRC%> X:\psw-drv.ran
+  copy /y "%~f0" X:\PSW\psw-drivers.cmd > nul 2>&1
+  if exist X:\PSW\psw-drivers.cmd (call X:\PSW\psw-drivers.cmd %SRC% & exit /b !errorlevel!)
+)
+if not exist X:\psw-drv.ran echo %SRC%> X:\psw-drv.ran
 set "LOG=X:\psw-drivers.log"
 echo psw-drivers v2.7 src=%SRC% > %LOG%
 reg add "HKLM\SYSTEM\Setup\MoSetup" /v AllowUpgradesWithUnsupportedTPMOrCPU /t REG_DWORD /d 1 /f >> %LOG% 2>&1
@@ -224,10 +254,6 @@ if exist X:\PSWDRV\pswdisk\pswdisk.sys (
     start "" /b "%PSWSVC%" keepawake !STICKDISK! > nul 2>&1
     echo keepawake started for disk !STICKDISK! >> %LOG%
   ) else echo setup stick disk not found - all USB disks are reported as internal >> %LOG%
-  rem v2.9: for 30 minutes, a USB disk that appears later (a USB SSD whose bridge came up late) gets the same treatment
-  set "UW=x" & if defined STICKDISK set "UW=!STICKDISK!"
-  start "" /b cmd /c ""%PSWSVC%" usbwatch !UW! >> "!RUNDIR!\usbwatch.log" 2>&1"
-  echo usbwatch started >> %LOG%
   echo   Preparing the USB disks ...
   >> "%UI%" echo SPreparing the USB disks
   "%PSWSVC%" start pswdisk X:\PSWDRV\pswdisk\pswdisk.sys >> %LOG% 2>&1
@@ -264,9 +290,34 @@ for /f "usebackq tokens=1-9" %%a in ("X:\psw-ld2.out") do (
   )
 )
 echo other disks of 1 GB or more: !OTHER! >> %LOG%
-rem the diskpart call above started the Virtual Disk Service again - stop it as after pswdisk (v1.6), so it does not
-rem keep polling the disks while Windows Setup copies the files
-if exist "%PSWSVC%" "%PSWSVC%" stop vds >> %LOG% 2>&1
+if defined STICKDISK if "!OTHER!"=="0" if exist "%PSWSVC%" (
+  >> "%UI%" echo SRetrying USB port recovery ...
+  echo no target disk yet - running automatic deep USB recovery >> %LOG%
+  "%PSWSVC%" usbreset --deep %SRC:~0,1% >> %LOG% 2>&1
+  "%PSWSVC%" stop vds >> %LOG% 2>&1
+  (echo rescan& echo list disk) > X:\psw-ld.txt
+  diskpart /s X:\psw-ld.txt > X:\psw-ld2.out 2>&1
+  type X:\psw-ld2.out >> %LOG%
+  set "OTHER=0"
+  for /f "usebackq tokens=1-9" %%a in ("X:\psw-ld2.out") do (
+    set "DN=%%b" & set "DNUM=" & set /a "DNUM=DN" 2> nul
+    if "!DNUM!"=="!DN!" if not "!DN!"=="!STICKDISK!" (
+      set "PREV=" & set "BIG="
+      for %%t in (%%c %%d %%e %%f %%g %%h %%i) do (
+        set "T=%%t"
+        if defined PREV if /i "!T:~0,1!"=="G" set "BIG=1"
+        if defined PREV if /i "!T:~0,1!"=="T" set "BIG=1"
+        set "PREV=" & set "N=" & set /a "N=T" 2> nul
+        if "!N!"=="!T!" set "PREV=1"
+      )
+      if defined BIG set /a OTHER+=1
+    )
+  )
+  echo other disks after deep USB recovery: !OTHER! >> %LOG%
+  copy /y %LOG% "!HIST!" > nul 2>&1
+)
+rem v1.6: leave Virtual Disk Service running after the post-pswdisk rescan so Windows Setup's Callback_GatherDiskInfo
+rem never hits RPC_S_SERVER_UNAVAILABLE (0x800706BA) when reading disks.
 if defined STICKDISK if "!OTHER!"=="0" (
   echo.
   echo   Only the installer drive was found. Windows cannot be installed onto the drive
@@ -280,7 +331,8 @@ if defined STICKDISK if "!OTHER!"=="0" (
   >> "%UI%" echo Woff and start PSWloader again from GameOS.
 )
 rem v2.3: corner text out of the stick's boot.wim (first start only; background, Setup does not wait)
-if exist "%SRC%\PSW\psw-wim.cmd" if not exist "%SRC%\PSW\watermark-patched.txt" start "" /b cmd /c "%SRC%\PSW\psw-wim.cmd" > nul 2>&1
+rem v1.3: copy the signed CKS .cip (PSW\cks) + installing.flag onto the target ESP that Windows Setup creates (pswcks.exe v1.3, RAM-staged)
+if exist X:\PSW\pswcks.exe ( start "" X:\PSW\pswcks.exe "%SRC%" ) else if exist "%SRC%\PSW\pswcks.exe" start "" "%SRC%\PSW\pswcks.exe" "%SRC%"
 if exist "%PSWSVC%" (
   >> "%UI%" echo SScanning drives, ports and speed
   "%PSWSVC%" probedrives %SRC:~0,1% >> %LOG% 2>&1
@@ -290,6 +342,20 @@ copy /y %LOG% "!HIST!" > nul 2>&1
 if exist X:\Windows\Panther\setupact.log copy /y X:\Windows\Panther\setupact.log "!RUNDIR!\x-setupact.log" > nul 2>&1
 if exist X:\Windows\INF\setupapi.dev.log copy /y X:\Windows\INF\setupapi.dev.log "!RUNDIR!\x-setupapi.dev.log" > nul 2>&1
 >> "%UI%" echo L
+set "FORCE_CONT=0"
+if defined STICKDISK if "!OTHER!"=="0" if exist "%PSWSVC%" (
+  del /f /q X:\PSW\notarget-action.txt X:\PSW\notarget-busy.flag > nul 2>&1
+  >> "%UI%" echo T
+  echo waiting for target drive ^(Setup paused until a drive appears or user chooses action^) >> %LOG%
+  copy /y %LOG% "!HIST!" > nul 2>&1
+  call :wait_target
+)
+> X:\PSW\setup-launched.flag echo 1
+if exist "%PSWSVC%" (
+  set "UW=x" & if defined STICKDISK set "UW=!STICKDISK!"
+  start "" /b cmd /c ""%PSWSVC%" usbwatch !UW! >> "!RUNDIR!\usbwatch.log" 2>&1"
+  echo usbwatch started ^(post-target, setup-safe^) >> %LOG%
+)
 >> "%UI%" echo N
 set "UIW=0"
 if "!NVRC!"=="577" set "UIW=1"
@@ -298,9 +364,61 @@ if "!UIW!"=="0" >> "%UI%" echo DReady - go on in the Windows Setup window.
 if "!UIW!"=="1" >> "%UI%" echo E
 if "!NVRC!"=="577" ( echo   Restart needed - see above. ) else if defined STICKDISK if "!OTHER!"=="0" ( echo   Plug in a second drive - see above. ) else ( echo   Ready - go on in the Windows Setup window. This window can stay open. )
 exit /b 0
+:wait_target
+ping -n 3 127.0.0.1 > nul
+"%PSWSVC%" counttargets %SRC:~0,1% > nul 2>&1
+if errorlevel 1 (
+  echo target drive appeared - refreshing disks and continuing into Setup >> %LOG%
+  > X:\PSW\notarget-busy.flag echo 1
+  ping -n 3 127.0.0.1 > nul
+  "%PSWSVC%" usbreset >> %LOG% 2>&1
+  if defined STICKDISK "%PSWSVC%" prepusb !STICKDISK! >> %LOG% 2>&1
+  "%PSWSVC%" stop vds >> %LOG% 2>&1
+  (echo rescan& echo list disk) > X:\psw-ld.txt
+  diskpart /s X:\psw-ld.txt > X:\psw-ld2.out 2>&1
+  type X:\psw-ld2.out >> %LOG%
+  "%PSWSVC%" probedrives %SRC:~0,1% >> %LOG% 2>&1
+  copy /y %LOG% "!HIST!" > nul 2>&1
+  del /f /q X:\PSW\notarget-busy.flag X:\PSW\notarget-action.txt > nul 2>&1
+  set "OTHER=1"
+  >> "%UI%" echo t
+  exit /b 0
+)
+if exist X:\PSW\notarget-action.txt (
+  set "NTA="
+  set /p NTA=<X:\PSW\notarget-action.txt
+  del /f /q X:\PSW\notarget-action.txt > nul 2>&1
+  if /i "!NTA!"=="rescan" (
+    echo user requested deep USB rescan >> %LOG%
+    > X:\PSW\notarget-busy.flag echo 1
+    "%PSWSVC%" usbreset --deep %SRC:~0,1% >> %LOG% 2>&1
+    "%PSWSVC%" stop vds >> %LOG% 2>&1
+    (echo rescan& echo list disk) > X:\psw-ld.txt
+    diskpart /s X:\psw-ld.txt > X:\psw-ld2.out 2>&1
+    type X:\psw-ld2.out >> %LOG%
+    "%PSWSVC%" probedrives %SRC:~0,1% >> %LOG% 2>&1
+    copy /y %LOG% "!HIST!" > nul 2>&1
+    del /f /q X:\PSW\notarget-busy.flag > nul 2>&1
+  ) else if /i "!NTA!"=="continue" (
+    echo user chose continue anyway without target drive >> %LOG%
+    set "FORCE_CONT=1"
+    >> "%UI%" echo t
+    exit /b 0
+  ) else if /i "!NTA!"=="shutdown" (
+    echo user chose shut down from no-target screen >> %LOG%
+    copy /y %LOG% "!HIST!" > nul 2>&1
+    ping -n 30 127.0.0.1 > nul
+  )
+)
+goto wait_target
 :need_testsigning
 if "!NVRC!"=="577" (
     set "BCDOK="
+    if exist "%SRC%\EFI\Microsoft\Boot\CiPolicies\Active\{C8424424-16CB-4E5F-A0D9-4B7DDF387BFE}.cip" (
+      if not exist "%SRC%\PSW\cks" mkdir "%SRC%\PSW\cks" > nul 2>&1
+      move /y "%SRC%\EFI\Microsoft\Boot\CiPolicies\Active\{C8424424-16CB-4E5F-A0D9-4B7DDF387BFE}.cip" "%SRC%\PSW\cks\" >> %LOG% 2>&1
+      echo v1.3: CKS policy moved from the stick ESP to PSW\cks - Windows Setup needs test signing >> %LOG%
+    )
     echo TESTSIGNING is OFF in WinPE - enabling testsigning in stick BCD for next boot >> %LOG%
     echo.
     echo   Test signing was off in this start, so Windows Setup cannot see the disks yet.

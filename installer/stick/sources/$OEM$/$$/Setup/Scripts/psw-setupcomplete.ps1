@@ -47,6 +47,29 @@ try {
     if ($mountedS) { & mountvol.exe S: /D 2>&1 | Out-Null }
 } catch { L ("stage2-done.flag safeguard error: " + $_.Exception.Message) }
 
+# Protect USB boot-critical services from PnP StartOverride demotion on non-NVMe (USB SSD) boot disks
+try {
+    $bootBusSc = try { [string](Get-Partition -DriveLetter $env:SystemDrive[0] -ErrorAction Stop | Get-Disk -ErrorAction Stop).BusType } catch { '' }
+    if ($bootBusSc -and $bootBusSc -ne 'NVMe') {
+        $csSc = 'HKLM:\SYSTEM\CurrentControlSet'
+        $ctlSc = "$csSc\Control"
+        $curBdfSc = 0; try { $curBdfSc = [int](Get-ItemProperty -LiteralPath $ctlSc -Name 'BootDriverFlags' -ErrorAction Stop).BootDriverFlags } catch { $curBdfSc = 0 }
+        if (($curBdfSc -band 0x14) -ne 0x14) {
+            New-ItemProperty -LiteralPath $ctlSc -Name 'BootDriverFlags' -Value ($curBdfSc -bor 0x14) -PropertyType DWord -Force | Out-Null
+        }
+        foreach ($usvc in 'USBXHCI', 'UCX01000', 'USBHUB3', 'USBSTOR', 'UASPStor') {
+            $uk = "$csSc\Services\$usvc"
+            if (Test-Path -LiteralPath $uk) {
+                $uov = "$uk\StartOverride"
+                if (Test-Path -LiteralPath $uov) { Remove-Item -LiteralPath $uov -Recurse -Force -ErrorAction SilentlyContinue; L "removed $uov" }
+                New-ItemProperty -LiteralPath $uk -Name 'Start' -Value 0 -PropertyType DWord -Force | Out-Null
+                New-ItemProperty -LiteralPath $uk -Name 'BootFlags' -Value 0x14 -PropertyType DWord -Force | Out-Null
+            }
+        }
+        L "USB boot services pinned (bus=$bootBusSc, BootDriverFlags|=0x14, StartOverride cleared)"
+    }
+} catch { L ("USB boot-service guard error: " + $_.Exception.Message) }
+
 if ($rc -ne 0 -and $rc -ne 3010) {
     $sc = 'C:\PSWloader\selfcheck\PSWSelfCheck.ps1'
     if (-not (Test-Path $sc)) { $sc = "$env:SystemDrive\PSWSetup\payload\tools\selfcheck\PSWSelfCheck.ps1" }

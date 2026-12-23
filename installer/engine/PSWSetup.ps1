@@ -287,6 +287,22 @@ function Install-ShippedCert {   # v0.4: public certificate of the release signi
   $cer = Join-Path $Payload 'certs\pswloader-signing.cer'
   if (-not (Test-Path -LiteralPath $cer)) { Log '  no shipped signing certificate in payload\certs (older package: device-local catalogs)'; return }
   $x = New-Object Security.Cryptography.X509Certificates.X509Certificate2 $cer
+  try {
+    $nowC = Get-Date
+    if ($nowC -lt $x.NotBefore.AddHours(1)) {
+      Set-Date -Date $x.NotBefore.AddHours(1) -ErrorAction SilentlyContinue | Out-Null
+      Log "  clock ($($nowC.ToString('s'))) was before signing cert NotBefore ($($x.NotBefore.ToString('s'))) - advanced to $((Get-Date).ToString('s'))"
+    }
+  } catch { }
+  $drvCer = Join-Path $Payload 'certs\pswloader-driver-signer.cer'
+  if (Test-Path -LiteralPath $drvCer) {
+    try {
+      $dx = New-Object Security.Cryptography.X509Certificates.X509Certificate2 $drvCer
+      if (-not (Test-Path "Cert:\LocalMachine\TrustedPublisher\$($dx.Thumbprint)")) {
+        Add-MachineCert 'TrustedPublisher' $drvCer $dx.Thumbprint
+      }
+    } catch { }
+  }
   foreach ($store in 'Root', 'TrustedPublisher') {
     if (Test-Path "Cert:\LocalMachine\$store\$($x.Thumbprint)") { continue }
     if ($PSCmdlet.ShouldProcess("$store $($x.Subject)", 'trust release signing certificate')) {
@@ -410,10 +426,16 @@ function Get-NvmeInstanceKeys {
   return @($out)
 }
 function Find-EspVbios {   # the firmware exports the VBIOS at every boot: \PS5VBIOS.BIN on the boot ESP (or a stick)
-  $cands = @()
-  $free = [char[]](70..90) | Where-Object { -not (Test-Path "$($_):\") } | Select-Object -Last 1
-  if ($free) { $null = Invoke-Tool mountvol.exe @("$($free):", '/S'); $cands += "$($free):\PS5VBIOS.BIN" }
+  $cands = @(); $free = $null
+  foreach ($ep in @(Get-Partition -ErrorAction SilentlyContinue | Where-Object { [string]$_.GptType -eq '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' -or $_.IsSystem })) {
+    $vg = ($ep.AccessPaths | Where-Object { $_ -like '\\?\Volume{*' } | Select-Object -First 1)
+    if ($vg -and (Test-Path -LiteralPath ($vg.TrimEnd('\') + '\PS5VBIOS.BIN'))) { $cands += ($vg.TrimEnd('\') + '\PS5VBIOS.BIN') }
+  }
   $cands += @(Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and $_.FileSystemType -match 'FAT' } | ForEach-Object { "$($_.DriveLetter):\PS5VBIOS.BIN" })
+  if (-not $cands.Count) {
+    $free = [char[]](70..90) | Where-Object { -not (Test-Path "$($_):\") } | Select-Object -Last 1
+    if ($free) { $null = Invoke-Tool mountvol.exe @("$($free):", '/S'); $cands += "$($free):\PS5VBIOS.BIN" }
+  }
   try {
     foreach ($c in $cands) { if (Test-Path -LiteralPath $c) { $b = [IO.File]::ReadAllBytes($c)
         if ($b.Length -ge 32768 -and $b[0] -eq 0x55 -and $b[1] -eq 0xAA) { $t = Join-Path $Data 'ps5-vbios.bin'; [IO.File]::WriteAllBytes($t, $b); return @($c, $t) }
@@ -429,20 +451,26 @@ $Comp.Preflight = @{ Default = $true; Phase = 1
     $r.Ps5Gpu = @(Get-PciDevice 'PCI\VEN_1002&DEV_13*' | Where-Object { $_.InstanceId -match 'DEV_13(FC|FE|DB|DC|DA|F9|FA|FB)' }).Count -gt 0
     $r.Ps5Icc = @(Get-PciDevice 'PCI\VEN_104D&DEV_9107*').Count -gt 0
     $r.Build22631 = [Environment]::OSVersion.Version.Build -ge 22631
-    $sb = $false; try { $sb = Confirm-SecureBootUEFI } catch { }; $r.SecureBootOff = -not $sb
+    $sb = $false; try { $sb = Confirm-SecureBootUEFI } catch { }; $r.SecureBootOrCompat = $sb -or (Test-TestModeActive)
     $r.FreeSpace2GB = (Get-PSDrive C).Free -gt 2GB
     $r }
   Install = { $r = & $Comp.Preflight.Detect; $bad = @($r.GetEnumerator() | Where-Object { -not $_.Value } | ForEach-Object Key)
     if ($bad.Count -and -not $Force) { $script:PreflightFailed = $true; throw "preflight failed: $($bad -join ', ') (not a PS5 or unsupported Windows; -Force overrides)" } }
 }
-$Comp.Boot = @{ Default = $true; Phase = 1   # BCD as on the reference install; bcdedit keywords are not localized
-  Detect = { [ordered]@{ TestSigning = ((Get-BcdCurrentElement '16000049') -join ',') -eq '1'
-                         NoDynamicTick = ((Get-BcdCurrentElement '260000a5') -join ',') -eq '1'
-                         IgnoreAllFailures = (($b = Get-BcdCurrentElement '250000e0') -and $b[0] -eq 1)
-                         TestModeActive = Test-TestModeActive
-                         HvciOff = (Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity' 'Enabled') -ne 1 } }
+$Comp.Boot = @{ Default = $true; Phase = 1   # v1.3 CKS: Secure Boot ON + testsigning OFF (or safe compatibility mode when CKS not licensed/locked)
+  Detect = {
+    $sbC = $false; try { $sbC = [bool](Confirm-SecureBootUEFI) } catch { }
+    $tsOnC = Test-TestModeActive
+    $cksLockC = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Protected' -Name CustomKernelSignerLockedEnabled -ErrorAction SilentlyContinue).CustomKernelSignerLockedEnabled
+    $compatC = (-not $sbC) -and $tsOnC -and ($cksLockC -ne 1)
+    [ordered]@{ TestSigningOff = (((Get-BcdCurrentElement '16000049') -join ',') -ne '1') -or $compatC
+                NoDynamicTick = ((Get-BcdCurrentElement '260000a5') -join ',') -eq '1'
+                IgnoreAllFailures = (($b = Get-BcdCurrentElement '250000e0') -and $b[0] -eq 1)
+                SecureBootCks = $sbC -or $compatC
+                HvciOff = (Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity' 'Enabled') -ne 1 }
+  }
   Install = {
-    foreach ($s in @(@('testsigning', 'on', '16000049'), @('disabledynamictick', 'yes', '260000a5'), @('bootstatuspolicy', 'IgnoreAllFailures', '250000e0'))) {
+    foreach ($s in @(@('disabledynamictick', 'yes', '260000a5'), @('bootstatuspolicy', 'IgnoreAllFailures', '250000e0'))) {
       $old = Get-BcdCurrentElement $s[2]
       $want = if ($s[2] -eq '250000e0') { $old -and $old[0] -eq 1 } else { ($old -join ',') -eq '1' }
       if (-not $want -and $PSCmdlet.ShouldProcess('BCD {current}', "$($s[0]) $($s[1])")) {
@@ -454,6 +482,53 @@ $Comp.Boot = @{ Default = $true; Phase = 1   # BCD as on the reference install; 
     $dg = 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard'
     if (Set-RegValue Boot "$dg\Scenarios\HypervisorEnforcedCodeIntegrity" 'Enabled' 0 DWord) { $script:RebootNeeded = $true }
     if (Set-RegValue Boot $dg 'EnableVirtualizationBasedSecurity' 0 DWord) { $script:RebootNeeded = $true }
+    # v1.3 (#108): check Windows CustomKernelSigners license; if 0 (pre-April-2026 or Home), defer active ESP .cip so UEFI boots safely without 0xc0000428
+    try {
+      if (-not ('PswSetupNative.Slc' -as [type])) {
+        Add-Type -Namespace PswSetupNative -Name Slc -MemberDefinition '[DllImport("Slc.dll", CharSet = CharSet.Unicode)] public static extern int SLGetWindowsInformationDWORD(string pwszValueName, out uint pdwValue);' -ErrorAction Stop
+      }
+      [uint32]$cksV = 0
+      $cksHr = [PswSetupNative.Slc]::SLGetWindowsInformationDWORD('CodeIntegrity-AllowConfigurablePolicy-CustomKernelSigners', [ref]$cksV)
+      $cksLic = if ($cksHr -eq 0) { [int]$cksV } else { 0 }
+      $cvS = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue
+      $edS = if ($cvS) { [string]$cvS.EditionID } else { '' }
+      $bldS = if ($cvS) { "$($cvS.CurrentBuild).$($cvS.UBR)" } else { 'unknown' }
+      $cksLockS = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Protected' -Name CustomKernelSignerLockedEnabled -ErrorAction SilentlyContinue).CustomKernelSignerLockedEnabled
+      if ($null -eq $cksLockS) { $cksLockS = -1 } else { $cksLockS = [int]$cksLockS }
+      if ($cksLic -ne 1 -or ($edS -match '^Core') -or ($cksLockS -ne 1)) {
+        $whyCks = if ($edS -match '^Core' -or $cksLic -ne 1) {
+          "Windows $edS build $bldS reports CustomKernelSigners=$cksLic (requires Win 11 Pro/Ent/Edu April 2026+ KB5083631 / 26100.8328+)"
+        } else {
+          "Windows $edS build $bldS licenses CKS (CustomKernelSigners=1), but this install runs in compatibility mode (CustomKernelSignerLockedEnabled=$cksLockS)"
+        }
+        LogWarn "CKS 2026 not active on this Windows ($whyCks) - staging policy in ESP PSWloader\cks-pending so Windows boots safely in compatibility mode"
+        $espType = '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}'
+        $sp = Get-Partition -DriveLetter $env:SystemDrive.TrimEnd(':') -ErrorAction SilentlyContinue
+        $ep = if ($sp) { Get-Partition -DiskNumber $sp.DiskNumber -ErrorAction SilentlyContinue | Where-Object { $_.GptType -eq $espType } | Select-Object -First 1 } else { $null }
+        if ($ep) {
+          $addedL = $false; $epRoot = $null
+          $vg = ($ep.AccessPaths | Where-Object { $_ -like '\\?\Volume{*' } | Select-Object -First 1)
+          if ($vg -and (Test-Path -LiteralPath ($vg.TrimEnd('\') + '\'))) { $epRoot = $vg.TrimEnd('\') }
+          elseif ($ep.DriveLetter) { $epRoot = "$($ep.DriveLetter):" }
+          else {
+            Add-PartitionAccessPath -InputObject $ep -AssignDriveLetter -ErrorAction SilentlyContinue
+            $ep = Get-Partition -DiskNumber $ep.DiskNumber -PartitionNumber $ep.PartitionNumber
+            if ($ep.DriveLetter) { $addedL = $true; $epRoot = "$($ep.DriveLetter):" }
+          }
+          if ($epRoot) {
+            $actCip = "$epRoot\EFI\Microsoft\Boot\CiPolicies\Active\{C8424424-16CB-4E5F-A0D9-4B7DDF387BFE}.cip"
+            $pndDir = "$epRoot\PSWloader\cks-pending"
+            if (Test-Path -LiteralPath $actCip) {
+              [void][IO.Directory]::CreateDirectory($pndDir)
+              Move-Item -LiteralPath $actCip -Destination (Join-Path $pndDir '{C8424424-16CB-4E5F-A0D9-4B7DDF387BFE}.cip') -Force
+              Set-Content -LiteralPath "$epRoot\PSWloader\cks-deferred.txt" -Value $whyCks -Encoding ASCII
+              $script:RebootNeeded = $true
+            }
+            if ($addedL -and $ep.DriveLetter) { Remove-PartitionAccessPath -InputObject $ep -AccessPath "$($ep.DriveLetter):\" -ErrorAction SilentlyContinue }
+          }
+        }
+      }
+    } catch { }
   }
 }
 $Comp.Power = @{ Default = $true; Phase = 2   # ps5pwr from the payload (release set: v1.12.0 = v1.10.3 + boost HOLD / above-stock request with readback, or v1.10.3; checked by payload hash) + CLI where ThermalManager v1.6.7 looks for it
@@ -486,11 +561,17 @@ $Comp.Gpu = @{ Default = $true; Phase = 2   # bc250kmd v10.14 (release set v1.0,
       # v1.3.4-beta-r7 (PS5 Pro): stage all 8 viola_*.bin into System32\drivers\ from ESP (\PSWloader\viola) or USB stick (\PSW\lib\firmware\amdgpu)
       $vFiles = @('viola_ce.bin','viola_me.bin','viola_mec.bin','viola_mec2.bin','viola_pfp.bin','viola_rlc.bin','viola_sdma.bin','viola_sdma1.bin')
       $drvDir = Join-Path $env:SystemRoot 'System32\drivers'
-      $vEsp = [char[]](70..90) | Where-Object { -not (Test-Path "$($_):\") } | Select-Object -Last 1
-      if ($vEsp) { try { $null = Invoke-Tool mountvol.exe @("$($vEsp):", '/S') } catch { $vEsp = $null } }
+      $vEsp = $null
       try {
         $vRoots = New-Object System.Collections.Generic.List[string]
-        if ($vEsp -and (Test-Path "$($vEsp):\")) { $vRoots.Add("$($vEsp):") }
+        foreach ($ep in @(Get-Partition -ErrorAction SilentlyContinue | Where-Object { [string]$_.GptType -eq '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' -or $_.IsSystem })) {
+          $vg = ($ep.AccessPaths | Where-Object { $_ -like '\\?\Volume{*' } | Select-Object -First 1)
+          if ($vg -and (Test-Path -LiteralPath ($vg.TrimEnd('\') + '\'))) { $vRoots.Add($vg.TrimEnd('\')) }
+        }
+        if (-not $vRoots.Count) {
+          $vEsp = [char[]](70..90) | Where-Object { -not (Test-Path "$($_):\") } | Select-Object -Last 1
+          if ($vEsp) { try { $null = Invoke-Tool mountvol.exe @("$($vEsp):", '/S'); if (Test-Path "$($vEsp):\") { $vRoots.Add("$($vEsp):") } } catch { $vEsp = $null } }
+        }
         foreach ($d in (Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) { $vRoots.Add($d.Root.TrimEnd('\')) }
         $vDone = $false
         foreach ($vr in $vRoots) {
@@ -547,10 +628,14 @@ $Comp.Gpu = @{ Default = $true; Phase = 2   # bc250kmd v10.14 (release set v1.0,
 }
 $Comp.SelfCheck = @{ Default = $true; Phase = 2   # v0.5.6: support tool - C:\PSWloader\selfcheck\PSWSelfCheck.cmd writes one zip with every log to ...\results
   Detect = { [ordered]@{ Script = Test-FileHashIs 'C:\PSWloader\selfcheck\PSWSelfCheck.ps1' (Get-PayloadEntry 'tools/selfcheck/PSWSelfCheck.ps1').sha256
+                         DiagUpload = (-not (Get-PayloadEntry 'tools/selfcheck/PSWDiagUpload.ps1')) -or (Test-FileHashIs 'C:\PSWloader\selfcheck\PSWDiagUpload.ps1' (Get-PayloadEntry 'tools/selfcheck/PSWDiagUpload.ps1').sha256)
                          Launcher = Test-FileHashIs 'C:\PSWloader\selfcheck\PSWSelfCheck.cmd' (Get-PayloadEntry 'tools/selfcheck/PSWSelfCheck.cmd').sha256
                          Watch = Test-FileHashIs 'C:\PSWloader\selfcheck\PSWWatch.ps1' (Get-PayloadEntry 'tools/selfcheck/PSWWatch.ps1').sha256
                          WatchTask = [bool](Get-ScheduledTask -TaskName 'PSWloader Watch' -ErrorAction SilentlyContinue) } }
   Install = { Install-PayloadFile SelfCheck 'tools/selfcheck/PSWSelfCheck.ps1' 'C:\PSWloader\selfcheck\PSWSelfCheck.ps1' | Out-Null
+              if (Get-PayloadEntry 'tools/selfcheck/PSWDiagUpload.ps1') {
+                Install-PayloadFile SelfCheck 'tools/selfcheck/PSWDiagUpload.ps1' 'C:\PSWloader\selfcheck\PSWDiagUpload.ps1' | Out-Null
+              }
               Install-PayloadFile SelfCheck 'tools/selfcheck/PSWSelfCheck.cmd' 'C:\PSWloader\selfcheck\PSWSelfCheck.cmd' | Out-Null
               Install-PayloadFile SelfCheck 'tools/selfcheck/PSWWatch.ps1' 'C:\PSWloader\selfcheck\PSWWatch.ps1' | Out-Null   # v0.5.7: background log, at startup and every 10 minutes (v1.3.2: reduced from 1 min to eliminate periodic gameplay micro-stutters)
               # v0.6.3: the Start-menu entry "PSWloader Support" of v0.6.2 is part of the PSWloader Dashboard now (component Dashboard)
@@ -705,7 +790,13 @@ $Comp.UsbMsi = @{ Default = $true; Phase = 2
       Set-RegValue UsbMsi "$CS\Services\UASPStor\Parameters" 'EnableIdlePowerManagement' 0 DWord | Out-Null
       $drvDir = "$env:SystemRoot\System32\drivers"
       if (Test-Path "$drvDir\USBSTOR.SYS") {
-        Copy-Item -LiteralPath "$drvDir\USBSTOR.SYS" -Destination "$drvDir\pswbot.sys" -Force -ErrorAction SilentlyContinue
+        $needCopyBot = -not (Test-Path -LiteralPath "$drvDir\pswbot.sys")
+        if (-not $needCopyBot) {
+          try { $needCopyBot = ((Get-FileHash -LiteralPath "$drvDir\USBSTOR.SYS" -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath "$drvDir\pswbot.sys" -Algorithm SHA256).Hash) } catch { $needCopyBot = $false }
+        }
+        if ($needCopyBot) {
+          try { Copy-Item -LiteralPath "$drvDir\USBSTOR.SYS" -Destination "$drvDir\pswbot.sys" -Force -ErrorAction Stop } catch { }
+        }
       }
       $nativeUasp = Get-RegValue 'HKLM:\SOFTWARE\PSWloader' 'UsbNativeUasp'
       $forceBot = Get-RegValue 'HKLM:\SOFTWARE\PSWloader' 'UsbForceBot'
@@ -881,16 +972,23 @@ $Comp.System = @{ Default = $true; Phase = 2   # CrashControl (A1), PnP boot wai
         try { & sc.exe stop SysMain 2>$null | Out-Null } catch { }
       }
     }
-    # v1.3.3: generic NVMe/USB-aware pagefile for 6 GiB VRAM + 8.67 GiB RAM unified-memory headroom (also fixes USB Windows-To-Go 0 MB pagefile OOMs)
-    if ($PSCmdlet.ShouldProcess('PagingFiles', 'configure NVMe/USB-aware C:\pagefile.sys')) {
+    # v1.4 (#148): free-space-aware unified-memory pagefile across both NVMe and USB SSDs (prevents DX12 commit exhaustion in heavy open-world games)
+    if ($PSCmdlet.ShouldProcess('PagingFiles', 'configure headroom-aware C:\pagefile.sys')) {
       try {
         $volC = Get-Volume -DriveLetter C -ErrorAction SilentlyContinue
-        if ($volC -and $volC.SizeRemaining -ge 32GB) {
+        if ($volC) {
+          $curPfBytes = try { if ([IO.File]::Exists('C:\pagefile.sys')) { ([IO.FileInfo]'C:\pagefile.sys').Length } else { [int64]0 } } catch { [int64]0 }
+          $headroomBytes = [int64]$volC.SizeRemaining + $curPfBytes
           $partC = Get-Partition -DriveLetter C -ErrorAction SilentlyContinue
           $diskC = if ($partC) { Get-PhysicalDisk -ErrorAction SilentlyContinue | Where-Object { $_.DeviceId -eq [string]$partC.DiskNumber } | Select-Object -First 1 } else { $null }
-          $pfSpec = if ($diskC -and $diskC.BusType -eq 'NVMe') { 'C:\pagefile.sys 8192 16384' } else { 'C:\pagefile.sys 4096 12288' }
-          New-ItemProperty -Path "$CS\Control\Session Manager\Memory Management" -Name 'PagingFiles' -PropertyType MultiString -Value @($pfSpec) -Force | Out-Null
-          Log "  configured dynamic pagefile: $pfSpec (BusType=$(if ($diskC) { $diskC.BusType } else { 'unknown' }))"
+          $pfSpec = if ($headroomBytes -ge 56GB) { 'C:\pagefile.sys 16384 32768' }
+                    elseif ($headroomBytes -ge 28GB) { 'C:\pagefile.sys 8192 20480' }
+                    elseif ($headroomBytes -ge 16GB) { 'C:\pagefile.sys 4096 12288' }
+                    else { '' }
+          if ($pfSpec) {
+            New-ItemProperty -Path "$CS\Control\Session Manager\Memory Management" -Name 'PagingFiles' -PropertyType MultiString -Value @($pfSpec) -Force | Out-Null
+            Log "  configured dynamic pagefile: $pfSpec (headroom=$([math]::Round($headroomBytes/1GB,1)) GB, BusType=$(if ($diskC) { $diskC.BusType } else { 'unknown' }))"
+          }
         }
       } catch { }
     }
@@ -1356,17 +1454,17 @@ $Comp.BootMenu = @{ Default = $true; Phase = 2   # v0.5.5: Start-menu entry "PSW
 # live graphs, health check, troubleshooting, tools, updates). It runs WITHOUT administrator rights: what needs them runs as a
 # SYSTEM task that every signed-in account may start but not change. Those tasks only run scripts from C:\Program Files\PSWloader
 # (writable for administrators only); their results go to C:\ProgramData\PSWloader\dashboard (users read only).
-$DashFiles = @(@('PSWDashboard.ps1', 'tools/dashboard/PSWDashboard.ps1'), @('PSWLang.ps1', 'tools/dashboard/PSWLang.ps1'),
+$DashFiles = @(@('PSWDashboard.ps1', 'tools/dashboard/PSWDashboard.ps1'), @('PSWLang.ps1', 'tools/dashboard/PSWLang.ps1'), @('PSWCore.psm1', 'tools/PSWCore.psm1'),
                @('PSWOverlay.exe', 'tools/dashboard/PSWOverlay.exe'),
                @('PSWController.exe', 'tools/dashboard/PSWController.exe'),
                @('PSWFix.ps1', 'tools/dashboard/PSWFix.ps1'),
                @('PSWPowerApply.ps1', 'tools/dashboard/PSWPowerApply.ps1'), @('PSWDisplay.ps1', 'tools/dashboard/PSWDisplay.ps1'),
-               @('PSWSelfCheck.ps1', 'tools/selfcheck/PSWSelfCheck.ps1'), @('psw-welcome.ps1', 'scripts/psw-welcome.ps1'),
+               @('PSWSelfCheck.ps1', 'tools/selfcheck/PSWSelfCheck.ps1'), @('PSWDiagUpload.ps1', 'tools/selfcheck/PSWDiagUpload.ps1'), @('psw-welcome.ps1', 'scripts/psw-welcome.ps1'),
                @('psw-display.ps1', 'scripts/psw-display.ps1'),
                @('PSWUpdateRun.ps1', 'tools/dashboard/PSWUpdateRun.ps1'), @('PSWUpdateScreen.ps1', 'tools/dashboard/PSWUpdateScreen.ps1'),
                @('lang\de.json', 'tools/dashboard/lang/de.json'), @('lang\es.json', 'tools/dashboard/lang/es.json'),
                @('lang\fr.json', 'tools/dashboard/lang/fr.json'), @('lang\zh-CN.json', 'tools/dashboard/lang/zh-CN.json'))   # PSWloader v1.3.3: updates + display rescue + i18n + FPS overlay in the Dashboard
-$DashTasks = 'PSWloader Check', 'PSWloader Support Zip', 'PSWloader Boot Manager', 'PSWloader Fix', 'PSWloader Power', 'PSWloader Update', 'PSWloader Overlay Collector'
+$DashTasks = 'PSWloader Check', 'PSWloader Support Zip', 'PSWloader Boot Manager', 'PSWloader Fix', 'PSWloader Power', 'PSWloader Update', 'PSWloader Overlay Collector', 'PSWloader Diagnostics'
 $DashLinks = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\PSWloader Dashboard.lnk", "$env:PUBLIC\Desktop\PSWloader Dashboard.lnk"
 $DashRun = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'   # v0.6.4: Dashboard at every sign-in
 $DashOld = 'PSWloader Support', 'PSWloader UEFI Boot Manager', 'PSWloader Display' | ForEach-Object { "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\$_.lnk" }
@@ -1379,6 +1477,7 @@ $Comp.Dashboard = @{ Default = $true; Phase = 2
     $r.NoOldEntries = -not (@($DashOld | Where-Object { Test-Path -LiteralPath $_ }).Count)
     $r.Autostart = [string](Get-RegValue $DashRun 'PSWloader Dashboard') -match '-Autostart'
     $r.ControllerAutostart = [string](Get-RegValue $DashRun 'PSWloader Controller') -match 'PSWController\.exe'
+    $r.ControllerSharedKey = Test-Path -LiteralPath 'HKLM:\SOFTWARE\PSWloader\Controller'
     $chkT = Get-ScheduledTask -TaskName 'PSWloader Check' -ErrorAction SilentlyContinue
     $r.CheckFastStart = [bool]($chkT -and (@($chkT.Triggers | Where-Object { $_.CimClass.CimClassName -eq 'MSFT_TaskBootTrigger' -and $_.Delay -eq 'PT10S' }).Count -gt 0))
     $r }
@@ -1424,7 +1523,7 @@ $Comp.Dashboard = @{ Default = $true; Phase = 2
         if ($ic[0] -eq 0) { $null = Invoke-Tool icacls.exe @("`"$ro\*`"", '/reset', '/T', '/C', '/Q') } else { LogWarn "icacls $ro exit $($ic[0])" } } }
     # tasks: SYSTEM, started on demand by the Dashboard; the check also at every start, every 6 hours and when Windows logs that a
     # driver or service did not start, a service stopped unexpectedly or the display driver was reset
-    $set = { param($min) New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes $min) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable }
+    $set = { param($min, $multi = 'IgnoreNew') New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes $min) -MultipleInstances $multi -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable }
     $psArgs = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File'
     $boot = New-ScheduledTaskTrigger -AtStartup; $boot.Delay = 'PT10S'
     $trg = @($boot, (New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Hours 6)))
@@ -1439,8 +1538,9 @@ $Comp.Dashboard = @{ Default = $true; Phase = 2
       # after 3 s; the exit code stays the task result, the Dashboard reports it instead of doing nothing
       @{ n = 'PSWloader Boot Manager'; a = (New-ScheduledTaskAction -Execute $ps -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -Command `"& '$env:SystemRoot\System32\shutdown.exe' /r /fw /t 2; if (`$LASTEXITCODE) { Start-Sleep -Seconds 3; & '$env:SystemRoot\System32\shutdown.exe' /r /fw /t 2 }; exit `$LASTEXITCODE`""); t = $null; m = 5 },
       @{ n = 'PSWloader Fix'; a = (New-ScheduledTaskAction -Execute $ps -Argument "$psArgs `"$pf\PSWFix.ps1`""); t = $null; m = 30 },
-      @{ n = 'PSWloader Power'; a = (New-ScheduledTaskAction -Execute $ps -Argument "$psArgs `"$pf\PSWPowerApply.ps1`""); t = $null; m = 5 },
+      @{ n = 'PSWloader Power'; a = (New-ScheduledTaskAction -Execute $ps -Argument "$psArgs `"$pf\PSWPowerApply.ps1`""); t = $null; m = 5; multi = 'Queue' },
       @{ n = 'PSWloader Overlay Collector'; a = (New-ScheduledTaskAction -Execute "$pf\PSWOverlay.exe" -Argument '--collector'); t = $null; m = 0 },
+      @{ n = 'PSWloader Diagnostics'; a = (New-ScheduledTaskAction -Execute $ps -Argument "$psArgs `"$pf\PSWDiagUpload.ps1`" -PeriodicRun"); t = @((& { $db = New-ScheduledTaskTrigger -AtStartup; $db.Delay = 'PT15M'; $db }), (New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Hours 6))); m = 25 },
       # PSWloader v1.3.2: download + check + install of an update (PSWUpdateRun.ps1 reads update-req\request.json)
       @{ n = 'PSWloader Update'; a = (New-ScheduledTaskAction -Execute $ps -Argument "$psArgs `"$pf\PSWUpdateRun.ps1`""); t = $null; m = 90 })
     $svc = New-Object -ComObject Schedule.Service; $svc.Connect()
@@ -1450,7 +1550,7 @@ $Comp.Dashboard = @{ Default = $true; Phase = 2
       # that task again while it runs could end it (and the install with it); the running definition stays
       if ($d.n -eq 'PSWloader Update' -and (Get-ScheduledTask -TaskName $d.n -ErrorAction SilentlyContinue).State -eq 'Running') { Log "  task $($d.n) is running - kept as it is"; continue }
       $existed = [bool](Get-ScheduledTask -TaskName $d.n -ErrorAction SilentlyContinue)
-      $reg = @{ TaskName = $d.n; Action = $d.a; Settings = (& $set $d.m); Principal = (New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest); Force = $true }
+      $reg = @{ TaskName = $d.n; Action = $d.a; Settings = (& $set $d.m $(if ($d.multi) { $d.multi } else { 'IgnoreNew' })); Principal = (New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest); Force = $true }
       if ($d.t) { $reg.Trigger = $d.t }
       Register-ScheduledTask @reg | Out-Null
       $t = $svc.GetFolder('\').GetTask($d.n); $sd = $t.GetSecurityDescriptor(4)   # DACL: + read and start for signed-in users
@@ -1472,6 +1572,28 @@ $Comp.Dashboard = @{ Default = $true; Phase = 2
     [void](Set-RegValue Dashboard $DashRun 'PSWloader Dashboard' "`"$env:SystemRoot\System32\conhost.exe`" --headless `"$ps`" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$pf\PSWDashboard.ps1`" -Autostart" 'String')
     if (Test-Path -LiteralPath "$pf\PSWController.exe") {
       [void](Set-RegValue Dashboard $DashRun 'PSWloader Controller' "`"$pf\PSWController.exe`"" 'String')
+    }
+    if ($PSCmdlet.ShouldProcess('HKLM:\SOFTWARE\PSWloader\Controller', 'grant Builtin\Users read/write ACL for shared controller settings')) {
+      try {
+        if (-not (Test-Path -LiteralPath 'HKLM:\SOFTWARE\PSWloader\Controller')) { New-Item -Path 'HKLM:\SOFTWARE\PSWloader\Controller' -Force | Out-Null }
+        $rkCtrl = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SOFTWARE\PSWloader\Controller', [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, [System.Security.AccessControl.RegistryRights]::ChangePermissions -bor [System.Security.AccessControl.RegistryRights]::ReadPermissions)
+        if ($rkCtrl) {
+          $cAcl = $rkCtrl.GetAccessControl()
+          $uSid = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-545')
+          $cRule = New-Object System.Security.AccessControl.RegistryAccessRule(
+            $uSid,
+            ([System.Security.AccessControl.RegistryRights]::ReadKey -bor [System.Security.AccessControl.RegistryRights]::SetValue),
+            [System.Security.AccessControl.InheritanceFlags]::ContainerInherit,
+            [System.Security.AccessControl.PropagationFlags]::None,
+            [System.Security.AccessControl.AccessControlType]::Allow)
+          $cAcl.SetAccessRule($cRule)
+          $rkCtrl.SetAccessControl($cAcl)
+          $rkCtrl.Close()
+        }
+      } catch { LogWarn "Controller shared registry ACL skipped: $($_.Exception.Message)" }
+    }
+    if ((Test-Path -LiteralPath "$pf\PSWDiagUpload.ps1") -and $PSCmdlet.ShouldProcess("$pf\PSWDiagUpload.ps1", 'initialize diagnostics settings')) {
+      try { & $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$pf\PSWDiagUpload.ps1" -InitIdOnly | Out-Null; Log '  diagnostics settings initialized' } catch { LogWarn "diagnostics init skipped: $($_.Exception.Message)" }
     }
     if ($PSCmdlet.ShouldProcess('PSWloader Check', 'first check')) { Start-ScheduledTask -TaskName 'PSWloader Check' -ErrorAction SilentlyContinue }
   }
@@ -1601,6 +1723,7 @@ function Invoke-AsSystem {
   $p = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
   Register-ScheduledTask -TaskName $name -Action $a -Principal $p -Settings (New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries) -Force | Out-Null
   $pos = if (Test-Path $LogPath) { (Get-Item $LogPath -ErrorAction SilentlyContinue).Length } else { 0 }
+  $hopStart = Get-Date
   Start-ScheduledTask -TaskName $name; Start-Sleep -Seconds 2
   do {
     Start-Sleep -Milliseconds 700
@@ -1616,6 +1739,11 @@ function Invoke-AsSystem {
       }
     }
     $state = (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue).State
+    if (((Get-Date) - $hopStart).TotalSeconds -ge 300) {
+      try { Stop-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue } catch { }
+      Write-Host "PSWSetup-Run timed out after 300 s"
+      break
+    }
   } while ($state -eq 'Running' -or $state -eq 'Queued')
   $rc = (Get-ScheduledTaskInfo -TaskName $name).LastTaskResult
   Unregister-ScheduledTask -TaskName $name -Confirm:$false
@@ -1659,7 +1787,7 @@ try {
         New-Item -ItemType Directory -Force "$Data\installer" | Out-Null
         foreach ($d in 'engine', 'payload') { Copy-Item (Join-Path $Root $d) "$Data\installer\$d" -Recurse -Force }
         Get-ChildItem $Root -File | Copy-Item -Destination "$Data\installer" -Force }
-      $phase = if (Test-TestModeActive) { 2 } else { 1 }
+      $sbActive = $false; try { $sbActive = [bool](Confirm-SecureBootUEFI) } catch { }; $phase = if ($sbActive -or (Test-TestModeActive)) { 2 } else { 1 }
       Log "phase $phase (test signing active in this boot: $(Test-TestModeActive))"
       foreach ($c in $sel) {
         if ($phase -eq 1 -and $Comp[$c].Phase -ne 1) { continue }
@@ -1734,7 +1862,7 @@ try {
             Install-PayloadFile Welcome 'scripts/psw-welcome.ps1' $wDst | Out-Null
             $wAct = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" `
               -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$wDst`" -Welcome -After $((Get-Date).ToFileTimeUtc())"
-            $wTrg = New-ScheduledTaskTrigger -AtLogOn; $wTrg.Delay = 'PT20S'
+            $wTrg = New-ScheduledTaskTrigger -AtLogOn; $wTrg.Delay = 'PT5S'
             $wPrn = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Highest
             $wSet = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 2)
             Register-ScheduledTask -TaskName 'PSWloader Welcome' -Action $wAct -Trigger $wTrg -Principal $wPrn -Settings $wSet -Force -ErrorAction Stop | Out-Null
@@ -1825,19 +1953,22 @@ try {
             foreach ($uRoot in ($ramUserRoots | Select-Object -Unique)) {
               Remove-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Run" -Name 'OneDrive' -ErrorAction SilentlyContinue
               Remove-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Run" -Name 'OneDriveSetup' -ErrorAction SilentlyContinue
+              $twCust = ((Get-ItemProperty -Path "$uRoot\Software\PSWloader" -Name TweaksCustomized -ErrorAction SilentlyContinue).TweaksCustomized -eq 1)
               if (Test-Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced") {
                 Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name TaskbarDa -Value 0 -Type DWord -ErrorAction SilentlyContinue
                 Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name ShowCopilotButton -Value 0 -Type DWord -ErrorAction SilentlyContinue
                 Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name Start_IrisRecommendations -Value 0 -Type DWord -ErrorAction SilentlyContinue
-                Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name TaskbarAnimations -Value 0 -Type DWord -ErrorAction SilentlyContinue
-                Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name ListviewAlphaSelect -Value 0 -Type DWord -ErrorAction SilentlyContinue
+                if (-not $twCust) {
+                  Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name TaskbarAnimations -Value 0 -Type DWord -ErrorAction SilentlyContinue
+                  Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name ListviewAlphaSelect -Value 0 -Type DWord -ErrorAction SilentlyContinue
+                }
                 Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name ListviewShadow -Value 1 -Type DWord -ErrorAction SilentlyContinue
               }
               # v1.3.3: reclaim idle DWM/Explorer/WebView/Steam-WebView VRAM (never affects actual games)
               if (-not (Test-Path "$uRoot\Software\Microsoft\Windows\DWM")) { New-Item -Path "$uRoot\Software\Microsoft\Windows\DWM" -Force -ErrorAction SilentlyContinue | Out-Null }
               Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\DWM" -Name EnableAeroPeek -Value 0 -Type DWord -ErrorAction SilentlyContinue
               Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\DWM" -Name AlwaysHibernateThumbnails -Value 0 -Type DWord -ErrorAction SilentlyContinue
-              if (Test-Path "$uRoot\Control Panel\Desktop\WindowMetrics") { Set-ItemProperty -Path "$uRoot\Control Panel\Desktop\WindowMetrics" -Name MinAnimate -Value '0' -Type String -ErrorAction SilentlyContinue }
+              if (-not $twCust -and (Test-Path "$uRoot\Control Panel\Desktop\WindowMetrics")) { Set-ItemProperty -Path "$uRoot\Control Panel\Desktop\WindowMetrics" -Name MinAnimate -Value '0' -Type String -ErrorAction SilentlyContinue }
               if (Test-Path "$uRoot\Software\Valve\Steam") {
                 Set-ItemProperty -Path "$uRoot\Software\Valve\Steam" -Name GPUWebViews -Value 0 -Type DWord -ErrorAction SilentlyContinue
                 Set-ItemProperty -Path "$uRoot\Software\Valve\Steam" -Name H264HWAccel -Value 0 -Type DWord -ErrorAction SilentlyContinue

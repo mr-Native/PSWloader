@@ -1455,7 +1455,7 @@ index b6e1372..17770f4 100644
 +++ b/source/main.c
 @@ -1,7 +1,20 @@
 +#ifndef PSW_RELEASE_DATE
-+#define PSW_RELEASE_DATE "2026-12-20"
++#define PSW_RELEASE_DATE "2026-12-23"
 +#endif
 +#include <stdio.h>   /* v1.2: snprintf in report_previous_start */
 +#include <ctype.h>
@@ -1675,7 +1675,7 @@ index b6e1372..17770f4 100644
 +    stage_bluetooth_pairings_ram(dmap);
 +  /* v1.3 (2026-11-28): PS5 Pro (Viola) full support (4 GiB default VRAM carve-out, UEFI + bc250kmd 13DA/13DC). */
 +  if (get_kit_type() == KIT_RETAIL_PRO)
-+    psw_log("PS5 Pro (Viola) detected - full v1.3 support enabled\n");
++    psw_log("PS5 Pro (Viola) detected - full v1.4 support enabled\n");
    if (fetch_linux(&linux_i)) {
 -    notify("Something went wrong while installing linux files.\n");
 +    rescue_log("FATAL: fetch_linux() failed while staging firmware files");

@@ -180,7 +180,7 @@ if PREVIEW:
     d = ImageDraw.Draw(img)
     f_ver = ImageFont.truetype(FONT_REG, 24)
     f_key = ImageFont.truetype(FONT_REG, 24)
-    d.text((W // 2, ly + lockup.height + 16), os.environ.get("RELEASE_VERSION", "v1.4-beta-r7"), font=f_ver, fill=(0xB6, 0xC2, 0xD4), anchor="mm")
+    d.text((W // 2, ly + lockup.height + 16), os.environ.get("RELEASE_VERSION", "v1.4"), font=f_ver, fill=(0xB6, 0xC2, 0xD4), anchor="mm")
     bw, bh = 380, 5
     bx, by = (W - bw) // 2, ly + lockup.height + 54
     d.rounded_rectangle((bx, by, bx + bw, by + bh), radius=3, fill=(0x1F, 0x28, 0x38))

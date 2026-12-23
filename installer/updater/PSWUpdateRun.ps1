@@ -224,7 +224,7 @@ try {
     $lr = try { [string](Get-Content -LiteralPath "$SetupDir\Update\last-result.txt" -Raw -ErrorAction Stop).Trim() } catch { '' }
     $status = ($lr -split '\|')[0]
     if (-not $status) { $status = if ($code -eq 0) { 'OK' } elseif ($code -eq 3) { 'BLOCKED' } else { 'FAIL' } }
-    $warn = @(try { Get-Content -LiteralPath "$SetupDir\Update\last-warnings.txt" -Encoding UTF8 -ErrorAction Stop | Where-Object { $_ } } catch { })
+    $warn = @(try { Get-Content -LiteralPath "$SetupDir\Update\last-warnings.txt" -Encoding UTF8 -ErrorAction Stop | ForEach-Object { [string]$_ } | Where-Object { $_ } } catch { })
     $res = [ordered]@{ version = $tag; previous = $prev; status = $status; exit = $code; payloadChanged = [bool]$pv.payloadChanged; elfRequiredRev = [string]$pv.elfRequiredRev; warnings = $warn; log = ($lr -split '\|')[2]; at = (Get-Date).ToString('o') }
     ($res | ConvertTo-Json -Depth 3) | Set-Content -LiteralPath $ResultFile -Encoding UTF8
     Log "PSWUpdate exit $code ($status)"

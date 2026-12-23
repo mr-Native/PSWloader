@@ -21,12 +21,13 @@ typedef char ps5_fc_size_check[sizeof(autoservo_param_sancarlo) == PS5_FC_SERVO_
 #define BOARD_D_EIGER_DENALI_1 0x3002040101000400ull
 #define BOARD_D_EIGER_DENALI_2 0x3002040101000500ull
 
-/* v1.36.19: whisper-quiet GameOS-like smooth fan curve ("Default") with smoothed 88..94 C ramp.
- * 10% up to 72 C, 14% at 79 C, 20% at 84 C, 28% at 88 C, 38% at 91 C, 55% at 94 C, 100% at 97 C;
+/* v1.36.20: whisper-quiet GameOS-like fan curve below 84 C ("Default") with stronger 88..96 C thermal ceiling
+ * to hold 2219 MHz sustained without throttling (baseline hit 94.5-99.7 C / 2083 MHz at 38%@91 C).
+ * 10% up to 72 C, 14% at 79 C, 20% at 84 C, 42% at 88 C, 68% at 91 C, 88% at 93 C, 100% at 96 C;
  * paired with +3/-3(-5) slew, 5 s / 6 s hold timers, and 93.5 C fast-EMA threshold. */
 static const struct ps5_fc_curve curve_default = {
-    { 55000, 72000, 79000, 84000, 88000, 91000, 94000, 97000 },
-    { 26,    26,    36,    51,    71,    97,    140,   255 },   /* 10, 10, 14, 20, 28, 38, 55, 100 % */
+    { 55000, 72000, 79000, 84000, 88000, 91000, 93000, 96000 },
+    { 26,    26,    36,    51,    107,   173,   224,   255 },   /* 10, 10, 14, 20, 42, 68, 88, 100 % */
     45000,
 };
 static const struct { unsigned offset, value; } quiet_servo[] = {

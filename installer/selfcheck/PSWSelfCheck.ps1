@@ -1,10 +1,12 @@
-<#
+﻿<#
 PSWSelfCheck.ps1 v1.15.4 (v1.15.4: the registry keys of every USB 3 host controller (MSI limit, CPU affinity); v1.15.3: the graphics driver's start logs in full - every start record of the driver (dev\kmd-startrecord-*.txt, params-bc250kmd.txt cuts them to "...") and its log ring files Logs\ring-*.log (dev\kmd-ring), which hold the early lines such as why a PS5 Pro did not load the Viola firmware; v1.15.2: HDMI sound - a display without speakers is no finding any more, only real faults of the HDMI audio path are; v1.15.1: the drive read/write test gets its random seed again - the assignment sat inside a comment; v1.15: PS5 Pro GPU check - Viola firmware and 60 compute units; v1.14: dedicated HDMI audio check (controller, codec, graphics driver audio start, HDMI output, audio services); v1.13: Free space and Network carry fix keys for troubleshooting (freespace, network), no "Troubleshooting does ..." sentences in the findings; v1.12: -ChecksOnly reports each finished check to dashboard\check-progress.txt; v1.11: checks.json carries the drive read/write results for the Dashboard, Network check names Wi-Fi/Ethernet; v1.10: read/write check of every drive; v1.7: -ChecksOnly [-ResultFile] for the PSWloader Dashboard; v1.6: console identity, ps5pwr live log, driver parameters, start history, summary.json, anonymized zip; v1.5: -Gui - window in the PSWloader look with progress, then Open folder / Open an issue on GitHub; Start menu "PSWloader Support"; v1.4: NVMe of any vendor; v1.3: SetupComplete and specialize logs; v1.2: memory integrity / VBS state in the summary) - collects everything support needs into one zip.
 Writes C:\PSWloader\selfcheck\results\PSW-selfcheck-<yyyy-MM-dd_HH-mm-ss>.zip and opens the folder.
 Read-only on the system; the only change is a temporary drive letter for the EFI system partition (removed again).
 Run as administrator (PSWSelfCheck.cmd does that).
 #>
-param([switch]$NoExplorer, [switch]$Gui, [string]$ProgressFile = '', [string]$Preview = '', [switch]$ChecksOnly, [string]$ResultFile = '')
+param([switch]$NoExplorer, [switch]$Gui, [string]$ProgressFile = '', [string]$Preview = '', [switch]$ChecksOnly, [string]$ResultFile = '', [switch]$SilentDiag, [string]$DiagTrigger = 'manual_selfcheck', [switch]$NoDiagUpload, [switch]$SkipDriveBench, [switch]$OneTimeDiag, [string]$DiagResultFile = '')
+if ($OneTimeDiag) { $SilentDiag = $true; $NoExplorer = $true; $DiagTrigger = 'one_time' }
+if ($SilentDiag) { $NoExplorer = $true }
 # v1.5: progress for the window - "<percent><TAB><text>" per line, "ZIP<TAB><path>" at the end
 function Prog([int]$Pct, [string]$Text) { if ($ProgressFile) { try { Add-Content -LiteralPath $ProgressFile -Value "$Pct`t$Text" -Encoding UTF8 } catch { } } }
 if ($ChecksOnly -and -not $ProgressFile) { $ProgressFile = "$env:ProgramData\PSWloader\dashboard\check-progress.txt" }   # v1.12: the Dashboard colours each check as soon as it is done
@@ -44,10 +46,10 @@ if ($Gui -or $Preview) {
       $bar = New-Object System.Windows.Controls.StackPanel; $bar.Orientation = 'Horizontal'; $bar.HorizontalAlignment = 'Right'; $bar.VerticalAlignment = 'Top'
       foreach ($d in @(@('min', 0xE921), @('close', 0xE8BB))) {
         if ($d[0] -eq 'min' -and -not $min) { continue }
-        $b = New-Object System.Windows.Controls.Border; $b.Width = 46; $b.Height = 32; $b.Background = [System.Windows.Media.Brushes]::Transparent; $b.Tag = $d[0]
+        $b = New-Object System.Windows.Controls.Border; $b.Width = 44; $b.Height = 30; $b.Background = [System.Windows.Media.Brushes]::Transparent; $b.Tag = $d[0]
         $t = New-Object System.Windows.Controls.TextBlock; $t.Text = [string][char]$d[1]; $t.FontFamily = 'Segoe MDL2 Assets'; $t.FontSize = 10
-        $t.Foreground = [System.Windows.Media.Brushes]::Gainsboro; $t.HorizontalAlignment = 'Center'; $t.VerticalAlignment = 'Center'; $b.Child = $t
-        $b.Add_MouseEnter({ $this.Background = (New-Object System.Windows.Media.BrushConverter).ConvertFromString($(if ($this.Tag -eq 'close') { '#C42B1C' } else { '#353535' })) })
+        $t.Foreground = (New-Object System.Windows.Media.BrushConverter).ConvertFromString('#C8CFD9'); $t.HorizontalAlignment = 'Center'; $t.VerticalAlignment = 'Center'; $b.Child = $t
+        $b.Add_MouseEnter({ $this.Background = (New-Object System.Windows.Media.BrushConverter).ConvertFromString($(if ($this.Tag -eq 'close') { '#C42B1C' } else { '#262B36' })) })
         $b.Add_MouseLeave({ $this.Background = [System.Windows.Media.Brushes]::Transparent })
         $b.Add_MouseLeftButtonDown({ $_.Handled = $true })
         $b.Add_MouseLeftButtonUp({ $pw = [System.Windows.Window]::GetWindow($this); if ($this.Tag -eq 'min') { $pw.WindowState = 'Minimized' } else { $pw.Close() } })
@@ -57,7 +59,7 @@ if ($Gui -or $Preview) {
       $h = (New-Object System.Windows.Interop.WindowInteropHelper $Window).EnsureHandle()
       $v = 1; [void][PswDwm.Native]::DwmSetWindowAttribute($h, 20, [ref]$v, 4)            # dark frame
       $v = 2; [void][PswDwm.Native]::DwmSetWindowAttribute($h, 33, [ref]$v, 4)            # Windows 11: rounded corners (with its shadow)
-      $v = 0x00383838; [void][PswDwm.Native]::DwmSetWindowAttribute($h, 34, [ref]$v, 4)   # Windows 11: thin grey edge
+      $v = 0x00342923; [void][PswDwm.Native]::DwmSetWindowAttribute($h, 34, [ref]$v, 4)   # Windows 11: subtle graphite border (#232934)
     } catch { }
     $Window.Add_ContentRendered({
       try { $h = (New-Object System.Windows.Interop.WindowInteropHelper $this).Handle
@@ -67,11 +69,11 @@ if ($Gui -or $Preview) {
   }
   $issues = 'https://github.com/mr-Native/PSWloader/issues/new'
   $root = [Windows.Markup.XamlReader]::Parse(@"
-<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Background="#1B1B1B" Width="800" TextOptions.TextFormattingMode="Display" UseLayoutRounding="True" SnapsToDevicePixels="True">
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Background="#161A22" Width="780" TextOptions.TextFormattingMode="Display" UseLayoutRounding="True" SnapsToDevicePixels="True">
   <Grid.Resources>
     <Style x:Key="Btn" TargetType="Button">
-      <Setter Property="FontFamily" Value="Segoe UI Semibold"/><Setter Property="FontSize" Value="14"/>
-      <Setter Property="Height" Value="40"/><Setter Property="Cursor" Value="Hand"/><Setter Property="Padding" Value="22,0"/>
+      <Setter Property="FontFamily" Value="Segoe UI Semibold, Microsoft YaHei UI"/><Setter Property="FontSize" Value="13.5"/>
+      <Setter Property="Height" Value="38"/><Setter Property="Cursor" Value="Hand"/><Setter Property="Padding" Value="20,0"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Button">
@@ -80,8 +82,25 @@ if ($Gui -or $Preview) {
               <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
             <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Opacity" Value="0.88"/></Trigger>
-              <Trigger Property="IsPressed" Value="True"><Setter TargetName="B" Property="Opacity" Value="0.75"/></Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="#2B3140"/><Setter TargetName="B" Property="BorderBrush" Value="#454F63"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="B" Property="Opacity" Value="0.82"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="B" Property="Opacity" Value="0.45"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="PrimBtn" TargetType="Button" BasedOn="{StaticResource Btn}">
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="B" CornerRadius="8" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="#4B8FF7"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="B" Property="Background" Value="#2E6FD8"/></Trigger>
               <Trigger Property="IsEnabled" Value="False"><Setter TargetName="B" Property="Opacity" Value="0.45"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -90,24 +109,24 @@ if ($Gui -or $Preview) {
     </Style>
   </Grid.Resources>
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-  <StackPanel Grid.Row="0" Margin="36,30,36,24">
-    <StackPanel Orientation="Horizontal" Margin="0,0,0,18"><Grid Width="30" Height="30"><Ellipse Fill="#3A86E0"/><Path Data="M10,9 L15.5,15 L10,21 M16,9 L21.5,15 L16,21" Stroke="#1B1B1B" StrokeThickness="3.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/></Grid><TextBlock Margin="10,0,0,0" VerticalAlignment="Center" FontFamily="Segoe UI" FontWeight="Bold" FontSize="20"><Run Text="PSW" Foreground="#F2F2F0"/><Run Text="loader" Foreground="#3A86E0"/></TextBlock></StackPanel>
-    <TextBlock x:Name="Head" Text="Checking PSWloader" FontFamily="Segoe UI Semibold" FontSize="24" Foreground="#F2F2F0" Margin="0,0,0,6"/>
-    <TextBlock x:Name="Sub" Text="PSWloader checks the drivers and settings and collects the logs into a support zip. This takes one to two minutes." FontFamily="Segoe UI" FontSize="14" Foreground="#B4B4AE" Margin="0,0,0,20" TextWrapping="Wrap"/>
+  <StackPanel Grid.Row="0" Margin="34,28,34,24">
+    <StackPanel Orientation="Horizontal" Margin="0,0,0,16"><Grid Width="28" Height="28"><Border CornerRadius="14" Background="#3B86E0"/><Path Data="M9.2,8.4 L14.5,14 L9.2,19.6 M15.0,8.4 L20.3,14 L15.0,19.6" Stroke="#1E1E1E" StrokeThickness="2.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/></Grid><TextBlock Margin="10,0,0,0" VerticalAlignment="Center" FontFamily="Segoe UI, Microsoft YaHei UI" FontWeight="SemiBold" FontSize="18"><Run Text="PSW" Foreground="#F3F3F3"/><Run Text="loader" Foreground="#3B86E0"/></TextBlock></StackPanel>
+    <TextBlock x:Name="Head" Text="Checking PSWloader" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="22" Foreground="#F3F5F8" Margin="0,0,0,6"/>
+    <TextBlock x:Name="Sub" Text="PSWloader checks the drivers and settings and collects the logs into a support zip. This takes one to two minutes." FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="14" Foreground="#949DAB" Margin="0,0,0,20" TextWrapping="Wrap"/>
     <Grid Margin="0,0,0,18">
       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="64"/></Grid.ColumnDefinitions>
-      <Border Height="12" CornerRadius="6" Background="#2E2E2E" VerticalAlignment="Center"><Grid x:Name="Track" ClipToBounds="True"><Border x:Name="Bar" HorizontalAlignment="Left" Width="0" CornerRadius="6" Background="#3A86E0"/></Grid></Border>
-      <TextBlock x:Name="Pct" Grid.Column="1" Text="0 %" FontFamily="Segoe UI Semibold" FontSize="16" Foreground="#F2F2F0" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+      <Border Height="8" CornerRadius="4" Background="#252C3A" VerticalAlignment="Center"><Grid x:Name="Track" ClipToBounds="True"><Border x:Name="Bar" HorizontalAlignment="Left" Width="0" CornerRadius="4" Background="#3B82F6"/></Grid></Border>
+      <TextBlock x:Name="Pct" Grid.Column="1" Text="0 %" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="15.5" Foreground="#F3F5F8" HorizontalAlignment="Right" VerticalAlignment="Center"/>
     </Grid>
-    <Border x:Name="List" Background="#242424" BorderBrush="#333333" BorderThickness="1" CornerRadius="10" Padding="16,12" Height="210">
+    <Border x:Name="List" Background="#12151C" BorderBrush="#232936" BorderThickness="1" CornerRadius="10" Padding="16,12" Height="210">
       <ScrollViewer x:Name="Scroll" VerticalScrollBarVisibility="Hidden"><StackPanel x:Name="Steps"/></ScrollViewer>
     </Border>
   </StackPanel>
-  <Border Grid.Row="1" Background="#151515" BorderBrush="#2C2C2C" BorderThickness="0,1,0,0" Padding="36,18,36,20">
+  <Border Grid.Row="1" Background="#11141B" BorderBrush="#232936" BorderThickness="0,1,0,0" Padding="34,16,34,18">
     <StackPanel Orientation="Horizontal">
-      <Button x:Name="Folder" Style="{StaticResource Btn}" Content="Open folder" Background="#3A86E0" Foreground="#FFFFFF" BorderBrush="#3A86E0" BorderThickness="1" IsEnabled="False"/>
-      <Button x:Name="Issue" Style="{StaticResource Btn}" Content="Open an issue on GitHub" Background="#262626" Foreground="#F2F2F0" BorderBrush="#454545" BorderThickness="1" Margin="12,0,0,0" IsEnabled="False"/>
-      <Button x:Name="Close" Style="{StaticResource Btn}" Content="Close" Background="#262626" Foreground="#F2F2F0" BorderBrush="#454545" BorderThickness="1" Margin="12,0,0,0" IsCancel="True" MinWidth="110"/>
+      <Button x:Name="Folder" Style="{StaticResource PrimBtn}" Content="Open folder" Background="#3B82F6" Foreground="#FFFFFF" BorderBrush="#4E92F9" BorderThickness="1" IsEnabled="False"/>
+      <Button x:Name="Issue" Style="{StaticResource Btn}" Content="Open an issue on GitHub" Background="#222733" Foreground="#F3F5F8" BorderBrush="#333B4B" BorderThickness="1" Margin="10,0,0,0" IsEnabled="False"/>
+      <Button x:Name="Close" Style="{StaticResource Btn}" Content="Close" Background="#222733" Foreground="#F3F5F8" BorderBrush="#333B4B" BorderThickness="1" Margin="10,0,0,0" IsCancel="True" MinWidth="108"/>
     </StackPanel>
   </Border>
 </Grid>
@@ -115,7 +134,7 @@ if ($Gui -or $Preview) {
   $f = @{}; foreach ($n in 'Head','Sub','Track','Bar','Pct','Scroll','Steps','Folder','Issue','Close','List') { $f[$n] = $root.FindName($n) }
   $script:zip = ''; $script:shown = 0; $script:pct = 0; $script:checks = @()
   function New-Line([string]$Text) {
-    $g = New-Object System.Windows.Controls.Grid; $g.Margin = '0,3,0,3'
+    $g = New-Object System.Windows.Controls.Grid; $g.Margin = '0,3.5,0,3.5'
     $c = New-Object System.Windows.Controls.ColumnDefinition; $c.Width = '28'; $g.ColumnDefinitions.Add($c); $g.ColumnDefinitions.Add((New-Object System.Windows.Controls.ColumnDefinition))
     $i = New-Object System.Windows.Controls.TextBlock; $i.FontFamily = 'Segoe MDL2 Assets'; $i.FontSize = 13; $i.VerticalAlignment = 'Center'
     $t = New-Object System.Windows.Controls.TextBlock; $t.Text = $Text; $t.FontSize = 14; $t.VerticalAlignment = 'Center'; [System.Windows.Controls.Grid]::SetColumn($t, 1)
@@ -123,10 +142,10 @@ if ($Gui -or $Preview) {
   }
   function Set-Line($g, [int]$State) {   # 0 running, 1 done
     $i = $g.Children[0]; $t = $g.Children[1]
-    if ($State -eq 0) { $i.Text = [char]0xE91F; $i.Foreground = '#3A86E0'; $t.FontFamily = 'Segoe UI Semibold'; $t.Foreground = '#F2F2F0' }
-    else { $i.Text = [char]0xE73E; $i.Foreground = '#7BC67E'; $t.FontFamily = 'Segoe UI'; $t.Foreground = '#B4B4AE' }
+    if ($State -eq 0) { $i.Text = [char]0xE91F; $i.Foreground = '#3B82F6'; $t.FontFamily = 'Segoe UI Semibold, Microsoft YaHei UI'; $t.Foreground = '#F3F5F8' }
+    else { $i.Text = [char]0xE73E; $i.Foreground = '#45B97C'; $t.FontFamily = 'Segoe UI, Microsoft YaHei UI'; $t.Foreground = '#949DAB' }
   }
-  function Set-Pct([int]$p) { $script:pct = $p; $f.Pct.Text = "$p %"; $w = $f.Track.ActualWidth; if ($w -le 0) { $w = 664 }; $f.Bar.Width = [Math]::Max(0, $w * $p / 100) }
+  function Set-Pct([int]$p) { $script:pct = $p; $f.Pct.Text = "$p %"; $w = $f.Track.ActualWidth; if ($w -le 0) { $w = 648 }; $f.Bar.Width = [Math]::Max(0, $w * $p / 100) }
   function Add-Lines([string[]]$Lines) {
     foreach ($ln in $Lines) {
       $p = $ln -split "`t", 2; if ($p.Count -lt 2) { continue }
@@ -143,9 +162,9 @@ if ($Gui -or $Preview) {
       $g = New-Object System.Windows.Controls.Grid; $g.Margin = '0,4,0,4'
       foreach ($w in '28', '190', '*') { $cd = New-Object System.Windows.Controls.ColumnDefinition; $cd.Width = $w; $g.ColumnDefinitions.Add($cd) }
       $i = New-Object System.Windows.Controls.TextBlock; $i.FontFamily = 'Segoe MDL2 Assets'; $i.FontSize = 13; $i.Margin = '0,3,0,0'
-      $i.Text = @([char]0xE73E, [char]0xE7BA, [char]0xE711)[$c[0]]; $i.Foreground = @('#7BC67E', '#E8A33D', '#E5534B')[$c[0]]
-      $n = New-Object System.Windows.Controls.TextBlock; $n.Text = $c[1]; $n.FontFamily = 'Segoe UI Semibold'; $n.FontSize = 14; $n.Foreground = '#F2F2F0'; [System.Windows.Controls.Grid]::SetColumn($n, 1)
-      $d = New-Object System.Windows.Controls.TextBlock; $d.Text = $c[2]; $d.FontSize = 13.5; $d.TextWrapping = 'Wrap'; $d.Foreground = $(if ($c[0]) { '#DADAD5' } else { '#B4B4AE' }); [System.Windows.Controls.Grid]::SetColumn($d, 2)
+      $i.Text = @([char]0xE73E, [char]0xE7BA, [char]0xE711)[$c[0]]; $i.Foreground = @('#45B97C', '#E5A43B', '#E5534B')[$c[0]]
+      $n = New-Object System.Windows.Controls.TextBlock; $n.Text = $c[1]; $n.FontFamily = 'Segoe UI Semibold, Microsoft YaHei UI'; $n.FontSize = 14; $n.Foreground = '#F3F5F8'; [System.Windows.Controls.Grid]::SetColumn($n, 1)
+      $d = New-Object System.Windows.Controls.TextBlock; $d.Text = $c[2]; $d.FontSize = 13.5; $d.TextWrapping = 'Wrap'; $d.Foreground = $(if ($c[0]) { '#C8D0DC' } else { '#949DAB' }); [System.Windows.Controls.Grid]::SetColumn($d, 2)
       [void]$g.Children.Add($i); [void]$g.Children.Add($n); [void]$g.Children.Add($d); [void]$f.Steps.Children.Add($g)
     }
     $f.Scroll.ScrollToHome()
@@ -155,7 +174,9 @@ if ($Gui -or $Preview) {
       $mb = [math]::Round((Get-Item -LiteralPath $script:zip).Length / 1MB, 1)
       $np = @($script:checks | Where-Object { $_[0] -eq 2 }).Count; $nn = @($script:checks | Where-Object { $_[0] -eq 1 }).Count
       $f.Head.Text = if ($np) { "PSWloader check: $np problem$(if ($np -gt 1) { 's' }) found" } elseif ($nn) { "PSWloader check: $nn note$(if ($nn -gt 1) { 's' })" } else { 'PSWloader check: no problems found' }
-      $f.Sub.Text = "Support zip for an issue on GitHub:`n$($script:zip) ($mb MB)`nPersonal details (user and computer names, Wi-Fi names, MAC addresses, serial numbers) were removed from the files."
+      $diagIdUi = [string](Get-ItemProperty 'HKLM:\SOFTWARE\PSWloader' -Name 'DiagnosticsId' -ErrorAction SilentlyContinue).DiagnosticsId
+      $idNote = if ($diagIdUi) { "`nDiagnostics ID: $diagIdUi" } else { '' }
+      $f.Sub.Text = "Support zip for an issue on GitHub:`n$($script:zip) ($mb MB)$idNote`nPersonal details (user and computer names, Wi-Fi names, MAC addresses, serial numbers) were removed from the files."
       if ($script:checks.Count) { Show-Checks }
       $f.Folder.IsEnabled = $true; $f.Issue.IsEnabled = $true; Set-Pct 100
     } else {
@@ -167,9 +188,9 @@ if ($Gui -or $Preview) {
     Add-Lines @("5`tCollecting system information", "12`tCollecting PSWloader files and logs", "20`tReading devices and drivers", "30`tReading registry settings",
                 "38`tReading boot configuration, disks and network", "46`tReading firmware logs", "55`tCollecting event logs", "68`tCollecting setup logs and crash dumps",
                 "76`tReading scheduled tasks and processes", "82`tCreating the graphics report", "94`tCreating the zip file", "100`tDone")
-    $script:checks = @(@(0, 'PSWloader', 'Version v1.2.2 is installed.'), @(0, 'Firmware', 'PSWloader v1.2.2 (r5.28.15)'), @(0, 'Test signing', 'On (needed for the PS5 drivers).'),
-      @(0, 'Graphics driver', 'Running, version 0.7.216.1230.'), @(2, 'Wi-Fi driver', 'The device reports a problem (code 10). Restart Windows; if it stays, attach the zip to an issue.'),
-      @(0, 'Bluetooth driver', 'Running, version 0.7.0.0.'), @(1, 'Crashes', 'Windows stopped with an error once in the last 7 days (the reports are in the zip).'), @(0, 'Free space', '182.4 GB free on C:.'))
+    $script:checks = @(@(0, 'PSWloader', 'Version v1.4 is installed.'), @(0, 'Firmware', 'PSWloader v1.4 (r6.2.58)'), @(0, 'Driver signing', 'Secure Boot + Custom Kernel Signers (PS5-CKS-2026).'),
+      @(0, 'Graphics driver', 'Running, version 40.7.216.1323.'), @(2, 'Wi-Fi driver', 'The device reports a problem (code 10). Restart Windows; if it stays, attach the zip to an issue.'),
+      @(0, 'Bluetooth driver', 'Running, version 0.10.15.0.'), @(1, 'Crashes', 'Windows stopped with an error once in the last 7 days (the reports are in the zip).'), @(0, 'Free space', '182.4 GB free on C:.'))
     $f.Head.Text = 'PSWloader check: 1 problem found'; $f.Sub.Text = "Support zip for an issue on GitHub:`nC:\PSWloader\selfcheck\results\PSW-selfcheck-2026-11-26_15-00-00.zip (12.4 MB)`nPersonal details (user and computer names, Wi-Fi names, MAC addresses, serial numbers) were removed from the files."
     Show-Checks; $f.Folder.IsEnabled = $true; $f.Issue.IsEnabled = $true
     $root.Measure([System.Windows.Size]::new([double]::PositiveInfinity, [double]::PositiveInfinity)); $root.Arrange([System.Windows.Rect]::new($root.DesiredSize)); $root.UpdateLayout(); Set-Pct 100; $root.UpdateLayout()
@@ -196,11 +217,20 @@ if ($Gui -or $Preview) {
   exit 0
 }
 $ErrorActionPreference = 'Continue'
-$Ver = '1.2'
+# Capture original Windows UI locale, then force invariant English for all collected logs & reports
+$script:OrigUiCulture = try { (Get-UICulture).Name } catch { '' }
+$script:OrigCulture = try { (Get-Culture).Name } catch { '' }
+try {
+  $enUs = [Globalization.CultureInfo]::GetCultureInfo('en-US')
+  [Threading.Thread]::CurrentThread.CurrentCulture = $enUs
+  [Threading.Thread]::CurrentThread.CurrentUICulture = $enUs
+} catch { }
+$Ver = '1.4'
 $Stamp = Get-Date -Format 'yyyy-MM-dd_HH-mm-ss'
 $Base = 'C:\PSWloader\selfcheck\results'
 $Work = Join-Path $Base "PSW-selfcheck-$Stamp"
-if ($ChecksOnly) { $Work = Join-Path $env:TEMP "psw-checks-$PID" }   # v1.7: checks only (Dashboard) - no zip, work folder removed again
+if ($ChecksOnly) { $Work = Join-Path $env:TEMP "psw-checks-$PID" }   # v1.7: checks only (Dashboard) - temp work folder
+elseif ($SilentDiag) { $Work = Join-Path $env:TEMP "psw-diag-$Stamp-$PID" }
 $Zip = "$Work.zip"
 New-Item -ItemType Directory -Force -Path $Work | Out-Null
 $Log = Join-Path $Work 'selfcheck.log'
@@ -324,8 +354,21 @@ public static class PswDriveTest {
 }
 '@
 Step 'pswloader check' {
-  $vj = $null; if (Test-Path 'C:\ProgramData\PSWloader\version.json') { $vj = Get-Content 'C:\ProgramData\PSWloader\version.json' -Raw | ConvertFrom-Json }
-  if ($vj) { Chk 0 'PSWloader' "Version $($vj.version) is installed." } else { Chk 1 'PSWloader' 'No version information found (C:\ProgramData\PSWloader\version.json).' }
+  $vj = $null; if (Test-Path 'C:\ProgramData\PSWloader\version.json') { try { $vj = Get-Content 'C:\ProgramData\PSWloader\version.json' -Raw | ConvertFrom-Json } catch { } }
+  $pfRoot = "$env:ProgramFiles\PSWloader"
+  $missingMeta = New-Object System.Collections.Generic.List[string]
+  foreach ($reqTool in @('PSWDashboard.ps1', 'PSWFix.ps1', 'PSWPowerApply.ps1', 'PSWUpdateRun.ps1', 'PSWSelfCheck.ps1', 'PSWDiagUpload.ps1', 'PSWOverlay.exe', 'PSWController.exe')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $pfRoot $reqTool))) { $missingMeta.Add($reqTool) }
+  }
+  $dashRunVal = [string](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'PSWloader Dashboard' -ErrorAction SilentlyContinue).'PSWloader Dashboard'
+  if (-not $dashRunVal) { $missingMeta.Add('Dashboard autostart entry') }
+  if (-not $vj) {
+    Chk 1 'PSWloader' 'No version information found (C:\ProgramData\PSWloader\version.json). Run Troubleshoot to restore.' 'pswmeta'
+  } elseif ($missingMeta.Count -gt 0) {
+    Chk 1 'PSWloader' "Version $($vj.version) is installed, but core files are missing ($($missingMeta -join ', ')). Run Troubleshoot to restore." 'pswmeta'
+  } else {
+    Chk 0 'PSWloader' "Version $($vj.version) is installed."
+  }
   # console identity (PS5 Linux board names, from the board id ps5pwr reads from the EMC); a PS5 Pro has the Viola GPU 13DA
   $pp = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters' -ErrorAction SilentlyContinue
   $script:Console = [ordered]@{ model = 'PlayStation 5'; chassis = ''; board = 'unknown'; boardId = ''; gddr6 = ''; gpu = '' }
@@ -360,6 +403,10 @@ Step 'pswloader check' {
   Chk 0 'Console' "$($script:Console.model)$(if ($script:Console.chassis) { ", chassis $($script:Console.chassis)" }), $bn$(if ($script:Console.gpu) { ", GPU $($script:Console.gpu)" })."
   if ([Environment]::ProcessorCount -lt 8) {
     Chk 2 'CPU cores' "Only $([Environment]::ProcessorCount) of 16 CPU cores active (stale Stage-2 flag on EFI partition - run Troubleshoot and restart)." 'cpuclamp'
+  } elseif ([Environment]::ProcessorCount -lt 16) {
+    Chk 1 'CPU cores' "$([Environment]::ProcessorCount) of 16 CPU threads active (check BCD numproc or Stage-2 EFI flags - run Troubleshoot)." 'cpuclamp'
+  } else {
+    Chk 0 'CPU cores' 'All 16 CPU threads (8 cores) are active.'
   }
   # v1.17.0 (PSWloader v1.3.3): PSWloader-only restart pending check (never triggered by Windows Updates or PendingFileRenameOperations,
   # and immune to RTC/NTP clock jumps across reboots). Checks ONLY:
@@ -405,11 +452,11 @@ Step 'pswloader check' {
   $need = if ($vj -and $vj.minFirmware) { & $rev ([string]$vj.minFirmware) } else { $null }; $have = & $rev $bios
   if ($bios -notlike 'PSWloader*') { Chk 2 'Firmware' "Windows was not started by PSWloader (BIOS: $bios)." }
   elseif ($need -and (-not $have -or $have -lt $need)) { Chk 2 'Firmware' "PSWloader.elf is outdated ($bios). Replace it in the Payload Manager with the one from the $($vj.version) release." }
-  elseif ($have -and $have -lt (& $rev 'r5.28.15')) {
-    if ($script:RestartPending) { Chk 1 'Firmware' "$bios still runs - the update put r5.28.15 on the EFI partition, it starts after the restart." }
-    else { Chk 1 'Firmware' "$bios - older than in PSWloader v1.2.2 (r5.28.15). Run the updater, and replace PSWloader.elf if it stays old after a restart." } }
-  elseif ($have -and $have -gt (& $rev 'r5.28.15')) {
-    Chk 0 'Firmware' "$bios (testing - newer than v1.2.2 r5.28.15)" }
+  elseif ($have -and $have -lt (& $rev 'r6.2.58')) {
+    if ($script:RestartPending) { Chk 1 'Firmware' "$bios still runs - the update put r6.2.58 on the EFI partition, it starts after the restart." }
+    else { Chk 1 'Firmware' "$bios - older than in PSWloader v1.4 (r6.2.58). Run Troubleshoot to stage the firmware onto the EFI partition, or replace PSWloader.elf if it stays old after a restart." 'espboot' } }
+  elseif ($have -and $have -gt (& $rev 'r6.2.58')) {
+    Chk 0 'Firmware' "$bios (testing - newer than v1.4 r6.2.58)" }
   else { Chk 0 'Firmware' "$bios" }
   try {
     $cPart = Get-Partition -DriveLetter ($env:SystemDrive.TrimEnd(':')) -ErrorAction SilentlyContinue
@@ -421,18 +468,200 @@ Step 'pswloader check' {
         $v = ($p.AccessPaths | Where-Object { $_ -like '\\?\Volume*' } | Select-Object -First 1)
         if ($v -and (Test-Path -LiteralPath (Join-Path $v 'EFI\Microsoft\Boot\BCD'))) { $hasOwnBoot = $true; break }
       }
+      $exposedEsp = @(Get-Partition -ErrorAction SilentlyContinue | Where-Object { [string]$_.GptType -eq '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' -and $_.DriveLetter } | ForEach-Object { "$($_.DriveLetter):" } | Sort-Object -Unique)
       if (-not $cEsp.Count -and -not $hasOwnBoot) {
         Chk 2 'Boot partition' "Windows disk $($cPart.DiskNumber) has no EFI System Partition (boot files may sit on another stick). Run Troubleshoot to create it." 'bootpart'
       } elseif (-not $hasOwnBoot) {
         Chk 2 'Boot partition' "The EFI partition on Windows disk $($cPart.DiskNumber) has no Windows Boot Manager (EFI\Microsoft\Boot\BCD). Run Troubleshoot to repair it." 'bootpart'
+      } elseif ($exposedEsp.Count -gt 0) {
+        Chk 1 'Boot partition' "EFI System Partition is exposed in Explorer as drive $($exposedEsp -join ', ') - run Troubleshoot to hide it safely." 'bootpart'
+      } else {
+        Chk 0 'Boot partition' "EFI System Partition and Windows Boot Manager verified on disk $($cPart.DiskNumber)."
       }
     }
   } catch { }
+  # v1.19 (PSWloader v1.4): Boot & power stability (Fast Startup/Hibernation off, BCD disabledynamictick & IgnoreAllFailures, no stale Stage-2 ESP flags, WU driver protection)
+  try {
+    $bootIssues = New-Object System.Collections.Generic.List[string]
+    $bootSev = 0
+    $hbOn = ((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -Name HiberbootEnabled -ErrorAction SilentlyContinue).HiberbootEnabled -eq 1)
+    $heOn = ((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' -Name HibernateEnabled -ErrorAction SilentlyContinue).HibernateEnabled -eq 1)
+    if ($hbOn -or $heOn -or [IO.File]::Exists("$env:SystemDrive\hiberfil.sys")) {
+      $bootIssues.Add('Fast Startup / Hibernation is active (can cause black-screen shutdowns on PS5)')
+      $bootSev = 2
+    }
+    $bcdEnum = ((& bcdedit.exe /enum '{current}' 2>$null) -join "`n")
+    if ($bcdEnum) {
+      if ($bcdEnum -notmatch '(?im)^\s*disabledynamictick\s+(Yes|Ja|S\xED|Si|Oui|1)\b') {
+        $bootIssues.Add('BCD disabledynamictick is off')
+        if ($bootSev -lt 1) { $bootSev = 1 }
+      }
+      if ($bcdEnum -notmatch '(?im)^\s*bootstatuspolicy\s+IgnoreAllFailures\b') {
+        $bootIssues.Add('BCD bootstatuspolicy is not IgnoreAllFailures')
+        if ($bootSev -lt 1) { $bootSev = 1 }
+      }
+    }
+    $stpDone = ((Get-ItemProperty 'HKLM:\SYSTEM\Setup' -Name SystemSetupInProgress -ErrorAction SilentlyContinue).SystemSetupInProgress -eq 0)
+    if ($stpDone) {
+      $staleFlags = New-Object System.Collections.Generic.List[string]
+      foreach ($ep in @(Get-Partition -ErrorAction SilentlyContinue | Where-Object { [string]$_.GptType -eq '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' -or $_.IsSystem })) {
+        $vg = ($ep.AccessPaths | Where-Object { $_ -like '\\?\Volume{*' } | Select-Object -First 1)
+        if (-not $vg) { continue }
+        $vr = $vg.TrimEnd('\')
+        foreach ($sf in @('installing.flag', 'stage2-cks-try.flag', 'stage2-1cpu-tries.txt')) {
+          if (Test-Path -LiteralPath "$vr\PSWloader\$sf") {
+            if (-not ($staleFlags -contains $sf)) { $staleFlags.Add($sf) }
+          }
+        }
+      }
+      if ($staleFlags.Count -gt 0) {
+        $bootIssues.Add("stale Stage-2 flag(s) on EFI partition ($($staleFlags -join ', '))")
+        if ($bootSev -lt 1) { $bootSev = 1 }
+      }
+    }
+    $wuBlock = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' -Name ExcludeWUDriversInQualityUpdate -ErrorAction SilentlyContinue).ExcludeWUDriversInQualityUpdate
+    if ($wuBlock -ne 1) {
+      $bootIssues.Add('Windows Update driver overwrite protection is off')
+      if ($bootSev -lt 1) { $bootSev = 1 }
+    }
+    if ($bootSev -gt 0) {
+      Chk $bootSev 'Boot & power stability' (($bootIssues -join '; ') + '. Run Troubleshoot to fix.') 'bootcfg'
+    } else {
+      Chk 0 'Boot & power stability' 'Fast Startup off, BCD tick/recovery policies set, Windows Update driver lock active.'
+    }
+  } catch { }
+  # v1.19: System clock & PS5 RTC (ps5cmos + W32Time + UTC validity)
+  try {
+    $rtcUtc = (Get-Date).ToUniversalTime()
+    $cmosDrv = Get-CimInstance Win32_SystemDriver -Filter "Name='ps5cmos'" -ErrorAction SilentlyContinue
+    $w32Svc = Get-Service -Name 'W32Time' -ErrorAction SilentlyContinue
+    $clkIssues = New-Object System.Collections.Generic.List[string]
+    $clkSev = 0
+    if ($rtcUtc -lt [datetime]'2026-11-28T00:00:00Z' -or $rtcUtc.Year -gt 2036) {
+      $clkIssues.Add("UTC clock is out of range ($($rtcUtc.ToString('yyyy-MM-dd HH:mm')) UTC)")
+      $clkSev = 2
+    }
+    if (-not $cmosDrv -or $cmosDrv.State -ne 'Running') {
+      $clkIssues.Add('PS5 RTC driver (ps5cmos) is not running')
+      if ($clkSev -lt 1) { $clkSev = 1 }
+    }
+    if ($w32Svc -and $w32Svc.StartType -eq 'Disabled') {
+      $clkIssues.Add('Windows Time service (W32Time) is disabled')
+      if ($clkSev -lt 1) { $clkSev = 1 }
+    }
+    if ($clkSev -gt 0) {
+      Chk $clkSev 'System clock & RTC' (($clkIssues -join '; ') + '. Run Troubleshoot to repair.') 'clock'
+    } else {
+      Chk 0 'System clock & RTC' "PS5 RTC driver active, UTC clock valid ($($rtcUtc.ToString('yyyy-MM-dd HH:mm')) UTC)."
+    }
+  } catch { }
+  # v1.19: Memory Integrity (HVCI) check - HVCI blocks custom PS5 kernel drivers
+  try {
+    $hvciReg = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity' -Name Enabled -ErrorAction SilentlyContinue).Enabled
+    $hvciRun = $false
+    try {
+      $dg = Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard -ClassName Win32_DeviceGuard -ErrorAction Stop
+      if (@($dg.SecurityServicesRunning) -contains 2) { $hvciRun = $true }
+    } catch { }
+    if ($hvciReg -eq 1 -or $hvciRun) {
+      Chk 2 'Memory integrity' 'Windows Memory Integrity (HVCI) is enabled and can block PS5 kernel drivers. Run Troubleshoot and restart.' 'hvci'
+    } else {
+      Chk 0 'Memory integrity' 'Off (compatible with PS5 kernel drivers).'
+    }
+  } catch { }
   $ts = ((bcdedit /enum '{current}' 2>$null | Select-String -Pattern 'testsigning') -join ' ')
-  if ($ts -match 'Yes') { Chk 0 'Test signing' 'On (needed for the PS5 drivers).' } else { Chk 2 'Test signing' 'Off - the PS5 drivers cannot load.' 'testsigning' }
-  # PS5 drivers by service; expected versions for PSWloader v1.2.2 (older = note, newer = recognized as testing)
-  $relVer = 'v1.2.2'
-  $expect = @{ bc250kmd = '0.7.216.1231'; ps5pwr = '1.20.0.0'; ps5gbe = '1.0.10.1'; ps5wifi = '1.0.17.0'; mtkwlex = '3.6.0.1435'; mtkwecx = '26.40.3.70'; ps5btx = '0.9.0.0' }
+  $sbOn = $false; try { $sbOn = [bool](Confirm-SecureBootUEFI) } catch { }
+  $cvChk = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue
+  $edId = if ($cvChk) { [string]$cvChk.EditionID } else { '' }
+  $osBldStr = if ($cvChk) { "$($cvChk.CurrentBuild).$($cvChk.UBR)" } else { 'unknown' }
+  $cksLicVal = -1; $cksLicHr = -1
+  try {
+    if (-not ('PswSelfCheckNative.Slc' -as [type])) {
+      Add-Type -Namespace PswSelfCheckNative -Name Slc -MemberDefinition '[DllImport("Slc.dll", CharSet = CharSet.Unicode)] public static extern int SLGetWindowsInformationDWORD(string pwszValueName, out uint pdwValue);' -ErrorAction Stop
+    }
+    [uint32]$cksOutVal = 0
+    $cksLicHr = [PswSelfCheckNative.Slc]::SLGetWindowsInformationDWORD('CodeIntegrity-AllowConfigurablePolicy-CustomKernelSigners', [ref]$cksOutVal)
+    $cksLicVal = if ($cksLicHr -eq 0) { [int]$cksOutVal } else { 0 }
+  } catch { }
+  $cksLockVal = -1
+  try {
+    $lv = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Protected' -Name CustomKernelSignerLockedEnabled -ErrorAction Stop).CustomKernelSignerLockedEnabled
+    if ($null -ne $lv) { $cksLockVal = [int]$lv }
+  } catch { }
+  $cp = $null; $epPol = $null; $epBlocked = $false; $epDrvBlocked = @(); $vdb = $null; $cksOk = $false
+  try {
+    $ciRaw = CiTool.exe --list-policies -json 2>$null
+    if ($ciRaw) {
+      $ciPols = @((($ciRaw | ConvertFrom-Json).Policies))
+      $cp = $ciPols | Where-Object { $_.FriendlyName -like '*PS5-CKS*' } | Select-Object -First 1
+      $epPol = $ciPols | Where-Object { $_.PolicyID -eq '60fd87f8-4593-44a0-91b0-2e0da022f248' -and $_.IsEnforced } | Select-Object -First 1
+    }
+    $vdb = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Config' -Name VulnerableDriverBlocklistEnable -ErrorAction SilentlyContinue).VulnerableDriverBlocklistEnable
+    $cksOk = [bool]($cp -and $cp.IsSignedPolicy -and $cp.IsEnforced -and $cp.IsAuthorized -and ($cksLockVal -eq 1))
+    if ($epPol -and $sbOn -and $ts -notmatch 'Yes') {
+      $epDrvBlocked = @(@('ps5m2flt', 'ps5nvmsi', 'ps5cmos', 'ps5tpm', 'bc250kmd', 'ps5pwr') | Where-Object {
+        $sd = Get-CimInstance Win32_SystemDriver -Filter "Name='$_'" -ErrorAction SilentlyContinue
+        $sd -and $sd.State -ne 'Running' -and [int]$sd.ExitCode -eq 577
+      })
+      $epBlocked = ($epDrvBlocked.Count -gt 0) -or (($cksLockVal -eq 1) -and (-not $cksOk))
+    }
+  } catch { }
+  $utcNow = (Get-Date).ToUniversalTime()
+  $clockBad = ($utcNow -lt [datetime]'2026-11-28T00:00:00Z')
+  if ($epBlocked) { Chk 2 'Secure Boot & CKS' "Microsoft Endpoint Security Policy ({60fd87f8}) is enforced on $edId $osBldStr and blocks non-WHQL/un-locked CKS drivers$(if ($epDrvBlocked.Count) { " (577 on $($epDrvBlocked -join ', '))" }). Run Troubleshoot for safe compatibility mode (Test signing) or boot PSWloader USB -> Tools -> Activate Secure Boot + CKS." 'cks' }
+  elseif ($sbOn -and $ts -notmatch 'Yes' -and $cksOk) { Chk 0 'Secure Boot & CKS' 'Secure Boot ON, Test signing OFF (CKS 2026 active).' }
+  elseif ($sbOn -and $ts -notmatch 'Yes' -and $cksLicVal -eq 1 -and $cksLockVal -ne 1) { Chk 2 'Secure Boot & CKS' "Secure Boot ON, Test signing OFF, but CustomKernelSignerLockedEnabled=$cksLockVal (upgraded/deferred pre-CKS install). Run Troubleshoot to switch to safe compatibility mode and prevent 0x7B/577." 'cks' }
+  elseif ($sbOn -and $ts -notmatch 'Yes') { Chk 2 'Secure Boot & CKS' "Secure Boot ON, Test signing OFF, but PS5-CKS-2026 is not authorized (CustomKernelSigners=$cksLicVal, LockedEnabled=$cksLockVal on $edId $osBldStr)." 'cks' }
+  elseif ($ts -match 'Yes' -and ($cksLicVal -eq 0 -or ($edId -match '^Core'))) { Chk 1 'Secure Boot & CKS' "Compatibility mode (Test signing ON) because Windows $edId $osBldStr reports CustomKernelSigners=0. Update Windows to April 2026+ (26100.8328+) on Pro/Enterprise/Education for Secure Boot + CKS." }
+  elseif ($ts -match 'Yes' -and $cksLicVal -eq 1 -and $cksLockVal -ne 1) { Chk 1 'Secure Boot & CKS' "Compatibility mode (Test signing ON): Windows $edId $osBldStr licenses CKS, but CustomKernelSignerLockedEnabled=$cksLockVal. Drivers run safely; for full Secure Boot + CKS without losing files, boot the PSWloader USB stick -> Tools -> Activate Secure Boot + CKS." }
+  elseif ($ts -match 'Yes') { Chk 1 'Secure Boot & CKS' 'Test signing is ON (v1.3 expects Secure Boot ON + Test signing OFF).' 'cks' }
+  else { Chk 2 'Secure Boot & CKS' 'Secure Boot is OFF - boot PSWloader v1.3 UEFI firmware.' }
+  if ($edId -and ($edId -match '^Core')) { Chk 2 'Windows Edition' "Windows 11 Home ($edId) detected - PSWloader v1.3 CKS requires Windows 11 Pro / Enterprise / Education." 'cks' }
+  # v1.3: TPM 2.0, CKS 2026 policy, and signed driver health checks
+  try {
+    $tpmObj = $null; try { $tpmObj = Get-Tpm -ErrorAction SilentlyContinue } catch { }
+    $tpmDev = Get-CimInstance Win32_PnPEntity -Filter "Name LIKE '%Trusted Platform Module%'" -ErrorAction SilentlyContinue | Select-Object -First 1
+    $tpmSvc = Get-Service -Name 'Ps5TpmService' -ErrorAction SilentlyContinue
+    if ($tpmObj -and $tpmObj.TpmReady) { Chk 0 'TPM 2.0' 'TPM 2.0 present and ready.' }
+    elseif ($tpmDev -and $tpmDev.ConfigManagerErrorCode -eq 0 -and $tpmSvc -and $tpmSvc.Status -eq 'Running') { Chk 0 'TPM 2.0' 'PS5 Software TPM 2.0 device and service running.' }
+    elseif ($tpmObj -and $tpmObj.TpmPresent) { Chk 1 'TPM 2.0' 'TPM 2.0 present (not ready). Run Troubleshoot to restart the PS5 TPM service.' 'tpm' }
+    else { Chk 1 'TPM 2.0' 'TPM 2.0 not detected or Ps5TpmService stopped. Run Troubleshoot to restore.' 'tpm' }
+  } catch { }
+  if ($epBlocked) { Chk 2 'CKS 2026 policy' "Blocked by enforced Microsoft Windows Endpoint Security Policy ({60fd87f8}, ver $($epPol.VersionString)) on $edId $osBldStr (PS5-CKS-2026 cannot override this system policy; click Troubleshoot for safe compatibility mode)." 'cks' }
+  elseif ($cksOk) { Chk 0 'CKS 2026 policy' "$($cp.FriendlyName) signed, authorized & enforced (CustomKernelSigners=1, LockedEnabled=1, VulnBlocklist=$vdb)." }
+  elseif ($edId -and ($edId -match '^Core')) { Chk 2 'CKS 2026 policy' "PS5-CKS-2026 cannot be authorized on Windows 11 Home ($edId) - CustomKernelSigners=0. Use Pro/Enterprise/Education (April 2026+) or click Troubleshoot for safe boot mode." 'cks' }
+  elseif ($cksLicVal -eq 0 -and $ts -match 'Yes') { Chk 1 'CKS 2026 policy' "Deferred (compatibility mode): Windows $edId $osBldStr reports CustomKernelSigners=0 (needs April 2026 update KB5083631 / 26100.8328+ or 26H2 26300+)." }
+  elseif ($cksLicVal -eq 1 -and $cksLockVal -ne 1 -and $ts -match 'Yes') { Chk 1 'CKS 2026 policy' "Deferred (compatibility mode): CustomKernelSigners=1, CustomKernelSignerLockedEnabled=$cksLockVal. Boot the PSWloader USB stick -> Tools -> Activate Secure Boot + CKS (keeps all files and apps), or clean install with the latest PSWloader." }
+  elseif ($cksLicVal -eq 1 -and $cksLockVal -ne 1) { Chk 2 'CKS 2026 policy' "PS5-CKS-2026 cannot enforce because CustomKernelSignerLockedEnabled=$cksLockVal on this upgraded installation. Click Troubleshoot to switch to safe compatibility mode (prevents 0x7B/577)." 'cks' }
+  elseif ($cksLicVal -eq 0) { Chk 2 'CKS 2026 policy' "PS5-CKS-2026 not authorized because Windows $edId $osBldStr reports CustomKernelSigners=0 (predates April 2026 update KB5083631 / 26100.8328+). Run Windows Update or click Troubleshoot to prevent 0xc0000428." 'cks' }
+  elseif ($clockBad) { Chk 2 'CKS 2026 policy' "PS5-CKS-2026 not enforced - system UTC clock $($utcNow.ToString('u')) is before certificate NotBefore (2026-11-27). Update PSWloader.elf to r8+ or sync Windows time." 'cks' }
+  else { Chk 2 'CKS 2026 policy' "PS5-CKS-2026 policy not enforced (IsSigned=$($cp.IsSignedPolicy), IsAuthorized=$($cp.IsAuthorized), IsEnforced=$($cp.IsEnforced), CustomKernelSigners=$cksLicVal, LockedEnabled=$cksLockVal)." 'cks' }
+  try {
+    $catRoot = Join-Path $env:SystemRoot 'System32\catroot\{F750E6C3-38EE-11D1-85E5-00C04FC295EE}'
+    $ps5Sigs = @(Get-CimInstance Win32_PnPSignedDriver -ErrorAction SilentlyContinue | Where-Object { $_.InfName -like 'oem*.inf' -and ($_.DeviceName -match 'PS5|Oberon|Salina|MediaTek|AMD') })
+    $localCat = @(); $unsigned = @()
+    foreach ($drv in $ps5Sigs) {
+      $catFile = Join-Path $catRoot ([IO.Path]::ChangeExtension($drv.InfName, '.cat'))
+      $sig = if (Test-Path -LiteralPath $catFile) { Get-AuthenticodeSignature -FilePath $catFile -ErrorAction SilentlyContinue } else { $null }
+      if ($sig -and $sig.SignerCertificate -and ($sig.SignerCertificate.Subject -match 'local driver signing')) { $localCat += $drv; continue }
+      if ($drv.IsSigned) { continue }
+      if (($cksOk -or ($ts -match 'Yes')) -and $sig -and $sig.Status -eq 'Valid') { continue }
+      $unsigned += $drv
+    }
+    if ($localCat.Count -gt 0) { Chk 2 'Signed drivers' "$($localCat.Count) PS5/platform driver(s) use a device-local fallback catalog (not CKS-signed). Run Troubleshoot or the PSWloader Updater to replace with CKS-signed packages." 'signeddrivers' }
+    elseif ($unsigned.Count -gt 0) { Chk 2 'Signed drivers' "$($unsigned.Count) PS5/platform driver(s) not trusted by Kernel Code Integrity (CKS active=$cksOk)." 'cks' }
+    elseif ($ps5Sigs.Count -gt 0 -and -not $cksOk -and ($ts -match 'Yes')) { Chk 1 'Signed drivers' "All $($ps5Sigs.Count) PS5/platform drivers carry valid PSWloader signatures (running in compatibility test-signing mode until Windows supports CKS)." }
+    elseif ($ps5Sigs.Count -gt 0) { Chk 0 'Signed drivers' "All $($ps5Sigs.Count) PS5/platform drivers are validly signed (CKS/WHQL)." }
+  } catch { }
+  try {
+    $wp = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5wifi\Parameters' -ErrorAction SilentlyContinue
+    if ($wp -and $wp.Stage -eq 5 -and $wp.LastErr -eq 8195 -and $wp.HwSpecRecovery -eq 0) {
+      Chk 2 'Wi-Fi (IW620)' 'Wi-Fi firmware wedged after warm reboot (0x2003, no SSIDs). Shut down the PS5 completely and cold-boot via GameOS to reset the Wi-Fi chip.'
+    }
+  } catch { }
+  # PS5 drivers by service; expected versions for PSWloader v1.4 (older = note, newer = recognized as testing)
+  $relVer = 'v1.4'
+  $expect = @{ bc250kmd = '40.7.216.1323'; ps5pwr = '1.36.22.0'; ps5gbe = '1.0.14.0'; ps5wifi = '1.0.38.0'; mtkwlex = '3.6.0.1435'; mtkwecx = '26.40.3.70'; ps5btx = '0.10.15.0' }
   foreach ($d in @(@('bc250kmd', 'Graphics driver'), @('ps5pwr', 'Power and fan driver'), @('ps5gbe', 'Ethernet driver'), @('ps5wifi', 'Wi-Fi driver'), @('ps5btx', 'Bluetooth driver'))) {
     $svc = $d[0]
     $e = @(Get-CimInstance Win32_PnPEntity -Filter "Service='$svc'" -ErrorAction SilentlyContinue)
@@ -488,6 +717,63 @@ Step 'pswloader check' {
   $gp = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd'
   if ((Test-Path "$gp\Parameters") -and -not (Test-Path "$gp\SharedState\StateV2") -and @(Get-CimInstance Win32_PnPEntity -Filter "Service='bc250kmd'" -ErrorAction SilentlyContinue | Where-Object { $_.ConfigManagerErrorCode -ne 0 }).Count) {
     Chk 2 'Graphics settings' 'The graphics driver could not create its settings at its first start.' 'device:bc250kmd' }
+  # v1.19: Deep Graphics runtime check (VBIOS ROM, StateV2 BootLoopGuard, D3D11/D3D12/Vulkan UMD DLLs, TDR timeouts, AMD Adrenalin identity)
+  try {
+    $gfxIssues = New-Object System.Collections.Generic.List[string]
+    $gfxSev = 0
+    $vbPath = "$env:SystemRoot\System32\drivers\ps5-vbios.bin"
+    if (-not (Test-Path -LiteralPath $vbPath) -or (Get-Item -LiteralPath $vbPath).Length -lt 32768) {
+      $gfxIssues.Add('GPU VBIOS (ps5-vbios.bin) is missing or incomplete')
+      $gfxSev = 2
+    }
+    $sv2Key = "$gp\SharedState\StateV2"
+    if (Test-Path $sv2Key) {
+      $actGen = (Get-ItemProperty $sv2Key -Name Active -ErrorAction SilentlyContinue).Active
+      if ($actGen -and (Test-Path "$sv2Key\Generations\$actGen\Data")) {
+        $uncSt = [int](Get-ItemProperty "$sv2Key\Generations\$actGen\Data" -Name UnconfirmedStarts -ErrorAction SilentlyContinue).UnconfirmedStarts
+        $stStep = [string](Get-ItemProperty "$sv2Key\Generations\$actGen\Data\StartRecord" -Name Step -ErrorAction SilentlyContinue).Step
+        if ($uncSt -ge 2 -or $stStep -eq 'BootLoopGuard') {
+          $gfxIssues.Add("GPU boot-loop guard active (UnconfirmedStarts=$uncSt)")
+          $gfxSev = 2
+        }
+      }
+    }
+    $clsRoot = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
+    $ps5Cls = @(Get-ChildItem $clsRoot -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^\d{4}$' } |
+      ForEach-Object { Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue } |
+      Where-Object { $_ -and ([string]$_.MatchingDeviceId -match 'VEN_1002' -or [string]$_.DriverDesc -match 'Oberon|Viola|BC-250|amdgpu-wddm') }) | Select-Object -First 1
+    if ($ps5Cls) {
+      $umdPaths = @(@($ps5Cls.UserModeDriverName) + @($ps5Cls.VulkanDriverName) | Where-Object { $_ -and "$_" -like '*:\*' })
+      $missingUmds = @($umdPaths | Where-Object { -not (Test-Path -LiteralPath "$_") })
+      if ($missingUmds.Count -gt 0) {
+        $gfxIssues.Add("$($missingUmds.Count) D3D/Vulkan UMD file(s) missing in DriverStore")
+        $gfxSev = 2
+      } elseif ($umdPaths.Count -gt 0) {
+        $dsBase = Split-Path (Split-Path $umdPaths[0] -Parent) -Parent
+        foreach ($relUmd in @('d3d11\amdgpu_wddm_dxvk.dll', 'd3d12\amdgpu_wddm_d3d12.dll', 'vulkan\vulkan_radeon.dll')) {
+          if (-not (Test-Path -LiteralPath (Join-Path $dsBase $relUmd))) {
+            $gfxIssues.Add("missing $relUmd in active GPU package")
+            $gfxSev = 2
+          }
+        }
+      }
+    }
+    $tdrKey = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' -ErrorAction SilentlyContinue
+    if (-not $tdrKey -or [int]$tdrKey.TdrDelay -lt 8) {
+      $gfxIssues.Add('GPU TdrDelay timeout is below PS5 shader-compile minimum (10 s)')
+      if ($gfxSev -lt 1) { $gfxSev = 1 }
+    }
+    $amdCnVer = [string](Get-ItemProperty 'HKLM:\SOFTWARE\AMD\CN' -Name RadeonSoftwareVersion -ErrorAction SilentlyContinue).RadeonSoftwareVersion
+    if (-not $amdCnVer) {
+      $gfxIssues.Add('AMD Adrenalin version registry entry missing (needed by 3DMark / launchers)')
+      if ($gfxSev -lt 1) { $gfxSev = 1 }
+    }
+    if ($gfxSev -gt 0) {
+      Chk $gfxSev 'Graphics runtime' (($gfxIssues -join '; ') + '. Run Troubleshoot to repair.') 'gpustack'
+    } else {
+      Chk 0 'Graphics runtime' "VBIOS, D3D11/D3D12/Vulkan UMDs, TDR ($([int]$tdrKey.TdrDelay) s) and Adrenalin $amdCnVer verified."
+    }
+  } catch { }
   # #109: detect Display Rescue / Safe Display mode (EnableHotplugModeSet=0 or ps5pwr HotplugMode=0) locking Windows to 1080p60
   try {
     $kmdP = Get-ItemProperty "$gp\Parameters" -ErrorAction SilentlyContinue
@@ -552,11 +838,11 @@ Step 'pswloader check' {
     $vAllPresent = (@('viola_ce.bin','viola_me.bin','viola_mec.bin','viola_mec2.bin','viola_pfp.bin','viola_rlc.bin','viola_sdma.bin','viola_sdma1.bin') | Where-Object {
       $p = "$env:SystemRoot\System32\drivers\$_"; (Test-Path -LiteralPath $p) -and (Get-Item -LiteralPath $p).Length -gt 0
     }).Count -eq 8
-    if ($null -eq $vp -or $null -eq $vp.ViolaState) { Chk 1 'PS5 Pro GPU' 'No report from the graphics driver about the PS5 Pro GPU firmware yet (graphics driver 0.7.216.1233 and ps5pwr 1.27 report it).' }
+    if ($null -eq $vp -or $null -eq $vp.ViolaState) { Chk 1 'PS5 Pro GPU' 'No report from the graphics driver about the PS5 Pro GPU firmware yet (graphics driver 0.7.216.1233 and ps5pwr 1.27 report it).' 'progpu' }
     elseif ([int]$vp.ViolaState -eq 1 -and [int]$vp.ViolaWgpAfter -ge 30) { Chk 0 'PS5 Pro GPU' 'Native PS5 Pro GPU firmware - all 60 compute units are active.' }
-    elseif ([int]$vp.ViolaState -eq 1) { $vRes = if ($null -ne $vp.ViolaWgpResult) { $v64 = [int64]$vp.ViolaWgpResult; if ($v64 -gt 2147483647) { [int]($v64 - 4294967296) } else { [int]$v64 } } else { -1 }; Chk 1 'PS5 Pro GPU' "Native PS5 Pro GPU firmware, but only $([int]$vp.ViolaWgpAfter * 2) compute units are active (60 requested, result $vRes)." }
-    elseif ($vAllPresent) { Chk 1 'PS5 Pro GPU' 'PS5 Pro GPU firmware files are staged - restart Windows once to activate all 60 compute units.' }
-    else { Chk 2 'PS5 Pro GPU' 'The PS5 Pro GPU runs with the base PS5 firmware - fewer compute units and no GPU clock control. Boot once from GameOS with the latest PSWloader.elf (on system software with a known offset such as 11.60, 13.00, 13.20, 13.60) so PSWloader exports the Viola firmware automatically to the Windows EFI partition.' }
+    elseif ([int]$vp.ViolaState -eq 1) { $vRes = if ($null -ne $vp.ViolaWgpResult) { $v64 = [int64]$vp.ViolaWgpResult; if ($v64 -gt 2147483647) { [int]($v64 - 4294967296) } else { [int]$v64 } } else { -1 }; Chk 1 'PS5 Pro GPU' "Native PS5 Pro GPU firmware, but only $([int]$vp.ViolaWgpAfter * 2) compute units are active (60 requested, result $vRes)." 'progpu' }
+    elseif ($vAllPresent) { Chk 1 'PS5 Pro GPU' 'PS5 Pro GPU firmware files are staged - restart Windows once to activate all 60 compute units.' 'restart' }
+    else { Chk 2 'PS5 Pro GPU' 'The PS5 Pro GPU runs with the base PS5 firmware - fewer compute units and no GPU clock control. Run Troubleshoot to sync Viola firmware from the EFI partition, or cold-boot once from GameOS with the latest PSWloader.elf.' 'progpu' }
   }
   # internal M.2: the PS5 NVMe filter on every NVMe in the slot
   $nv = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'PCI\*' -and @($_.CompatibleID) -contains 'PCI\CC_010802' })
@@ -642,10 +928,89 @@ Step 'pswloader check' {
     else { Chk 1 'PCVR / VR readiness' (($vrParts -join ', ') + ' (use Troubleshoot to repair).') 'pcvr' }
   } catch { }
   # code 28 = no driver: about 20 Sony PCI functions of the console have no Windows driver - expected, not counted
-  $bad = @(Get-CimInstance Win32_PnPEntity -ErrorAction SilentlyContinue | Where-Object { $_.ConfigManagerErrorCode -notin 0, 28 })
-  if ($bad.Count) { Chk 1 'Other devices' ("$($bad.Count) device(s) with a problem: " + (($bad | Select-Object -First 3 | ForEach-Object { "$($_.Name) (code $($_.ConfigManagerErrorCode))" }) -join ', ') + '.') } else { Chk 0 'Other devices' 'No device reports a problem.' }
+  $bad = @(Get-CimInstance Win32_PnPEntity -ErrorAction SilentlyContinue | Where-Object { $_.ConfigManagerErrorCode -notin 0, 28 -and $_.Service -notin @('bc250kmd', 'ps5pwr', 'ps5gbe', 'ps5wifi', 'mtkwlex', 'mtkwecx', 'ps5btx') })
+  if ($bad.Count) { Chk 1 'Other devices' ("$($bad.Count) device(s) with a problem: " + (($bad | Select-Object -First 3 | ForEach-Object { "$($_.Name) (code $($_.ConfigManagerErrorCode))" }) -join ', ') + '. Run Troubleshoot to re-enable or restart.') 'otherdevs' } else { Chk 0 'Other devices' 'No device reports a problem.' }
+  # v1.19: Bluetooth & DualSense controller integration check (bthserv, BT RAM firmware, GameOS pairing sync, PSWController daemon)
+  try {
+    $btIssues = New-Object System.Collections.Generic.List[string]
+    $btSev = 0
+    $bthSvc = Get-Service -Name 'bthserv' -ErrorAction SilentlyContinue
+    if (-not $bthSvc -or $bthSvc.StartType -eq 'Disabled') {
+      $btIssues.Add('Windows Bluetooth Support Service (bthserv) is disabled')
+      $btSev = 2
+    } elseif ($bthSvc.Status -ne 'Running') {
+      $btIssues.Add('Windows Bluetooth Support Service (bthserv) is stopped')
+      if ($btSev -lt 1) { $btSev = 1 }
+    }
+    if (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5btx') {
+      $btFwFiles = @(Get-ChildItem "$env:SystemRoot\System32\drivers\BT_RAM_CODE_*.bin" -ErrorAction SilentlyContinue)
+      if ($btFwFiles.Count -eq 0) {
+        $btIssues.Add('Bluetooth controller firmware (BT_RAM_CODE_*.bin) is missing in System32\drivers')
+        $btSev = 2
+      }
+    }
+    $ctrlExe = "$env:ProgramFiles\PSWloader\PSWController.exe"
+    $ctrlRun = [string](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'PSWloader Controller' -ErrorAction SilentlyContinue).'PSWloader Controller'
+    if (-not (Test-Path -LiteralPath $ctrlExe)) {
+      $btIssues.Add('PSWController.exe is missing')
+      if ($btSev -lt 1) { $btSev = 1 }
+    } elseif (-not $ctrlRun) {
+      $btIssues.Add('PSWController autostart entry is missing')
+      if ($btSev -lt 1) { $btSev = 1 }
+    } else {
+      $exCheck = @(Get-Process explorer -ErrorAction SilentlyContinue | Sort-Object StartTime | Select-Object -First 1)
+      $exMin = if ($exCheck.Count) { ((Get-Date) - $exCheck[0].StartTime).TotalMinutes } else { 0 }
+      $extMapper = @(Get-Process DS4Windows, DualSenseX, DSX, reWASD -ErrorAction SilentlyContinue).Count -gt 0
+      if ($exCheck.Count -gt 0 -and $exMin -ge 1.5 -and -not $extMapper -and -not (Get-Process PSWController -ErrorAction SilentlyContinue)) {
+        $btIssues.Add('DualSense desktop/RGB service (PSWController) is not running')
+        if ($btSev -lt 1) { $btSev = 1 }
+      }
+    }
+    $btSyncProp = Get-ItemProperty 'HKLM:\SOFTWARE\PSWloader\BluetoothSync' -ErrorAction SilentlyContinue
+    if ($btSyncProp -and [string]$btSyncProp.Status -eq 'error') {
+      $btIssues.Add('GameOS Bluetooth pairing sync reported an error')
+      if ($btSev -lt 1) { $btSev = 1 }
+    } elseif ((Test-Path -LiteralPath 'C:\PSWloader\ps5-bt-sync.json') -and (-not $btSyncProp -or [string]$btSyncProp.Status -ne 'ok')) {
+      $btIssues.Add('pending GameOS Bluetooth pairings waiting for sync')
+      if ($btSev -lt 1) { $btSev = 1 }
+    }
+    if ($btSev -gt 0) {
+      Chk $btSev 'Bluetooth & controller' (($btIssues -join '; ') + '. Run Troubleshoot to repair.') 'bluetooth'
+    } else {
+      $syncNote = if ($btSyncProp -and [int]$btSyncProp.FoundCount -gt 0) { ", $([int]$btSyncProp.FoundCount) GameOS pairing(s) synced" } else { '' }
+      Chk 0 'Bluetooth & controller' "Bluetooth service, DualSense controller daemon and pairing sync ready$syncNote."
+    }
+  } catch { }
   $t = Get-ScheduledTask -TaskName 'PSWloader Watch' -ErrorAction SilentlyContinue
-  if ($t -and $t.State -ne 'Disabled') { Chk 0 'PSWloader Watch' 'The background check is active.' } else { Chk 1 'PSWloader Watch' 'The background check is not active.' 'watchtask' }
+  if ($t -and $t.State -ne 'Disabled' -and (Test-Path -LiteralPath 'C:\PSWloader\selfcheck\PSWWatch.ps1')) { Chk 0 'PSWloader Watch' 'The background check is active.' } else { Chk 1 'PSWloader Watch' 'The background check is not active or its script is missing.' 'watchtask' }
+  # v1.19: Core PSWloader Scheduled Tasks & script integrity (Dashboard SYSTEM helpers, PostBoot, BluetoothSync, Diagnostics)
+  try {
+    $coreTaskSpecs = @(
+      @('PSW-BootConfirm',             'C:\ps5-work\ps5-postboot.ps1'),
+      @('PSW-BluetoothSync',           'C:\ps5-work\PSWBluetoothSync.ps1'),
+      @('PSWloader Check',             "$env:ProgramFiles\PSWloader\PSWSelfCheck.ps1"),
+      @('PSWloader Support Zip',       "$env:ProgramFiles\PSWloader\PSWSelfCheck.ps1"),
+      @('PSWloader Boot Manager',      ''),
+      @('PSWloader Fix',               "$env:ProgramFiles\PSWloader\PSWFix.ps1"),
+      @('PSWloader Power',             "$env:ProgramFiles\PSWloader\PSWPowerApply.ps1"),
+      @('PSWloader Update',            "$env:ProgramFiles\PSWloader\PSWUpdateRun.ps1"),
+      @('PSWloader Overlay Collector', "$env:ProgramFiles\PSWloader\PSWOverlay.exe"),
+      @('PSWloader Diagnostics',       "$env:ProgramFiles\PSWloader\PSWDiagUpload.ps1")
+    )
+    $badCoreTasks = New-Object System.Collections.Generic.List[string]
+    foreach ($tspec in $coreTaskSpecs) {
+      $ctObj = Get-ScheduledTask -TaskName $tspec[0] -ErrorAction SilentlyContinue
+      if (-not $ctObj) { $badCoreTasks.Add("$($tspec[0]) (missing)") }
+      elseif ($ctObj.State -eq 'Disabled') { $badCoreTasks.Add("$($tspec[0]) (disabled)") }
+      elseif ($tspec[1] -and -not (Test-Path -LiteralPath $tspec[1])) { $badCoreTasks.Add("$($tspec[0]) (script missing)") }
+    }
+    if ($badCoreTasks.Count -gt 0) {
+      $ctSev = if ($badCoreTasks | Where-Object { $_ -match 'PSW-BootConfirm|PSWloader Power|PSWloader Check|PSWloader Fix' }) { 2 } else { 1 }
+      Chk $ctSev 'Core tasks' "$($badCoreTasks.Count) PSWloader task(s) need repair: $($badCoreTasks -join ', '). Run Troubleshoot to restore." 'coretasks'
+    } else {
+      Chk 0 'Core tasks' "All $($coreTaskSpecs.Count) PSWloader system tasks are registered and active."
+    }
+  } catch { }
   # v1.8 (crashed tasks and services belong into Health and troubleshooting; a task that ended with an error was
   # not shown anywhere before): PSWloader's background tasks. The ThermalManager starts two minutes after the
   # sign-in; a task that ended without an error (result 0) had nothing to do.
@@ -653,7 +1018,7 @@ Step 'pswloader check' {
   $signedInMin = if ($ex.Count) { ((Get-Date) - $ex[0].StartTime).TotalMinutes } else { 0 }
   foreach ($bt in @(@('PSW-ThermalManager', 'Thermal control', $true), @('PSW-ThermalGuard', 'Thermal guard', $false), @('PSW-PowerButton', 'Power button', $false))) {
     $tk = Get-ScheduledTask -TaskName $bt[0] -ErrorAction SilentlyContinue
-    if (-not $tk) { Chk 1 $bt[1] "The task $($bt[0]) is missing - run the PSWloader updater."; continue }
+    if (-not $tk) { Chk 2 $bt[1] "The task $($bt[0]) is missing - run Troubleshoot to restore it." "task:$($bt[0])"; continue }
     $ti = $tk | Get-ScheduledTaskInfo -ErrorAction SilentlyContinue; $res = [int64]$ti.LastTaskResult
     if ($tk.State -eq 'Running') { Chk 0 $bt[1] 'Running.' }
     elseif ($tk.State -eq 'Disabled') { Chk 2 $bt[1] "The task $($bt[0]) is turned off." "task:$($bt[0])" }
@@ -680,6 +1045,22 @@ Step 'pswloader check' {
   else { Chk 0 'Services' 'No service stopped unexpectedly in the last 24 hours.' }
   $c = Get-PSDrive C -ErrorAction SilentlyContinue; $gb = if ($c) { [math]::Round($c.Free / 1GB, 1) } else { 0 }
   if ($gb -lt 3) { Chk 2 'Free space' "Only $gb GB free on C:. Windows needs more room to run and update." 'freespace' } elseif ($gb -lt 10) { Chk 1 'Free space' "$gb GB free on C: - getting low." 'freespace' } else { Chk 0 'Free space' "$gb GB free on C:." }
+  # v1.19: Virtual memory (pagefile) check - PS5 shares 16 GB GDDR6 between VRAM and Windows RAM, so disabling pagefile causes DX12 game crashes
+  try {
+    $pfUsages = @(Get-CimInstance Win32_PageFileUsage -ErrorAction SilentlyContinue)
+    $pfTotalMb = [int](($pfUsages | Measure-Object -Property AllocatedBaseSize -Sum).Sum)
+    $mmProp = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management' -ErrorAction SilentlyContinue
+    $pfCfg = @($mmProp.PagingFiles | Where-Object { $_ -and "$_".Trim() -ne '' })
+    if ($pfTotalMb -ge 4096) {
+      Chk 0 'Virtual memory' "Pagefile active ($([math]::Round($pfTotalMb / 1024.0, 1)) GB allocated)."
+    } elseif ($pfTotalMb -gt 0 -and $pfCfg.Count -gt 0) {
+      Chk 1 'Virtual memory' "Pagefile is small ($pfTotalMb MB allocated) - games using shared VRAM can run out of memory. Run Troubleshoot to expand." 'pagefile'
+    } elseif ($pfCfg.Count -gt 0 -and $script:RestartPending) {
+      Chk 1 'Virtual memory' 'Pagefile configured - activates after the next restart.' 'restart'
+    } else {
+      Chk 2 'Virtual memory' 'Windows pagefile is turned off - games can crash when RAM and shared VRAM fill up. Run Troubleshoot to enable.' 'pagefile'
+    }
+  } catch { }
   $dumps = @(Get-ChildItem "$env:SystemRoot\Minidump" -Filter *.dmp -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt (Get-Date).AddDays(-7) })
   if ($dumps.Count) { Chk 1 'Crashes' "Windows stopped with an error $(if ($dumps.Count -eq 1) { 'once' } else { "$($dumps.Count) times" }) in the last 7 days (the reports are in the zip)." 'crashes' } else { Chk 0 'Crashes' 'No crash in the last 7 days.' }
   $up = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' })
@@ -713,12 +1094,22 @@ Step 'pswloader check' {
       @{ Queue = 0; BytesPerSec = 0.0; IdlePct = 100 }
     }
     foreach ($v in @(Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and [string]$_.DriveType -in 'Fixed', 'Removable' -and $_.FileSystem } | Sort-Object DriveLetter)) {
-      $dl = "$($v.DriveLetter):"; $dk = $null
-      try { $dk = Get-Partition -DriveLetter $v.DriveLetter -ErrorAction Stop | Get-Disk -ErrorAction Stop } catch { }
+      $dl = "$($v.DriveLetter):"; $dk = $null; $pt = $null
+      try {
+        $pt = Get-Partition -DriveLetter $v.DriveLetter -ErrorAction Stop
+        if ($pt -and ([string]$pt.GptType -eq '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' -or $pt.IsSystem)) { continue }
+        $dk = $pt | Get-Disk -ErrorAction Stop
+      } catch { }
       $model = if ($dk -and $dk.FriendlyName) { [string]$dk.FriendlyName } else { 'Drive' }; $bus = if ($dk) { [string]$dk.BusType } else { [string]$v.DriveType }
       $desc = [string]::Format($inv, '{0} ({1}, {2}, {3:N0} GB)', $model, $bus, $v.FileSystem, $v.Size / 1e9)
       $rec = [ordered]@{ drive = $dl; model = $model; bus = $bus; fileSystem = [string]$v.FileSystem; sizeGB = [math]::Round($v.Size / 1e9, 1); freeGB = [math]::Round($v.SizeRemaining / 1e9, 1)
                          testedMB = 0; writeMBs = $null; readMBs = $null; writeSec = $null; readSec = $null; verified = $false; contended = $false; result = ''; error = $null }
+      if ($SkipDriveBench -and $prevDrives.ContainsKey($dl) -and $prevDrives[$dl].verified) {
+        $pd = $prevDrives[$dl]
+        $rec.readMBs = $pd.readMBs; $rec.writeMBs = $pd.writeMBs; $rec.verified = $true; $rec.contended = [bool]$pd.contended; $rec.result = 'ok (cached)'
+        Chk 0 "Drive $dl" ([string]::Format($inv, '{0}: write {1:N0} MB/s, read {2:N0} MB/s (verified).', $desc, [int]$rec.writeMBs, [int]$rec.readMBs))
+        $drv.Add($rec); continue
+      }
       if (((Get-Date) - $dStart).TotalSeconds -gt 30) { $rec.result = 'skipped: time limit'; Chk 1 "Drive $dl" "$desc - not tested, the drive check reached its time limit."; $drv.Add($rec); continue }
       if ($v.SizeRemaining -lt 1GB) { $rec.result = 'skipped: less than 1 GB free'; Chk 1 "Drive $dl" "$desc - not tested, less than 1 GB free."; $drv.Add($rec); continue }
       $isNvme = ($bus -eq 'NVMe')
@@ -821,7 +1212,10 @@ Step 'pswloader check' {
   ($Checks | ForEach-Object { '{0,-8} {1,-22} {2}' -f @('ok', 'note', 'PROBLEM')[$_.State], $_.Name, $_.Detail }) | Set-Content (Join-Path $Work 'checks.txt') -Encoding UTF8
 }
 
-# v1.7 (PSWloader Dashboard): -ChecksOnly writes the results as JSON (default C:\ProgramData\PSWloader\dashboard\checks.json) and stops
+# v1.7 (PSWloader Dashboard): -ChecksOnly writes the results as JSON (default C:\ProgramData\PSWloader\dashboard\checks.json) immediately.
+# v1.16 (PSWloader v1.4): when Share anonymous diagnostics is active and prompted, -ChecksOnly then continues in the background (after
+# publishing checks.json so the Dashboard UI completes immediately) to package the anonymized logs + checks and transmit them encrypted.
+$script:DiagActiveForChecks = $false
 if ($ChecksOnly) {
   $out = if ($ResultFile) { $ResultFile } else { "$env:ProgramData\PSWloader\dashboard\checks.json" }
   New-Item -ItemType Directory -Force -Path (Split-Path -Parent $out) | Out-Null
@@ -829,8 +1223,20 @@ if ($ChecksOnly) {
     checks = @($Checks | ForEach-Object { [ordered]@{ state = $_.State; name = $_.Name; detail = $_.Detail; fix = $_.Fix } })
     drives = @($script:DriveCheck | ForEach-Object { [ordered]@{ drive = $_.drive; model = $_.model; bus = $_.bus; readMBs = $_.readMBs; writeMBs = $_.writeMBs; verified = $_.verified; contended = [bool]$_.contended; result = $_.result } }) } | ConvertTo-Json -Depth 5
   Set-Content -LiteralPath "$out.tmp" -Value $json -Encoding UTF8; Move-Item -LiteralPath "$out.tmp" -Destination $out -Force
-  Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue
-  exit 0
+  if (-not $NoDiagUpload) {
+    $dp = Get-ItemProperty 'HKLM:\SOFTWARE\PSWloader' -ErrorAction SilentlyContinue
+    if ($dp -and [int]$dp.DiagnosticsPrompted -eq 1 -and ($null -eq $dp.ShareDiagnostics -or [int]$dp.ShareDiagnostics -ne 0)) {
+      $script:DiagActiveForChecks = $true
+    }
+  }
+  if (-not $script:DiagActiveForChecks) {
+    Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue
+    exit 0
+  }
+  $ProgressFile = ''
+  $NoExplorer = $true
+  $DiagTrigger = 'health_check'
+  try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = [System.Diagnostics.ProcessPriorityClass]::BelowNormal } catch { }
 }
 
 Prog 5 'Collecting system information'
@@ -887,7 +1293,7 @@ Step 'pswloader logs' {
         $dstPl = Join-Path $d 'winpe-pswlogs'
         New-Item -ItemType Directory -Force -Path $dstPl | Out-Null
         Get-ChildItem -LiteralPath $pl -File -Recurse -ErrorAction SilentlyContinue |
-          Where-Object { $_.Extension -notin '.zip' -and $_.Length -lt 16MB } |
+          Where-Object { $_.Extension.ToLowerInvariant() -in '.log', '.txt', '.json', '.csv', '.xml', '.cfg', '.ini', '' -and $_.Length -lt 16MB } |
           ForEach-Object {
             $relPl = $_.FullName.Substring($pl.Length).TrimStart('\')
             $tPl = Join-Path $dstPl $relPl
@@ -949,28 +1355,59 @@ Prog 46 'Reading firmware logs'
 Step 'uefi logs' {
   $d = Join-Path $Work 'uefi'; New-Item -ItemType Directory -Force $d | Out-Null
   $names = 'PS5DIAG.LOG', 'PS5UEFI.LOG', 'PS5WARM.LOG', 'PS5RESCU.LOG', 'PS5UEFI.CFG', 'PS5POWER.CFG', 'PSWloader\logs\PS5DIAG.LOG'
-  # v1.2: an ESP that already has a drive letter is used as it is (mountvol /s fails then, no logs were collected)
-  $letter = $null; $espTemp = $false
-  $sp = Get-Partition -ErrorAction SilentlyContinue | Where-Object { $_.IsSystem } | Select-Object -First 1
-  if ($sp -and $sp.DriveLetter -and $sp.DriveLetter -ne [char]0) { $letter = [string]$sp.DriveLetter }
-  else { foreach ($c in [char[]]'SRQPONMLKJIHGT') { if (-not (Test-Path "${c}:\")) { $letter = $c; $espTemp = $true; break } } }
-  if ($letter) {
-    if ($espTemp) { mountvol "${letter}:" /s 2>$null | Out-Null }
-    if (Test-Path "${letter}:\") {
-      foreach ($n in $names) { if (Test-Path "${letter}:\$n") { Copy-Item "${letter}:\$n" (Join-Path $d ('esp-' + ($n -replace '\\', '_'))) -Force } }
-      Get-ChildItem "${letter}:\" -Recurse -File -ErrorAction SilentlyContinue | Select-Object FullName, Length, LastWriteTime |
-        Format-Table -AutoSize | Out-String -Width 300 | Set-Content (Join-Path $d 'esp-files.txt')
-      if ($espTemp) { mountvol "${letter}:" /d 2>$null | Out-Null }
-      # firmware log slots are a ring (16-byte file marker, 'PS5LOG1', u64 bytes written, 64 KiB ring): readable copy in order
-      foreach ($f in Get-ChildItem $d -Filter 'esp-PS5*.LOG' -File) {
-        $b = [IO.File]::ReadAllBytes($f.FullName)
-        if ($b.Length -lt 32 + 65536 -or [Text.Encoding]::ASCII.GetString($b, 16, 7) -ne 'PS5LOG1') { continue }
-        $tot = [BitConverter]::ToUInt64($b, 24); $r = 65536
-        if ($tot -le $r) { $txt = [Text.Encoding]::ASCII.GetString($b, 32, [int]$tot) }
-        else { $s = [int]($tot % $r); $txt = [Text.Encoding]::ASCII.GetString($b, 32 + $s, $r - $s) + [Text.Encoding]::ASCII.GetString($b, 32, $s) }
-        Set-Content -Path ($f.FullName -replace '\.LOG$', '.txt') -Value $txt -Encoding ASCII
+  # v1.4: access ESP(s) silently via Volume-GUID (\\?\Volume{...}) first so Windows Explorer never flashes a "Local Disk (S:)" popup
+  $espTargets = New-Object System.Collections.Generic.List[object]
+  $allEsps = @(Get-Partition -ErrorAction SilentlyContinue | Where-Object { $_.IsSystem -or $_.GptType -eq '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' } | Sort-Object @{ e = { -not $_.IsSystem } }, DiskNumber, PartitionNumber)
+  for ($ei = 0; $ei -lt $allEsps.Count; $ei++) {
+    $ep = $allEsps[$ei]
+    $er = $null
+    $volGuid = @($ep.AccessPaths | Where-Object { $_ -like '\\?\Volume{*' }) | Select-Object -First 1
+    if ($volGuid -and (Test-Path -LiteralPath ($volGuid.TrimEnd('\') + '\'))) {
+      $er = $volGuid.TrimEnd('\')
+    } elseif ($ep.DriveLetter -and $ep.DriveLetter -ne [char]0 -and (Test-Path -LiteralPath "$($ep.DriveLetter):\")) {
+      $er = "$($ep.DriveLetter):"
+    }
+    if ($er) {
+      $pfx = if ($espTargets.Count -eq 0) { 'esp' } else { "esp$($ep.DiskNumber)" }
+      if ($espTargets.Count -eq 0 -or (Test-Path -LiteralPath "$er\PSWloader") -or (Test-Path -LiteralPath "$er\PS5UEFI.CFG")) {
+        $espTargets.Add([pscustomobject]@{ Root = $er; Prefix = $pfx; TempLetter = $null })
       }
     }
+  }
+  if ($espTargets.Count -eq 0) {
+    $letter = $null
+    foreach ($c in [char[]]'SRQPONMLKJIHGT') { if (-not (Test-Path "${c}:\")) { $letter = $c; break } }
+    if ($letter) {
+      mountvol "${letter}:" /s 2>$null | Out-Null
+      if (Test-Path "${letter}:\") {
+        $espTargets.Add([pscustomobject]@{ Root = "${letter}:"; Prefix = 'esp'; TempLetter = $letter })
+      }
+    }
+  }
+  foreach ($et in $espTargets) {
+    $espRoot = $et.Root; $pfx = $et.Prefix
+    try {
+      foreach ($n in $names) {
+        $srcF = "$espRoot\$n"
+        if (Test-Path -LiteralPath $srcF) { Copy-Item -LiteralPath $srcF -Destination (Join-Path $d ($pfx + '-' + ($n -replace '\\', '_'))) -Force -ErrorAction SilentlyContinue }
+      }
+      @(Get-ChildItem -LiteralPath "$espRoot\" -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object {
+        $fn = [string]$_.FullName
+        $relEf = if ($fn.StartsWith($espRoot, [StringComparison]::OrdinalIgnoreCase)) { "${pfx}:" + $fn.Substring($espRoot.Length) } else { $fn }
+        [pscustomobject]@{ FullName = $relEf; Length = $_.Length; LastWriteTime = $_.LastWriteTime }
+      }) | Format-Table -AutoSize | Out-String -Width 300 | Set-Content (Join-Path $d "${pfx}-files.txt")
+    } catch { } finally {
+      if ($et.TempLetter) { mountvol "$($et.TempLetter):" /d 2>$null | Out-Null }
+    }
+  }
+  # firmware log slots are a ring (16-byte file marker, 'PS5LOG1', u64 bytes written, 64 KiB ring): readable copy in order
+  foreach ($f in Get-ChildItem $d -Filter 'esp*-PS5*.LOG' -File -ErrorAction SilentlyContinue) {
+    $b = [IO.File]::ReadAllBytes($f.FullName)
+    if ($b.Length -lt 32 + 65536 -or [Text.Encoding]::ASCII.GetString($b, 16, 7) -ne 'PS5LOG1') { continue }
+    $tot = [BitConverter]::ToUInt64($b, 24); $r = 65536
+    if ($tot -le $r) { $txt = [Text.Encoding]::ASCII.GetString($b, 32, [int]$tot) }
+    else { $s = [int]($tot % $r); $txt = [Text.Encoding]::ASCII.GetString($b, 32 + $s, $r - $s) + [Text.Encoding]::ASCII.GetString($b, 32, $s) }
+    Set-Content -Path ($f.FullName -replace '\.LOG$', '.txt') -Value $txt -Encoding ASCII
   }
   foreach ($v in (Get-Volume | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Removable' -or ($_.DriveLetter -and (Get-Partition -DriveLetter $_.DriveLetter -ErrorAction SilentlyContinue | Get-Disk -ErrorAction SilentlyContinue).BusType -eq 'USB') })) {
     foreach ($n in $names) { $p = "$($v.DriveLetter):\$n"; if (Test-Path $p) { Copy-Item $p (Join-Path $d ("usb$($v.DriveLetter)-" + ($n -replace '\\', '_'))) -Force } }
@@ -982,18 +1419,33 @@ Prog 55 'Collecting event logs'
 Step 'event logs' {
   $d = Join-Path $Work 'events'; New-Item -ItemType Directory -Force $d | Out-Null
   $ms = 14 * 24 * 3600 * 1000
+  $evLevelName = { param($lv) switch ([int]$lv) { 1 { 'Critical' } 2 { 'Error' } 3 { 'Warning' } 4 { 'Information' } 5 { 'Verbose' } default { "Level $lv" } } }
   foreach ($ln in 'System', 'Application', 'Setup') {
     # v1.5: all events of the last 14 days as text (anonymizable); the raw .evtx is not kept
     Get-WinEvent -FilterHashtable @{ LogName = $ln; StartTime = (Get-Date).AddDays(-14) } -MaxEvents 6000 -ErrorAction SilentlyContinue |
-      Select-Object TimeCreated, Id, LevelDisplayName, ProviderName, @{ n = 'Message'; e = { ($_.Message -replace '\s+', ' ') } } |
+      Select-Object TimeCreated, Id, @{ n = 'Level'; e = { & $evLevelName $_.Level } }, ProviderName, @{ n = 'Message'; e = { ($_.Message -replace '\s+', ' ') } } |
       Format-Table -AutoSize -Wrap | Out-String -Width 400 | Set-Content (Join-Path $d "$ln-all.txt") -Encoding UTF8
     Get-WinEvent -FilterHashtable @{ LogName = $ln; Level = 1, 2, 3; StartTime = (Get-Date).AddDays(-14) } -MaxEvents 3000 -ErrorAction SilentlyContinue |
-      Select-Object TimeCreated, Id, LevelDisplayName, ProviderName, @{ n = 'Message'; e = { ($_.Message -replace '\s+', ' ') } } |
+      Select-Object TimeCreated, Id, @{ n = 'Level'; e = { & $evLevelName $_.Level } }, ProviderName, @{ n = 'Message'; e = { ($_.Message -replace '\s+', ' ') } } |
       Format-Table -AutoSize -Wrap | Out-String -Width 400 | Set-Content (Join-Path $d "$ln-errors.txt") -Encoding UTF8
   }
   Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 1074, 6005, 6006, 6008, 41, 12, 13, 20, 27 } -MaxEvents 200 -ErrorAction SilentlyContinue |
     Select-Object TimeCreated, Id, ProviderName, @{ n = 'Message'; e = { ($_.Message -replace '\s+', ' ') } } | Format-Table -AutoSize -Wrap |
     Out-String -Width 400 | Set-Content (Join-Path $d 'boots-and-shutdowns.txt') -Encoding UTF8
+  # v1.16: focused crash, TDR, storage timeout, PnP driver failure & CodeIntegrity summary for instant root-cause triage
+  $critOut = New-Object System.Collections.Generic.List[string]
+  foreach ($evSpec in @(
+    @{ Label = 'Kernel BugCheck / Display TDR / Storage / PnP'; Hash = @{ LogName = 'System'; Id = 1001, 4101, 219, 129, 153, 140, 51, 7000, 7026; StartTime = (Get-Date).AddDays(-30) } },
+    @{ Label = 'CodeIntegrity Refusals & Policy'; Hash = @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; Id = 3077, 3033, 3004, 3089; StartTime = (Get-Date).AddDays(-14) } },
+    @{ Label = 'WHEA Hardware Errors'; Hash = @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; StartTime = (Get-Date).AddDays(-30) } }
+  )) {
+    $critOut.Add("=== $($evSpec.Label) ===")
+    $evHits = @(Get-WinEvent -FilterHashtable $evSpec.Hash -MaxEvents 150 -ErrorAction SilentlyContinue)
+    foreach ($eh in $evHits) {
+      $critOut.Add(("{0:yyyy-MM-dd HH:mm:ss} [{1} #{2}] {3}" -f $eh.TimeCreated, $eh.ProviderName, $eh.Id, ($eh.Message -replace '\s+', ' ')))
+    }
+  }
+  $critOut | Set-Content (Join-Path $d 'critical-drivers-and-crashes.txt') -Encoding UTF8
 }
 
 Prog 68 'Collecting setup logs and crash dumps'
@@ -1128,17 +1580,399 @@ public static class PswSvcDir {
   $bad = @($last | Where-Object { $_.Before -ne 'normal' })
   if ($bad.Count -ge 2) { Chk 1 'Start history' "$($bad.Count) of the last $($last.Count) starts followed a crash or an unexpected shutdown (details in the zip)." }
   elseif ($last.Count) { Chk 0 'Start history' "$($last.Count - $bad.Count) of the last $($last.Count) starts after a normal shutdown." }
-  # machine-readable summary for triage of many reports
-  $drv = @{}; foreach ($svc in 'bc250kmd', 'ps5pwr', 'ps5gbe', 'ps5wifi', 'ps5btx', 'ps5nvmsi', 'ps5m2flt') {
+  # machine-readable hardware, PCIe topology & scrubbed EDID snapshot (no serial numbers, no user/computer names)
+  $script:PcieList = New-Object System.Collections.Generic.List[object]
+  $script:EdidInfo = [ordered]@{ active = [ordered]@{}; enableHotplugModeSet = $null; hotplugMode = $null; ps5EdidDescriptor = $null; displayTrail = @(); monitors = @() }
+  $script:DisplaySummary = ''
+  $script:ThermalInfo = [ordered]@{ preset = ''; tempC = $null; fanPct = $null }
+  $script:StorageInfo = @()
+  $drv = @{}; foreach ($svc in 'bc250kmd', 'ps5pwr', 'ps5gbe', 'ps5wifi', 'mtkwlex', 'mtkwecx', 'ps5btx', 'ps5nvmsi', 'ps5m2flt') {
     $e2 = Get-CimInstance Win32_PnPEntity -Filter "Service='$svc'" -ErrorAction SilentlyContinue | Select-Object -First 1
-    $drv[$svc] = if ($e2) { [ordered]@{ version = (Get-PnpDeviceProperty -InstanceId $e2.PNPDeviceID -KeyName DEVPKEY_Device_DriverVersion -ErrorAction SilentlyContinue).Data; error = $e2.ConfigManagerErrorCode } } else { $null } }
+    $sd2 = Get-CimInstance Win32_SystemDriver -Filter "Name='$svc'" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($e2) {
+      $ver2 = (Get-PnpDeviceProperty -InstanceId $e2.PNPDeviceID -KeyName DEVPKEY_Device_DriverVersion -ErrorAction SilentlyContinue).Data
+      $drv[$svc] = [ordered]@{ version = [string]$ver2; error = [int]$e2.ConfigManagerErrorCode; state = $(if ($sd2) { [string]$sd2.State } else { [string]$e2.Status }) }
+    } elseif ($sd2) {
+      $drv[$svc] = [ordered]@{ version = ''; error = 0; state = [string]$sd2.State }
+    } else {
+      $drv[$svc] = $null
+    }
+  }
+  Step 'hardware topology & edid' {
+    # 1. PCIe topology (all present PCI devices)
+    $pciDevs = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'PCI\*' } | Sort-Object InstanceId)
+    foreach ($pd in $pciDevs) {
+      $iid = [string]$pd.InstanceId
+      $vid = ''; $did = ''; $subsys = ''; $rev = ''; $pcls = ''
+      if ($iid -match 'VEN_([0-9A-Fa-f]{4})') { $vid = $Matches[1].ToUpperInvariant() }
+      if ($iid -match 'DEV_([0-9A-Fa-f]{4})') { $did = $Matches[1].ToUpperInvariant() }
+      if ($iid -match 'SUBSYS_([0-9A-Fa-f]{8})') { $subsys = $Matches[1].ToUpperInvariant() }
+      if ($iid -match 'REV_([0-9A-Fa-f]{2})') { $rev = $Matches[1].ToUpperInvariant() }
+      foreach ($cidItem in @($pd.CompatibleID)) {
+        if ("$cidItem" -match 'PCI\\CC_([0-9A-Fa-f]{4,6})') { $pcls = $Matches[1].ToUpperInvariant(); break }
+      }
+      $props = $null
+      try { $props = Get-PnpDeviceProperty -InstanceId $iid -KeyName DEVPKEY_Device_DriverVersion, DEVPKEY_Device_Service, DEVPKEY_Device_LocationInfo, DEVPKEY_Device_ProblemCode -ErrorAction SilentlyContinue } catch { }
+      $pg = { param($kn) ($props | Where-Object { $_.KeyName -eq $kn } | Select-Object -First 1).Data }
+      $ek = "HKLM:\SYSTEM\CurrentControlSet\Enum\$iid"
+      $msiLim = $null; $lfs = @()
+      try {
+        $mlv = (Get-ItemProperty "$ek\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties" -Name MessageNumberLimit -ErrorAction SilentlyContinue).MessageNumberLimit
+        if ($null -ne $mlv) { $msiLim = [int]$mlv }
+        $lfRaw = (Get-ItemProperty $ek -Name LowerFilters -ErrorAction SilentlyContinue).LowerFilters
+        if ($lfRaw) { $lfs = @(@($lfRaw) | ForEach-Object { [string]$_ } | Where-Object { $_ }) }
+      } catch { }
+      $errC = 0
+      $pcVal = & $pg 'DEVPKEY_Device_ProblemCode'
+      if ($null -ne $pcVal) { $errC = [int]$pcVal }
+      $script:PcieList.Add([ordered]@{
+        location      = [string](& $pg 'DEVPKEY_Device_LocationInfo')
+        vendorId      = $vid
+        deviceId      = $did
+        subsys        = $subsys
+        rev           = $rev
+        pciClass      = $pcls
+        name          = [string]$pd.FriendlyName
+        service       = [string](& $pg 'DEVPKEY_Device_Service')
+        driverVersion = [string](& $pg 'DEVPKEY_Device_DriverVersion')
+        status        = [string]$pd.Status
+        errorCode     = $errC
+        msiLimit      = $msiLim
+        lowerFilters  = $lfs
+      })
+    }
+    $pcieArr = @($script:PcieList.ToArray())
+    ConvertTo-Json -InputObject $pcieArr -Depth 4 | Set-Content (Join-Path $d 'pcie-topology.json') -Encoding UTF8
+    ($pcieArr | ForEach-Object {
+      '{0,-22} {1}:{2} sub={3} cls={4,-6} svc={5,-10} msi={6,-2} err={7,-2} {8}' -f $_.location, $_.vendorId, $_.deviceId, $_.subsys, $_.pciClass, $_.service, $(if ($null -ne $_.msiLimit) { $_.msiLimit } else { '-' }), $_.errorCode, $_.name
+    }) | Set-Content (Join-Path $d 'pcie-topology.txt') -Encoding UTF8
+
+    # 2. Active display mode & EDID (serial number bytes 12-15 & 0xFF descriptor zeroed before saving!)
+    $kmdP2 = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters' -ErrorAction SilentlyContinue
+    $pwrP2 = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters' -ErrorAction SilentlyContinue
+    $vc2 = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.PNPDeviceID -match 'VEN_1002' }) | Select-Object -First 1
+    if (-not $vc2) { $vc2 = Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Select-Object -First 1 }
+    if ($vc2) {
+      $script:EdidInfo.active = [ordered]@{
+        name      = [string]$vc2.Name
+        width     = [int]$vc2.CurrentHorizontalResolution
+        height    = [int]$vc2.CurrentVerticalResolution
+        refreshHz = [int]$vc2.CurrentRefreshRate
+      }
+    }
+    if ($kmdP2 -and $null -ne $kmdP2.EnableHotplugModeSet) { $script:EdidInfo.enableHotplugModeSet = [int]$kmdP2.EnableHotplugModeSet }
+    if ($pwrP2 -and $null -ne $pwrP2.HotplugMode) { $script:EdidInfo.hotplugMode = [int]$pwrP2.HotplugMode }
+    if ($kmdP2 -and $null -ne $kmdP2.Ps5EdidDescriptor) { $script:EdidInfo.ps5EdidDescriptor = [int]$kmdP2.Ps5EdidDescriptor }
+    try {
+      $sv2t = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2'
+      $gat = (Get-ItemProperty $sv2t -ErrorAction Stop).Active
+      $dtRaw = @((Get-ItemProperty "$sv2t\Generations\$gat\Data\Ps5Modes" -ErrorAction Stop).DisplayTrail)
+      $script:EdidInfo.displayTrail = @($dtRaw | Select-Object -Last 25 | ForEach-Object { [string]$_ })
+    } catch { }
+
+    $monList = New-Object System.Collections.Generic.List[object]
+    $seenHex = @{}
+    foreach ($hwK in @(Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Enum\DISPLAY' -ErrorAction SilentlyContinue)) {
+      foreach ($instK in @(Get-ChildItem $hwK.PSPath -ErrorAction SilentlyContinue)) {
+        $edRaw = (Get-ItemProperty "$($instK.PSPath)\Device Parameters" -Name EDID -ErrorAction SilentlyContinue).EDID
+        if ($edRaw -isnot [byte[]] -or $edRaw.Length -lt 128) { continue }
+        # Clone & scrub serial number fields in-place before decoding/exporting
+        $eb = [byte[]]$edRaw.Clone()
+        if ($eb.Length -ge 16) { $eb[12] = 0; $eb[13] = 0; $eb[14] = 0; $eb[15] = 0 }
+        $mfgW = ([int]$eb[8] -shl 8) -bor [int]$eb[9]
+        $mfg = ([string][char]((($mfgW -shr 10) -band 0x1F) + 64)) + ([string][char]((($mfgW -shr 5) -band 0x1F) + 64)) + ([string][char](($mfgW -band 0x1F) + 64))
+        $prodHex = '{0:X4}' -f ([int]$eb[10] -bor ([int]$eb[11] -shl 8))
+        $edVer = "$($eb[18]).$($eb[19])"
+        $wCm = [int]$eb[21]; $hCm = [int]$eb[22]
+        $diagIn = if ($wCm -gt 0 -and $hCm -gt 0) { [math]::Round([math]::Sqrt($wCm * $wCm + $hCm * $hCm) / 2.54, 1) } else { $null }
+        $model = ''; $nativeMode = ''
+        foreach ($off in 54, 72, 90, 108) {
+          $pclk = ([int]$eb[$off] -bor ([int]$eb[$off + 1] -shl 8)) * 10000
+          if ($pclk -gt 0 -and -not $nativeMode) {
+            $ha = [int]$eb[$off + 2] -bor (([int]$eb[$off + 4] -band 0xF0) -shl 4)
+            $hb = [int]$eb[$off + 3] -bor (([int]$eb[$off + 4] -band 0x0F) -shl 8)
+            $va = [int]$eb[$off + 5] -bor (([int]$eb[$off + 7] -band 0xF0) -shl 4)
+            $vb = [int]$eb[$off + 6] -bor (([int]$eb[$off + 7] -band 0x0F) -shl 8)
+            $tot = ($ha + $hb) * ($va + $vb)
+            $hz = if ($tot -gt 0) { [math]::Round($pclk / $tot) } else { 0 }
+            if ($ha -gt 0 -and $va -gt 0) { $nativeMode = if ($hz -gt 0) { "${ha}x${va}@${hz}Hz" } else { "${ha}x${va}" } }
+          } elseif ($pclk -eq 0 -and $eb[$off + 3] -eq 0xFF) {
+            # Zero out ASCII monitor serial descriptor bytes 5..17
+            for ($si = 5; $si -le 17; $si++) { $eb[$off + $si] = 0x20 }
+          } elseif ($pclk -eq 0 -and $eb[$off + 3] -eq 0xFC -and -not $model) {
+            $mBytes = $eb[($off + 5)..($off + 17)]
+            $model = ([Text.Encoding]::ASCII.GetString($mBytes) -split "`n")[0].Trim()
+          }
+        }
+        # Recompute base block checksum (byte 127) after scrubbing
+        $csum = 0; for ($ci = 0; $ci -lt 127; $ci++) { $csum = ($csum + [int]$eb[$ci]) -band 0xFF }
+        $eb[127] = [byte]((256 - $csum) -band 0xFF)
+        $rawHex = -join ($eb | ForEach-Object { '{0:X2}' -f $_ })
+        if ($seenHex.ContainsKey($rawHex)) { continue }
+        $seenHex[$rawHex] = $true
+        $monList.Add([ordered]@{
+          manufacturer = $mfg
+          productCode  = $prodHex
+          model        = $model
+          nativeMode   = $nativeMode
+          widthCm      = $wCm
+          heightCm     = $hCm
+          diagInch     = $diagIn
+          edidVersion  = $edVer
+          rawBytes     = $eb.Length
+          rawHex       = $rawHex
+        })
+      }
+    }
+    $script:EdidInfo.monitors = @($monList.ToArray())
+    $actTxt = if ($script:EdidInfo.active.width) { "$($script:EdidInfo.active.width)x$($script:EdidInfo.active.height)@$($script:EdidInfo.active.refreshHz)Hz" } else { '' }
+    $mTxt = if ($monList.Count -gt 0) { "$($monList[0].manufacturer) $($monList[0].model)".Trim() } else { '' }
+    $script:DisplaySummary = ((@($actTxt, $mTxt) | Where-Object { $_ }) -join ' · ')
+    ($script:EdidInfo | ConvertTo-Json -Depth 5) | Set-Content (Join-Path $d 'edid.json') -Encoding UTF8
+    $edLines = New-Object System.Collections.Generic.List[string]
+    $edLines.Add("Active: $actTxt ($($script:EdidInfo.active.name))")
+    $edLines.Add("EnableHotplugModeSet=$($script:EdidInfo.enableHotplugModeSet) HotplugMode=$($script:EdidInfo.hotplugMode) Ps5EdidDescriptor=$($script:EdidInfo.ps5EdidDescriptor)")
+    foreach ($mm in $monList) {
+      $edLines.Add("Monitor: $($mm.manufacturer) $($mm.model) prod=$($mm.productCode) native=$($mm.nativeMode) edid=$($mm.edidVersion) diag=$($mm.diagInch)in bytes=$($mm.rawBytes) (serial scrubbed)")
+      $edLines.Add("RAW: $($mm.rawHex)")
+    }
+    $edLines | Set-Content (Join-Path $d 'edid.txt') -Encoding UTF8
+
+    # 3. Enriched console / security / thermal / storage snapshot
+    $csH = Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue
+    $cpuH = Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1
+    $sbOnH = $false
+    try { $sbOnH = [bool](Confirm-SecureBootUEFI -ErrorAction Stop) } catch {
+      try { $sbOnH = ((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\State' -Name UEFISecureBootEnabled -ErrorAction Stop).UEFISecureBootEnabled -eq 1) } catch { }
+    }
+    $cksH = ((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Protected' -Name CustomKernelSignerLockedEnabled -ErrorAction SilentlyContinue).CustomKernelSignerLockedEnabled -eq 1)
+    $tpmH = $false
+    try { $tpmDev = Get-Tpm -ErrorAction Stop; $tpmH = [bool]($tpmDev.TpmPresent -and $tpmDev.TpmReady) } catch {
+      $tpmH = [bool](Get-CimInstance -Namespace 'root\cimv2\security\microsofttpm' -ClassName Win32_Tpm -ErrorAction SilentlyContinue)
+    }
+    $vramGB = $null
+    try {
+      $vramSplit = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters' -Name VramMB -ErrorAction SilentlyContinue).VramMB
+      if ($vramSplit -gt 0) { $vramGB = [math]::Round([double]$vramSplit / 1024.0, 1) }
+      elseif ($vc2 -and $vc2.AdapterRAM -gt 0) { $vramGB = [math]::Round([double]$vc2.AdapterRAM / 1GB, 1) }
+    } catch { }
+    $violaObj = $null
+    if ($script:Console -and $script:Console.gpu -in @('13DA', '13DC') -and $pwrP2) {
+      $violaObj = [ordered]@{
+        state     = $pwrP2.ViolaState
+        wgpBefore = $pwrP2.ViolaWgpBefore
+        wgpAfter  = $pwrP2.ViolaWgpAfter
+        result    = $pwrP2.ViolaWgpResult
+      }
+    }
+    $conFull = [ordered]@{}
+    if ($script:Console) { foreach ($ck in $script:Console.Keys) { $conFull[$ck] = $script:Console[$ck] } }
+    $conFull['cpu'] = if ($cpuH) { [string]$cpuH.Name.Trim() } else { '' }
+    $conFull['cores'] = [Environment]::ProcessorCount
+    $conFull['ramGB'] = if ($csH) { [math]::Round($csH.TotalPhysicalMemory / 1GB, 1) } else { $null }
+    $conFull['vramGB'] = $vramGB
+    $conFull['secureBoot'] = $sbOnH
+    $conFull['cks'] = $cksH
+    $conFull['tpm'] = $tpmH
+    if ($violaObj) { $conFull['viola'] = $violaObj }
+    $script:ConsoleFull = $conFull
+
+    try {
+      $pswRegT = Get-ItemProperty 'HKLM:\SOFTWARE\PSWloader' -ErrorAction SilentlyContinue
+      if ($pswRegT -and $pswRegT.ThermalPreset) { $script:ThermalInfo.preset = [string]$pswRegT.ThermalPreset }
+      $ppTxt = "$env:ProgramData\PSWloader\power-profile.txt"
+      if (-not $script:ThermalInfo.preset -and (Test-Path -LiteralPath $ppTxt)) {
+        $script:ThermalInfo.preset = ([IO.File]::ReadAllText($ppTxt, [Text.Encoding]::UTF8)).Trim()
+      }
+      $tmJsonl = 'C:\ps5-work\thermal-manager.jsonl'
+      if (Test-Path -LiteralPath $tmJsonl) {
+        $fsT = [IO.File]::Open($tmJsonl, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+        try {
+          $seekT = [Math]::Max(0L, $fsT.Length - 16384L)
+          [void]$fsT.Seek($seekT, [IO.SeekOrigin]::Begin)
+          $srT = New-Object IO.StreamReader($fsT, [Text.Encoding]::UTF8)
+          $linesT = $srT.ReadToEnd() -split "`r?`n"
+          for ($ti = $linesT.Count - 1; $ti -ge 0; $ti--) {
+            $lnT = $linesT[$ti]
+            if ($lnT -match '"event"\s*:\s*"fan_status"') {
+              try {
+                $fj = $lnT | ConvertFrom-Json
+                if ($null -ne $fj.zone0_mainsoc) { $script:ThermalInfo.tempC = [math]::Round([double]$fj.zone0_mainsoc, 1) }
+                elseif ($null -ne $fj.tctl_c) { $script:ThermalInfo.tempC = [math]::Round([double]$fj.tctl_c, 1) }
+                if ($null -ne $fj.duty_percent) { $script:ThermalInfo.fanPct = [math]::Round([double]$fj.duty_percent, 1) }
+                break
+              } catch { }
+            }
+          }
+        } finally { $fsT.Close() }
+      }
+    } catch { }
+
+    $usbModeStr = ''
+    try {
+      $uipS = [string](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\UASPStor' -Name ImagePath -ErrorAction SilentlyContinue).ImagePath
+      $usbModeStr = if ($uipS -match '(?i)\\pswbot\.sys$') { 'BOT' } elseif ($uipS -match '(?i)\\uaspstor\.sys$') { 'UASP' } else { '' }
+    } catch { }
+    $stList = New-Object System.Collections.Generic.List[object]
+    foreach ($dc in @($script:DriveCheck)) {
+      $stList.Add([ordered]@{
+        drive      = [string]$dc.drive
+        model      = [string]$dc.model
+        bus        = [string]$dc.bus
+        fileSystem = [string]$dc.fileSystem
+        sizeGB     = $dc.sizeGB
+        freeGB     = $dc.freeGB
+        readMBs    = $dc.readMBs
+        writeMBs   = $dc.writeMBs
+        verified   = [bool]$dc.verified
+        result     = [string]$dc.result
+        usbMode    = $(if ([string]$dc.bus -eq 'USB') { $usbModeStr } else { '' })
+      })
+    }
+    $script:StorageInfo = @($stList.ToArray())
+
+    ([ordered]@{
+      schema  = 1
+      console = $conFull
+      thermal = $script:ThermalInfo
+      pcie    = $pcieArr
+      edid    = $script:EdidInfo
+      storage = $script:StorageInfo
+      drivers = $drv
+    } | ConvertTo-Json -Depth 6) | Set-Content (Join-Path $d 'hardware.json') -Encoding UTF8
+  }
   $os = Get-CimInstance Win32_OperatingSystem; $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
   $vj = $null; if (Test-Path 'C:\ProgramData\PSWloader\version.json') { $vj = Get-Content 'C:\ProgramData\PSWloader\version.json' -Raw | ConvertFrom-Json }
-  [ordered]@{ schema = 1; selfcheck = $Ver; created = (Get-Date).ToString('s'); pswloader = $(if ($vj) { $vj.version }); firmware = [string](Get-CimInstance Win32_BIOS).SMBIOSBIOSVersion
-    console = $script:Console; windows = "$($cv.DisplayVersion) $($cv.CurrentBuild).$($cv.UBR)"; language = (Get-UICulture).Name; lastBoot = $os.LastBootUpTime.ToString('s')
-    drivers = $drv; bootHistory = @($last | ForEach-Object { [ordered]@{ start = $_.Start.ToString('s'); before = $_.Before; bugCheck = $_.BugCheck } })
-    checks = @($Checks | ForEach-Object { [ordered]@{ state = @('ok', 'note', 'problem')[$_.State]; name = $_.Name; detail = $_.Detail } }) } |
+  $diagIdSum = ''
+  try {
+    $dpSum = Get-ItemProperty 'HKLM:\SOFTWARE\PSWloader' -ErrorAction SilentlyContinue
+    if ($dpSum -and [int]$dpSum.DiagnosticsIdConfirmed -eq 1 -and [string]$dpSum.DiagnosticsId) {
+      $diagIdSum = [string]$dpSum.DiagnosticsId
+    }
+  } catch { }
+  $conSum = if ($script:ConsoleFull) { $script:ConsoleFull } else { $script:Console }
+  [ordered]@{ schema = 2; selfcheck = $Ver; created = (Get-Date).ToString('s'); diagnosticsId = $diagIdSum; pswloader = $(if ($vj) { $vj.version }); firmware = [string](Get-CimInstance Win32_BIOS).SMBIOSBIOSVersion
+    console = $conSum; displaySummary = $script:DisplaySummary; restartPending = [bool]$script:RestartPending
+    windows = "$($cv.DisplayVersion) $($cv.CurrentBuild).$($cv.UBR)"; language = $(if ($script:OrigUiCulture) { $script:OrigUiCulture } else { 'en-US' }); lastBoot = $os.LastBootUpTime.ToString('s')
+    drivers = $drv; drives = $script:StorageInfo; bootHistory = @($last | ForEach-Object { [ordered]@{ start = $_.Start.ToString('s'); before = $_.Before; bugCheck = $_.BugCheck } })
+    checks = @($Checks | ForEach-Object { [ordered]@{ state = [int]$_.State; stateName = @('ok', 'note', 'problem')[$_.State]; name = $_.Name; detail = $_.Detail; fix = $_.Fix } }) } |
     ConvertTo-Json -Depth 6 | Set-Content (Join-Path $Work 'summary.json') -Encoding UTF8
+}
+
+# 10b2. v1.3: Security, TPM 2.0, Secure Boot, CKS, Signed Drivers & Rolled Game/Anti-Cheat logs
+Step 'security-and-game-logs' {
+  $secDir = Join-Path $Work 'security'; New-Item -ItemType Directory -Force $secDir | Out-Null
+  $sbLines = New-Object System.Collections.Generic.List[string]
+  $sbLines.Add("=== PSWloader v1.4 Security, TPM 2.0, Secure Boot & Signed Drivers ===")
+  $sbLines.Add("Generated: $((Get-Date).ToString('s')) (UTC: $((Get-Date).ToUniversalTime().ToString('u')))")
+  try {
+    $cvSec = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue
+    if ($cvSec) { $sbLines.Add("OS Edition/Build: $($cvSec.EditionID) $($cvSec.DisplayVersion) $($cvSec.CurrentBuild).$($cvSec.UBR) (LCUVer=$($cvSec.LCUVer))") }
+  } catch { }
+  try {
+    if (-not ('PswSelfCheckNative.Slc' -as [type])) {
+      Add-Type -Namespace PswSelfCheckNative -Name Slc -MemberDefinition '[DllImport("Slc.dll", CharSet = CharSet.Unicode)] public static extern int SLGetWindowsInformationDWORD(string pwszValueName, out uint pdwValue);' -ErrorAction Stop
+    }
+    [uint32]$cksOutVal = 0
+    $hr = [PswSelfCheckNative.Slc]::SLGetWindowsInformationDWORD('CodeIntegrity-AllowConfigurablePolicy-CustomKernelSigners', [ref]$cksOutVal)
+    $sbLines.Add(("CustomKernelSigners (ProductPolicy): {0} (HR=0x{1:X8})" -f $(if ($hr -eq 0) { $cksOutVal } else { 0 }), ([uint32]$hr)))
+  } catch { $sbLines.Add("CustomKernelSigners (ProductPolicy): ERROR ($($_.Exception.Message))") }
+  try { $sbLines.Add("Confirm-SecureBootUEFI: $(Confirm-SecureBootUEFI)") } catch { $sbLines.Add("Confirm-SecureBootUEFI: ERROR ($($_.Exception.Message))") }
+  try { $sbLines.Add("Get-SecureBootPolicy: $((Get-SecureBootPolicy | Out-String).Trim())") } catch { }
+  $sbLines.Add("`n--- BCD {current} ---")
+  try { $sbLines.Add(((bcdedit.exe /enum '{current}' 2>&1) -join "`n")) } catch { }
+  $sbLines.Add("`n--- TPM 2.0 (Get-Tpm / Win32_Tpm / Services / PnP) ---")
+  try { $sbLines.Add((Get-Tpm -ErrorAction Stop | Select-Object * -ExcludeProperty OwnerAuth | Format-List | Out-String).Trim()) } catch { $sbLines.Add("Get-Tpm: $($_.Exception.Message)") }
+  try { $sbLines.Add((Get-CimInstance -Namespace root\cimv2\Security\MicrosoftTpm -ClassName Win32_Tpm -ErrorAction Stop | Format-List SpecVersion,ManufacturerIdTxt,IsActivated_InitialValue,IsEnabled_InitialValue,IsOwned_InitialValue | Out-String).Trim()) } catch { }
+  try { $sbLines.Add(((sc.exe query ps5tpm 2>&1) -join "`n")); $sbLines.Add(((sc.exe query Ps5TpmService 2>&1) -join "`n")) } catch { }
+  try { $sbLines.Add((Get-CimInstance Win32_PnPEntity -Filter "Name LIKE '%Trusted Platform Module%'" -ErrorAction SilentlyContinue | Format-Table Name,Status,ConfigManagerErrorCode,Service,PNPDeviceID -AutoSize | Out-String -Width 200).Trim()) } catch { }
+  $sbLines.Add("`n--- Code Integrity / CKS 2026 Policies (CiTool) ---")
+  try { $sbLines.Add(((CiTool.exe --list-policies -json 2>&1) -join "`n")) } catch { }
+  $sbLines.Add("`n--- CI Config, CI Protected & DeviceGuard / HVCI ---")
+  try { $sbLines.Add((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Config' -ErrorAction SilentlyContinue | Out-String).Trim()) } catch { }
+  try { $sbLines.Add("[CI\Protected]`n" + (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Protected' -ErrorAction SilentlyContinue | Out-String).Trim()) } catch { }
+  try { $sbLines.Add((Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard -ClassName Win32_DeviceGuard -ErrorAction SilentlyContinue | Format-List SecurityServicesConfigured,SecurityServicesRunning,CodeIntegrityPolicyEnforcementStatus,UsermodeCodeIntegrityPolicyEnforcementStatus | Out-String).Trim()) } catch { }
+  $sbLines.Add("`n--- Signed Drivers (PS5 / GPU / Wi-Fi / BT / Anti-Cheat) ---")
+  try {
+    $sd = Get-CimInstance Win32_PnPSignedDriver -ErrorAction SilentlyContinue |
+      Where-Object { $_.DeviceName -match 'PS5|Oberon|Salina|MediaTek|AMD|TPM|Vanguard|EasyAntiCheat|BattlEye|FACEIT|EA AntiCheat|Riot' -or $_.InfName -like 'oem*.inf' } |
+      Sort-Object DeviceName |
+      Format-Table DeviceName, DriverVersion, IsSigned, Signer, InfName -AutoSize | Out-String -Width 220
+    $sbLines.Add($sd.Trim())
+  } catch { }
+  ($sbLines -join "`n") | Set-Content (Join-Path $secDir 'security-tpm-cks.txt') -Encoding UTF8
+
+  # Rolled Game & Anti-Cheat crash / requirement failure logs (last 14 days, bounded size)
+  $gDir = Join-Path $Work 'games'; New-Item -ItemType Directory -Force $gDir | Out-Null
+  $gLines = New-Object System.Collections.Generic.List[string]
+  $since = (Get-Date).AddDays(-14)
+  $gLines.Add("=== Rolled Game Crash & Anti-Cheat Requirement Diagnostics (last 14 days) ===")
+  $gLines.Add("Generated: $((Get-Date).ToString('s'))")
+
+  $gLines.Add("`n--- 1. Application Crashes & Hangs (EventID 1000/1001/1002, newest 50) ---")
+  try {
+    $appEv = Get-WinEvent -FilterHashtable @{ LogName='Application'; Id=@(1000,1001,1002); StartTime=$since } -MaxEvents 50 -ErrorAction SilentlyContinue
+    foreach ($e in $appEv) {
+      $msg = ($e.Message -replace '\r?\n', ' | ')
+      if ($msg.Length -gt 400) { $msg = $msg.Substring(0, 400) + '...' }
+      $gLines.Add("[$($e.TimeCreated.ToString('s'))] ID=$($e.Id) [$($e.ProviderName)] $msg")
+    }
+  } catch { }
+
+  $gLines.Add("`n--- 2. Code Integrity / Blocked Drivers (CodeIntegrity/Operational, newest 50) ---")
+  try {
+    $ciEv = Get-WinEvent -FilterHashtable @{ LogName='Microsoft-Windows-CodeIntegrity/Operational'; StartTime=$since } -MaxEvents 50 -ErrorAction SilentlyContinue
+    foreach ($e in $ciEv) {
+      $msg = ($e.Message -replace '\r?\n', ' | ')
+      if ($msg.Length -gt 400) { $msg = $msg.Substring(0, 400) + '...' }
+      $gLines.Add("[$($e.TimeCreated.ToString('s'))] ID=$($e.Id) $msg")
+    }
+  } catch { }
+
+  $gLines.Add("`n--- 3. System Anti-Cheat / Service / TPM / SecureBoot Events (newest 50) ---")
+  try {
+    $acPat = 'Vanguard|vgk|vgc|EasyAntiCheat|EAC|BattlEye|BEDaisy|FACEIT|EAAntiCheat|Javelin|RICOCHET|randgrid|GameGuard|XIGNCODE|TPM|SecureBoot|CodeIntegrity'
+    $sysEv = Get-WinEvent -FilterHashtable @{ LogName='System'; StartTime=$since } -MaxEvents 400 -ErrorAction SilentlyContinue |
+      Where-Object { $_.Id -in 7000,7009,7023,7024,7031,7034 -or $_.ProviderName -match $acPat -or $_.Message -match $acPat } |
+      Select-Object -First 50
+    foreach ($e in $sysEv) {
+      $msg = ($e.Message -replace '\r?\n', ' | ')
+      if ($msg.Length -gt 400) { $msg = $msg.Substring(0, 400) + '...' }
+      $gLines.Add("[$($e.TimeCreated.ToString('s'))] ID=$($e.Id) [$($e.ProviderName)] $msg")
+    }
+  } catch { }
+
+  $gLines.Add("`n--- 4. Rolled Anti-Cheat Log Tails (newest 3 files per product, last 60 lines each) ---")
+  $acLogDirs = @(
+    'C:\Program Files\Riot Vanguard\Logs',
+    'C:\Program Files\EA\AC',
+    'C:\Program Files\FACEIT AC',
+    'C:\Program Files (x86)\EasyAntiCheat',
+    'C:\Program Files (x86)\EasyAntiCheat_EOS',
+    "$env:APPDATA\EasyAntiCheat",
+    "$env:LOCALAPPDATA\EasyAntiCheat"
+  )
+  foreach ($ld in $acLogDirs) {
+    if (Test-Path -LiteralPath $ld) {
+      $files = Get-ChildItem -LiteralPath $ld -File -Include *.log,*.txt -Recurse -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 3
+      foreach ($lf in $files) {
+        $gLines.Add("`n>> $($lf.FullName) ($($lf.LastWriteTime.ToString('s')), $($lf.Length) B)")
+        try {
+          foreach ($ln in (Get-Content -LiteralPath $lf.FullName -Tail 60 -ErrorAction SilentlyContinue)) { $gLines.Add("   $ln") }
+        } catch { }
+      }
+    }
+  }
+
+  $gLines.Add("`n--- 5. Recent User-Mode Crash Dumps (listing only, newest 20) ---")
+  $dmpDir = Join-Path $env:LOCALAPPDATA 'CrashDumps'
+  if (Test-Path -LiteralPath $dmpDir) {
+    Get-ChildItem -LiteralPath $dmpDir -Filter '*.dmp' -File -ErrorAction SilentlyContinue |
+      Sort-Object LastWriteTime -Descending | Select-Object -First 20 |
+      ForEach-Object { $gLines.Add("  $($_.LastWriteTime.ToString('s'))  $([math]::Round($_.Length/1MB,1)) MB  $($_.Name)") }
+  }
+  ($gLines -join "`n") | Set-Content (Join-Path $gDir 'game-anticheat-logs.txt') -Encoding UTF8
 }
 
 Prog 91 'Removing personal details'
@@ -1158,7 +1992,7 @@ Step 'anonymize' {
   $i = 0; foreach ($u in Get-ChildItem C:\Users -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin 'Public', 'Default', 'Default User', 'All Users' }) { $i++; & $addUser $u.Name "<user$i>" }
   & $addUser $env:USERNAME '<user>'
   try { foreach ($lu in Get-LocalUser -ErrorAction Stop) { if ($lu.FullName) { & $addUser $lu.FullName '<user-name>' } } } catch { }
-  $j = 0; foreach ($l in (netsh wlan show profiles 2>$null)) { if ($l -match ':\s*(.+)$' -and $l -match 'All User Profile|Profil f') { $j++; & $add $Matches[1].Trim() "<wifi$j>" } }
+  $j = 0; foreach ($l in (netsh wlan show profiles 2>$null)) { if ($l -match ':\s*(.+)$' -and $l -match 'All User Profile|Profil f|Perfil de todos|Profil Tous|所有用户') { $j++; & $add $Matches[1].Trim() "<wifi$j>" } }
   $k = 0; foreach ($sn in @((Get-PhysicalDisk -ErrorAction SilentlyContinue).SerialNumber) + @((Get-Disk -ErrorAction SilentlyContinue).SerialNumber) + @((Get-CimInstance Win32_BIOS).SerialNumber)) { if ($sn -and "$sn".Trim().Length -ge 4) { $k++; & $add "$sn".Trim() "<serial$k>" } }
   & $add (Get-CimInstance Win32_ComputerSystemProduct).UUID '<device-uuid>'
   & $add (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue).ProductId '<product-id>'
@@ -1179,7 +2013,59 @@ Step 'anonymize' {
       if ($t -ne $o) { [IO.File]::WriteAllText($f.FullName, $t) }
     } catch { }
   }
-  "Replaced in the text files: user and computer names, Wi-Fi names, MAC addresses, serial numbers, device UUID, product id, DigitalProductId, TPM OwnerAuth, account SIDs, LAN IPv4 addresses, e-mail addresses ($($keys.Count) values). Raw event logs removed (readable copies kept). Crash dumps kept unchanged." |
+  # Same-length in-place ASCII + UTF-16LE redaction inside binary .dmp crash dumps (preserves 100% of WinDbg RVAs/offsets/stacks)
+  $dmpSecrets = @($keys | Where-Object { $_.Length -ge 5 -and ($_.ToLowerInvariant() -notin @('driver', 'drivers', 'kernel', 'directx', 'microsoft', 'radeon', 'vulkan', 'desktop')) })
+  $dmpFiles = @(Get-ChildItem $Work -Recurse -File -Filter '*.dmp' -ErrorAction SilentlyContinue)
+  if ($dmpFiles.Count -gt 0 -and $dmpSecrets.Count -gt 0) {
+    try {
+      if (-not ('PswDmpScrubber' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.Text;
+public static class PswDmpScrubber {
+  private static int ReplaceSameLen(byte[] buf, byte[] patUpper, byte[] patLower, bool utf16) {
+    int n = patUpper.Length, hits = 0, limit = buf.Length - n;
+    for (int i = 0; i <= limit; i++) {
+      byte b0 = buf[i];
+      if (b0 != patUpper[0] && b0 != patLower[0]) continue;
+      bool ok = true;
+      for (int j = 1; j < n; j++) {
+        byte bj = buf[i + j];
+        if (bj != patUpper[j] && bj != patLower[j]) { ok = false; break; }
+      }
+      if (ok) {
+        if (utf16) {
+          for (int j = 0; j < n; j += 2) { buf[i + j] = (byte)'X'; buf[i + j + 1] = 0; }
+        } else {
+          for (int j = 0; j < n; j++) { buf[i + j] = (byte)'X'; }
+        }
+        hits++;
+        i += n - 1;
+      }
+    }
+    return hits;
+  }
+  public static void Scrub(string path, string[] secrets) {
+    byte[] buf = File.ReadAllBytes(path);
+    int changed = 0;
+    foreach (string s in secrets) {
+      if (string.IsNullOrEmpty(s) || s.Length < 5) continue;
+      string up = s.ToUpperInvariant(), lo = s.ToLowerInvariant();
+      changed += ReplaceSameLen(buf, Encoding.UTF8.GetBytes(up), Encoding.UTF8.GetBytes(lo), false);
+      changed += ReplaceSameLen(buf, Encoding.Unicode.GetBytes(up), Encoding.Unicode.GetBytes(lo), true);
+    }
+    if (changed > 0) File.WriteAllBytes(path, buf);
+  }
+}
+'@
+      }
+      foreach ($df in $dmpFiles) {
+        try { [PswDmpScrubber]::Scrub($df.FullName, [string[]]$dmpSecrets) } catch { }
+      }
+    } catch { }
+  }
+  "Replaced in the text files: user and computer names, Wi-Fi names, MAC addresses, serial numbers, device UUID, product id, DigitalProductId, TPM OwnerAuth, account SIDs, LAN IPv4 addresses, e-mail addresses ($($keys.Count) values). Raw event logs removed (readable copies kept). Crash dumps scrubbed in-place (computer/user/serial identifiers masked at identical byte offsets so debug symbols and stack traces stay intact)." |
     Set-Content (Join-Path $Work 'ANONYMIZED.txt') -Encoding UTF8
 }
 
@@ -1190,19 +2076,60 @@ Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 if (Test-Path $Zip) { Remove-Item $Zip -Force }
 # entry by entry with '/' separators (CreateFromDirectory in Windows PowerShell 5.1 writes '\', which other tools misread)
+$workParent = Split-Path -Parent $Work
 $za = [IO.Compression.ZipFile]::Open($Zip, [IO.Compression.ZipArchiveMode]::Create)
 try {
   foreach ($f in Get-ChildItem -LiteralPath $Work -Recurse -File) {
-    $rel = $f.FullName.Substring($Base.Length + 1).Replace('\', '/')
+    $rel = $f.FullName.Substring($workParent.Length + 1).Replace('\', '/')
     [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($za, $f.FullName, $rel, [IO.Compression.CompressionLevel]::Optimal)
   }
 } finally { $za.Dispose() }
 Remove-Item $Work -Recurse -Force -ErrorAction SilentlyContinue
-# keep the newest 10 support zips
-Get-ChildItem $Base -Filter 'PSW-selfcheck-*.zip' -File -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -Skip 10 | Remove-Item -Force -ErrorAction SilentlyContinue
-$mb = [math]::Round((Get-Item $Zip).Length / 1MB, 1)
-Write-Host ''
-Write-Host "Done: $Zip ($mb MB)"
-Write-Host 'Send this file with your support request.'
-Prog 100 'Done'; if ($ProgressFile) { try { Add-Content -LiteralPath $ProgressFile -Value "ZIP`t$Zip" -Encoding UTF8 } catch { } }
-if (-not $NoExplorer) { Start-Process explorer.exe "/select,`"$Zip`"" }
+$isTempDiag = ($ChecksOnly -or $SilentDiag)
+if (-not $isTempDiag) {
+  # keep the newest 10 support zips
+  Get-ChildItem $Base -Filter 'PSW-selfcheck-*.zip' -File -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -Skip 10 | Remove-Item -Force -ErrorAction SilentlyContinue
+  $mb = [math]::Round((Get-Item $Zip).Length / 1MB, 1)
+  Write-Host ''
+  Write-Host "Done: $Zip ($mb MB)"
+  Write-Host 'Send this file with your support request.'
+  Prog 100 'Done'; if ($ProgressFile) { try { Add-Content -LiteralPath $ProgressFile -Value "ZIP`t$Zip" -Encoding UTF8 } catch { } }
+}
+if (-not $NoDiagUpload) {
+  $upCandidates = @(
+    (Join-Path $PSScriptRoot 'PSWDiagUpload.ps1'),
+    "$env:ProgramFiles\PSWloader\PSWDiagUpload.ps1",
+    'C:\PSWloader\selfcheck\PSWDiagUpload.ps1'
+  )
+  $upScript = $upCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+  if ($upScript) {
+    $psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+    if ($OneTimeDiag) {
+      Prog 96 'Encrypting and sending diagnostics'
+      try {
+        $upArgs = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $upScript, '-ZipPath', $Zip, '-Trigger', 'one_time', '-OneTime', '-DeleteZipAfter')
+        if ($DiagResultFile) { $upArgs += @('-ResultFile', $DiagResultFile) }
+        & $psExe @upArgs | Out-Null
+      } catch {
+        if ($DiagResultFile) {
+          try { ([ordered]@{ status = 'failed'; encrypted = $true; deviceId = ''; error = $_.Exception.Message; timeUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } | ConvertTo-Json) | Set-Content -LiteralPath $DiagResultFile -Encoding UTF8 } catch { }
+        }
+      }
+      Remove-Item -LiteralPath $Zip -Force -ErrorAction SilentlyContinue
+      Prog 100 'Done'
+    } elseif ($isTempDiag) {
+      try { & $psExe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $upScript -ZipPath $Zip -Trigger $DiagTrigger -DeleteZipAfter | Out-Null } catch { }
+      Remove-Item -LiteralPath $Zip -Force -ErrorAction SilentlyContinue
+    } else {
+      try { Start-Process -FilePath $psExe -WindowStyle Hidden -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "`"$upScript`"", '-ZipPath', "`"$Zip`"", '-Trigger', $DiagTrigger) | Out-Null } catch { }
+    }
+  } elseif ($isTempDiag) {
+    if ($OneTimeDiag -and $DiagResultFile) {
+      try { ([ordered]@{ status = 'failed'; encrypted = $true; deviceId = ''; error = 'PSWDiagUpload.ps1 missing'; timeUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } | ConvertTo-Json) | Set-Content -LiteralPath $DiagResultFile -Encoding UTF8 } catch { }
+    }
+    Remove-Item -LiteralPath $Zip -Force -ErrorAction SilentlyContinue
+  }
+} elseif ($isTempDiag) {
+  Remove-Item -LiteralPath $Zip -Force -ErrorAction SilentlyContinue
+}
+if (-not $NoExplorer -and -not $isTempDiag) { Start-Process explorer.exe "/select,`"$Zip`"" }

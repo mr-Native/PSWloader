@@ -19,7 +19,7 @@
  * One poll thread owns the controller (1 ms): it submits queued writes, keeps one interrupt IN and one bulk IN transfer
  * armed and completes pending reads. The controller is never put into D3 (Linux: the Salina xHCI does not come back).
  * Diagnostics: C:\PSWloader\logs\ps5btx.log (collected by PSWSelfCheck) (the first 400 HCI packets in hex, then counters every 60 s). */
-#include <ntddk.h>
+#include <ntifs.h>
 #include <wdf.h>
 #include <ntstrsafe.h>
 #include <bthxddi.h>
@@ -44,11 +44,19 @@ static PVOID gPages[64]; static ULONG gNPages; static BOOLEAN gRunning;
 static HANDLE gLog; static ULONG gLogged;
 static ULONG gNEv, gNAclIn, gNAclOut, gNCmd, gNDrop, gNErr;
 static struct ps5_iw620_bt_quirks gIwQuirks;
+static struct ps5_enc_gate gEncGate;
+static struct ps5_ds_led_policy gDsLed;
+static HANDLE gDsLedKey;
+static ULONG gDsLedLastBeat, gDsLedLastGamePub, gDsLedLogs;
+static ULONGLONG gDsLedBeatMs, gDsLedLastReadMs, gDsLedLastPubMs;
 static BOOLEAN gLkReplyPending;
 static UCHAR gLkReplyCmd[PS5_IW620_LK_REPLY_CMD_LEN];
 static BOOLEAN gBdAddrProbeActive;
 static BOOLEAN gBdAddrProbeGot;
 static UCHAR gBdAddrProbeMac[6];
+static struct ps5_bt_hid_cache gHidPeers;
+static UCHAR gLocalBtMac[6];
+static BOOLEAN gLocalBtMacValid;
 static void ClearPendingLkReply(void)
 {
     gLkReplyPending = FALSE;
@@ -91,6 +99,10 @@ static KSPIN_LOCK gFifoLock;
 typedef struct { ULONG len; UCHAR type; UCHAR data[ACL_IN_MAX]; } PKT;
 typedef struct { PKT p[FIFO_N]; ULONG head, count; } FIFO; static FIFO gFifoEv, gFifoAcl;   /* static, ~130 KB .bss */
 #define gFifoCount (gFifoEv.count + gFifoAcl.count)
+#define DEFER_ACL_N 8
+typedef struct { ULONG len; USHORT handle; USHORT psm; ULONGLONG holdMs; UCHAR data[ACL_IN_MAX]; } DEFER_PKT;
+static DEFER_PKT gDeferAcl[DEFER_ACL_N];
+static ULONG gDeferAclHead, gDeferAclCount, gEncGateLogs;
 
 /* ------------------------------------------------------------------------------------------------ log */
 static void LogF(const char *fmt, ...)
@@ -831,6 +843,127 @@ static void ArmAcl(void)
     }
     if (armed) { KeMemoryBarrier(); XW(gDb + 4 * gSlot, gDciBin); }
 }
+static void ClearDeferredAcl(void)
+{
+    gDeferAclHead = 0;
+    gDeferAclCount = 0;
+}
+static BOOLEAN HasDeferredAclForHandle(USHORT handle)
+{
+    for (ULONG i = 0; i < gDeferAclCount; i++) {
+        ULONG idx = (gDeferAclHead + i) % DEFER_ACL_N;
+        if (gDeferAcl[idx].handle == handle) return TRUE;
+    }
+    return FALSE;
+}
+static void DropDeferredAclForHandle(USHORT handle)
+{
+    ULONG write = 0, dropped = 0;
+    for (ULONG i = 0; i < gDeferAclCount; i++) {
+        ULONG idx = (gDeferAclHead + i) % DEFER_ACL_N;
+        if (gDeferAcl[idx].handle == handle) {
+            dropped++;
+        } else {
+            ULONG dst = (gDeferAclHead + write) % DEFER_ACL_N;
+            if (dst != idx) gDeferAcl[dst] = gDeferAcl[idx];
+            write++;
+        }
+    }
+    gDeferAclCount = write;
+    if (dropped && gEncGateLogs < 64u) {
+        gEncGateLogs++;
+        LogF("encgate: drop %u deferred acl pkt(s) for disconnected h=%04x", dropped, handle);
+    }
+}
+static void EnqueueDeferredAcl(USHORT handle, USHORT psm, const UCHAR *d, ULONG n, ULONGLONG nowMs)
+{
+    if (n > ACL_IN_MAX) { Deliver(HciPacketAclData, d, n); return; }
+    if (gDeferAclCount >= DEFER_ACL_N) {
+        DEFER_PKT *old = &gDeferAcl[gDeferAclHead];
+        Deliver(HciPacketAclData, old->data, old->len);
+        gDeferAclHead = (gDeferAclHead + 1u) % DEFER_ACL_N;
+        gDeferAclCount--;
+    }
+    ULONG idx = (gDeferAclHead + gDeferAclCount) % DEFER_ACL_N;
+    gDeferAcl[idx].handle = handle;
+    gDeferAcl[idx].psm = psm;
+    gDeferAcl[idx].holdMs = nowMs;
+    gDeferAcl[idx].len = n;
+    RtlCopyMemory(gDeferAcl[idx].data, d, n);
+    gDeferAclCount++;
+    gEncGate.held_count++;
+    if (gEncGateLogs < 64u) {
+        struct ps5_enc_slot *s = ps5_enc_find_handle(&gEncGate, handle, 0);
+        gEncGateLogs++;
+        LogF("encgate: hold h=%04x psm=%04x len=%u enc=%d auth=%d",
+             handle, psm, n, s ? s->enc : -1, s ? s->auth_seen : -1);
+    }
+}
+static void FlushDeferredAcl(ULONGLONG nowMs)
+{
+    if (!gDeferAclCount) return;
+    USHORT blocked[DEFER_ACL_N];
+    ULONG nBlocked = 0, origCount = gDeferAclCount;
+    for (ULONG i = 0; i < origCount; i++) {
+        ULONG idx = gDeferAclHead;
+        DEFER_PKT *p = &gDeferAcl[idx];
+        USHORT ph = p->handle, ppsm = p->psm;
+        ULONGLONG phold = p->holdMs;
+        ULONG plen = p->len;
+        BOOLEAN isBlocked = FALSE;
+        for (ULONG b = 0; b < nBlocked; b++) {
+            if (blocked[b] == ph) { isBlocked = TRUE; break; }
+        }
+        int act = isBlocked ? 0 : ps5_enc_gate_poll_release(&gEncGate, ph, phold, nowMs);
+        if (act == 0) {
+            if (!isBlocked && nBlocked < DEFER_ACL_N) blocked[nBlocked++] = ph;
+            /* Rotate kept packet to tail in-place (zero stack buffer). */
+            ULONG tail = (gDeferAclHead + gDeferAclCount) % DEFER_ACL_N;
+            if (tail != idx) gDeferAcl[tail] = gDeferAcl[idx];
+            gDeferAclHead = (gDeferAclHead + 1u) % DEFER_ACL_N;
+            continue;
+        }
+        if (act == 2) gEncGate.timeout_count++;
+        else gEncGate.released_count++;
+        if (gEncGateLogs < 64u) {
+            ULONGLONG waited = (nowMs >= phold) ? (nowMs - phold) : 0ULL;
+            gEncGateLogs++;
+            LogF("encgate: rel h=%04x psm=%04x after %I64u ms (%s)",
+                 ph, ppsm, waited, act == 2 ? "timeout" : "enc+settle");
+        }
+        /* Copy out to static .bss slot only when actually delivering (outside ring mutation). */
+        static UCHAR sFlushBuf[ACL_IN_MAX];
+        RtlCopyMemory(sFlushBuf, p->data, plen);
+        gDeferAclHead = (gDeferAclHead + 1u) % DEFER_ACL_N;
+        gDeferAclCount--;
+        Deliver(HciPacketAclData, sFlushBuf, plen);
+    }
+}
+static NTSTATUS RegCreatePath(PCWSTR path, PHANDLE outH);
+static void RegSetDword(HANDLE h, PCWSTR name, ULONG val);
+static void EnsureHidBthVirtuallyCabled(const UCHAR peerMsb[6])
+{
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL || !gLocalBtMacValid || !peerMsb || !ps5_bt_mac_valid(peerMsb))
+        return;
+    WCHAR localW[13], peerW[13], hidPath[260];
+    ps5_bt_format_mac_w(gLocalBtMac, localW);
+    ps5_bt_format_mac_w(peerMsb, peerW);
+    if (!NT_SUCCESS(RtlStringCchPrintfW(
+            hidPath, 260,
+            L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\HIDBTH\\Parameters\\Devices\\%s%s",
+            localW, peerW))) {
+        return;
+    }
+    HANDLE hHid = NULL;
+    if (NT_SUCCESS(RegCreatePath(hidPath, &hHid))) {
+        RegSetDword(hHid, L"ConnectionAuthenticated", 1u);
+        RegSetDword(hHid, L"VirtuallyCabled", 1u);
+        ZwClose(hHid);
+        LogF("hidvc: pre-seeded VirtuallyCabled=1 for %02x%02x%02x%02x%02x%02x -> %02x%02x%02x%02x%02x%02x",
+             gLocalBtMac[0], gLocalBtMac[1], gLocalBtMac[2], gLocalBtMac[3], gLocalBtMac[4], gLocalBtMac[5],
+             peerMsb[0], peerMsb[1], peerMsb[2], peerMsb[3], peerMsb[4], peerMsb[5]);
+    }
+}
 static void Dispatch(TRB *e)
 {
     ULONG t = (e->d[3] >> 10) & 0x3F, dci = (e->d[3] >> 16) & 0x1F, cc = e->d[2] >> 24;
@@ -857,7 +990,21 @@ static void Dispatch(TRB *e)
                     continue;
                 }
                 UCHAR lkCmd[PS5_IW620_LK_REPLY_CMD_LEN];
+                UCHAR sniffMac[6];
+                UCHAR pairedHidMsb[6];
                 ULONGLONG nowMs = KeQueryInterruptTime() / 10000ULL;
+                if (ps5_bt_parse_read_bd_addr_ev(gEvAsm, len, sniffMac)) {
+                    RtlCopyMemory(gLocalBtMac, sniffMac, 6);
+                    gLocalBtMacValid = TRUE;
+                }
+                if (ps5_bt_hid_cache_observe_event(&gHidPeers, gEvAsm, len, pairedHidMsb)) {
+                    EnsureHidBthVirtuallyCabled(pairedHidMsb);
+                }
+                ps5_enc_gate_on_event(&gEncGate, gEvAsm, len, nowMs);
+                if (gEvAsm[0] == PS5_HCI_EV_DISCONN_COMPLETE && len >= 6u && gEvAsm[2] == 0u) {
+                    USHORT dh = (USHORT)((gEvAsm[3] | ((USHORT)gEvAsm[4] << 8)) & 0x0FFFu);
+                    DropDeferredAclForHandle(dh);
+                }
                 enum ps5_iw620_bt_action act = ps5_iw620_bt_filter_event(&gIwQuirks, gEvAsm, len, nowMs, lkCmd);
                 if (act == PS5_BT_INJECT_LK_REPLY) {
                     RtlCopyMemory(gLkReplyCmd, lkCmd, sizeof(gLkReplyCmd));
@@ -886,7 +1033,18 @@ static void Dispatch(TRB *e)
                 ULONG len = 4u + (gAclAsm[2] | (ULONG)gAclAsm[3] << 8);
                 if (len > ACL_IN_MAX) { gNErr++; gAclAsmLen = 0; break; }          /* lost sync: drop */
                 if (gAclAsmLen < len) break;
-                Deliver(HciPacketAclData, gAclAsm, len);
+                {
+                    ULONGLONG nowMs = KeQueryInterruptTime() / 10000ULL;
+                    USHORT hf = (USHORT)(gAclAsm[0] | ((USHORT)gAclAsm[1] << 8));
+                    USHORT h = (USHORT)(hf & 0x0FFFu);
+                    USHORT psm = 0;
+                    if (ps5_enc_gate_should_hold(&gEncGate, gAclAsm, len, nowMs,
+                                                 HasDeferredAclForHandle(h) ? 1 : 0, &h, &psm)) {
+                        EnqueueDeferredAcl(h, psm, gAclAsm, len, nowMs);
+                    } else {
+                        Deliver(HciPacketAclData, gAclAsm, len);
+                    }
+                }
                 RtlMoveMemory(gAclAsm, gAclAsm + len, gAclAsmLen - len); gAclAsmLen -= len;
             }
         } else { gNErr++; gAclAsmLen = 0; if (!gStop) ArmAcl(); }
@@ -937,6 +1095,9 @@ static int RecoverController(const char *why)
         return -1;
     }
     ps5_iw620_bt_clear_key(&gIwQuirks);
+    ps5_enc_gate_init(&gEncGate);
+    ps5_bt_hid_cache_init(&gHidPeers);
+    ClearDeferredAcl();
     ClearPendingLkReply();
     ArmEvent(); ArmAcl();
     LogF("recover: ok (slot %u port %u)", gSlot, gPort);
@@ -959,6 +1120,95 @@ static void FlushPendingLkReply(void)
     RtlSecureZeroMemory(cmd, sizeof(cmd));
 }
 /* one write request: command or ACL; runs on the poll thread */
+/* Parameters\DualSenseLed: Users may read & set values (matching ps5pwr Parameters\Led), so
+ * PSWController.exe and the Dashboard steer AllowGameLed/TargetRgb without elevation. */
+static void DsLedCloseKey(void)
+{
+    if (gDsLedKey) { ZwClose(gDsLedKey); gDsLedKey = NULL; }
+}
+static ULONG DsLedQueryDw(HANDLE hk, PCWSTR name, ULONG defVal)
+{
+    UCHAR buf[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(ULONG)];
+    UNICODE_STRING vn; ULONG len = 0;
+    RtlInitUnicodeString(&vn, name);
+    if (NT_SUCCESS(ZwQueryValueKey(hk, &vn, KeyValuePartialInformation, buf, sizeof(buf), &len))) {
+        PKEY_VALUE_PARTIAL_INFORMATION kv = (PKEY_VALUE_PARTIAL_INFORMATION)buf;
+        if (kv->Type == REG_DWORD && kv->DataLength == sizeof(ULONG)) return *(ULONG *)kv->Data;
+    }
+    return defVal;
+}
+static void DsLedSetDw(HANDLE hk, PCWSTR name, ULONG val)
+{
+    UNICODE_STRING vn;
+    RtlInitUnicodeString(&vn, name);
+    (void)ZwSetValueKey(hk, &vn, 0, REG_DWORD, &val, sizeof(val));
+}
+static void DsLedEnsureKey(void)
+{
+    UCHAR aclBuf[256]; PACL acl = (PACL)aclBuf; SECURITY_DESCRIPTOR sd;
+    OBJECT_ATTRIBUTES oa; UNICODE_STRING kp, vn; HANDLE hp = NULL, hl = NULL; ULONG disp = 0;
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return;
+    if (!NT_SUCCESS(RtlCreateAcl(acl, sizeof(aclBuf), ACL_REVISION)) ||
+        !NT_SUCCESS(RtlAddAccessAllowedAce(acl, ACL_REVISION, KEY_ALL_ACCESS, SeExports->SeLocalSystemSid)) ||
+        !NT_SUCCESS(RtlAddAccessAllowedAce(acl, ACL_REVISION, KEY_ALL_ACCESS, SeExports->SeAliasAdminsSid)) ||
+        !NT_SUCCESS(RtlAddAccessAllowedAce(acl, ACL_REVISION, KEY_READ | KEY_SET_VALUE, SeExports->SeAliasUsersSid)) ||
+        !NT_SUCCESS(RtlCreateSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION)) ||
+        !NT_SUCCESS(RtlSetDaclSecurityDescriptor(&sd, TRUE, acl, FALSE))) return;
+    RtlInitUnicodeString(&kp, L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\ps5btx\\Parameters");
+    InitializeObjectAttributes(&oa, &kp, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    if (!NT_SUCCESS(ZwCreateKey(&hp, KEY_ALL_ACCESS, &oa, 0, NULL, 0, &disp))) return;
+    RtlInitUnicodeString(&vn, L"DualSenseLed");
+    InitializeObjectAttributes(&oa, &vn, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, hp, &sd);
+    if (NT_SUCCESS(ZwCreateKey(&hl, KEY_ALL_ACCESS, &oa, 0, NULL, 0, &disp))) {
+        if (disp == REG_OPENED_EXISTING_KEY) (void)ZwSetSecurityObject(hl, DACL_SECURITY_INFORMATION, &sd);
+        if (disp == REG_CREATED_NEW_KEY) {
+            DsLedSetDw(hl, L"AllowGameLed", 0u);
+            DsLedSetDw(hl, L"OwnerActive", 0u);
+            DsLedSetDw(hl, L"OwnerBeat", 0u);
+            DsLedSetDw(hl, L"TargetRgb", 0x0032C3FFu);
+            DsLedSetDw(hl, L"PrevRgb", 0x0032C3FFu);
+        }
+        DsLedSetDw(hl, L"GameLedCount", 0u);
+        DsLedSetDw(hl, L"GameLedRgb", 0u);
+        DsLedCloseKey();
+        gDsLedKey = hl;
+    }
+    ZwClose(hp);
+}
+static void DsLedRefreshFromReg(ULONGLONG nowMs)
+{
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return;
+    if (!gDsLedKey) return;
+    gDsLedLastReadMs = nowMs;
+    ULONG allow  = DsLedQueryDw(gDsLedKey, L"AllowGameLed", 0u) ? 1u : 0u;
+    ULONG active = DsLedQueryDw(gDsLedKey, L"OwnerActive", 0u) ? 1u : 0u;
+    ULONG beat   = DsLedQueryDw(gDsLedKey, L"OwnerBeat", 0u);
+    ULONG trgb   = DsLedQueryDw(gDsLedKey, L"TargetRgb", 0x0032C3FFu) & 0xFFFFFFu;
+    ULONG prgb   = DsLedQueryDw(gDsLedKey, L"PrevRgb", trgb) & 0xFFFFFFu;
+    if (beat != gDsLedLastBeat) {
+        gDsLedLastBeat = beat;
+        gDsLedBeatMs = nowMs;
+    }
+    int alive = (active != 0u) && (gDsLedBeatMs > 0ULL) && (nowMs >= gDsLedBeatMs) && ((nowMs - gDsLedBeatMs) <= 10000ULL);
+    if (allow != (ULONG)gDsLed.allow_game_led && gDsLedLogs < 32u) {
+        gDsLedLogs++;
+        LogF("dsled: allow_game_led=%u (owner_alive=%d)", allow, alive);
+    }
+    gDsLed.allow_game_led = (int)allow;
+    gDsLed.owner_active = alive;
+    gDsLed.target_rgb = trgb;
+    gDsLed.prev_rgb = prgb;
+}
+static void DsLedPublishGameEvent(ULONGLONG nowMs, BOOLEAN force)
+{
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL || !gDsLedKey) return;
+    if (gDsLed.game_led_count == gDsLedLastGamePub) return;
+    if (!force && gDsLedLastPubMs > 0ULL && nowMs >= gDsLedLastPubMs && (nowMs - gDsLedLastPubMs) < 150ULL) return;
+    gDsLedLastPubMs = nowMs;
+    gDsLedLastGamePub = gDsLed.game_led_count;
+    DsLedSetDw(gDsLedKey, L"GameLedRgb", gDsLed.game_led_rgb & 0xFFFFFFu);
+    DsLedSetDw(gDsLedKey, L"GameLedCount", gDsLed.game_led_count);
+}
 static NTSTATUS DoWrite(WDFREQUEST r)
 {
     PIRP irp = WdfRequestWdmGetIrp(r); PIO_STACK_LOCATION s = IoGetCurrentIrpStackLocation(irp);
@@ -972,6 +1222,7 @@ static NTSTATUS DoWrite(WDFREQUEST r)
     LogHex("out", w->Type, w->Data, w->DataLen);
     if (w->Type == HciPacketCommand) {
         if (!gEp0.v || !gBuf) return STATUS_DEVICE_NOT_READY;
+        ps5_enc_gate_on_cmd(&gEncGate, w->Data, w->DataLen);
         gNCmd++;
         if (Control(0x20, 0, 0, 0, (USHORT)w->DataLen, 0, w->Data, NULL)) {
             if (gStop) return STATUS_CANCELLED;
@@ -987,6 +1238,25 @@ static NTSTATUS DoWrite(WDFREQUEST r)
         if (!gOutBuf || !gBulkOut.v || !gDciBout) return STATUS_DEVICE_NOT_READY;
         gNAclOut++;
         RtlCopyMemory(gOutBuf, w->Data, w->DataLen);
+        if (ps5_ds_bt_is_led_acl(gOutBuf, w->DataLen)) {
+            ULONGLONG nowMs = KeQueryInterruptTime() / 10000ULL;
+            DsLedRefreshFromReg(nowMs);
+            USHORT ah = (USHORT)((gOutBuf[0] | ((USHORT)gOutBuf[1] << 8)) & 0x0FFFu);
+            struct ps5_enc_slot *es = ps5_enc_find_handle(&gEncGate, ah, 0);
+            int inGrace = (es && nowMs >= es->conn_ms && (nowMs - es->conn_ms) < PS5_DS_CONNECT_GRACE_MS) ? 1 : 0;
+            unsigned int pktRgb = 0;
+            int lact = ps5_ds_led_filter_acl(&gDsLed, gOutBuf, w->DataLen, inGrace, &pktRgb);
+            if (lact == 1) {
+                DsLedPublishGameEvent(nowMs, TRUE);
+                if (gDsLedLogs < 32u) {
+                    gDsLedLogs++;
+                    LogF("dsled: game led write detected h=%04x rgb=%06x (allow=1)", ah, pktRgb);
+                }
+            } else if (lact == 2 && gDsLedLogs < 32u) {
+                gDsLedLogs++;
+                LogF("dsled: overrode game led h=%04x %06x -> %06x", ah, pktRgb, gDsLed.target_rgb & 0xFFFFFFu);
+            }
+        }
         ULONGLONG trb = RingPush(&gBulkOut, (ULONG)gOutBufPa, (ULONG)(gOutBufPa >> 32), w->DataLen, (1 << 10) | (1 << 5));
         KeMemoryBarrier(); XW(gDb + 4 * gSlot, gDciBout);
         TRB e; if (WaitEvent(32, gDciBout, 2000, &e)) { gNErr++; (void)RecoverController("acl out timeout"); return STATUS_IO_TIMEOUT; }
@@ -1011,7 +1281,7 @@ static VOID PollThread(PVOID ctx)
     LARGE_INTEGER ms1; ms1.QuadPart = -10000; ULONG tick = 0, recFail = 0, lastDrop = 0, lastErr = 0;
     ExSetTimerResolution(10000, TRUE);
     if (!gHwReady) {
-        if (!gLog) { LogOpen(); if (gLog) LogF("==== ps5btx v0.10.11 log opened late (boot start: C: was not ready)"); }
+        if (!gLog) { LogOpen(); if (gLog) LogF("==== ps5btx v0.10.15 log opened late (boot start: C: was not ready)"); }
         if (DeferredBringUp() != 0) {
             DrainWriteQueue(gStop ? STATUS_CANCELLED : STATUS_DEVICE_NOT_READY);
             LogF("poll: deferred bring-up did not complete (stop=%ld)", gStop);
@@ -1021,7 +1291,7 @@ static VOID PollThread(PVOID ctx)
         }
     }
     while (!gStop) {
-        if (!gLog && tick % 1000 == 0) { LogOpen(); if (gLog) LogF("==== ps5btx v0.10.11 log opened late (boot start: C: was not ready)"); }
+        if (!gLog && tick % 1000 == 0) { LogOpen(); if (gLog) LogF("==== ps5btx v0.10.15 log opened late (boot start: C: was not ready)"); }
         if (!gXhci) { DrainWriteQueue(STATUS_DEVICE_NOT_READY); break; }
         if (!gRunning || !gSlot || !gOutBuf || !gBulkOut.v) {
             DrainWriteQueue(STATUS_DEVICE_NOT_READY);
@@ -1034,6 +1304,13 @@ static VOID PollThread(PVOID ctx)
             NTSTATUS ws = DoWrite(r); WdfRequestCompleteWithInformation(r, ws, NT_SUCCESS(ws) ? sizeof(ULONG) : 0); }
         ArmEvent(); ArmAcl();
         TRB e; while (EvPeek(&e)) Dispatch(&e);
+        {
+            ULONGLONG nowMs = KeQueryInterruptTime() / 10000ULL;
+            FlushDeferredAcl(nowMs);
+            if (!gDsLedKey && (tick % 1000 == 0)) DsLedEnsureKey();
+            if (gDsLedKey && (nowMs - gDsLedLastReadMs >= 250ULL)) DsLedRefreshFromReg(nowMs);
+            DsLedPublishGameEvent(nowMs, FALSE);
+        }
         FlushPendingLkReply();
         ULONG st = OPR(4);
         ULONG psc = gPort ? OPR(0x400 + 0x10 * (gPort - 1)) : 0;
@@ -1051,9 +1328,11 @@ static VOID PollThread(PVOID ctx)
             (tick % 60000 == 0 && (gNDrop != lastDrop || gNErr != lastErr))) {
             lastDrop = gNDrop;
             lastErr = gNErr;
-            LogF("stats: events %u acl in %u acl out %u cmds %u dropped %u errors %u | iw620 le_feat %u le_cmd %u lk_fix %u lk_cc %u | ioctl ver %d setver %d caps %d write %d read %d other %d last %08x major %d out %d in %d | fifo %u",
+            LogF("stats: events %u acl in %u acl out %u cmds %u dropped %u errors %u | iw620 le_feat %u le_cmd %u lk_fix %u lk_cc %u | encgate held %u rel %u to %u q %u | dsled ovr %u game %u | ioctl ver %d setver %d caps %d write %d read %d other %d last %08x major %d out %d in %d | fifo %u",
                  gNEv, gNAclIn, gNAclOut, gNCmd, gNDrop, gNErr,
                  gIwQuirks.masked_le_features, gIwQuirks.masked_le_cmds, gIwQuirks.lk_replied, gIwQuirks.lk_cc_absorbed,
+                 gEncGate.held_count, gEncGate.released_count, gEncGate.timeout_count, gDeferAclCount,
+                 gDsLed.overridden_count, gDsLed.game_led_count,
                  gIoN[0], gIoN[1], gIoN[2], gIoN[3], gIoN[4], gIoOther, gIoLastCode, gIoLastSt, gIoLastOut, gIoLastIn, gFifoCount);
         }
         KeWaitForSingleObject(&gWake, Executive, KernelMode, FALSE, &ms1);
@@ -1219,6 +1498,8 @@ static void SyncGameOsBtPairings(void)
         LogF("btsync: local BT MAC unavailable; skipping pre-BTHPORT sync");
         return;
     }
+    RtlCopyMemory(gLocalBtMac, localMac, 6);
+    gLocalBtMacValid = TRUE;
 
     ULONG bufLen = 4096u;
 #pragma clang diagnostic push
@@ -1537,6 +1818,15 @@ static int BringUpController(void)
         ULONG leFix = RegReadDword(L"Iw620LeFix", 1u);
         ULONG lkFix = RegReadDword(L"Iw620LinkKeyFix", 1u);
         ps5_iw620_bt_init(&gIwQuirks, gVid, gPid, leFix != 0, lkFix != 0);
+        ps5_enc_gate_init(&gEncGate);
+        ps5_bt_hid_cache_init(&gHidPeers);
+        gLocalBtMacValid = FALSE;
+        ps5_ds_led_policy_init(&gDsLed);
+        gDsLedLastBeat = gDsLedLastGamePub = gDsLedLogs = 0;
+        gDsLedBeatMs = gDsLedLastReadMs = gDsLedLastPubMs = 0;
+        DsLedEnsureKey();
+        ClearDeferredAcl();
+        gEncGateLogs = 0;
         if (gIwQuirks.enabled_le || gIwQuirks.enabled_lk)
             LogF("iw620 quirks enabled: le=%d linkkey=%d (vid=%04x pid=%04x)",
                  gIwQuirks.enabled_le, gIwQuirks.enabled_lk, gVid, gPid);
@@ -1553,7 +1843,7 @@ static int DeferredBringUp(void)
     while (!gStop && elapsed < 20000u) {
         if (!gLog && (elapsed % 1000u) == 0u) {
             LogOpen();
-            if (gLog) LogF("==== ps5btx v0.10.11 log opened late (deferred bring-up at %u ms)", elapsed);
+            if (gLog) LogF("==== ps5btx v0.10.15 log opened late (deferred bring-up at %u ms)", elapsed);
         }
         if (!SalinaXhciReady()) {
             if (elapsed >= 15000u && !didFallback) {
@@ -1603,7 +1893,7 @@ static int DeferredBringUp(void)
 static NTSTATUS PrepareHw(WDFDEVICE dev, WDFCMRESLIST raw, WDFCMRESLIST tr)
 {
     UNREFERENCED_PARAMETER(raw);
-    LogOpen(); LogF("==== ps5btx v0.10.11 start");
+    LogOpen(); LogF("==== ps5btx v0.10.15 start");
     gHwReady = FALSE;
     for (ULONG i = 0; i < WdfCmResourceListGetCount(tr); i++) {
         PCM_PARTIAL_RESOURCE_DESCRIPTOR d = WdfCmResourceListGetDescriptor(tr, i);
@@ -1650,11 +1940,15 @@ static NTSTATUS ReleaseHw(WDFDEVICE dev, WDFCMRESLIST tr)
     if (gThread) { gStop = 1; KeSetEvent(&gWake, 0, FALSE); KeWaitForSingleObject(gThread, Executive, KernelMode, FALSE, NULL); ObDereferenceObject(gThread); gThread = NULL; }
     gHwReady = FALSE;
     ps5_iw620_bt_clear_key(&gIwQuirks);
+    ps5_enc_gate_init(&gEncGate);
+    ps5_bt_hid_cache_init(&gHidPeers);
+    ClearDeferredAcl();
     ClearPendingLkReply();
     LogF("stop: events %u acl in %u acl out %u cmds %u dropped %u errors %u | iw620 le_feat %u le_cmd %u lk_fix %u",
          gNEv, gNAclIn, gNAclOut, gNCmd, gNDrop, gNErr,
          gIwQuirks.masked_le_features, gIwQuirks.masked_le_cmds, gIwQuirks.lk_replied);
     FreeAll();
+    DsLedCloseKey();
     if (gLog) { ZwClose(gLog); gLog = NULL; }
     return STATUS_SUCCESS;
 }
@@ -1683,7 +1977,11 @@ static NTSTATUS D0Exit(WDFDEVICE dev, WDF_POWER_DEVICE_STATE target)
     LogF("d0exit: entering D%d", (int)(target - WdfPowerDeviceD0));
     if (gThread) { gStop = 1; KeSetEvent(&gWake, 0, FALSE); KeWaitForSingleObject(gThread, Executive, KernelMode, FALSE, NULL); ObDereferenceObject(gThread); gThread = NULL; }
     ps5_iw620_bt_clear_key(&gIwQuirks);
+    ps5_enc_gate_init(&gEncGate);
+    ps5_bt_hid_cache_init(&gHidPeers);
+    ClearDeferredAcl();
     ClearPendingLkReply();
+    DsLedCloseKey();
     FreeRings();
     return STATUS_SUCCESS;
 }
