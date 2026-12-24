@@ -2018,7 +2018,8 @@ if ($DoLive) {   # v1.6: live checks (cheap, every 30 s) - the drive test and th
   if ($c -and $c.Size) { $gb = [math]::Round($c.FreeSpace / 1e9, 1)
     $lc.Add([pscustomobject]@{ state = $(if ($gb -lt 3) { 2 } elseif ($gb -lt 10) { 1 } else { 0 }); name = 'Free space'; detail = $(if ($gb -lt 3) { "Only $gb GB free on $($env:SystemDrive). Windows needs more room to run and update." } elseif ($gb -lt 10) { "$gb GB free on $($env:SystemDrive) - getting low." } else { "$gb GB free on $($env:SystemDrive)." }) }) }
   # same rule as the periodic check: code 28 = no driver - about 20 Sony PCI functions of the console have none (expected)
-  $bad = @(Get-CimInstance Win32_PnPEntity -Filter 'ConfigManagerErrorCode <> 0' -ErrorAction SilentlyContinue | Where-Object { $_.ConfigManagerErrorCode -notin 0, 28 })
+  $virtDispRx = '(?i)Virtual Desktop Monitor|Parsec Virtual Display|IddSampleDriver|Indirect Display|Meta Virtual Monitor|Oculus Virtual|Steam Streaming|Virtual Display Driver|Apollo|Sunshine Virtual|Spacedesk|Amyuni|LuminonCore'
+  $bad = @(Get-CimInstance Win32_PnPEntity -Filter 'ConfigManagerErrorCode <> 0' -ErrorAction SilentlyContinue | Where-Object { $_.ConfigManagerErrorCode -notin 0, 28 -and -not ($_.ConfigManagerErrorCode -eq 22 -and $_.Name -match $virtDispRx) })
   $lc.Add([pscustomobject]@{ state = $(if ($bad.Count) { 1 } else { 0 }); name = 'Other devices'; detail = $(if ($bad.Count) { "$($bad.Count) device(s) with a problem: $((@($bad | Select-Object -First 3 | ForEach-Object { "$($_.Name) (code $($_.ConfigManagerErrorCode))" })) -join ', ')." } else { 'No device reports a problem.' }) })
   $wp = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5wifi\Parameters' -ErrorAction SilentlyContinue
   if ($wp -and $null -ne $wp.Stage -and @(Get-CimInstance Win32_PnPEntity -Filter "Service='ps5wifi'" -ErrorAction SilentlyContinue).Count) {

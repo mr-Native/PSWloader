@@ -717,9 +717,9 @@ Step 'pswloader check' {
       Chk 2 'Wi-Fi (IW620)' 'Wi-Fi firmware wedged after warm reboot (0x2003, no SSIDs). Shut down the PS5 completely and cold-boot via GameOS to reset the Wi-Fi chip.'
     }
   } catch { }
-  # PS5 drivers by service; expected versions for PSWloader v1.4 (older = note, newer = recognized as testing)
-  $relVer = 'v1.4'
-  $expect = @{ bc250kmd = '40.7.216.1323'; ps5pwr = '1.36.22.0'; ps5gbe = '1.0.14.0'; ps5wifi = '1.0.38.0'; mtkwlex = '3.6.0.1435'; mtkwecx = '26.40.3.70'; ps5btx = '0.10.15.0' }
+  # PS5 drivers by service; expected versions for PSWloader v1.4.11 (older = note, newer = recognized as testing)
+  $relVer = 'v1.4.11'
+  $expect = @{ bc250kmd = '40.7.216.1324'; ps5pwr = '1.36.24.0'; ps5gbe = '1.0.15.0'; ps5wifi = '1.0.38.0'; mtkwlex = '3.6.0.1435'; mtkwecx = '26.40.3.70'; ps5btx = '0.10.15.0' }
   foreach ($d in @(@('bc250kmd', 'Graphics driver'), @('ps5pwr', 'Power and fan driver'), @('ps5gbe', 'Ethernet driver'), @('ps5wifi', 'Wi-Fi driver'), @('ps5btx', 'Bluetooth driver'))) {
     $svc = $d[0]
     $e = @(Get-CimInstance Win32_PnPEntity -Filter "Service='$svc'" -ErrorAction SilentlyContinue)
@@ -849,10 +849,99 @@ Step 'pswloader check' {
       $gfxIssues.Add("32-bit Vulkan Runtime loader (SysWOW64\vulkan-1.dll) is missing or older than Vulkan 1.3")
       if ($gfxSev -lt 1) { $gfxSev = 1 }
     }
+    $vkProbeInfo = ''; $vkProbeDevs = -1
+    if ($vk64Ver -and $vk64Ver -ge [version]'1.3.0.0') {
+      try {
+        if (-not ('PswVkProbe' -as [type])) {
+          Add-Type -Language CSharp -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class PswVkProbe {
+  [StructLayout(LayoutKind.Sequential)]
+  private struct VkApplicationInfo {
+    public uint sType;
+    public IntPtr pNext;
+    public IntPtr pApplicationName;
+    public uint applicationVersion;
+    public IntPtr pEngineName;
+    public uint engineVersion;
+    public uint apiVersion;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  private struct VkInstanceCreateInfo {
+    public uint sType;
+    public IntPtr pNext;
+    public uint flags;
+    public IntPtr pApplicationInfo;
+    public uint enabledLayerCount;
+    public IntPtr ppEnabledLayerNames;
+    public uint enabledExtensionCount;
+    public IntPtr ppEnabledExtensionNames;
+  }
+  [DllImport("vulkan-1.dll", CallingConvention = CallingConvention.StdCall)]
+  private static extern int vkEnumerateInstanceVersion(out uint pApiVersion);
+  [DllImport("vulkan-1.dll", CallingConvention = CallingConvention.StdCall)]
+  private static extern int vkCreateInstance(ref VkInstanceCreateInfo pCreateInfo, IntPtr pAllocator, out IntPtr pInstance);
+  [DllImport("vulkan-1.dll", CallingConvention = CallingConvention.StdCall)]
+  private static extern int vkEnumeratePhysicalDevices(IntPtr instance, ref uint pCount, IntPtr[] pDevices);
+  [DllImport("vulkan-1.dll", CallingConvention = CallingConvention.StdCall)]
+  private static extern void vkGetPhysicalDeviceProperties(IntPtr physicalDevice, IntPtr pProperties);
+  [DllImport("vulkan-1.dll", CallingConvention = CallingConvention.StdCall)]
+  private static extern void vkDestroyInstance(IntPtr instance, IntPtr pAllocator);
+  public static int Probe(out string summary) {
+    summary = "";
+    uint loaderVer = 0;
+    try { vkEnumerateInstanceVersion(out loaderVer); } catch { }
+    IntPtr pApp = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(VkApplicationInfo)));
+    IntPtr pProps = Marshal.AllocHGlobal(1024);
+    IntPtr inst = IntPtr.Zero;
+    try {
+      VkApplicationInfo app = new VkApplicationInfo { sType = 0, apiVersion = (1u << 22) | (1u << 12) };
+      Marshal.StructureToPtr(app, pApp, false);
+      VkInstanceCreateInfo ci = new VkInstanceCreateInfo { sType = 1, pApplicationInfo = pApp };
+      int r = vkCreateInstance(ref ci, IntPtr.Zero, out inst);
+      if (r != 0 || inst == IntPtr.Zero) { summary = "vkCreateInstance rc=" + r; return -1; }
+      uint count = 0;
+      r = vkEnumeratePhysicalDevices(inst, ref count, null);
+      if (r != 0 || count == 0) { summary = "0 physical devices (rc=" + r + ")"; return 0; }
+      if (count > 8) count = 8;
+      IntPtr[] devs = new IntPtr[count];
+      r = vkEnumeratePhysicalDevices(inst, ref count, devs);
+      if ((r != 0 && r != 5) || count == 0) { summary = "0 physical devices (rc=" + r + ")"; return 0; }
+      vkGetPhysicalDeviceProperties(devs[0], pProps);
+      uint api = unchecked((uint)Marshal.ReadInt32(pProps, 0));
+      byte[] nameBytes = new byte[256];
+      Marshal.Copy(IntPtr.Add(pProps, 20), nameBytes, 0, 256);
+      int nul = Array.IndexOf<byte>(nameBytes, 0);
+      string name = Encoding.UTF8.GetString(nameBytes, 0, nul >= 0 ? nul : 256).Trim();
+      summary = string.Format("Vulkan API {0}.{1}.{2} ({3})", (api >> 22) & 0x7fu, (api >> 12) & 0x3ffu, api & 0xfffu, name);
+      return (int)count;
+    } catch (Exception ex) {
+      summary = "probe error: " + ex.Message;
+      return -1;
+    } finally {
+      if (inst != IntPtr.Zero) { try { vkDestroyInstance(inst, IntPtr.Zero); } catch { } }
+      Marshal.FreeHGlobal(pProps);
+      Marshal.FreeHGlobal(pApp);
+    }
+  }
+}
+'@ -ErrorAction Stop
+        }
+        $vkProbeDevs = [PswVkProbe]::Probe([ref]$vkProbeInfo)
+      } catch { $vkProbeInfo = "probe unavailable: $($_.Exception.Message)" }
+      $inUserSession = ([System.Diagnostics.Process]::GetCurrentProcess().SessionId -gt 0)
+      if ($inUserSession -and $vkProbeDevs -eq 0 -and -not $script:RestartPending -and @(Get-CimInstance Win32_PnPEntity -Filter "Service='bc250kmd'" -ErrorAction SilentlyContinue | Where-Object { $_.ConfigManagerErrorCode -eq 0 }).Count -gt 0) {
+        $gfxIssues.Add("Vulkan live probe found 0 physical devices ($vkProbeInfo)")
+        if ($gfxSev -lt 1) { $gfxSev = 1 }
+      }
+    }
+    $vkProbeSuffix = if ($vkProbeDevs -gt 0 -and $vkProbeInfo) { ", $vkProbeInfo" } else { '' }
     if ($gfxSev -gt 0) {
       Chk $gfxSev 'Graphics runtime' (($gfxIssues -join '; ') + '. Run Troubleshoot to repair.') 'gpustack'
     } else {
-      Chk 0 'Graphics runtime' "VBIOS, D3D11/D3D12/Vulkan UMDs, VulkanRT $vk64Ver, TDR ($([int]$tdrKey.TdrDelay) s) and Adrenalin $amdCnVer verified."
+      Chk 0 'Graphics runtime' "VBIOS, D3D11/D3D12/Vulkan UMDs, VulkanRT $vk64Ver$vkProbeSuffix, TDR ($([int]$tdrKey.TdrDelay) s) and Adrenalin $amdCnVer verified."
     }
   } catch { }
   # #109: detect Display Rescue / Safe Display mode (EnableHotplugModeSet=0 or ps5pwr HotplugMode=0) locking Windows to 1080p60
@@ -898,7 +987,8 @@ Step 'pswloader check' {
           if ($glog -match 'dpaudio: start refused: ([^;|]+)') { $kmdAudio = "refused: $($Matches[1].Trim())" } elseif ($glog -match 'AUDIO_ENABLED set') { $kmdAudio = 'on' } } catch { }
     $asrv = @(Get-Service Audiosrv, AudioEndpointBuilder -ErrorAction SilentlyContinue | Where-Object { $_.Status -ne 'Running' })
     $hver = if ($hcod) { (Get-PnpDeviceProperty -InstanceId $hcod.InstanceId -KeyName DEVPKEY_Device_DriverVersion -ErrorAction SilentlyContinue).Data } else { '' }
-    if (-not $gpuDev) { Chk 2 'HDMI audio' 'No HDMI sound - graphics adapter not detected.' 'hdmiaudio' }
+    if ($script:RestartPending -and ($gpuDev -and ($gpuDev.Status -ne 'OK' -or -not $hctl -or $hctl.Status -ne 'OK' -or -not $hcod -or $hcod.Status -ne 'OK' -or $kmdAudio -like 'refused*'))) { Chk 1 'HDMI audio' 'HDMI audio activates after the restart.' }
+    elseif (-not $gpuDev) { Chk 2 'HDMI audio' 'No HDMI sound - graphics adapter not detected.' 'hdmiaudio' }
     elseif ($gpuDev.Status -ne 'OK') { Chk 2 'HDMI audio' "No HDMI sound - the graphics driver is not running ($($gpuDev.Problem)), so HDMI audio cannot initialize." 'hdmiaudio' }
     elseif (-not $hctl) { Chk 2 'HDMI audio' 'The HDMI audio controller of the GPU is not there - the graphics driver may not run.' 'hdmiaudio' }
     elseif ($hctl.Status -ne 'OK') { Chk 2 'HDMI audio' "The HDMI audio controller reports a problem ($($hctl.Status))." 'hdmiaudio' }
@@ -1012,10 +1102,12 @@ Step 'pswloader check' {
   # v1.4.1: if the user intentionally disabled PS5BT\BTHX\* (code 22) because another USB/PCI Bluetooth radio is active, do not flag it
   $allPnpEnt = @(Get-CimInstance Win32_PnPEntity -ErrorAction SilentlyContinue)
   $hasOtherActiveBt = (@($allPnpEnt | Where-Object { $_.PNPClass -eq 'Bluetooth' -and $_.ConfigManagerErrorCode -eq 0 -and $_.PNPDeviceID -notlike 'PS5BT\BTHX*' -and ($_.PNPDeviceID -like 'USB\*' -or $_.PNPDeviceID -like 'PCI\*') }).Count -gt 0)
+  $virtDispRx = '(?i)Virtual Desktop Monitor|Parsec Virtual Display|IddSampleDriver|Indirect Display|Meta Virtual Monitor|Oculus Virtual|Steam Streaming|Virtual Display Driver|Apollo|Sunshine Virtual|Spacedesk|Amyuni|LuminonCore'
   $bad = @($allPnpEnt | Where-Object {
     $_.ConfigManagerErrorCode -notin 0, 28 -and
     $_.Service -notin @('bc250kmd', 'ps5pwr', 'ps5gbe', 'ps5wifi', 'mtkwlex', 'mtkwecx', 'ps5btx') -and
-    -not ($hasOtherActiveBt -and $_.ConfigManagerErrorCode -eq 22 -and $_.PNPDeviceID -like 'PS5BT\BTHX*')
+    -not ($hasOtherActiveBt -and $_.ConfigManagerErrorCode -eq 22 -and $_.PNPDeviceID -like 'PS5BT\BTHX*') -and
+    -not ($_.ConfigManagerErrorCode -eq 22 -and $_.Name -match $virtDispRx)
   })
   if ($bad.Count) { Chk 1 'Other devices' ("$($bad.Count) device(s) with a problem: " + (($bad | Select-Object -First 3 | ForEach-Object { "$($_.Name) (code $($_.ConfigManagerErrorCode))" }) -join ', ') + '. Run Troubleshoot to re-enable or restart.') 'otherdevs' } else { Chk 0 'Other devices' 'No device reports a problem.' }
   # v1.19: Bluetooth & DualSense controller integration check (bthserv, BT RAM firmware, GameOS pairing sync, PSWController daemon)
@@ -1056,7 +1148,7 @@ Step 'pswloader check' {
           if ($saBytes -is [byte[]] -and $saBytes.Length -gt 0 -and (($saBytes[0] -band 1) -eq 1)) { $ctrlStartupDisabled = $true }
         } catch { }
       }
-      if ($exCheck.Count -gt 0 -and $exMin -ge 3.0 -and -not $extMapper -and -not $ctrlStartupDisabled -and -not (Get-Process PSWController -ErrorAction SilentlyContinue)) {
+      if (-not $script:RestartPending -and $exCheck.Count -gt 0 -and $exMin -ge 3.0 -and -not $extMapper -and -not $ctrlStartupDisabled -and -not (Get-Process PSWController -ErrorAction SilentlyContinue)) {
         $btIssues.Add('DualSense desktop/RGB service (PSWController) is not running')
         if ($btSev -lt 1) { $btSev = 1 }
       }
@@ -1117,6 +1209,13 @@ Step 'pswloader check' {
     $ti = $tk | Get-ScheduledTaskInfo -ErrorAction SilentlyContinue; $res = [int64]$ti.LastTaskResult
     if ($tk.State -eq 'Running') { Chk 0 $bt[1] 'Running.' }
     elseif ($tk.State -eq 'Disabled') { Chk 2 $bt[1] "The task $($bt[0]) is turned off." "task:$($bt[0])" }
+    elseif ($res -eq 0x41301) {
+      Start-Sleep -Seconds 2
+      $tk = Get-ScheduledTask -TaskName $bt[0] -ErrorAction SilentlyContinue
+      $ti = $tk | Get-ScheduledTaskInfo -ErrorAction SilentlyContinue; $res = [int64]$ti.LastTaskResult
+      if (($tk -and $tk.State -eq 'Running') -or $res -eq 0x41301) { Chk 0 $bt[1] 'Running.' }
+      else { Chk 2 $bt[1] ("Not running - the task $($bt[0]) stopped with error 0x{0:X}" -f $res + $(if ($ti.LastRunTime) { " (started $($ti.LastRunTime.ToString('yyyy-MM-dd HH:mm')))" }) + '.') "task:$($bt[0])" }
+    }
     elseif ($bt[2] -and $signedInMin -lt 5) { Chk 0 $bt[1] 'Starts two minutes after the sign-in.' }
     elseif ($res -eq 0) { Chk 0 $bt[1] 'Not running - it ended without an error.' }
     elseif ($res -eq 0x41303 -and $script:RestartPending) { Chk 1 $bt[1] 'Starts after the restart.' }
@@ -1124,7 +1223,12 @@ Step 'pswloader check' {
   }
   # services of PSWloader that should run, and services Windows saw stopping unexpectedly in the last 24 hours
   foreach ($sv in @(Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(psw|ps5|bc250)' -and $_.StartMode -eq 'Auto' -and $_.State -ne 'Running' })) {
-    Chk 2 "Service $($sv.Name)" "The service is not running (state $($sv.State), exit code $($sv.ExitCode))." "service:$($sv.Name)" }
+    if ($script:RestartPending -and $sv.Name -in @('ps5cmos', 'ps5pwr')) {
+      Chk 1 "Service $($sv.Name)" "Starts after the restart (state $($sv.State))."
+    } else {
+      Chk 2 "Service $($sv.Name)" "The service is not running (state $($sv.State), exit code $($sv.ExitCode))." "service:$($sv.Name)"
+    }
+  }
   $svcSince = (Get-Date).AddDays(-1)
   try {
     $svcClrFile = "$env:ProgramData\PSWloader\services-cleared-at.txt"
@@ -1359,7 +1463,7 @@ if ($ChecksOnly) {
     Remove-Item -LiteralPath $tmpOut -Force -ErrorAction SilentlyContinue
   }
   $diagActive = $false
-  if (-not $NoDiagUpload) {
+  if (-not $NoDiagUpload -and ($OneTimeDiag -or $DiagTrigger -eq 'remote_pull' -or -not $script:RestartPending)) {
     $dp = Get-ItemProperty 'HKLM:\SOFTWARE\PSWloader' -ErrorAction SilentlyContinue
     if ($dp -and [int]$dp.DiagnosticsPrompted -eq 1 -and ($null -eq $dp.ShareDiagnostics -or [int]$dp.ShareDiagnostics -ne 0)) {
       $diagActive = $true
@@ -2172,7 +2276,7 @@ Prog 91 'Removing personal details'
 # replaced in every text file; raw event logs (.evtx, binary, carry the computer name) are not kept - their readable copies are
 Step 'anonymize' {
   $map = [ordered]@{}
-  $skipAnon = @('system', 'administrator', 'administrators', 'default', 'defaultaccount', 'guest', 'wdagutilityaccount', 'user', 'admin', 'localservice', 'networkservice', 'ps5', 'ps5pro', 'psw', 'pswloader', 'amd', 'gpu', 'sony', 'oberon', 'viola', 'windows', 'owner', 'gaming')
+  $skipAnon = @('system', 'administrator', 'administrators', 'default', 'defaultaccount', 'guest', 'wdagutilityaccount', 'user', 'admin', 'localservice', 'networkservice', 'ps5', 'ps5pro', 'psw', 'pswloader', 'amd', 'gpu', 'sony', 'oberon', 'viola', 'windows', 'owner', 'gaming', 'playstation', 'playstation5', 'console', 'desktop', 'ps5win11', 'pswldr')
   $add = { param($v, $t) if ($v -and "$v".Trim().Length -ge 3 -and -not $map.Contains("$v".Trim())) { $map["$v".Trim()] = $t } }
   $addUser = { param($v, $t)
     if ($v) {
@@ -2180,7 +2284,7 @@ Step 'anonymize' {
       if ($tv.Length -ge 3 -and ($tv.ToLowerInvariant() -notin $skipAnon) -and -not $tv.EndsWith('$')) { & $add $tv $t }
     }
   }
-  & $add $env:COMPUTERNAME '<computer>'
+  & $addUser $env:COMPUTERNAME '<computer>'
   try { $i = 0; foreach ($u in Get-ChildItem C:\Users -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin 'Public', 'Default', 'Default User', 'All Users' }) { $i++; & $addUser $u.Name "<user$i>" } } catch { }
   & $addUser $env:USERNAME '<user>'
   try { foreach ($lu in Get-LocalUser -ErrorAction Stop) { if ($lu.FullName) { & $addUser $lu.FullName '<user-name>' } } } catch { }
@@ -2299,7 +2403,7 @@ if (-not $isTempDiag) {
   Write-Host 'Send this file with your support request.'
   Prog 100 'Done'; if ($ProgressFile) { try { Add-Content -LiteralPath $ProgressFile -Value "ZIP`t$Zip" -Encoding UTF8 } catch { } }
 }
-if (-not $NoDiagUpload) {
+if (-not $NoDiagUpload -and ($OneTimeDiag -or $DiagTrigger -eq 'remote_pull' -or -not $script:RestartPending)) {
   $upCandidates = @(
     (Join-Path $PSScriptRoot 'PSWDiagUpload.ps1'),
     "$env:ProgramFiles\PSWloader\PSWDiagUpload.ps1",

@@ -1109,12 +1109,38 @@ static void test_hp_audio_refresh(void)
         if (!memcmp(M.sub[0] + j, clr_7203, 4)) saw_clr = 1;
     }
     CHECK(saw_mute && saw_clr);
-    /* VERDE: no-op returning 0 with zero stages */
+    /* v1.36.24: VERDE audio refresh sends mute (EV 5,1) + stage 12 + stage 13 */
     mock_reset(); hp_setup(PS5_HP_PICK, 0);
     HP.cfg.converter = PS5_HP_CONVERTER_VERDE;
     memset(&cap, 0, sizeof cap);
     CHECK(ps5_hp_audio_refresh(&HP, &IO, &PKT, audio_cap_gate, &cap) == 0);
-    CHECK(cap.n == 0);
+    CHECK(cap.n == 3 && cap.st[0] == 12 && cap.st[1] == 12 && cap.st[2] == 13);
+    CHECK(M.submits == 3);
+    /* VERDE mute quiesce is event minor 5 val 1 (packet code 4) */
+    static const uint8_t verde_mute[5] = { 0x05, 0x05, 0x05, 0x01, 0x01 };
+    int saw_vmute = 0;
+    for (unsigned j = 0; j + 5 <= M.sub_len[0]; j++)
+        if (!memcmp(M.sub[0] + j, verde_mute, 5)) saw_vmute = 1;
+    CHECK(saw_vmute);
+    /* v1.36.24: deferred +600 ms audio refresh schedules, fires at deadline, and cancels on real unplug (past 3 s arm redetect) */
+    ps5_hp_schedule_audio_refresh(&HP, 4000, 600);
+    CHECK(!ps5_hp_audio_refresh_due(&HP, 4599));
+    CHECK(ps5_hp_audio_refresh_due(&HP, 4600));
+    uint8_t u01[4] = { 0x00, PS5_HP_EV_UNPLUG, 0x00, 0x00 };
+    ps5_hp_note(&HP, PS5_HP_SERVICE_HDMI, 0x8001, u01, sizeof(u01));
+    ps5_hp_process(&HP, 4600);
+    CHECK(!ps5_hp_audio_refresh_due(&HP, 5000));
+    /* v1.36.24: FLAVA3 HDCP abort (event 04) within 5 s window schedules stages 11+13 unmute */
+    mock_reset(); hp_setup(PS5_HP_PICK, 0);
+    ps5_hp_program_done(&HP, 0, 5000);
+    uint8_t e04[4] = { 0x00, 0x04, 0x00, 0x00 };
+    ps5_hp_note(&HP, PS5_HP_SERVICE_HDMI, 0x8001, e04, sizeof(e04));
+    ps5_hp_process(&HP, 6000);
+    CHECK(ps5_hp_hdcp_unmute_due(&HP));
+    memset(&cap, 0, sizeof cap);
+    CHECK(ps5_hp_hdcp_unmute(&HP, &IO, &PKT, audio_cap_gate, &cap) == 0);
+    CHECK(cap.n == 2 && cap.st[0] == 11 && cap.st[1] == 13);
+    CHECK(!ps5_hp_hdcp_unmute_due(&HP));
 }
 
 int main(int argc, char **argv)
@@ -1149,7 +1175,7 @@ int main(int argc, char **argv)
         { "v1.36 VERDE CTA HDR EDID strip and event 3 link-up tracking (c8fe83a4)", test_verde_hdr_and_linkup },
         { "v1.36 VERDE identical-EDID hotplug storm guard (ps5-linux)", test_verde_hotplug_storm_guard },
         { "v1.36.10 FLAVA3 FRL failure SCDC/encode cleanup (#122)", test_flava3_frl_failure_cleanup },
-        { "v1.36.21 FLAVA3 audio refresh sends stages 12+13 (no-op on VERDE)", test_hp_audio_refresh },
+        { "v1.36.24 FLAVA3+VERDE audio refresh, +600 ms defer, and HDCP event 04 unmute", test_hp_audio_refresh },
     };
     for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
         int before = failures;

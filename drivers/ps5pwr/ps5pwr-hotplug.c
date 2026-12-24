@@ -163,6 +163,9 @@ void ps5_hp_arm_reset(struct ps5_hp *hp, uint64_t now_ms)
     hp->echo_ref_ms = 0; hp->echo_n = 0; hp->short_next = 0;   /* v1.30 */
     hp->verde_same_edids = 0; hp->verde_same_since_ms = 0;     /* v1.36 (ps5-linux) */
     hp->redetect_until_ms = 0;
+    hp->audio_refresh_due_ms = 0;
+    hp->hdcp_abort_until_ms = 0;
+    hp->hdcp_unmute_pending = 0;
     redetect_open(hp, now_ms, PS5_HP_ARM_MS);                  /* v1.33: events-on makes the converter report too */
 }
 
@@ -332,8 +335,12 @@ static int echo_check(struct ps5_hp *hp, uint64_t now)
 
 void ps5_hp_program_done(struct ps5_hp *hp, int result, uint64_t now_ms)
 {
-    if (result == 0) { hp->echo_ref_ms = now_ms ? now_ms : 1; hp->prog_seq++; hp->prog_echoes = 0;     /* v1.31: verdict counters */
-                       redetect_open(hp, now_ms, PS5_HP_GUARD_MS); }                                  /* v1.33 */
+    if (result == 0) {
+        hp->echo_ref_ms = now_ms ? now_ms : 1;
+        hp->prog_seq++; hp->prog_echoes = 0;                           /* v1.31: verdict counters */
+        hp->hdcp_abort_until_ms = now_ms + 5000u;                      /* v1.36.24: PS5 Linux HDCP_ABORT_MS window */
+        redetect_open(hp, now_ms, PS5_HP_GUARD_MS);                    /* v1.33 */
+    }
 }
 
 void ps5_hp_process(struct ps5_hp *hp, uint64_t now_ms)
@@ -350,6 +357,8 @@ void ps5_hp_process(struct ps5_hp *hp, uint64_t now_ms)
                 continue;
             }
             hp->redetect_until_ms = 0;                           /* a real unplug ends the window */
+            hp->audio_refresh_due_ms = 0;                        /* v1.36.24: cancel pending post-lock audio refresh */
+            hp->hdcp_unmute_pending = 0;
             hp->verde_same_edids = 0;                            /* v1.36 (ps5-linux): real unplug clears VERDE storm latch */
             if (echo_check(hp, now_ms)) { hp->c.unplug++; hp->unplugged = 1; continue; }   /* v1.30: echo hold */
             hp->c.unplug++; hp->unplugged = 1; hp->held = 0;
@@ -361,6 +370,10 @@ void ps5_hp_process(struct ps5_hp *hp, uint64_t now_ms)
                 hp->c.edid_bad++;
                 ps5_hp_log(hp->log_ctx, "hotplug: EDID event with bad size %u (payload %u B): ignored", ev.size, ev.bytes);
             } else edid_event(hp, &ev, now_ms);
+        } else if (!verde(hp) && ev.event == 0x04 && hp->hdcp_abort_until_ms && now_ms <= hp->hdcp_abort_until_ms) {
+            hp->c.other_event++;
+            hp->hdcp_unmute_pending = 1;
+            ps5_hp_log(hp->log_ctx, "hotplug: FLAVA3 HDCP event 04 within window - scheduling video+audio unmute");
         } else {
             hp->c.other_event++;
             ps5_hp_log(hp->log_ctx, "hotplug: HDMI event %02x type %04x %u B: ignored", ev.event, ev.type, ev.bytes);
@@ -435,6 +448,7 @@ void ps5_hp_replay_done(struct ps5_hp *hp, int result, uint64_t now_ms)
     if (result == 0) {
         hp->c.replay_ok++; hp->pending = 0; hp->unplugged = 0; hp->guard_until_ms = now_ms + PS5_HP_GUARD_MS;
         hp->echo_ref_ms = now_ms ? now_ms : 1;                     /* v1.30: an unplug within PS5_HP_ECHO_MS is an echo */
+        hp->hdcp_abort_until_ms = now_ms + 5000u;                  /* v1.36.24: PS5 Linux HDCP_ABORT_MS window */
         redetect_open(hp, now_ms, PS5_HP_GUARD_MS);                /* v1.33: or the converter's report of this start */
         if (hp->short_next) hp->c.short_replays++;
         hp->short_next = 0;
@@ -524,6 +538,8 @@ int ps5_hp_program_mode(struct ps5_hp *hp, const struct ps5_icc_io *io, struct p
      * put the old recipe back under the new DCN timing */
     if (hp->pending) ps5_hp_log(hp->log_ctx, "hotplug: program: scheduled replay cancelled");
     hp->pending = 0;
+    hp->audio_refresh_due_ms = 0;
+    hp->hdcp_unmute_pending = 0;
     if (!verde(hp) && hp->frl_active) {
         if (!gate || !gate(ctx, 0, 7, 0)) {
             (void)ps5_flava3_frl_cleanup(&hp->cfg, io, packet, ps5_hp_note, hp);
@@ -566,21 +582,33 @@ int ps5_hp_audio_refresh(struct ps5_hp *hp, const struct ps5_icc_io *io, struct 
     uint32_t seq;
     int result = 0;
     if (!hp || !io || !packet) return PS5_HP_BUILD_FAIL;
-    if (verde(hp)) return 0;   /* VERDE does not use FLAVA3 stage 12/13 audio config */
     seq = hp->unplug_seq;
-    /* v1.36.22 (#145): quiesce FLAVA3 audio (mute 0x70a8[2]=1, disable Audio InfoFrame 0x7203[4]=0)
-     * before re-running stages 12+13 so runtime mode switches (e.g. 1080p60 -> 1440p120) always get
-     * a clean mute -> reconfig -> latch -> unmute edge. Leaves flava3-video.c stage 12 untouched. */
-    if (!ps5_hdmi_commands_init(packet, 2) &&
-        !ps5_hdmi_commands_mask(packet, 0x70a8, 0x04, 0x04) &&
-        !ps5_hdmi_commands_mask(packet, 0x7203, 0x00, 0x10)) {
-        if (gate && gate(ctx, 0, 12u, 0)) return PS5_HP_ABORT_STOP;
-        int qr = ps5_hdmi_commands_submit(io, packet, ps5_hp_note, hp);
-        int unplug = hp->unplug_seq != seq;
-        if (gate) gate(ctx, 0, 12u, 1);
-        ps5_hp_log(hp->log_ctx, "hotplug: audio refresh quiesce result %d", qr);
-        if (unplug) return PS5_HP_ABORT_UNPLUG;
-        /* Ignore non-fatal quiesce failure and still attempt Linux stage 12+13 below. */
+    if (verde(hp)) {
+        /* v1.36.24: VERDE has its own audio config (stage 12 setAudioConfigForVerde(2)) + mute/unmute (EV 5,1 / 5,0). */
+        if (!ps5_hdmi_commands_init(packet, 4) &&
+            !ps5_hdmi_commands_event(packet, 5, 1)) {
+            if (gate && gate(ctx, 0, 12u, 0)) return PS5_HP_ABORT_STOP;
+            int qr = ps5_hdmi_commands_submit(io, packet, ps5_hp_note, hp);
+            int unplug = hp->unplug_seq != seq;
+            if (gate) gate(ctx, 0, 12u, 1);
+            ps5_hp_log(hp->log_ctx, "hotplug: VERDE audio refresh mute result %d", qr);
+            if (unplug) return PS5_HP_ABORT_UNPLUG;
+        }
+    } else {
+        /* v1.36.22 (#145): quiesce FLAVA3 audio (mute 0x70a8[2]=1, disable Audio InfoFrame 0x7203[4]=0)
+         * before re-running stages 12+13 so runtime mode switches (e.g. 1080p60 -> 1440p120) always get
+         * a clean mute -> reconfig -> latch -> unmute edge. Leaves flava3-video.c stage 12 untouched. */
+        if (!ps5_hdmi_commands_init(packet, 2) &&
+            !ps5_hdmi_commands_mask(packet, 0x70a8, 0x04, 0x04) &&
+            !ps5_hdmi_commands_mask(packet, 0x7203, 0x00, 0x10)) {
+            if (gate && gate(ctx, 0, 12u, 0)) return PS5_HP_ABORT_STOP;
+            int qr = ps5_hdmi_commands_submit(io, packet, ps5_hp_note, hp);
+            int unplug = hp->unplug_seq != seq;
+            if (gate) gate(ctx, 0, 12u, 1);
+            ps5_hp_log(hp->log_ctx, "hotplug: audio refresh quiesce result %d", qr);
+            if (unplug) return PS5_HP_ABORT_UNPLUG;
+            /* Ignore non-fatal quiesce failure and still attempt Linux stage 12+13 below. */
+        }
     }
     for (unsigned i = 0; i < 2u; i++) {
         unsigned stage = audio_stages[i];
@@ -590,6 +618,49 @@ int ps5_hp_audio_refresh(struct ps5_hp *hp, const struct ps5_icc_io *io, struct 
         unplug = hp->unplug_seq != seq;
         if (gate) gate(ctx, i + 1u, stage, 1);
         ps5_hp_log(hp->log_ctx, "hotplug: audio refresh stage %u result %d", stage, r);
+        if (r) { result = r; break; }
+        if (unplug) { result = PS5_HP_ABORT_UNPLUG; break; }
+    }
+    return result;
+}
+
+void ps5_hp_schedule_audio_refresh(struct ps5_hp *hp, uint64_t now_ms, unsigned delay_ms)
+{
+    uint64_t due;
+    if (!hp) return;
+    due = now_ms + delay_ms;
+    hp->audio_refresh_due_ms = due ? due : 1u;
+}
+
+int ps5_hp_audio_refresh_due(const struct ps5_hp *hp, uint64_t now_ms)
+{
+    return hp && hp->audio_refresh_due_ms && now_ms >= hp->audio_refresh_due_ms &&
+           !hp->unplugged && !hp->pending;
+}
+
+int ps5_hp_hdcp_unmute_due(const struct ps5_hp *hp)
+{
+    return hp && !verde(hp) && hp->hdcp_unmute_pending && !hp->unplugged && !hp->pending;
+}
+
+int ps5_hp_hdcp_unmute(struct ps5_hp *hp, const struct ps5_icc_io *io, struct ps5_hdmi_commands *packet,
+                       ps5_hp_gate gate, void *ctx)
+{
+    static const unsigned unmute_stages[2] = { 11u, 13u };
+    uint32_t seq;
+    int result = 0;
+    if (!hp || !io || !packet) return PS5_HP_BUILD_FAIL;
+    hp->hdcp_unmute_pending = 0;
+    if (verde(hp)) return 0;
+    seq = hp->unplug_seq;
+    for (unsigned i = 0; i < 2u; i++) {
+        unsigned stage = unmute_stages[i];
+        int r, unplug;
+        if (gate && gate(ctx, i, stage, 0)) { result = PS5_HP_ABORT_STOP; break; }
+        r = send_stage(hp, io, stage, packet, 0, 0, 0);
+        unplug = hp->unplug_seq != seq;
+        if (gate) gate(ctx, i, stage, 1);
+        ps5_hp_log(hp->log_ctx, "hotplug: HDCP abort unmute stage %u result %d", stage, r);
         if (r) { result = r; break; }
         if (unplug) { result = PS5_HP_ABORT_UNPLUG; break; }
     }
@@ -641,6 +712,8 @@ int ps5_hp_program_timing(struct ps5_hp *hp, const struct ps5_icc_io *io, struct
     vic16 = ps5_cea_vic_of(t) == 16 && t->clock_khz == 148500u;
     if (hp->pending) ps5_hp_log(hp->log_ctx, "hotplug: program: scheduled replay cancelled");
     hp->pending = 0;
+    hp->audio_refresh_due_ms = 0;
+    hp->hdcp_unmute_pending = 0;
     if (!verde(hp) && hp->frl_active) {
         if (!gate || !gate(ctx, 0, 7, 0)) {
             (void)ps5_flava3_frl_cleanup(&hp->cfg, io, packet, ps5_hp_note, hp);

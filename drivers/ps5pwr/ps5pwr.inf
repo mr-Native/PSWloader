@@ -11,8 +11,8 @@ Class       = System
 ClassGUID   = {4d36e97d-e325-11ce-bfc1-08002be10318}
 Provider    = %Mfg%
 CatalogFile = ps5pwr.cat
-; v1.4.1: early hardware-idempotent Salina spcie_init() on 104D:9107 start (eliminates Wi-Fi/BT boot race)
-DriverVer   = 12/23/2026,1.36.23.0
+; v1.4.11: VERDE audio refresh, deferred +600 ms post-SCDC-lock audio refresh, FLAVA3 HDCP abort (event 04) unmute
+DriverVer   = 12/24/2026,1.36.24.0
 PnpLockdown = 1
 
 [Manufacturer]

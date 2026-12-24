@@ -2279,10 +2279,12 @@ function Fix-Pagefile {
 function Fix-OtherDevices {
   $allEnt = @(Get-CimInstance Win32_PnPEntity -ErrorAction SilentlyContinue)
   $hasOtherActiveBt = (@($allEnt | Where-Object { $_.PNPClass -eq 'Bluetooth' -and $_.ConfigManagerErrorCode -eq 0 -and $_.PNPDeviceID -notlike 'PS5BT\BTHX*' -and ($_.PNPDeviceID -like 'USB\*' -or $_.PNPDeviceID -like 'PCI\*') }).Count -gt 0)
+  $virtDispRx = '(?i)Virtual Desktop Monitor|Parsec Virtual Display|IddSampleDriver|Indirect Display|Meta Virtual Monitor|Oculus Virtual|Steam Streaming|Virtual Display Driver|Apollo|Sunshine Virtual|Spacedesk|Amyuni|LuminonCore'
   $bad = @($allEnt | Where-Object {
     $_.ConfigManagerErrorCode -notin 0, 28 -and
     $_.Service -notin @('bc250kmd', 'ps5pwr', 'ps5gbe', 'ps5wifi', 'mtkwlex', 'mtkwecx', 'ps5btx') -and
-    -not ($hasOtherActiveBt -and $_.ConfigManagerErrorCode -eq 22 -and $_.PNPDeviceID -like 'PS5BT\BTHX*')
+    -not ($hasOtherActiveBt -and $_.ConfigManagerErrorCode -eq 22 -and $_.PNPDeviceID -like 'PS5BT\BTHX*') -and
+    -not ($_.ConfigManagerErrorCode -eq 22 -and $_.Name -match $virtDispRx)
   })
   if (-not $bad.Count) { return New-FixResult 'no non-PS5 device reports an error' 'nothing needed' 'fixed' '' }
   $acts = New-Object System.Collections.Generic.List[string]
@@ -2300,7 +2302,8 @@ function Fix-OtherDevices {
   $stillBad = @($allAfter | Where-Object {
     $_.ConfigManagerErrorCode -notin 0, 28 -and
     $_.Service -notin @('bc250kmd', 'ps5pwr', 'ps5gbe', 'ps5wifi', 'mtkwlex', 'mtkwecx', 'ps5btx') -and
-    -not ($hasOtherActiveBt -and $_.ConfigManagerErrorCode -eq 22 -and $_.PNPDeviceID -like 'PS5BT\BTHX*')
+    -not ($hasOtherActiveBt -and $_.ConfigManagerErrorCode -eq 22 -and $_.PNPDeviceID -like 'PS5BT\BTHX*') -and
+    -not ($_.ConfigManagerErrorCode -eq 22 -and $_.Name -match $virtDispRx)
   })
   if (-not $stillBad.Count) {
     return New-FixResult "$($bad.Count) peripheral device(s) reported an error" ($acts -join '; ') 'fixed' ''

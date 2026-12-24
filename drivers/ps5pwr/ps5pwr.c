@@ -316,7 +316,7 @@ typedef struct { ULONG size, major, minor, patch, caps; } PS5PWR_VERSION_OUT;
 #include "../common/ps5-salina-spcie.h"
 #define PS5PWR_VER_MAJOR 1u
 #define PS5PWR_VER_MINOR 36u
-#define PS5PWR_VER_PATCH 23u
+#define PS5PWR_VER_PATCH 24u
 #define PS5PWR_CAPS (0x20000000u | 0x10000000u | 0x8000000u | 0x4000000u | 0x2000000u | 0x1000000u | 0x800000u | 0x400000u | 0x200000u | 0x100000u | 0x08u | 0x10u | 0x20u | 0x40u | 0x80u | 0x100u | 0x200u | 0x400u | 0x800u | 0x1000u | 0x2000u | 0x4000u | 0x8000u | 0x10000u | 0x20000u | 0x40000u | 0x80000u)   /* v1.36.21: 0x20000000 HP_AUDIO_REFRESH */   /* v1.36.0: 0x1000000 per-core MP1 CPU P-states 0x0B/0x0C, 0x2000000 read-only PS5 hardware RTC, 0x4000000 VERDE HDR EDID strip, 0x8000000 PS5 hardware buzzer IOCTL, 0x10000000 VERDE hotplug storm guard */   /* v1.35.0: 0x800000 FLAVA3 native FRL 4K100/120 + high-refresh TMDS */   /* v1.27.0: 0x80000 GPU_FW (Viola WGPs / SMU block) */   /* v1.24.0: 0x40000 own LED mix (Led\Mix) */   /* v1.23.0: 0x20000 LED colour + brightness */   /* v1.22.0: 0x10000 CPU clock bridge */   /* v1.21.0: 0x8000 CpbDis cleared at start */   /* v1.18.0: 0x4000 hotplug FLAVA3+VERDE, on by default */   /* v1.17.0: 0x2000 PS5 Linux fan curve in the driver */   /* v1.16.0: 0x1000 warm restart left to the firmware */   /* v1.15.0: 0x400 op 21 boost window ceiling, 0x800 BAPM op 3 GFX CAC scale */   /* v1.14.0: 0x200 OC ops 7..20 */   /* v1.13: 0x100 hotplug pick + program */
 #define IOCTL_PS5PWR_RTC_READ     CTL_CODE(0x8002, 0x913, METHOD_BUFFERED, FILE_READ_ACCESS)  /* v1.36.0: read-only PS5 hardware RTC = 0x8002644c */
 #define IOCTL_PS5PWR_CORE_PSTATE  CTL_CODE(0x8002, 0x914, METHOD_BUFFERED, FILE_READ_ACCESS)  /* v1.36.0: live per-core MP1 P-state query = 0x80026450 */
@@ -1473,6 +1473,21 @@ static void hp_tick(PEXT e)
     ps5_hp_process(&e->hp, now);
     icc_release(e);
     hp_publish(e);
+    if (!e->hp_stop && ps5_hp_hdcp_unmute_due(&e->hp)) {
+        KeWaitForSingleObject(&e->hp_seq, Executive, KernelMode, FALSE, NULL);
+        icc_io(e, &io, 12000); io.relax = icc_relax_yield;
+        r = ps5_hp_hdcp_unmute(&e->hp, &io, &g_hp_packet, hp_gate, e);
+        KeSetEvent(&e->hp_seq, IO_NO_INCREMENT, FALSE);
+        log_event(e->self, 0x15, r, 0);
+    }
+    if (!e->hp_stop && ps5_hp_audio_refresh_due(&e->hp, now)) {
+        e->hp.audio_refresh_due_ms = 0;
+        KeWaitForSingleObject(&e->hp_seq, Executive, KernelMode, FALSE, NULL);
+        icc_io(e, &io, 12000); io.relax = icc_relax_yield;
+        r = ps5_hp_audio_refresh(&e->hp, &io, &g_hp_packet, hp_gate, e);
+        KeSetEvent(&e->hp_seq, IO_NO_INCREMENT, FALSE);
+        log_event(e->self, 0x14, r, 1);
+    }
     if (e->hp_stop || !ps5_hp_due(&e->hp, now)) return;
     KeWaitForSingleObject(&e->hp_seq, Executive, KernelMode, FALSE, NULL);   /* v1.13: never interleave with a program */
     icc_io(e, &io, 12000); io.relax = icc_relax_yield;   /* PS5 Linux ICC_TIMEOUT_MSECS, as HdmiProbeDxe VideoStage */
@@ -2575,7 +2590,7 @@ static NTSTATUS dispatch_ctl(PDEVICE_OBJECT d, PIRP irp)
         log_event(e->self, 0x13, r, (LONG)tm.clock_khz);
         return complete(irp, STATUS_SUCCESS, sizeof(*o));
     }
-    if (code == IOCTL_PS5PWR_HP_AUDIO_REFRESH) {   /* v1.36.21: re-send FLAVA3 stages 12+13 after DCN DP audio restart */
+    if (code == IOCTL_PS5PWR_HP_AUDIO_REFRESH) {   /* v1.36.24: re-send FLAVA3/VERDE stages 12+13 after DCN DP audio restart */
         struct ps5_icc_io io; int r; LONG *o;
         if (!e || !e->started || !e->mbox || e->hp_state != HP_ARMED || e->hp_stop) return complete(irp, STATUS_DEVICE_NOT_READY, 0);
         if (s->Parameters.DeviceIoControl.OutputBufferLength < sizeof(LONG)) return complete(irp, STATUS_BUFFER_TOO_SMALL, 0);
@@ -2584,6 +2599,11 @@ static NTSTATUS dispatch_ctl(PDEVICE_OBJECT d, PIRP irp)
         icc_io(e, &io, 12000); io.relax = icc_relax_yield;
         r = ps5_hp_audio_refresh(&e->hp, &io, &g_hp_packet, hp_gate, e);
         KeSetEvent(&e->hp_seq, IO_NO_INCREMENT, FALSE);
+        if (r == 0) {
+            icc_acquire(e);
+            ps5_hp_schedule_audio_refresh(&e->hp, now_ms(), 600u);   /* v1.36.24: post-SCDC-lock follow-up refresh */
+            icc_release(e);
+        }
         o = (LONG *)irp->AssociatedIrp.SystemBuffer;
         *o = r;
         log_event(e->self, 0x14, r, 0);

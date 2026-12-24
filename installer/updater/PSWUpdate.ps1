@@ -657,10 +657,10 @@ if (Test-Path $DriversDir) {
             -RedirectStandardOutput "$env:TEMP\pswupd-pnp-out.txt" `
             -RedirectStandardError "$env:TEMP\pswupd-pnp-err.txt"
         $null = $p.Handle   # Windows PowerShell 5.1: keeps ExitCode readable after WaitForExit without -Wait
-        # v1.3.4-beta-r3: at most 90 s per package so a hung pnputil never stalls the update screen
-        if (-not $p.WaitForExit(90000)) {
+        # v1.4.11: allow up to 240 s per package so large GPU DriverStore commits finish cleanly
+        if (-not $p.WaitForExit(240000)) {
             try { $p.Kill() } catch { }
-            LogInfo "  Driver $rel`: pnputil did not finish in 90 s - the update goes on, Windows completes the driver at the next start"
+            LogInfo "  Driver $rel`: pnputil did not finish in 240 s - the update goes on, Windows completes the driver at the next start"
             continue
         }
         $p.WaitForExit()
@@ -723,6 +723,10 @@ if (Test-Path $DriversDir) {
                 if (Set-ReinstallAtBoot $d.InstanceId) { LogOk "  $($d.InstanceId): GPU driver put in at the next start (no display restart now)" }
                 else { LogWarn "  $($d.InstanceId): could not set the reinstall flag - the GPU stays on the old driver" }
             }
+            try {
+                if (-not (Test-Path 'HKLM:\SOFTWARE\PSWloader')) { New-Item -Path 'HKLM:\SOFTWARE\PSWloader' -Force | Out-Null }
+                New-ItemProperty -Path 'HKLM:\SOFTWARE\PSWloader' -Name 'PendingGpuRuntimeSync' -Value 1 -PropertyType DWord -Force | Out-Null
+            } catch { }
             $script:DriversInstalled++
             LogOk "  Driver $rel staged; it is installed at the next start"
         } elseif (($p.ExitCode -eq 0 -or $p.ExitCode -eq 3010 -or $p.ExitCode -eq 259) -and $deferLive) {
@@ -1641,16 +1645,33 @@ if (Test-Path $SetupEngine) {
         $sp = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -PassThru -WindowStyle Hidden `
             -ArgumentList "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$SetupEngine`" -Mode Install -Root `"$SetupRoot`" -Components $comps -NoRestart -NoSystemHop -Quiet -LogPath `"$setupLog`""
         $null = $sp.Handle
-        if (-not $sp.WaitForExit(300000)) {
+        if (-not $sp.WaitForExit(600000)) {
             $tail = try { (Get-Content -LiteralPath $setupLog -Tail 3 -ErrorAction SilentlyContinue) -join ' | ' } catch { '' }
             try { $sp.Kill() } catch { }
-            LogWarn "PSWSetup components timed out after 300 s (avoiding 86% hang). Last log: $tail"
+            LogWarn "PSWSetup components timed out after 600 s (avoiding 86% hang). Last log: $tail"
         } elseif ($sp.ExitCode -in 0, 3010) { LogOk "PSWSetup components up to date (exit $($sp.ExitCode))" }
         else {   # v1.3.1: name the components that failed (setup-result.json), not only the exit code
             $failed = ''
             try { $sr = Get-Content -LiteralPath "$DataDir\setup-result.json" -Raw -ErrorAction Stop | ConvertFrom-Json
                   if ($sr.failed) { $failed = ' (' + ((@($sr.failed.PSObject.Properties) | ForEach-Object { "$($_.Name): $($_.Value)" }) -join '; ') + ')' } } catch { }
             LogWarn "PSWSetup components finished with exit $($sp.ExitCode)$failed - see $setupLog" }
+        try {
+            $ctrlExe = "$env:ProgramFiles\PSWloader\PSWController.exe"
+            $isSys = ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -eq 'S-1-5-18')
+            $hasDesk = @(Get-Process explorer -ErrorAction SilentlyContinue).Count -gt 0
+            $extMapper = @(Get-Process DS4Windows, DualSenseX, DSX, reWASD -ErrorAction SilentlyContinue).Count -gt 0
+            $ctrlStartupDisabled = $false
+            foreach ($saKey in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run')) {
+                try {
+                    $saBytes = (Get-ItemProperty -LiteralPath $saKey -Name 'PSWloader Controller' -ErrorAction SilentlyContinue).'PSWloader Controller'
+                    if ($saBytes -is [byte[]] -and $saBytes.Length -gt 0 -and (($saBytes[0] -band 1) -eq 1)) { $ctrlStartupDisabled = $true }
+                } catch { }
+            }
+            if (-not $isSys -and $hasDesk -and -not $extMapper -and -not $ctrlStartupDisabled -and (Test-Path -LiteralPath $ctrlExe) -and -not (Get-Process PSWController -ErrorAction SilentlyContinue)) {
+                Start-Process -FilePath $ctrlExe -WindowStyle Hidden | Out-Null
+                LogOk 'Started PSWController daemon in the current session'
+            }
+        } catch { LogWarn "PSWController restart skipped: $_" }
     } catch { LogWarn "PSWSetup components could not run: $_" }
 } else { LogInfo 'No setup\ folder in this package - PSWSetup components skipped' }
 

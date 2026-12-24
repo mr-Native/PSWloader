@@ -170,6 +170,10 @@ struct ps5_hp {
     uint32_t verde_link_up;                /* count of HDMI event 0x03 link-up notifications on VERDE */
     uint32_t verde_hdr_stripped;           /* count of EDIDs where CTA HDR block was stripped on VERDE */
     uint32_t verde_hp_suppressed;          /* count of VERDE identical-EDID hotplugs suppressed by storm guard */
+    /* v1.36.24: deferred post-lock audio refresh (+600 ms for 4K/120 Hz SCDC lock) + FLAVA3 HDCP abort (event 04) unmute */
+    uint64_t audio_refresh_due_ms;
+    uint64_t hdcp_abort_until_ms;
+    uint8_t hdcp_unmute_pending;
     void (*sleep_ms)(void *ctx, unsigned ms);
     void *sleep_ctx;
 };
@@ -232,8 +236,13 @@ int ps5_hp_program_mode(struct ps5_hp *hp, const struct ps5_icc_io *io, struct p
 int ps5_hp_program_timing(struct ps5_hp *hp, const struct ps5_icc_io *io, struct ps5_hdmi_commands *packet,
                           const struct ps5_timing *t, ps5_hp_gate gate, void *ctx, unsigned stages[PS5_HP_MAX_STAGES],
                           int results[PS5_HP_MAX_STAGES], unsigned *n);
-/* v1.36.21: re-send FLAVA3 audio config (stages 12 + 13) after DCN DP audio is restarted on mode change,
- * matching PS5 Linux amdgpu_dm.c call order (sceHdmiSetAudioConfig + sceHdmiSetAudioMute(0)). No-op on VERDE. */
+/* v1.36.24: re-send audio config (stages 12 + 13) after DCN DP audio is restarted on mode change for BOTH FLAVA3 and VERDE,
+ * matching PS5 Linux amdgpu_dm.c call order (mute -> sceHdmiSetAudioConfig -> sceHdmiSetAudioMute(0)). */
 int ps5_hp_audio_refresh(struct ps5_hp *hp, const struct ps5_icc_io *io, struct ps5_hdmi_commands *packet,
                          ps5_hp_gate gate, void *ctx);
+void ps5_hp_schedule_audio_refresh(struct ps5_hp *hp, uint64_t now_ms, unsigned delay_ms);
+int ps5_hp_audio_refresh_due(const struct ps5_hp *hp, uint64_t now_ms);
+int ps5_hp_hdcp_unmute_due(const struct ps5_hp *hp);
+int ps5_hp_hdcp_unmute(struct ps5_hp *hp, const struct ps5_icc_io *io, struct ps5_hdmi_commands *packet,
+                       ps5_hp_gate gate, void *ctx);
 #endif
