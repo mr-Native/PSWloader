@@ -90,7 +90,9 @@
 [CmdletBinding(SupportsShouldProcess)]
 param([ValidateSet('Detect', 'Install', 'Uninstall')][string]$Mode = 'Detect', [string[]]$Components = @(), [string[]]$Include = @(),
       [switch]$Force, [switch]$Quiet, [switch]$Version, [switch]$Resume, [switch]$NoSystemHop, [switch]$NoRestart, [switch]$FromSetupComplete, [string]$LogPath = '',
-      [string]$Root = '', [string]$Data = "$env:ProgramData\PSWloader")
+      [string]$Root = '', [string]$Data = "$env:ProgramData\PSWloader",
+      [string]$ProgressFile = '', [string]$DetailFile = '', [string]$CancelFile = '',
+      [int]$PctStart = 0, [int]$PctEnd = 0, [switch]$SkipUnblock, [switch]$SkipPkgAclReset)
 $ErrorActionPreference = 'Stop'
 if (-not $Root) { $Root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path) }   # v0.4: $PSScriptRoot is empty in param defaults on Windows PowerShell 5.1
 $SetupVersion = '0.7.3'
@@ -126,6 +128,51 @@ function Log([string]$m) {
   Write-Host $l }
 function LogWarn([string]$m) { $script:Warnings.Add($m); Log "WARNING: $m" }
 function LogError([string]$m) { $script:Errors.Add($m); Log "ERROR: $m" }
+$script:SlowDisk = $false
+$script:SlowReason = ''
+$script:LastPct = $PctStart
+$script:SetupStepStart = (Get-Date).ToUniversalTime().ToString('o')
+function Test-CancelRequested {
+  if ($CancelFile -and (Test-Path -LiteralPath $CancelFile)) { return $true }
+  return $false
+}
+function Stop-ProcessTree($Proc) {
+  if (-not $Proc) { return }
+  try {
+    $tk = Start-Process -FilePath "$env:SystemRoot\System32\taskkill.exe" -ArgumentList @('/PID', "$($Proc.Id)", '/T', '/F') -NoNewWindow -PassThru -ErrorAction SilentlyContinue
+    if ($tk -and -not $tk.WaitForExit(5000)) { try { $tk.Kill() } catch { } }
+  } catch { }
+  try { if (-not $Proc.HasExited) { $Proc.Kill() } } catch { }
+}
+function Write-SetupProgress([int]$Pct, [string]$Step, [string]$Detail = '') {
+  if ($Pct -gt $script:LastPct) { $script:LastPct = $Pct }
+  elseif ($Pct -le 0) { $Pct = $script:LastPct }
+  $script:SetupStepStart = (Get-Date).ToUniversalTime().ToString('o')
+  if ($DetailFile) {
+    try {
+      $obj = [ordered]@{
+        percent = $Pct
+        step = $Step
+        detail = $Detail
+        stepStartedAt = $script:SetupStepStart
+        slowDisk = [bool]$script:SlowDisk
+        slowReason = [string]$script:SlowReason
+        cancellable = $true
+        phase = 'installing'
+        at = (Get-Date).ToUniversalTime().ToString('o')
+      }
+      $json = $obj | ConvertTo-Json -Depth 3 -Compress
+      $tmp = "$DetailFile.tmp"
+      [IO.File]::WriteAllText($tmp, $json, [Text.UTF8Encoding]::new($false))
+      Move-Item -LiteralPath $tmp -Destination $DetailFile -Force -ErrorAction Stop
+    } catch {
+      try { [IO.File]::WriteAllText($DetailFile, $json, [Text.UTF8Encoding]::new($false)) } catch { }
+    }
+  }
+  if ($ProgressFile -and $Step) {
+    try { Add-Content -LiteralPath $ProgressFile -Value "$Pct`t$Step" -Encoding UTF8 -ErrorAction SilentlyContinue -WhatIf:$false } catch { }
+  }
+}
 function New-RunLog {   # <setup folder>\logs\setup_psw<timestamp>.log, newest 10 kept; fallback ProgramData if read-only
   $name = "setup_psw$(Get-Date -Format yyyyMMdd-HHmmss).log"
   foreach ($dir in @((Join-Path $Root 'logs'), (Join-Path $Data 'logs'))) {
@@ -189,9 +236,24 @@ function Remove-RegKeyJournaled([string]$Component, [string]$Key) {
 }
 function Invoke-Tool([string]$Exe, [string[]]$ToolArgs, [int]$TimeoutSec = 180) {   # hard timeout (pnputil can hang)
   $o = "$Data\tool-$PID.out"; $e = "$Data\tool-$PID.err"
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  if ($DetailFile) { Write-SetupProgress $script:LastPct '' ("$Exe " + (($ToolArgs | Select-Object -First 3) -join ' ')) }
   $p = Start-Process -FilePath $Exe -ArgumentList $ToolArgs -NoNewWindow -PassThru -RedirectStandardOutput $o -RedirectStandardError $e
   $null = $p.Handle   # v0.4: without touching Handle, ExitCode stays empty on Windows PowerShell 5.1 (every tool counted as failed)
-  if (-not $p.WaitForExit($TimeoutSec * 1000)) { try { $p.Kill() } catch { }; throw "$Exe timed out after $TimeoutSec s ($($ToolArgs -join ' '))" }
+  $deadline = $sw.Elapsed.TotalSeconds + $TimeoutSec
+  while (-not $p.WaitForExit(500)) {
+    if (Test-CancelRequested) { Stop-ProcessTree $p; throw 'Cancelled by user' }
+    if ($sw.Elapsed.TotalSeconds -ge $deadline) {
+      Stop-ProcessTree $p
+      throw "$Exe timed out after $TimeoutSec s ($($ToolArgs -join ' '))"
+    }
+  }
+  $sw.Stop()
+  if ($sw.Elapsed.TotalSeconds -ge 8) {
+    $script:SlowDisk = $true
+    $script:SlowReason = "Slow storage response ($Exe took $([int][Math]::Round($sw.Elapsed.TotalSeconds))s)"
+    if ($DetailFile) { Write-SetupProgress $script:LastPct '' $script:SlowReason }
+  }
   $out = ((Get-Content $o -Raw -ErrorAction SilentlyContinue) + (Get-Content $e -Raw -ErrorAction SilentlyContinue))
   Log "  $Exe $($ToolArgs -join ' ') -> $($p.ExitCode)"; return @($p.ExitCode, $out)
 }
@@ -1219,8 +1281,46 @@ namespace PswMftReg {
     }
   }
 }
+$script:PowerAliasMap = @{
+  'STANDBYIDLE'     = '29f6c1db-86da-48c5-9fdb-f2b67b1f44da'
+  'VIDEOIDLE'       = '3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e'
+  'HIBERNATEIDLE'   = '9d7815a6-7ee4-497e-8888-515a05f02364'
+  'DISKIDLE'        = '6738e2c4-e8a5-4a42-b16a-e040e769756e'
+  'PROCTHROTTLEMIN' = '893dee8e-2bef-41e0-89c6-b55d0929964c'
+  'CPMINCORES'      = '0cc5b647-c1df-4637-891a-dec35c318583'
+}
+$script:PowerSchemeCache = $null
+function Get-PowerSchemeMap {   # v1.4.12: one bulk powercfg /q SCHEME_CURRENT instead of ~57 separate subprocesses (saves 1-3 min on USB BOT)
+  if ($null -ne $script:PowerSchemeCache) { return $script:PowerSchemeCache }
+  $map = @{}
+  try {
+    $raw = (Invoke-Tool powercfg.exe @('/q', 'SCHEME_CURRENT') 45)[1]
+    if ($raw) {
+      $curGuid = $null; $vals = New-Object System.Collections.Generic.List[int]
+      foreach ($line in ($raw -split "`r?`n")) {
+        $gm = [regex]::Match($line, '\b([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\b')
+        if ($gm.Success) {
+          if ($curGuid -and $vals.Count -ge 2) { $map[$curGuid] = @($vals[$vals.Count - 2], $vals[$vals.Count - 1]) }
+          $curGuid = $gm.Groups[1].Value.ToLowerInvariant()
+          $vals.Clear()
+          continue
+        }
+        $hm = [regex]::Match($line, '0x[0-9a-fA-F]{8}')
+        if ($curGuid -and $hm.Success) {
+          $vals.Add([Convert]::ToInt32($hm.Value, 16))
+        }
+      }
+      if ($curGuid -and $vals.Count -ge 2) { $map[$curGuid] = @($vals[$vals.Count - 2], $vals[$vals.Count - 1]) }
+    }
+  } catch { }
+  $script:PowerSchemeCache = $map
+  return $map
+}
 function Get-PowerValue([string]$Sub, [string]$Setting) {   # last two hex values of powercfg /q = AC, DC (language independent)
-  $h = [regex]::Matches(((Invoke-Tool powercfg.exe @('/q', 'SCHEME_CURRENT', $Sub, $Setting))[1]), '0x[0-9a-fA-F]{8}') | Select-Object -Last 2 | ForEach-Object { [Convert]::ToInt32($_.Value, 16) }
+  $key = if ($script:PowerAliasMap.ContainsKey($Setting.ToUpperInvariant())) { $script:PowerAliasMap[$Setting.ToUpperInvariant()] } else { $Setting.ToLowerInvariant() }
+  $map = Get-PowerSchemeMap
+  if ($map.ContainsKey($key)) { return , @($map[$key]) }
+  $h = [regex]::Matches(((Invoke-Tool powercfg.exe @('/q', 'SCHEME_CURRENT', $Sub, $Setting) 30)[1]), '0x[0-9a-fA-F]{8}') | Select-Object -Last 2 | ForEach-Object { [Convert]::ToInt32($_.Value, 16) }
   return , @($h) }
 $UsbSub = '2a737441-1930-4402-8d77-b2bebba308a3'; $UsbLpm = 'd4e98f31-5ffe-4ce1-be31-1b38b384c009'   # v0.5.4
 $PcieSub = '501a4d13-42af-4429-9fd1-a8218c268e20'; $PcieAspm = 'ee12f906-d277-404b-b6da-e5fa1a576df5'   # v1.3.2: PCIe ASPM off
@@ -1242,21 +1342,30 @@ $Comp.PowerPlan = @{ Default = $true; Phase = 2   # never sleep / screen off, hi
              $heVal = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' -Name HibernateEnabled -ErrorAction SilentlyContinue).HibernateEnabled
              $r.HibernateOff = (-not [IO.File]::Exists("$env:SystemDrive\hiberfil.sys")) -and ($hbVal -eq 0) -and ($heVal -eq 0); $r }
   Install = {
-    Invoke-Tool powercfg.exe @('-attributes', $UsbSub, $UsbLpm, '-ATTRIB_HIDE') | Out-Null   # v0.5.4: the LPM setting is hidden by default; powercfg /q lists it only when visible
+    $pmap = Get-PowerSchemeMap
+    if (-not $pmap.ContainsKey($UsbLpm.ToLowerInvariant())) { Invoke-Tool powercfg.exe @('-attributes', $UsbSub, $UsbLpm, '-ATTRIB_HIDE') 30 | Out-Null }   # v0.5.4: unhide only when not already visible
     foreach ($g in 'CPMINCORES', $PerfBoost, $PerfEpp, $PerfIncTh, $PerfIncTm, $PerfDecTh, $PerfDecTm) {
-      Invoke-Tool powercfg.exe @('-attributes', 'SUB_PROCESSOR', $g, '-ATTRIB_HIDE') | Out-Null }
+      $gk = if ($script:PowerAliasMap.ContainsKey($g.ToUpperInvariant())) { $script:PowerAliasMap[$g.ToUpperInvariant()] } else { $g.ToLowerInvariant() }
+      if (-not $pmap.ContainsKey($gk)) { Invoke-Tool powercfg.exe @('-attributes', 'SUB_PROCESSOR', $g, '-ATTRIB_HIDE') 30 | Out-Null } }
     foreach ($g in $NvmeIdle, $NvmeLat, $NvmeNoppme) {
-      Invoke-Tool powercfg.exe @('-attributes', 'SUB_DISK', $g, '-ATTRIB_HIDE') | Out-Null }
-    Invoke-Tool powercfg.exe @('-attributes', $PcieSub, $PcieAspm, '-ATTRIB_HIDE') | Out-Null
-    foreach ($s in $PowerSettings) { $v = Get-PowerValue $s[0] $s[1]
+      if (-not $pmap.ContainsKey($g.ToLowerInvariant())) { Invoke-Tool powercfg.exe @('-attributes', 'SUB_DISK', $g, '-ATTRIB_HIDE') 30 | Out-Null } }
+    if (-not $pmap.ContainsKey($PcieAspm.ToLowerInvariant())) { Invoke-Tool powercfg.exe @('-attributes', $PcieSub, $PcieAspm, '-ATTRIB_HIDE') 30 | Out-Null }
+    $powerChanged = $false
+    foreach ($s in $PowerSettings) {
+      if (Test-CancelRequested) { throw 'Cancelled by user' }
+      $v = Get-PowerValue $s[0] $s[1]
       if ($v.Count -eq 2 -and $v[0] -eq $s[2] -and $v[1] -eq $s[2]) { continue }
       if ($PSCmdlet.ShouldProcess("power $($s[1])", "AC/DC $($s[2])")) {
-        Invoke-Tool powercfg.exe @('/setacvalueindex', 'SCHEME_CURRENT', $s[0], $s[1], "$($s[2])") | Out-Null
-        Invoke-Tool powercfg.exe @('/setdcvalueindex', 'SCHEME_CURRENT', $s[0], $s[1], "$($s[2])") | Out-Null
+        Invoke-Tool powercfg.exe @('/setacvalueindex', 'SCHEME_CURRENT', $s[0], $s[1], "$($s[2])") 30 | Out-Null
+        Invoke-Tool powercfg.exe @('/setdcvalueindex', 'SCHEME_CURRENT', $s[0], $s[1], "$($s[2])") 30 | Out-Null
+        $powerChanged = $true
         Add-Journal ([ordered]@{ c = 'PowerPlan'; t = 'power'; sub = $s[0]; name = $s[1]; old = $v }) } }
-    Invoke-Tool powercfg.exe @('/setactive', 'SCHEME_CURRENT') | Out-Null
+    if ($powerChanged) {
+      Invoke-Tool powercfg.exe @('/setactive', 'SCHEME_CURRENT') 30 | Out-Null
+      $script:PowerSchemeCache = $null
+    }
     if (-not (& $Comp.PowerPlan.Detect).HibernateOff -and $PSCmdlet.ShouldProcess('hibernate', 'off')) {
-      Invoke-Tool powercfg.exe @('/hibernate', 'off') | Out-Null
+      Invoke-Tool powercfg.exe @('/hibernate', 'off') 30 | Out-Null
       Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -Name HiberbootEnabled -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
       Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' -Name HibernateEnabled -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
       Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' -Name HibernateEnabledDefault -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
@@ -1594,7 +1703,12 @@ $Comp.Dashboard = @{ Default = $true; Phase = 2
       # Dashboard update): SYSTEM and administrators write, users read
       foreach ($ro in $upd, 'C:\PSWSetup') {
         $ic = Invoke-Tool icacls.exe @("`"$ro`"", '/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-32-545:(OI)(CI)RX', '/Q')
-        if ($ic[0] -eq 0) { $null = Invoke-Tool icacls.exe @("`"$ro\*`"", '/reset', '/T', '/C', '/Q') } else { LogWarn "icacls $ro exit $($ic[0])" } } }
+        if ($ic[0] -eq 0) {
+          # v1.4.12: avoid expensive recursive ACL reset over freshly unpacked update\pkg trees during in-place updates
+          if (-not ($SkipPkgAclReset -and $ro -eq $upd)) {
+            $null = Invoke-Tool icacls.exe @("`"$ro\*`"", '/reset', '/T', '/C', '/Q') 90
+          }
+        } else { LogWarn "icacls $ro exit $($ic[0])" } } }
     # tasks: SYSTEM, started on demand by the Dashboard; the check also at every start, every 6 hours and when Windows logs that a
     # driver or service did not start, a service stopped unexpectedly or the display driver was reset
     $set = { param($min, $multi = 'IgnoreNew') New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes $min) -MultipleInstances $multi -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable }
@@ -1855,7 +1969,12 @@ try {
     'Install' {
       # v0.5.12: a stick filled from a downloaded zip carries the downloaded-file mark (Zone.Identifier) on every payload file;
       # it is removed, so no Windows security prompt can wait invisibly before the first sign-in
-      Get-ChildItem -LiteralPath $Root -Recurse -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue
+      if (-not $SkipUnblock) {
+        $hasZone = Test-Path -LiteralPath "$PSCommandPath`:Zone.Identifier" -ErrorAction SilentlyContinue
+        if ($hasZone -or -not $Quiet) {
+          Get-ChildItem -LiteralPath $Root -Recurse -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue
+        }
+      }
       if (-not $Resume -and $Root -ne "$Data\installer" -and $PSCmdlet.ShouldProcess("$Data\installer", 'copy setup for the resume after reboot')) {
         if (Test-Path "$Data\installer") { Remove-Item "$Data\installer" -Recurse -Force }
         New-Item -ItemType Directory -Force "$Data\installer" | Out-Null
@@ -1863,16 +1982,27 @@ try {
         Get-ChildItem $Root -File | Copy-Item -Destination "$Data\installer" -Force }
       $sbActive = $false; try { $sbActive = [bool](Confirm-SecureBootUEFI) } catch { }; $phase = if ($sbActive -or (Test-TestModeActive)) { 2 } else { 1 }
       Log "phase $phase (test signing active in this boot: $(Test-TestModeActive))"
+      $spanPct = if ($PctEnd -gt $PctStart) { $PctEnd - $PctStart } else { 0 }
+      $selCount = [Math]::Max(1, $sel.Count)
+      $ci = 0
       foreach ($c in $sel) {
+        if (Test-CancelRequested) { Log "Cancelled by user before component $c"; throw 'Cancelled by user' }
+        $cPct = if ($spanPct -gt 0) { $PctStart + [int](($spanPct * 0.78) * $ci / $selCount) } else { 0 }
+        $ci++
         if ($phase -eq 1 -and $Comp[$c].Phase -ne 1) { continue }
+        Write-SetupProgress $cPct "Checking component $c ($ci/$selCount)" "Detecting $c"
         $r = & $Comp[$c].Detect; $ok = -not ($r.Values -contains $false)
         if ($ok -and -not $Force -and $c -ne 'Preflight') { Log "skip $c (already installed)"; continue }
         Log "install $c"; $script:Current = $c; Write-SetupResult
+        Write-SetupProgress $cPct "Updating component $c ($ci/$selCount)" "Installing $c"
         # v0.6.2: in phase 2 a failing component no longer stops the others - it is logged and reported in
         # setup-result.json; the preflight (not a PS5 / unsupported Windows) and phase 1 still stop the setup
         if ($phase -eq 2 -and $c -ne 'Preflight') {
           try { if ($Comp[$c].Guard) { & $Comp[$c].Guard }; & $Comp[$c].Install }
-          catch { $script:Failed[$c] = $_.Exception.Message; LogError "$c failed: $($_.Exception.Message) - continuing with the other components" }
+          catch {
+            if ($_.Exception.Message -eq 'Cancelled by user') { throw }
+            $script:Failed[$c] = $_.Exception.Message; LogError "$c failed: $($_.Exception.Message) - continuing with the other components"
+          }
         } else { if ($Comp[$c].Guard) { & $Comp[$c].Guard }; & $Comp[$c].Install } }
       $script:Current = '' 
       if ($phase -eq 1) {
@@ -2092,6 +2222,8 @@ try {
           }
           Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control' -Name WaitToKillServiceTimeout -Value '2000' -Type String -ErrorAction SilentlyContinue
           # v1.3.4: Generic GPU hardware acceleration & WebGL/DX11 compositing for ALL browsers (Chromium + Gecko/Firefox + WebView2)
+          $optPct = if ($PctEnd -gt $PctStart) { $PctStart + [int](($PctEnd - $PctStart) * 0.84) } else { 0 }
+          Write-SetupProgress $optPct 'Optimizing system & browser GPU settings' 'Configuring browser GPU acceleration'
           try {
             $wvArgs = [Environment]::GetEnvironmentVariable('WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS', 'Machine')
             if ($wvArgs -and $wvArgs -match '--disable-gpu') {
@@ -2172,8 +2304,8 @@ try {
               Set-ItemProperty -Path $ap -Name DevicePriority -Value 3 -Type DWord -ErrorAction SilentlyContinue
             }
           } catch { }
-          Set-MpPreference -ScanAvgCPULoadFactor 20 -ErrorAction SilentlyContinue
-          # v1.3.3: exclude GPU shader caches from Defender on-access scans to eliminate shader-compile micro-stutters
+          # v1.4.12: bound Defender WMI preference calls to 25 s so a stalled WMI/Defender service never freezes updates
+          Write-SetupProgress $(if ($PctEnd -gt $PctStart) { $PctStart + [int](($PctEnd - $PctStart) * 0.90) } else { 0 }) '' 'Updating Windows Defender exclusions'
           try {
             $scExcl = New-Object System.Collections.Generic.List[string]
             foreach ($basePath in @('C:\ProgramData\PSWloader', 'C:\Program Files (x86)\Steam\steamapps\shadercache')) { $scExcl.Add($basePath) }
@@ -2181,9 +2313,19 @@ try {
               $la = Join-Path $_.FullName 'AppData\Local'
               foreach ($sub in @('D3DSCache', 'AMD', 'Mesa', 'Steam\htmlcache')) { $scExcl.Add((Join-Path $la $sub)) }
             }
-            Add-MpPreference -ExclusionPath $scExcl.ToArray() -ErrorAction SilentlyContinue
+            $mpJob = Start-Job -ArgumentList (,$scExcl.ToArray()) -ScriptBlock { param($paths)
+              try { Set-MpPreference -ScanAvgCPULoadFactor 20 -ErrorAction SilentlyContinue } catch { }
+              try { Add-MpPreference -ExclusionPath $paths -ErrorAction SilentlyContinue } catch { }
+            }
+            if (-not (Wait-Job $mpJob -Timeout 25)) {
+              $script:SlowDisk = $true; $script:SlowReason = 'Windows Defender responded slowly - skipped after 25s'
+              LogWarn 'Defender preference update timed out after 25 s - continuing'
+              Stop-Job $mpJob -ErrorAction SilentlyContinue
+            }
+            Remove-Job $mpJob -Force -ErrorAction SilentlyContinue
           } catch { }
-          foreach ($tn in @(
+          Write-SetupProgress $(if ($PctEnd -gt $PctStart) { $PctStart + [int](($PctEnd - $PctStart) * 0.93) } else { 0 }) '' 'Checking background telemetry tasks'
+          $wantDisabled = @(
             '\Microsoft\Windows\Application Experience\Microsoft Compatibility Appraiser',
             '\Microsoft\Windows\Customer Experience Improvement Program\Consolidator',
             '\Microsoft\Windows\Customer Experience Improvement Program\UsbCeip',
@@ -2194,14 +2336,23 @@ try {
             '\Microsoft\Windows\Diagnosis\Scheduled',
             '\Microsoft\Windows\Maintenance\WinSAT',
             '\Microsoft\Windows\Windows Error Reporting\QueueReporting'
-          )) {
-            $tp = Split-Path -Parent $tn; $tname = Split-Path -Leaf $tn
-            Disable-ScheduledTask -TaskPath "$tp\" -TaskName $tname -ErrorAction SilentlyContinue | Out-Null
+          )
+          $allTasks = @{}
+          try {
+            Get-ScheduledTask -ErrorAction SilentlyContinue | ForEach-Object { $allTasks[($_.TaskPath + $_.TaskName).ToLowerInvariant()] = $_ }
+          } catch { }
+          foreach ($tn in $wantDisabled) {
+            $tkObj = $allTasks[$tn.ToLowerInvariant()]
+            if ($tkObj -and $tkObj.State -ne 'Disabled') {
+              Disable-ScheduledTask -TaskPath $tkObj.TaskPath -TaskName $tkObj.TaskName -ErrorAction SilentlyContinue | Out-Null
+            }
           }
           Log '  PS5 unified RAM & Shared VRAM optimizations applied'
         } catch { LogWarn "RAM optimization skipped: $($_.Exception.Message)" }
         foreach ($rt in 'PSWSetup-Resume', 'PS5Setup-Resume') { if (Get-ScheduledTask -TaskName $rt -ErrorAction SilentlyContinue) { Unregister-ScheduledTask -TaskName $rt -Confirm:$false; Log '  resume task removed' } }
         $script:Incomplete = [ordered]@{}
+        $script:PowerSchemeCache = $null
+        Write-SetupProgress $(if ($PctEnd -gt $PctStart) { $PctStart + [int](($PctEnd - $PctStart) * 0.96) } else { 0 }) '' 'Running final component verification'
         Log 'final check:'; foreach ($c in $sel) { $r = & $Comp[$c].Detect; $miss = @($r.GetEnumerator() | Where-Object { -not $_.Value } | ForEach-Object Key)
           if ($miss.Count -and $c -ne 'Monitor') { $script:Incomplete[$c] = ($miss -join ',') }
           Log ('  {0,-10} {1}' -f $c, $(if ($miss.Count) { 'missing: ' + ($miss -join ',') } else { 'ok' }))
@@ -2221,10 +2372,17 @@ try {
   if ($Mode -eq 'Install' -and $script:Failed.Count) { $rc = 1; Log "components that failed: $($script:Failed.Keys -join ', ')" }   # v0.6.2
   if ($Mode -eq 'Install') { Write-SetupResult $rc }
 } catch {
-  LogError $_.Exception.Message; Log "  at $($_.InvocationInfo.PositionMessage -replace '\s+', ' ')"
-  try { Remove-SignKeys } catch { }
-  $rc = if ($script:PreflightFailed) { 2 } else { 1 }
-  if ($Mode -eq 'Install') { Write-SetupResult $rc $_.Exception.Message }
+  if ($_.Exception.Message -eq 'Cancelled by user') {
+    Log 'Setup cancelled by user'
+    try { Remove-SignKeys } catch { }
+    $rc = 4
+    if ($Mode -eq 'Install') { Write-SetupResult $rc 'Cancelled by user' }
+  } else {
+    LogError $_.Exception.Message; Log "  at $($_.InvocationInfo.PositionMessage -replace '\s+', ' ')"
+    try { Remove-SignKeys } catch { }
+    $rc = if ($script:PreflightFailed) { 2 } else { 1 }
+    if ($Mode -eq 'Install') { Write-SetupResult $rc $_.Exception.Message }
+  }
 }
 Log "==== SUMMARY: mode=$Mode exit=$rc warnings=$($script:Warnings.Count) errors=$($script:Errors.Count) ===="
 foreach ($w in $script:Warnings) { Log "  warning: $w" }; foreach ($e in $script:Errors) { Log "  error: $e" }

@@ -332,24 +332,6 @@ static void read_last_warnings(wchar_t *out, size_t cap)
     fclose(f);
 }
 
-/* v1.3.1: up to three warning lines of the update ("- text\n" each), empty when there were none */
-static void read_last_warnings(wchar_t *out, size_t cap)
-{
-    out[0] = 0;
-    FILE *f = _wfopen(L"C:\\PSWSetup\\Update\\last-warnings.txt", L"r, ccs=UTF-8");
-    if (!f) return;
-    wchar_t line[512];
-    for (int n = 0; n < 3 && fgetws(line, 512, f); ) {
-        size_t len = wcslen(line);
-        while (len > 0 && (line[len - 1] == L'\r' || line[len - 1] == L'\n' || line[len - 1] == L' ')) line[--len] = 0;
-        wchar_t *s = line; while (*s == L' ') s++;
-        if (!*s) continue;
-        if (wcslen(out) + wcslen(s) + 4 >= cap) break;
-        wcscat(out, L"- "); wcscat(out, s); wcscat(out, L"\n"); n++;
-    }
-    fclose(f);
-}
-
 static void read_last_result(wchar_t *status, size_t status_cap,
                              wchar_t *version, size_t ver_cap,
                              wchar_t *logpath, size_t log_cap)
@@ -914,6 +896,13 @@ int wmain(int argc, wchar_t **argv)
         swprintf(hd, 128, L"PSWloader updated to %ls", ver);
         if (!no_reboot && pswdlg(title, hd, text, L"Restart now", L"Later", MB_YESNO | MB_ICONINFORMATION) == 1)
             restart_windows(L"PSWloader update completed with notes");
+    } else if (rc == 4) {
+        swprintf(text, 2048,
+            L"The update to %ls was cancelled and rolled back.\n\n"
+            L"Your previous version is still installed. No restart is needed.\n\n"
+            L"Log: %ls",
+            ver, logpath);
+        pswdlg(title, L"Update cancelled", text, L"Close", NULL, MB_OK | MB_ICONINFORMATION);
     } else {
         swprintf(text, 2048,
             L"The update to %ls failed (exit code %lu). Nothing needs a restart.\n\n"

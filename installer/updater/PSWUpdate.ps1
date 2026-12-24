@@ -27,11 +27,190 @@ $Stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $LogFile = Join-Path $UpdateLogDir "PSWUpdate-$Stamp.log"
 $ResultFile = Join-Path $UpdateLogDir 'last-result.txt'
 # v1.2: steps for the progress window of PSWUpdater.exe (PSWProgress.ps1) - "<percent><TAB><text>" per line
+# v1.4.12: rich live telemetry sidecar (progress-detail.json) + safe cancel/rollback (cancel.flag)
 $ProgressFile = Join-Path $UpdateLogDir 'progress.txt'
-function Progress([int]$Pct, [string]$Text) {
-    try { New-Item -ItemType Directory -Force -Path $UpdateLogDir -ErrorAction SilentlyContinue | Out-Null
-          Add-Content -LiteralPath $ProgressFile -Value "$Pct`t$Text" -Encoding UTF8 -ErrorAction SilentlyContinue } catch { }
+$DetailFile = Join-Path $UpdateLogDir 'progress-detail.json'
+$CancelFile = Join-Path $UpdateLogDir 'cancel.flag'
+$script:UpdateStartUtc = (Get-Date).ToUniversalTime().ToString('o')
+$script:StepStartUtc = $script:UpdateStartUtc
+$script:LastPct = 0
+$script:LastStepText = ''
+$script:SlowDisk = $false
+$script:SlowReason = ''
+$script:BackupDir = Join-Path $DataDir "update-backup\$Stamp"
+$script:BackedUp = $false
+$script:EspFwBackups = New-Object System.Collections.Generic.List[object]
+
+function Stop-ProcessTree($Proc) {
+    if (-not $Proc) { return }
+    try {
+        $tk = Start-Process -FilePath "$env:SystemRoot\System32\taskkill.exe" -ArgumentList @('/PID', "$($Proc.Id)", '/T', '/F') -NoNewWindow -PassThru -ErrorAction SilentlyContinue
+        if ($tk -and -not $tk.WaitForExit(5000)) { try { $tk.Kill() } catch { } }
+    } catch { }
+    try { if (-not $Proc.HasExited) { $Proc.Kill() } } catch { }
 }
+function Test-CancelRequested {
+    return (Test-Path -LiteralPath $CancelFile -ErrorAction SilentlyContinue)
+}
+function Write-ProgressDetail([int]$Pct, [string]$Step, [string]$Detail = '', [string]$Phase = 'installing', [bool]$Cancellable = $true) {
+    try {
+        New-Item -ItemType Directory -Force -Path $UpdateLogDir -ErrorAction SilentlyContinue | Out-Null
+        if ($Pct -ge $script:LastPct -or $Phase -in 'rolling_back','cancelled','failed') { $script:LastPct = [Math]::Max(0, [Math]::Min(100, $Pct)) }
+        if ($Step -and $Step -ne $script:LastStepText) {
+            $script:LastStepText = $Step
+            $script:StepStartUtc = (Get-Date).ToUniversalTime().ToString('o')
+        }
+        $obj = [ordered]@{
+            percent = $script:LastPct
+            step = $script:LastStepText
+            detail = $Detail
+            startedAt = $script:UpdateStartUtc
+            stepStartedAt = $script:StepStartUtc
+            slowDisk = [bool]$script:SlowDisk
+            slowReason = [string]$script:SlowReason
+            cancellable = $Cancellable
+            phase = $Phase
+            at = (Get-Date).ToUniversalTime().ToString('o')
+        }
+        $json = $obj | ConvertTo-Json -Depth 3 -Compress
+        $tmp = "$DetailFile.tmp"
+        [IO.File]::WriteAllText($tmp, $json, [Text.UTF8Encoding]::new($false))
+        Move-Item -LiteralPath $tmp -Destination $DetailFile -Force -ErrorAction Stop
+    } catch {
+        try { if ($json) { [IO.File]::WriteAllText($DetailFile, $json, [Text.UTF8Encoding]::new($false)) } } catch { }
+    }
+}
+function Progress([int]$Pct, [string]$Text, [string]$Detail = '') {
+    try { New-Item -ItemType Directory -Force -Path $UpdateLogDir -ErrorAction SilentlyContinue | Out-Null
+          if ($Pct -lt $script:LastPct -and $Pct -lt 100) { $Pct = $script:LastPct }
+          if ($Text -ne $script:LastStepText) {
+              Add-Content -LiteralPath $ProgressFile -Value "$Pct`t$Text" -Encoding UTF8 -ErrorAction SilentlyContinue
+          }
+          Write-ProgressDetail $Pct $Text $Detail 'installing' ($Pct -lt 98) } catch { }
+}
+function Test-StorageSpeed {
+    $probe = Join-Path $UpdateLogDir ".diskprobe-$PID.tmp"
+    try {
+        $buf = New-Object byte[] (2 * 1024 * 1024)
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $fs = [IO.File]::Open($probe, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        $fs.Write($buf, 0, $buf.Length)
+        $fs.Flush($true)
+        $fs.Close()
+        $sw.Stop()
+        $ms = [Math]::Max(1, $sw.Elapsed.TotalMilliseconds)
+        $mbs = [Math]::Round((2.0 / ($ms / 1000.0)), 1)
+        if ($mbs -lt 55) {
+            $script:SlowDisk = $true
+            $script:SlowReason = "Slow storage detected (${mbs} MB/s write) - steps may take longer"
+            LogInfo "Storage speed probe: ${mbs} MB/s write (slow disk mode enabled, adaptive timeouts active)"
+        } else {
+            LogInfo "Storage speed probe: ${mbs} MB/s write"
+        }
+    } catch {
+    } finally {
+        Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
+    }
+}
+function Invoke-UpdateBackup {
+    try {
+        New-Item -ItemType Directory -Force -Path $script:BackupDir -ErrorAction Stop | Out-Null
+        if (Test-Path -LiteralPath (Join-Path $DataDir 'version.json')) {
+            Copy-Item -LiteralPath (Join-Path $DataDir 'version.json') -Destination (Join-Path $script:BackupDir 'version.json') -Force -ErrorAction SilentlyContinue
+        }
+        $svcBk = [ordered]@{}
+        foreach ($sn in 'ps5pwr','ps5btx','ps5gbe','ps5wifi','ps5nvmsi','ps5m2flt','ps5cmos','bc250kmd') {
+            $sk = "HKLM:\SYSTEM\CurrentControlSet\Services\$sn"
+            if (Test-Path -LiteralPath $sk) {
+                $sp = Get-ItemProperty -LiteralPath $sk -ErrorAction SilentlyContinue
+                $svcBk[$sn] = [ordered]@{ imagePath = [string]$sp.ImagePath; start = $sp.Start }
+            }
+        }
+        $svcBk | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $script:BackupDir 'services.json') -Encoding UTF8 -ErrorAction SilentlyContinue
+        $pfDir = "$env:ProgramFiles\PSWloader"
+        if (Test-Path -LiteralPath $pfDir) {
+            $pfBk = Join-Path $script:BackupDir 'ProgramFiles'
+            New-Item -ItemType Directory -Force -Path $pfBk -ErrorAction SilentlyContinue | Out-Null
+            Get-ChildItem -LiteralPath $pfDir -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -lt 15MB } | ForEach-Object {
+                Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $pfBk $_.Name) -Force -ErrorAction SilentlyContinue
+            }
+        }
+        $jFile = Join-Path $DataDir 'journal.json'
+        $jCount = 0
+        if (Test-Path -LiteralPath $jFile) {
+            Copy-Item -LiteralPath $jFile -Destination (Join-Path $script:BackupDir 'journal.json') -Force -ErrorAction SilentlyContinue
+            try { $jCount = @((Get-Content -LiteralPath $jFile -Raw | ConvertFrom-Json)).Count } catch { $jCount = 0 }
+        }
+        Set-Content -LiteralPath (Join-Path $script:BackupDir 'journal-count.txt') -Value "$jCount" -Encoding ASCII -ErrorAction SilentlyContinue
+        # Keep only newest 3 backups
+        $bkRoot = Join-Path $DataDir 'update-backup'
+        Get-ChildItem -LiteralPath $bkRoot -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -Skip 3 | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+        $script:BackedUp = $true
+        LogInfo "Rollback backup created: $($script:BackupDir)"
+    } catch {
+        LogWarn "Rollback backup incomplete: $_"
+    }
+}
+function Invoke-UpdateRollback([string]$Reason = 'Cancelled by user') {
+    Write-ProgressDetail $script:LastPct 'Cancelling update and rolling back...' $Reason 'rolling_back' $false
+    LogWarn "=== ROLLBACK STARTED ($Reason) ==="
+    try {
+        # 1. Restore driver service ImagePath entries
+        $svcJson = Join-Path $script:BackupDir 'services.json'
+        if (Test-Path -LiteralPath $svcJson) {
+            $svcBk = Get-Content -LiteralPath $svcJson -Raw | ConvertFrom-Json
+            foreach ($p in $svcBk.PSObject.Properties) {
+                $sk = "HKLM:\SYSTEM\CurrentControlSet\Services\$($p.Name)"
+                if ((Test-Path -LiteralPath $sk) -and $p.Value.imagePath) {
+                    Set-ItemProperty -LiteralPath $sk -Name ImagePath -Value ([string]$p.Value.imagePath) -Type ExpandString -ErrorAction SilentlyContinue
+                    LogInfo "Rollback: restored $($p.Name) ImagePath"
+                }
+            }
+        }
+        # 2. Restore Program Files\PSWloader
+        $pfBk = Join-Path $script:BackupDir 'ProgramFiles'
+        $pfDir = "$env:ProgramFiles\PSWloader"
+        if (Test-Path -LiteralPath $pfBk) {
+            Get-ChildItem -LiteralPath $pfBk -File -ErrorAction SilentlyContinue | ForEach-Object {
+                Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $pfDir $_.Name) -Force -ErrorAction SilentlyContinue
+            }
+            LogInfo "Rollback: restored $pfDir files"
+        }
+        # 3. Restore version.json
+        $vBk = Join-Path $script:BackupDir 'version.json'
+        if (Test-Path -LiteralPath $vBk) {
+            Copy-Item -LiteralPath $vBk -Destination (Join-Path $DataDir 'version.json') -Force -ErrorAction SilentlyContinue
+            LogInfo "Rollback: restored version.json"
+        }
+        # 4. Restore any ESP firmware files we replaced
+        foreach ($ef in $script:EspFwBackups) {
+            try {
+                if ($ef.Backup -and (Test-Path -LiteralPath $ef.Backup)) {
+                    Copy-Item -LiteralPath $ef.Backup -Destination $ef.Target -Force -ErrorAction SilentlyContinue
+                    LogInfo "Rollback: restored ESP firmware $($ef.Target)"
+                } elseif ($ef.CreatedNew -and (Test-Path -LiteralPath $ef.Target)) {
+                    Remove-Item -LiteralPath $ef.Target -Force -ErrorAction SilentlyContinue
+                }
+            } catch { }
+        }
+        # 5. Clear pending restart / update flags
+        foreach ($rk in @('HKLM:\SOFTWARE\PSWloader\PendingRestart')) {
+            if (Test-Path -LiteralPath $rk) { Remove-Item -LiteralPath $rk -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+        Remove-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\PSWloader' -Name 'PendingGpuRuntimeSync' -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath (Join-Path $UpdateLogDir 'reboot-pending.txt') -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $CancelFile -Force -ErrorAction SilentlyContinue
+        LogOk "Rollback completed - previous version preserved."
+    } catch {
+        LogWarn "Rollback warning: $_"
+    }
+    try { Add-Content -LiteralPath $ProgressFile -Value "100`tUpdate cancelled and rolled back" -Encoding UTF8 -ErrorAction SilentlyContinue } catch { }
+    Write-ProgressDetail 100 'Update cancelled and rolled back' 'No restart is needed.' 'cancelled' $false
+    Save-Result 'CANCELLED' $TargetVersion
+    exit 4
+}
+Remove-Item -LiteralPath $CancelFile -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $DetailFile -Force -ErrorAction SilentlyContinue
 $DriverNames = @{ 'ps5gpu.inf' = 'graphics driver'; 'ps5pwr.inf' = 'power and fan driver'; 'ps5wifi.inf' = 'Wi-Fi driver (IW620)'; 'ps5gbe.inf' = 'Ethernet driver'
                   'mtkwl6ex.inf' = 'MediaTek Wi-Fi 6/6E driver'; 'mtkwecx.inf' = 'MediaTek Wi-Fi 7 driver'
                   'ps5btx.inf' = 'Bluetooth driver'; 'ps5nvmsi.inf' = 'M.2 storage driver'; 'ps5m2flt.inf' = 'M.2 storage filter'; 'ps5cmos.inf' = 'clock driver' }
@@ -309,7 +488,7 @@ if ($MinInstalled) {
     }
 }
 
-Progress 3 'Checking the installation'
+Progress 3 'Checking the installation' 'Checking permissions and storage speed...'
 # 1. Verify elevation & payload
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -327,7 +506,13 @@ if (-not (Test-Path $PayloadDir)) {
     exit 2
 }
 
-Progress 8 'Installing the PSWloader certificate'
+Test-StorageSpeed
+if (Test-CancelRequested) { Invoke-UpdateRollback 'Cancelled before backup' }
+Progress 6 'Preparing rollback backup' 'Saving current drivers and version metadata...'
+Invoke-UpdateBackup
+if (Test-CancelRequested) { Invoke-UpdateRollback 'Cancelled after backup' }
+
+Progress 9 'Installing the PSWloader certificate' 'Verifying signing certificates...'
 # 2. Install / refresh signing certificates
 $CertsDir = Join-Path $PayloadDir 'certs'
 if (Test-Path $CertsDir) {
@@ -498,8 +683,9 @@ if (Test-Path $DriversDir) {
         Sort-Object FullName
     $di = 0
     foreach ($inf in $infs) {
+        if (Test-CancelRequested) { Invoke-UpdateRollback "Cancelled before driver $($inf.Name)" }
         $dn = if ($DriverNames.ContainsKey($inf.Name.ToLower())) { $DriverNames[$inf.Name.ToLower()] } else { "driver $($inf.BaseName)" }
-        Progress (20 + [int](50 * $di / [Math]::Max(1, $infs.Count))) "Installing the $dn"; $di++
+        Progress (18 + [int](38 * $di / [Math]::Max(1, $infs.Count))) "Installing the $dn" "Package: $($inf.Name) ($($di + 1)/$($infs.Count))"; $di++
         $rel = $inf.FullName.Substring($DriversDir.Length).TrimStart('\')
         $infLower = $inf.Name.ToLower()
         $hasLocalCat = $localSignedOems.ContainsKey($infLower) -and $localSignedOems[$infLower].Count -gt 0
@@ -642,7 +828,11 @@ if (Test-Path $DriversDir) {
                 try {
                     $dp = Start-Process -FilePath "$env:SystemRoot\System32\pnputil.exe" -ArgumentList $delArgs -NoNewWindow -PassThru
                     $null = $dp.Handle
-                    if ($dp.WaitForExit(60000)) { $dp.WaitForExit() } else { try { $dp.Kill() } catch { } }
+                    $dpSw = [Diagnostics.Stopwatch]::StartNew()
+                    while (-not $dp.WaitForExit(500)) {
+                        if (Test-CancelRequested) { Stop-ProcessTree $dp; Invoke-UpdateRollback "Cancelled removing stale package $oldOem" }
+                        if ($dpSw.Elapsed.TotalSeconds -ge 60) { Stop-ProcessTree $dp; break }
+                    }
                     LogOk "  Removed stale local-signed package $oldOem before installing $infLower (exit $($dp.ExitCode))"
                 } catch {
                     LogWarn "  Could not delete stale package $oldOem : $_"
@@ -657,10 +847,25 @@ if (Test-Path $DriversDir) {
             -RedirectStandardOutput "$env:TEMP\pswupd-pnp-out.txt" `
             -RedirectStandardError "$env:TEMP\pswupd-pnp-err.txt"
         $null = $p.Handle   # Windows PowerShell 5.1: keeps ExitCode readable after WaitForExit without -Wait
-        # v1.4.11: allow up to 240 s per package so large GPU DriverStore commits finish cleanly
-        if (-not $p.WaitForExit(240000)) {
-            try { $p.Kill() } catch { }
-            LogInfo "  Driver $rel`: pnputil did not finish in 240 s - the update goes on, Windows completes the driver at the next start"
+        # v1.4.12: allow adaptive timeout (240s normal, 360s slow disk) + instant cancel + full process-tree kill
+        $pnpLimitSec = if ($script:SlowDisk) { 360 } else { 240 }
+        $pnpSw = [Diagnostics.Stopwatch]::StartNew()
+        $pnpTimedOut = $false
+        while (-not $p.WaitForExit(500)) {
+            if (Test-CancelRequested) { Stop-ProcessTree $p; Invoke-UpdateRollback "Cancelled during $rel" }
+            if ($pnpSw.Elapsed.TotalSeconds -ge 15 -and -not $script:SlowDisk) {
+                $script:SlowDisk = $true
+                $script:SlowReason = "Driver install ($($inf.Name)) taking longer than usual - storage may be busy"
+                Write-ProgressDetail $script:LastPct $script:LastStepText $script:SlowReason
+            }
+            if ($pnpSw.Elapsed.TotalSeconds -ge $pnpLimitSec) {
+                Stop-ProcessTree $p
+                $pnpTimedOut = $true
+                break
+            }
+        }
+        if ($pnpTimedOut) {
+            LogInfo "  Driver $rel`: pnputil did not finish in $pnpLimitSec s - the update goes on, Windows completes the driver at the next start"
             continue
         }
         $p.WaitForExit()
@@ -791,7 +996,7 @@ if (Test-Path $DriversDir) {
     LogInfo "Step 2/5: No drivers directory in payload, skipping."
 }
 
-Progress 74 'Applying the PS5 system settings'
+Progress 56 'Applying the PS5 system settings' 'Reconciling display, audio, fan & boot configuration...'
 # 4. Reconcile critical PS5 system settings (version-independent, idempotent)
 LogInfo "Step 3/5: Reconciling PS5 system and boot configuration..."
 
@@ -1003,6 +1208,17 @@ try {
             } elseif ((Get-ItemProperty -Path $pswKeyCu -Name 'CuUnlock' -ErrorAction SilentlyContinue).CuUnlock -eq 1 -and $null -eq $genProps.CuMode -and $pwrPreset -ne 'efficiency') {
                 New-ItemProperty -Path $genDataPath -Name 'CuMode' -Value 40 -PropertyType DWord -Force | Out-Null
                 LogOk "GPU: restored 40 CU opt-in (CuMode=40) into active StateV2 generation"
+            }
+            if ($null -ne $genProps.InteropClosedReason -or $genProps.EnableGpuPresentBlit -eq 0 -or $genProps.EnableCddDwmInterop -eq 0) {
+                Remove-ItemProperty -Path $genDataPath -Name 'InteropClosedReason', 'InteropAutoRetry' -ErrorAction SilentlyContinue
+                New-ItemProperty -Path $genDataPath -Name 'EnableGpuPresentBlit' -Value 1 -PropertyType DWord -Force | Out-Null
+                New-ItemProperty -Path $genDataPath -Name 'EnableCddDwmInterop' -Value 1 -PropertyType DWord -Force | Out-Null
+                $kmdParamPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters'
+                if (Test-Path $kmdParamPath) {
+                    New-ItemProperty -Path $kmdParamPath -Name 'EnableGpuPresentBlit' -Value 1 -PropertyType DWord -Force | Out-Null
+                    New-ItemProperty -Path $kmdParamPath -Name 'EnableCddDwmInterop' -Value 1 -PropertyType DWord -Force | Out-Null
+                }
+                LogOk "GPU: re-enabled desktop/present interop (cleared InteropClosedReason for post-update restart)"
             }
             LogOk "GPU: reset BootLoopGuard UnconfirmedStarts=0 & BootGuardAutoRetry=0 for post-update restart"
         }
@@ -1414,7 +1630,7 @@ namespace PswMftReg {
     LogWarn "Could not apply HDMI audio / MediaTek Wi-Fi settings: $_"
 }
 
-Progress 80 'Updating tools and Start menu entries'
+Progress 62 'Updating tools and Start menu entries' 'Syncing dashboard, tools & scripts...'
 # 5. Update tools and scripts in C:\ProgramData\PSWloader\tools
 LogInfo "Step 4/5: Updating PSWloader tools and scripts..."
 $ToolsSrc = Join-Path $PayloadDir 'tools'
@@ -1637,24 +1853,77 @@ if ($null -ne (Compare-PswVersion $PrevVersion 'v1.3.1-beta') -and (Compare-PswV
 $SetupRoot = Join-Path $Root 'setup'
 $SetupEngine = Join-Path $SetupRoot 'engine\PSWSetup.ps1'
 if (Test-Path $SetupEngine) {
-    Progress 86 'Bringing all PSWloader components up to date'
+    if (Test-CancelRequested) { Invoke-UpdateRollback 'Cancelled before PSWSetup components' }
+    Progress 66 'Bringing all PSWloader components up to date' 'Starting component reconciliation...'
     LogInfo "Running PSWSetup components from $SetupRoot ..."
     try {
         $comps = 'Boot,SelfCheck,PowerButton,Cmos,Tpm,NetMsi,UsbMsi,Names,System,PowerPlan,Thermal,Tasks,Watermark,BootMenu,Dashboard,Signing'
         $setupLog = Join-Path $UpdateLogDir 'PSWSetup-update.log'
-        $sp = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -PassThru -WindowStyle Hidden `
-            -ArgumentList "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$SetupEngine`" -Mode Install -Root `"$SetupRoot`" -Components $comps -NoRestart -NoSystemHop -Quiet -LogPath `"$setupLog`""
+        $setupDetail = Join-Path $UpdateLogDir 'setup-detail.json'
+        Remove-Item -LiteralPath $setupDetail -Force -ErrorAction SilentlyContinue
+        $spArgs = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$SetupEngine`" -Mode Install -Root `"$SetupRoot`" -Components $comps -NoRestart -NoSystemHop -Quiet -SkipUnblock -SkipPkgAclReset -LogPath `"$setupLog`" -DetailFile `"$setupDetail`" -CancelFile `"$CancelFile`" -PctStart 66 -PctEnd 90"
+        $sp = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -PassThru -WindowStyle Hidden -ArgumentList $spArgs
         $null = $sp.Handle
-        if (-not $sp.WaitForExit(600000)) {
-            $tail = try { (Get-Content -LiteralPath $setupLog -Tail 3 -ErrorAction SilentlyContinue) -join ' | ' } catch { '' }
-            try { $sp.Kill() } catch { }
-            LogWarn "PSWSetup components timed out after 600 s (avoiding 86% hang). Last log: $tail"
-        } elseif ($sp.ExitCode -in 0, 3010) { LogOk "PSWSetup components up to date (exit $($sp.ExitCode))" }
-        else {   # v1.3.1: name the components that failed (setup-result.json), not only the exit code
-            $failed = ''
-            try { $sr = Get-Content -LiteralPath "$DataDir\setup-result.json" -Raw -ErrorAction Stop | ConvertFrom-Json
-                  if ($sr.failed) { $failed = ' (' + ((@($sr.failed.PSObject.Properties) | ForEach-Object { "$($_.Name): $($_.Value)" }) -join '; ') + ')' } } catch { }
-            LogWarn "PSWSetup components finished with exit $($sp.ExitCode)$failed - see $setupLog" }
+        $setupSw = [Diagnostics.Stopwatch]::StartNew()
+        $lastBeat = [datetime]::UtcNow
+        $lastLogSize = if (Test-Path -LiteralPath $setupLog) { (Get-Item -LiteralPath $setupLog).Length } else { 0 }
+        $stallTimedOut = $false
+        $stallLimitSec = if ($script:SlowDisk) { 300 } else { 180 }
+        $hardCapSec = 900
+        while (-not $sp.WaitForExit(500)) {
+            if (Test-CancelRequested) {
+                LogWarn 'Cancel requested during PSWSetup components - stopping process tree...'
+                Stop-ProcessTree $sp
+                Invoke-UpdateRollback 'Cancelled during PSWSetup components'
+            }
+            # Mirror live PSWSetup sub-step & dynamic percent into updater detail & progress.txt
+            if (Test-Path -LiteralPath $setupDetail) {
+                try {
+                    $sdRaw = Get-Content -LiteralPath $setupDetail -Raw -Encoding UTF8 -ErrorAction Stop
+                    $sd = $sdRaw | ConvertFrom-Json -ErrorAction Stop
+                    $lastBeat = [datetime]::UtcNow
+                    if ($sd.slowDisk -and -not $script:SlowDisk) {
+                        $script:SlowDisk = $true
+                        $script:SlowReason = [string]$sd.slowReason
+                        $stallLimitSec = 300
+                    }
+                    $sdPct = if ($sd.percent) { [int]$sd.percent } else { $script:LastPct }
+                    $sdStep = if ($sd.step) { [string]$sd.step } else { 'Bringing all PSWloader components up to date' }
+                    $sdDet = [string]$sd.detail
+                    if ($sdPct -gt $script:LastPct -and $sdPct -le 90) {
+                        Write-ProgressDetail $sdPct $sdStep $sdDet 'installing' $true
+                    } elseif ($sdDet) {
+                        Write-ProgressDetail $script:LastPct $script:LastStepText $sdDet 'installing' $true
+                    }
+                } catch { }
+            }
+            $curLogSize = if (Test-Path -LiteralPath $setupLog) { (Get-Item -LiteralPath $setupLog -ErrorAction SilentlyContinue).Length } else { 0 }
+            if ($curLogSize -gt $lastLogSize) { $lastLogSize = $curLogSize; $lastBeat = [datetime]::UtcNow }
+            $idleSec = ([datetime]::UtcNow - $lastBeat).TotalSeconds
+            if ($idleSec -ge 20 -and -not $script:SlowDisk) {
+                $script:SlowDisk = $true
+                $script:SlowReason = "A component is taking longer than expected ($([int]$idleSec)s) - waiting safely"
+                $stallLimitSec = 300
+                Write-ProgressDetail $script:LastPct $script:LastStepText $script:SlowReason 'installing' $true
+            }
+            if ($idleSec -ge $stallLimitSec -or $setupSw.Elapsed.TotalSeconds -ge $hardCapSec) {
+                $stallTimedOut = $true
+                $tail = try { (Get-Content -LiteralPath $setupLog -Tail 3 -ErrorAction SilentlyContinue) -join ' | ' } catch { '' }
+                Stop-ProcessTree $sp
+                LogWarn "PSWSetup components stopped (idle=$([int]$idleSec)s, total=$([int]$setupSw.Elapsed.TotalSeconds)s). Last log: $tail"
+                break
+            }
+        }
+        Remove-Item -LiteralPath $setupDetail -Force -ErrorAction SilentlyContinue
+        if (-not $stallTimedOut) {
+            if ($sp.ExitCode -eq 4) { Invoke-UpdateRollback 'Cancelled during PSWSetup components' }
+            elseif ($sp.ExitCode -in 0, 3010) { LogOk "PSWSetup components up to date (exit $($sp.ExitCode), $([int]$setupSw.Elapsed.TotalSeconds)s)" }
+            else {   # v1.3.1: name the components that failed (setup-result.json), not only the exit code
+                $failed = ''
+                try { $sr = Get-Content -LiteralPath "$DataDir\setup-result.json" -Raw -ErrorAction Stop | ConvertFrom-Json
+                      if ($sr.failed) { $failed = ' (' + ((@($sr.failed.PSObject.Properties) | ForEach-Object { "$($_.Name): $($_.Value)" }) -join '; ') + ')' } } catch { }
+                LogWarn "PSWSetup components finished with exit $($sp.ExitCode)$failed - see $setupLog" }
+        }
         try {
             $ctrlExe = "$env:ProgramFiles\PSWloader\PSWController.exe"
             $isSys = ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -eq 'S-1-5-18')
@@ -1691,14 +1960,21 @@ try {
         # finishes at the next sign-in (removes the policy again). v1.3.2: not as SYSTEM (update from the Dashboard) - the export
         # would be SYSTEM's Start layout and the policy would replace the users' pins; the logon task pins at the next sign-in
         if ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -eq 'S-1-5-18') { LogInfo 'Start pins: at the next sign-in (logon task)' }
-        else { try { & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $spDst
-              Get-Process -Name StartMenuExperienceHost -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-              LogInfo "Start pins: $((Get-Content "$env:ProgramData\PSWloader\startpins.log" -ErrorAction SilentlyContinue | Select-Object -Last 1))" } catch { } }
+        else {
+            try {
+                # v1.4.12: hard 30 s timeout on Export-StartLayout so Start pins can never stall the updater
+                $pinP = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$spDst`"" -PassThru -WindowStyle Hidden
+                if (-not $pinP.WaitForExit(30000)) { Stop-ProcessTree $pinP; LogWarn 'Start pins timed out after 30 s - continues at next sign-in' }
+                else { LogInfo "Start pins: $((Get-Content "$env:ProgramData\PSWloader\startpins.log" -ErrorAction SilentlyContinue | Select-Object -Last 1))" }
+                Get-Process -Name StartMenuExperienceHost -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            } catch { }
+        }
         LogOk 'Start menu: PSWloader Dashboard pinned (at the latest after the restart)'
     }
 } catch { LogWarn "Start menu pin: $_" }
 
-Progress 88 'Updating the PSWloader firmware'
+if (Test-CancelRequested) { Invoke-UpdateRollback 'Cancelled before firmware update' }
+Progress 90 'Updating the PSWloader firmware' 'Checking mounted EFI partitions...'
 # 6. Optional: update UEFI payload on any mounted PSWloader ESP / USB \PSW\ directory
 LogInfo "Step 5/5: Checking for mounted PSWloader firmware directory (\PSW\)..."
 $FwSrc = Join-Path $PayloadDir 'firmware'
@@ -1807,10 +2083,19 @@ if (Test-Path $uplSrc) {
                     continue
                 }
                 [void][IO.Directory]::CreateDirectory($fwDir)
+                $fwTarget = "$fwDir\pswloader-upl.bin"
+                $fwExisted = Test-Path -LiteralPath $fwTarget
+                if ($fwExisted) {
+                    $fwBk = Join-Path $script:BackupDir "esp-fw-d$($esp.Disk)p$($esp.Part)-pswloader-upl.bin"
+                    Copy-Item -LiteralPath $fwTarget -Destination $fwBk -Force -ErrorAction SilentlyContinue
+                    $script:EspFwBackups.Add([pscustomobject]@{ Target = $fwTarget; Backup = $fwBk; CreatedNew = $false })
+                } else {
+                    $script:EspFwBackups.Add([pscustomobject]@{ Target = $fwTarget; Backup = ''; CreatedNew = $true })
+                }
                 if (Test-Path -LiteralPath "$fwDir\update.txt") { Remove-Item -LiteralPath "$fwDir\update.txt" -Force -ErrorAction SilentlyContinue }
                 Copy-Item -LiteralPath $uplSrc -Destination "$fwDir\pswloader-upl.bin.new" -Force   # copy first, then swap: never a half file
                 if ((Get-FileHash -LiteralPath "$fwDir\pswloader-upl.bin.new").Hash -ne (Get-FileHash -LiteralPath $uplSrc).Hash) { throw 'copy check failed' }
-                Move-Item -LiteralPath "$fwDir\pswloader-upl.bin.new" -Destination "$fwDir\pswloader-upl.bin" -Force
+                Move-Item -LiteralPath "$fwDir\pswloader-upl.bin.new" -Destination $fwTarget -Force
                 LogOk "Firmware for the next start placed on the EFI partition ($where, \PSWloader\firmware\pswloader-upl.bin)"
             } catch {
                 if ($null -ne $osDisk -and $esp.Disk -ne $osDisk) {
@@ -1825,7 +2110,7 @@ if (Test-Path $uplSrc) {
     }
 }
 
-Progress 95 'Setting up the update check'
+Progress 95 'Setting up the update check' 'Finalizing update check and optimizations...'
 # 7. Install / refresh silent boot-time auto-update checker (preserves the existing config)
 try {
     $chkSrc = Join-Path (Join-Path $Root 'engine') 'PSWUpdateCheck.ps1'
@@ -2311,10 +2596,10 @@ try {
             Set-ItemProperty -Path $ap -Name DevicePriority -Value 3 -Type DWord -ErrorAction SilentlyContinue
         }
     } catch { }
-    Set-MpPreference -ScanAvgCPULoadFactor 20 -ErrorAction SilentlyContinue
     # rev1: keep full UAC prompts ON without the Secure Desktop SwitchDesktop(Winlogon) dimming, which freezes
     # DWM/bc250kmd when Windows Security (Defender) elevates to add an exclusion.
     try { Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -Name 'PromptOnSecureDesktop' -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue } catch { }
+    # v1.4.12: bound Defender WMI calls to 25 s so a stalled Defender service cannot freeze finalization for 10+ min
     try {
         $scExcl = New-Object System.Collections.Generic.List[string]
         foreach ($basePath in @('C:\ProgramData\PSWloader', 'C:\Program Files (x86)\Steam\steamapps\shadercache')) { $scExcl.Add($basePath) }
@@ -2322,9 +2607,17 @@ try {
             $la = Join-Path $_.FullName 'AppData\Local'
             foreach ($sub in @('D3DSCache', 'AMD', 'Mesa', 'Steam\htmlcache')) { $scExcl.Add((Join-Path $la $sub)) }
         }
-        Add-MpPreference -ExclusionPath $scExcl.ToArray() -ErrorAction SilentlyContinue
+        $mpJob = Start-Job -ArgumentList (,$scExcl.ToArray()) -ScriptBlock { param($paths)
+            try { Set-MpPreference -ScanAvgCPULoadFactor 20 -ErrorAction SilentlyContinue } catch { }
+            try { Add-MpPreference -ExclusionPath $paths -ErrorAction SilentlyContinue } catch { }
+        }
+        if (-not (Wait-Job $mpJob -Timeout 25)) {
+            LogWarn 'Defender preference update timed out after 25 s - continuing'
+            Stop-Job $mpJob -ErrorAction SilentlyContinue
+        }
+        Remove-Job $mpJob -Force -ErrorAction SilentlyContinue
     } catch { }
-    foreach ($tn in @(
+    $wantDisabled = @(
         '\Microsoft\Windows\Application Experience\Microsoft Compatibility Appraiser',
         '\Microsoft\Windows\Customer Experience Improvement Program\Consolidator',
         '\Microsoft\Windows\Customer Experience Improvement Program\UsbCeip',
@@ -2335,9 +2628,14 @@ try {
         '\Microsoft\Windows\Diagnosis\Scheduled',
         '\Microsoft\Windows\Maintenance\WinSAT',
         '\Microsoft\Windows\Windows Error Reporting\QueueReporting'
-    )) {
-        $tp = Split-Path -Parent $tn; $tname = Split-Path -Leaf $tn
-        Disable-ScheduledTask -TaskPath "$tp\" -TaskName $tname -ErrorAction SilentlyContinue | Out-Null
+    )
+    $allTasks = @{}
+    try { Get-ScheduledTask -ErrorAction SilentlyContinue | ForEach-Object { $allTasks[($_.TaskPath + $_.TaskName).ToLowerInvariant()] = $_ } } catch { }
+    foreach ($tn in $wantDisabled) {
+        $tkObj = $allTasks[$tn.ToLowerInvariant()]
+        if ($tkObj -and $tkObj.State -ne 'Disabled') {
+            Disable-ScheduledTask -TaskPath $tkObj.TaskPath -TaskName $tkObj.TaskName -ErrorAction SilentlyContinue | Out-Null
+        }
     }
     LogOk 'PS5 unified RAM & Shared VRAM optimizations applied'
 } catch { LogWarn "RAM optimization skipped: $_" }

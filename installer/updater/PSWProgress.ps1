@@ -1,4 +1,4 @@
-# PSWProgress.ps1 v1.4 (PSWloader v1.4) - standalone progress window of the updater in the modern PSWloader window look:
+﻿# PSWProgress.ps1 v1.4 (PSWloader v1.4) - standalone progress window of the updater in the modern PSWloader window look:
 # rounded-square brand mark, heading, progress bar with percentage, and every step on its own line (done with a check mark,
 # the running one highlighted). PSWUpdate.ps1 appends "<percent><TAB><text>" lines to the progress file; PSWUpdater.exe
 # appends "END" when the update process has ended, the window then closes by itself.
@@ -64,7 +64,7 @@ $root = [Windows.Markup.XamlReader]::Parse(@"
     <StackPanel Orientation="Horizontal" Margin="0,0,0,16"><Grid Width="28" Height="28"><Border CornerRadius="14" Background="#3B86E0"/><Path Data="M9.2,8.4 L14.5,14 L9.2,19.6 M15.0,8.4 L20.3,14 L15.0,19.6" Stroke="#1E1E1E" StrokeThickness="2.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/></Grid><TextBlock Margin="10,0,0,0" VerticalAlignment="Center" FontFamily="Segoe UI, Microsoft YaHei UI" FontWeight="SemiBold" FontSize="18"><Run Text="PSW" Foreground="#F3F3F3"/><Run Text="loader" Foreground="#3B86E0"/></TextBlock></StackPanel>
     <TextBlock Text="$([Security.SecurityElement]::Escape($head))" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="22" Foreground="#F3F3F3" Margin="0,0,0,6"/>
     <TextBlock x:Name="Sub" Text="Please wait, this takes a few minutes. Do not switch off the console." FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="14" Foreground="#9A9A9A" Margin="0,0,0,20"/>
-    <Grid Margin="0,0,0,18">
+    <Grid Margin="0,0,0,10">
       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="64"/></Grid.ColumnDefinitions>
       <Border Height="5" CornerRadius="2.5" Background="#2C2C2C" VerticalAlignment="Center">
         <Grid x:Name="Track" ClipToBounds="True">
@@ -73,20 +73,54 @@ $root = [Windows.Markup.XamlReader]::Parse(@"
       </Border>
       <TextBlock x:Name="Pct" Grid.Column="1" Text="0 %" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="14.5" Foreground="#E5E5E5" HorizontalAlignment="Right" VerticalAlignment="Center"/>
     </Grid>
+    <Grid Margin="0,0,0,10">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+      <TextBlock x:Name="DetailLine" Text="" FontFamily="Consolas, Segoe UI, Microsoft YaHei UI" FontSize="11.5" Foreground="#8E96A4" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+      <TextBlock x:Name="TimerText" Grid.Column="1" Text="00:00" FontFamily="Consolas, Segoe UI" FontSize="12" Foreground="#9A9A9A" Margin="14,0,0,0" VerticalAlignment="Center"/>
+    </Grid>
+    <Border x:Name="SlowBanner" Visibility="Collapsed" Background="#2A2418" BorderBrush="#6B5326" BorderThickness="1" CornerRadius="6" Padding="10,7" Margin="0,0,0,10">
+      <TextBlock x:Name="SlowText" Text="Slow storage detected - this step can take longer, please wait." FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="12" Foreground="#F0C46D" TextWrapping="Wrap"/>
+    </Border>
     <Border Height="1" Background="#2A2A2A" Margin="0,0,0,12"/>
     <ScrollViewer x:Name="Scroll" Height="224" VerticalScrollBarVisibility="Hidden">
       <StackPanel x:Name="Steps"/>
     </ScrollViewer>
   </StackPanel>
-  <Border Grid.Row="1" Background="#171717" BorderBrush="#2A2A2A" BorderThickness="0,1,0,0" Padding="34,14,34,16">
-    <TextBlock x:Name="Foot" Text="The log is written to C:\PSWSetup\Update." FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="12.5" Foreground="#888888"/>
+  <Border Grid.Row="1" Background="#171717" BorderBrush="#2A2A2A" BorderThickness="0,1,0,0" Padding="34,12,34,14">
+    <Grid>
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+      <TextBlock x:Name="Foot" Text="The log is written to C:\PSWSetup\Update." FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="12" Foreground="#888888" VerticalAlignment="Center"/>
+      <StackPanel Grid.Column="1" Orientation="Horizontal">
+        <Button x:Name="DetailToggleBtn" Content="Details" Padding="10,4" Margin="0,0,8,0" Background="#262626" Foreground="#D0D0D0" BorderBrush="#3A3A3A" BorderThickness="1" Cursor="Hand" FontSize="12"/>
+        <Button x:Name="CancelBtn" Content="Cancel &amp; Rollback" Padding="12,4" Background="#2B1F1E" Foreground="#F1928B" BorderBrush="#6B322E" BorderThickness="1" Cursor="Hand" FontSize="12"/>
+      </StackPanel>
+    </Grid>
   </Border>
 </Grid>
 "@)
 $steps = $root.FindName('Steps'); $bar = $root.FindName('Bar'); $track = $root.FindName('Track'); $pctText = $root.FindName('Pct')
 $scroll = $root.FindName('Scroll'); $sub = $root.FindName('Sub')
+$detailLine = $root.FindName('DetailLine'); $timerText = $root.FindName('TimerText')
+$slowBanner = $root.FindName('SlowBanner'); $slowText = $root.FindName('SlowText')
+$detailToggleBtn = $root.FindName('DetailToggleBtn'); $cancelBtn = $root.FindName('CancelBtn')
+$DetailPath = Join-Path (Split-Path -Parent $Path) 'progress-detail.json'
+$CancelFlagPath = Join-Path (Split-Path -Parent $Path) 'cancel.flag'
+$script:showDetail = $true; $script:startAt = Get-Date; $script:stepStartAt = Get-Date; $script:cancelSent = $false
 Translate-PswTree $root
 $script:shown = 0; $script:pct = 0; $script:ended = $false
+$detailToggleBtn.Add_Click({
+  $script:showDetail = -not $script:showDetail
+  $detailLine.Visibility = if ($script:showDetail) { 'Visible' } else { 'Collapsed' }
+  $detailToggleBtn.Content = if ($script:showDetail) { L 'Hide details' } else { L 'Details' }
+})
+$cancelBtn.Add_Click({
+  if ($script:cancelSent) { return }
+  $script:cancelSent = $true
+  $cancelBtn.IsEnabled = $false
+  $cancelBtn.Content = L 'Rolling back...'
+  $sub.Text = L 'Cancelling update and restoring your previous version...'
+  try { Set-Content -LiteralPath $CancelFlagPath -Value (Get-Date -Format 'o') -Encoding ASCII -Force } catch { }
+})
 
 function New-Line([string]$Text, [bool]$Current) {
   $g = New-Object System.Windows.Controls.Grid; $g.Margin = '0,3.5,0,3.5'
@@ -142,9 +176,42 @@ $w.Content = $root; $w.SizeToContent = 'WidthAndHeight'; $w.ResizeMode = 'CanMin
 $timer = New-Object System.Windows.Threading.DispatcherTimer; $timer.Interval = [TimeSpan]::FromMilliseconds(300)
 $timer.Add_Tick({
   try {
+    $el = (Get-Date) - $script:startAt
+    $stEl = (Get-Date) - $script:stepStartAt
+    $timerText.Text = ('{0:00}:{1:00}' -f [int][Math]::Floor($el.TotalMinutes), $el.Seconds) + (' (step {0:00}:{1:00})' -f [int][Math]::Floor($stEl.TotalMinutes), $stEl.Seconds)
+    if (Test-Path -LiteralPath $DetailPath) {
+      $pd = Get-Content -LiteralPath $DetailPath -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+      if ($pd) {
+        if ($null -ne $pd.percent -and ([int]$pd.percent -gt $script:pct -or $pd.phase -in 'rolling_back','cancelled')) {
+          Set-Pct ([int]$pd.percent)
+        }
+        if ($pd.stepStartedAt) {
+          try { $script:stepStartAt = ([datetime]$pd.stepStartedAt).ToLocalTime() } catch { }
+        }
+        $detParts = @()
+        if ($pd.step) { $detParts += (L ([string]$pd.step)) }
+        if ($pd.detail -and ([string]$pd.detail -ne [string]$pd.step)) { $detParts += [string]$pd.detail }
+        $detailLine.Text = ($detParts -join ' · ')
+        if ($pd.slowDisk) {
+          $slowBanner.Visibility = 'Visible'
+          $slowText.Text = if ($pd.slowReason) { [string]$pd.slowReason } else { L 'Slow storage detected - this step can take longer, please wait.' }
+        }
+        if ($pd.phase -eq 'rolling_back') {
+          $cancelBtn.IsEnabled = $false; $cancelBtn.Content = L 'Rolling back...'
+          $sub.Text = L 'Cancelling update and restoring your previous version...'
+        } elseif ($pd.phase -eq 'cancelled') {
+          $cancelBtn.Visibility = 'Collapsed'
+          $sub.Text = L 'The update was cancelled and rolled back. Your previous version is still installed.'
+        } elseif ($pd.cancellable -eq $false -or $script:pct -ge 98) {
+          $cancelBtn.IsEnabled = $false
+        }
+      }
+    }
+  } catch { }
+  try {
     $fs = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite'); $sr = New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8)
     $all = @(($sr.ReadToEnd() -split "`r?`n") | Where-Object { $_ -ne '' }); $sr.Close()
-    if ($all.Count -gt $script:shown) { Update-FromLines $all[$script:shown..($all.Count - 1)]; $script:shown = $all.Count }
+    if ($all.Count -gt $script:shown) { Update-FromLines $all[$script:shown..($all.Count - 1)]; $script:shown = $all.Count; $script:stepStartAt = Get-Date }
   } catch { }
   if ($script:ended) { $timer.Stop(); $w.Close() }
 })

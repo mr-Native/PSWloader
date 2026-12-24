@@ -2,7 +2,7 @@
   "_meta": {
     "language": "Español",
     "code": "es",
-    "version": "v1.4.11"
+    "version": "v1.4.12"
   },
   "Overview": "Resumen",
   "Power & Fan": "Energía y ventilador",
@@ -1052,5 +1052,19 @@
   "Touchpad / Left Stick  -  Mouse cursor": "Panel táctil / Stick izquierdo  -  Cursor del ratón",
   "Touchpad / Left Stick  →  Mouse cursor": "Panel táctil / Stick izquierdo  →  Cursor del ratón",
   "Triangle (△) / R3  →  On-screen keyboard": "Triángulo (△) / R3  →  Teclado en pantalla",
-  "Triangle / R3  -  On-screen keyboard": "Triángulo / R3  -  Teclado en pantalla"
+  "Triangle / R3  -  On-screen keyboard": "Triángulo / R3  -  Teclado en pantalla",
+  "Preparing rollback backup": "Preparando copia de seguridad para revertir",
+  "Details": "Detalles",
+  "Hide details": "Ocultar detalles",
+  "Cancel & Rollback": "Cancelar y revertir",
+  "Rolling back...": "Revirtiendo...",
+  "Cancelling update and restoring your previous version...": "Cancelando la actualización y restaurando la versión anterior...",
+  "Cancelling update and rolling back...": "Cancelando la actualización y revirtiendo...",
+  "Update cancelled and rolled back": "Actualización cancelada y revertida",
+  "Update cancelled": "Actualización cancelada",
+  "The update was cancelled and rolled back. Your previous version is still installed.": "La actualización se canceló y se revirtió. Tu versión anterior sigue instalada.",
+  "Slow storage detected - this step can take longer, please wait.": "Se detectó almacenamiento lento: este paso puede tardar más, espera por favor.",
+  "This step is taking longer than usual - Cancel & Rollback is now unlocked.": "Este paso está tardando más de lo habitual: Cancelar y revertir ya está disponible.",
+  "Press Esc to unlock Cancel & Rollback if needed.": "Pulsa Esc para desbloquear Cancelar y revertir si es necesario.",
+  "Optimizing system & browser GPU settings": "Optimizando el sistema y la GPU del navegador"
 }

@@ -2,7 +2,7 @@
   "_meta": {
     "language": "Français",
     "code": "fr",
-    "version": "v1.4.11"
+    "version": "v1.4.12"
   },
   "Overview": "Aperçu",
   "Power & Fan": "Alimentation et ventilateur",
@@ -1052,5 +1052,19 @@
   "Touchpad / Left Stick  -  Mouse cursor": "Pavé tactile / Stick gauche  -  Curseur de la souris",
   "Touchpad / Left Stick  →  Mouse cursor": "Pavé tactile / Stick gauche  →  Curseur de la souris",
   "Triangle (△) / R3  →  On-screen keyboard": "Triangle (△) / R3  →  Clavier visuel",
-  "Triangle / R3  -  On-screen keyboard": "Triangle / R3  -  Clavier visuel"
+  "Triangle / R3  -  On-screen keyboard": "Triangle / R3  -  Clavier visuel",
+  "Preparing rollback backup": "Préparation de la sauvegarde de retour arrière",
+  "Details": "Détails",
+  "Hide details": "Masquer les détails",
+  "Cancel & Rollback": "Annuler et restaurer",
+  "Rolling back...": "Restauration...",
+  "Cancelling update and restoring your previous version...": "Annulation de la mise à jour et restauration de la version précédente...",
+  "Cancelling update and rolling back...": "Annulation de la mise à jour et retour arrière...",
+  "Update cancelled and rolled back": "Mise à jour annulée et restaurée",
+  "Update cancelled": "Mise à jour annulée",
+  "The update was cancelled and rolled back. Your previous version is still installed.": "La mise à jour a été annulée et restaurée. Votre version précédente est toujours installée.",
+  "Slow storage detected - this step can take longer, please wait.": "Stockage lent détecté : cette étape peut prendre plus de temps, veuillez patienter.",
+  "This step is taking longer than usual - Cancel & Rollback is now unlocked.": "Cette étape prend plus de temps que prévu : Annuler et restaurer est maintenant disponible.",
+  "Press Esc to unlock Cancel & Rollback if needed.": "Appuyez sur Échap pour déverrouiller Annuler et restaurer si nécessaire.",
+  "Optimizing system & browser GPU settings": "Optimisation du système et de la GPU du navigateur"
 }

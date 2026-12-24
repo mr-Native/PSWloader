@@ -262,6 +262,32 @@ try {
       }
     }
   } catch { }
+  # v1.4.12: auto-recover GPU desktop/present interop once if an unclean shutdown tripped InteropClosedReason=4 (CPU fallback / ~1% GPU in games)
+  try {
+    if ($desk -and $gpu.Count -and $gpu[0].Status -eq 'OK' -and (Test-Path -LiteralPath $d)) {
+      $ip0 = Get-ItemProperty -Path $d -ErrorAction SilentlyContinue
+      $iState = if ($ip0 -and $null -ne $ip0.InteropLastState) { [int]$ip0.InteropLastState } else { -1 }
+      $iClosed = ($ip0 -and $null -ne $ip0.InteropClosedReason)
+      $iOff = ($ip0 -and ($ip0.EnableGpuPresentBlit -eq 0 -or $ip0.EnableCddDwmInterop -eq 0))
+      if ($iClosed -or $iOff) {
+        $iRetry = if ($ip0 -and $null -ne $ip0.InteropAutoRetry) { [int]$ip0.InteropAutoRetry } else { 0 }
+        if ($iRetry -lt 1) {
+          Remove-ItemProperty -Path $d -Name 'InteropClosedReason' -ErrorAction SilentlyContinue
+          New-ItemProperty -Path $d -Name 'EnableGpuPresentBlit' -PropertyType DWord -Value 1 -Force | Out-Null
+          New-ItemProperty -Path $d -Name 'EnableCddDwmInterop' -PropertyType DWord -Value 1 -Force | Out-Null
+          New-ItemProperty -Path $d -Name 'InteropAutoRetry' -PropertyType DWord -Value 1 -Force | Out-Null
+          $pkI = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters'
+          if (Test-Path -LiteralPath $pkI) {
+            New-ItemProperty -Path $pkI -Name 'EnableGpuPresentBlit' -PropertyType DWord -Value 1 -Force | Out-Null
+            New-ItemProperty -Path $pkI -Name 'EnableCddDwmInterop' -PropertyType DWord -Value 1 -Force | Out-Null
+          }
+          L "interop: cleared InteropClosedReason=$($ip0.InteropClosedReason) and re-enabled GPU desktop/present interop (active at next start)"
+        }
+      } elseif ($iState -ge 0 -and (($iState -band 3) -eq 3) -and $ip0.InteropAutoRetry -gt 0) {
+        Remove-ItemProperty -Path $d -Name 'InteropAutoRetry' -ErrorAction SilentlyContinue
+      }
+    }
+  } catch { }
   # v1.4: ensure shared HKLM:\SOFTWARE\PSWloader\Controller key is writable by Users and seed kernel DualSenseLed before login
   try {
     $ckLm = 'HKLM:\SOFTWARE\PSWloader\Controller'

@@ -2,7 +2,7 @@
   "_meta": {
     "language": "简体中文",
     "code": "zh-CN",
-    "version": "v1.4.11"
+    "version": "v1.4.12"
   },
   "Overview": "概览",
   "Power & Fan": "电源与风扇",
@@ -1052,5 +1052,19 @@
   "PS (tap) / Mute  -  Start Menu / Audio Mute": "轻按 PS / 静音键  -  开始菜单 / 静音",
   "PS + Options  -  Toggle Desktop mode": "PS + Options  -  切换桌面模式",
   "Applying ...": "正在应用...",
-  "Status": "状态"
+  "Status": "状态",
+  "Preparing rollback backup": "正在准备回滚备份",
+  "Details": "详情",
+  "Hide details": "隐藏详情",
+  "Cancel & Rollback": "取消并回滚",
+  "Rolling back...": "正在回滚...",
+  "Cancelling update and restoring your previous version...": "正在取消更新并恢复上一个版本...",
+  "Cancelling update and rolling back...": "正在取消更新并回滚...",
+  "Update cancelled and rolled back": "更新已取消并回滚",
+  "Update cancelled": "更新已取消",
+  "The update was cancelled and rolled back. Your previous version is still installed.": "更新已取消并回滚，之前的版本仍已保留。",
+  "Slow storage detected - this step can take longer, please wait.": "检测到存储速度较慢 — 此步骤可能需要更长时间，请耐心等待。",
+  "This step is taking longer than usual - Cancel & Rollback is now unlocked.": "此步骤耗时超出预期 — 取消并回滚按钮已解锁。",
+  "Press Esc to unlock Cancel & Rollback if needed.": "如有需要，可按 Esc 解锁取消并回滚按钮。",
+  "Optimizing system & browser GPU settings": "正在优化系统与浏览器 GPU 设置"
 }

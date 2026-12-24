@@ -2,7 +2,7 @@
   "_meta": {
     "language": "Deutsch",
     "code": "de",
-    "version": "v1.4.11"
+    "version": "v1.4.12"
   },
   "Overview": "Übersicht",
   "Power & Fan": "Leistung & Lüfter",
@@ -1052,5 +1052,19 @@
   "Last report: {0}": "Letzter Bericht: {0}",
   "Not sent yet": "Noch nicht gesendet",
   "Applying ...": "Wird übernommen ...",
-  "Status": "Status"
+  "Status": "Status",
+  "Preparing rollback backup": "Rollback-Backup wird vorbereitet",
+  "Details": "Details",
+  "Hide details": "Details ausblenden",
+  "Cancel & Rollback": "Abbrechen & Zurücksetzen",
+  "Rolling back...": "Wird zurückgesetzt...",
+  "Cancelling update and restoring your previous version...": "Update wird abgebrochen und die vorherige Version wird wiederhergestellt...",
+  "Cancelling update and rolling back...": "Update wird abgebrochen und zurückgesetzt...",
+  "Update cancelled and rolled back": "Update abgebrochen und zurückgesetzt",
+  "Update cancelled": "Update abgebrochen",
+  "The update was cancelled and rolled back. Your previous version is still installed.": "Das Update wurde abgebrochen und zurückgesetzt. Deine vorherige Version ist weiterhin installiert.",
+  "Slow storage detected - this step can take longer, please wait.": "Langsamer Datenträger erkannt – dieser Schritt kann länger dauern, bitte warten.",
+  "This step is taking longer than usual - Cancel & Rollback is now unlocked.": "Dieser Schritt dauert länger als üblich – Abbrechen & Zurücksetzen ist jetzt freigeschaltet.",
+  "Press Esc to unlock Cancel & Rollback if needed.": "Drücke Esc, um bei Bedarf Abbrechen & Zurücksetzen freizuschalten.",
+  "Optimizing system & browser GPU settings": "System- und Browser-GPU-Einstellungen werden optimiert"
 }

@@ -2119,6 +2119,32 @@ function Fix-GpuStack {
     }
   } catch { }
 
+  # 7. v1.4.12: Re-enable GPU desktop/present interop if bc250kmd closed it after an unclean boot (InteropClosedReason=4)
+  try {
+    $sv2F = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2'
+    $actF = [string](Get-ItemProperty -Path $sv2F -Name Active -ErrorAction SilentlyContinue).Active
+    if ($actF -and (Test-Path -LiteralPath "$sv2F\Generations\$actF\Data")) {
+      $gdPathF = "$sv2F\Generations\$actF\Data"
+      $gdF = Get-ItemProperty -Path $gdPathF -ErrorAction SilentlyContinue
+      $iClosedF = ($gdF -and $null -ne $gdF.InteropClosedReason)
+      $iOffF = ($gdF -and ($gdF.EnableGpuPresentBlit -eq 0 -or $gdF.EnableCddDwmInterop -eq 0))
+      $iLastOffF = ($gdF -and $null -ne $gdF.InteropLastState -and (([int]$gdF.InteropLastState -band 3) -ne 3))
+      if ($iClosedF -or $iOffF -or $iLastOffF) {
+        $causes.Add("GPU desktop/present interop was disabled (InteropClosedReason=$($gdF.InteropClosedReason), InteropLastState=$($gdF.InteropLastState))")
+        Remove-ItemProperty -Path $gdPathF -Name 'InteropClosedReason', 'InteropAutoRetry' -ErrorAction SilentlyContinue
+        New-ItemProperty -Path $gdPathF -Name 'EnableGpuPresentBlit' -Value 1 -PropertyType DWord -Force | Out-Null
+        New-ItemProperty -Path $gdPathF -Name 'EnableCddDwmInterop' -Value 1 -PropertyType DWord -Force | Out-Null
+        $pkF = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters'
+        if (Test-Path -LiteralPath $pkF) {
+          New-ItemProperty -Path $pkF -Name 'EnableGpuPresentBlit' -Value 1 -PropertyType DWord -Force | Out-Null
+          New-ItemProperty -Path $pkF -Name 'EnableCddDwmInterop' -Value 1 -PropertyType DWord -Force | Out-Null
+        }
+        $acts.Add('re-enabled GPU desktop/present interop (cleared InteropClosedReason; active after restart)')
+        $needRestart = $true
+      }
+    }
+  } catch { }
+
   if (-not $acts.Count) { return New-FixResult 'graphics runtime, VBIOS, UMDs and TDR settings are intact' 'nothing needed' 'fixed' '' }
   New-FixResult ($causes -join '; ') ($acts -join '; ') $(if ($needRestart) { 'restart' } else { 'fixed' }) $(if ($needRestart) { $NextRestart } else { '' })
 }

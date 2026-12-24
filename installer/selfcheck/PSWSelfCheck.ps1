@@ -717,8 +717,8 @@ Step 'pswloader check' {
       Chk 2 'Wi-Fi (IW620)' 'Wi-Fi firmware wedged after warm reboot (0x2003, no SSIDs). Shut down the PS5 completely and cold-boot via GameOS to reset the Wi-Fi chip.'
     }
   } catch { }
-  # PS5 drivers by service; expected versions for PSWloader v1.4.11 (older = note, newer = recognized as testing)
-  $relVer = 'v1.4.11'
+  # PS5 drivers by service; expected versions for PSWloader v1.4.12 (older = note, newer = recognized as testing)
+  $relVer = 'v1.4.12'
   $expect = @{ bc250kmd = '40.7.216.1324'; ps5pwr = '1.36.24.0'; ps5gbe = '1.0.15.0'; ps5wifi = '1.0.38.0'; mtkwlex = '3.6.0.1435'; mtkwecx = '26.40.3.70'; ps5btx = '0.10.15.0' }
   foreach ($d in @(@('bc250kmd', 'Graphics driver'), @('ps5pwr', 'Power and fan driver'), @('ps5gbe', 'Ethernet driver'), @('ps5wifi', 'Wi-Fi driver'), @('ps5btx', 'Bluetooth driver'))) {
     $svc = $d[0]
@@ -832,6 +832,22 @@ Step 'pswloader check' {
       $gfxIssues.Add('AMD Adrenalin version registry entry missing (needed by 3DMark / launchers)')
       if ($gfxSev -lt 1) { $gfxSev = 1 }
     }
+    # v1.4.12: detect bc250kmd InteropClosedReason=4 (GPU desktop/present interop turned off after unclean boot -> CPU fallback / ~1% GPU)
+    try {
+      $sv2G = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2'
+      $actG = [string](Get-ItemProperty -Path $sv2G -Name Active -ErrorAction SilentlyContinue).Active
+      if ($actG -and (Test-Path -LiteralPath "$sv2G\Generations\$actG\Data")) {
+        $gdG = Get-ItemProperty -Path "$sv2G\Generations\$actG\Data" -ErrorAction SilentlyContinue
+        $iClosedG = ($gdG -and $null -ne $gdG.InteropClosedReason)
+        $iOffG = ($gdG -and ($gdG.EnableGpuPresentBlit -eq 0 -or $gdG.EnableCddDwmInterop -eq 0))
+        $iLastOffG = ($gdG -and $null -ne $gdG.InteropLastState -and (([int]$gdG.InteropLastState -band 3) -ne 3))
+        if ($iClosedG -or $iOffG -or $iLastOffG) {
+          $whyI = if ($iClosedG) { "InteropClosedReason=$($gdG.InteropClosedReason)" } else { "InteropLastState=$($gdG.InteropLastState)" }
+          $gfxIssues.Add("GPU desktop/present interop is disabled ($whyI) - games may fall back to CPU rendering (low FPS / ~1% GPU). Run Troubleshoot to re-enable it.")
+          if ($gfxSev -lt 1) { $gfxSev = 1 }
+        }
+      }
+    } catch { }
     $vk64Ver = $null; $vk32Ver = $null
     try {
       $vk64P = "$env:SystemRoot\System32\vulkan-1.dll"

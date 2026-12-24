@@ -1,4 +1,4 @@
-# PSWUpdateScreen.ps1 v1.4 (PSWloader v1.4) - full-screen update screen, started by the PSWloader Dashboard when "Start
+﻿# PSWUpdateScreen.ps1 v1.4 (PSWloader v1.4) - full-screen update screen, started by the PSWloader Dashboard when "Start
 # update now" is clicked: centered modern Console Update card with the PSWloader mark, progress bar with percentage and every
 # step of the install live (the lines PSWUpdate.ps1 writes to C:\PSWSetup\Update\progress.txt, done with a check mark, the
 # running one highlighted). Keyboard and mouse are blocked while it runs (low-level hooks of this window's thread - no
@@ -76,16 +76,28 @@ $xaml = @'
     </StackPanel>
     <TextBlock x:Name="Head" Text="Updating PSWloader ..." Foreground="#F3F3F3" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="28" Margin="0,0,0,8"/>
     <TextBlock x:Name="Sub" Text="Please do not switch off the console. It restarts by itself when the update is installed." Foreground="#9E9E9E" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="15" LineHeight="22" TextWrapping="Wrap" Margin="0,0,0,26"/>
-    <Grid Margin="0,0,0,22">
+    <Grid Margin="0,0,0,10">
       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="64"/></Grid.ColumnDefinitions>
       <Border Height="5" CornerRadius="2.5" Background="#2C2C2C" VerticalAlignment="Center">
         <Grid x:Name="Track" ClipToBounds="True"><Border x:Name="Bar" HorizontalAlignment="Left" Width="0" CornerRadius="2.5" Background="#3B86E0"/></Grid>
       </Border>
       <TextBlock x:Name="Pct" Grid.Column="1" Text="0 %" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="14.5" Foreground="#E5E5E5" HorizontalAlignment="Right" VerticalAlignment="Center"/>
     </Grid>
+    <Grid Margin="0,0,0,10">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+      <TextBlock x:Name="DetailLine" Text="" FontFamily="Consolas, Segoe UI, Microsoft YaHei UI" FontSize="12" Foreground="#8E96A4" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+      <TextBlock x:Name="TimerText" Grid.Column="1" Text="00:00" FontFamily="Consolas, Segoe UI" FontSize="12" Foreground="#9A9A9A" Margin="14,0,0,0" VerticalAlignment="Center"/>
+    </Grid>
+    <Border x:Name="SlowBanner" Visibility="Collapsed" Background="#2A2418" BorderBrush="#6B5326" BorderThickness="1" CornerRadius="6" Padding="12,8" Margin="0,0,0,12">
+      <TextBlock x:Name="SlowText" Text="Slow storage detected - this step can take longer, please wait." FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="12.5" Foreground="#F0C46D" TextWrapping="Wrap"/>
+    </Border>
     <Border Height="1" Background="#2A2A2A" Margin="0,0,0,16"/>
     <ScrollViewer x:Name="Scroll" Height="260" VerticalScrollBarVisibility="Hidden"><StackPanel x:Name="Steps"/></ScrollViewer>
-    <Button x:Name="CloseBtn" Style="{StaticResource PrimBtn}" Content="Close" Visibility="Collapsed" HorizontalAlignment="Left" Margin="0,20,0,0"/>
+    <StackPanel Orientation="Horizontal" Margin="0,20,0,0">
+      <Button x:Name="CloseBtn" Style="{StaticResource PrimBtn}" Content="Close" Visibility="Collapsed" HorizontalAlignment="Left" Margin="0,0,10,0"/>
+      <Button x:Name="CancelBtn" Content="Cancel &amp; Rollback" Visibility="Collapsed" Height="36" Padding="18,0" Background="#2B1F1E" Foreground="#F1928B" BorderBrush="#6B322E" BorderThickness="1" Cursor="Hand" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="13"/>
+    </StackPanel>
+    <TextBlock x:Name="EscHint" Text="Press Esc to unlock Cancel &amp; Rollback if needed." FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="11.5" Foreground="#666666" Margin="0,12,0,0"/>
   </StackPanel>
 </Grid>
 '@
@@ -96,6 +108,25 @@ $win.Content = [Windows.Markup.XamlReader]::Parse($xaml)
 $c = $win.Content
 $steps = $c.FindName('Steps'); $bar = $c.FindName('Bar'); $track = $c.FindName('Track'); $pctText = $c.FindName('Pct')
 $scroll = $c.FindName('Scroll'); $head = $c.FindName('Head'); $sub = $c.FindName('Sub'); $closeBtn = $c.FindName('CloseBtn')
+$detailLine = $c.FindName('DetailLine'); $timerText = $c.FindName('TimerText')
+$slowBanner = $c.FindName('SlowBanner'); $slowText = $c.FindName('SlowText')
+$cancelBtn = $c.FindName('CancelBtn'); $escHint = $c.FindName('EscHint')
+$DetailPath = Join-Path (Split-Path -Parent $Progress) 'progress-detail.json'
+$script:controlsUnlocked = $false; $script:cancelSent = $false; $script:curPct = 0
+$cancelBtn.Add_Click({
+  if ($script:cancelSent) { return }
+  $script:cancelSent = $true
+  $cancelBtn.IsEnabled = $false
+  $cancelBtn.Content = L 'Rolling back...'
+  $sub.Text = L 'Cancelling update and restoring your previous version...'
+  try {
+    $reqDir = "$env:ProgramData\PSWloader\update-req"
+    New-Item -ItemType Directory -Force -Path $reqDir -ErrorAction SilentlyContinue | Out-Null
+    '{"action":"cancel-running"}' | Set-Content -LiteralPath (Join-Path $reqDir 'request.json') -Encoding UTF8 -Force
+    Start-ScheduledTask -TaskName 'PSWloader Update' -ErrorAction SilentlyContinue
+  } catch { }
+  try { Set-Content -LiteralPath (Join-Path (Split-Path -Parent $Progress) 'cancel.flag') -Value (Get-Date -Format 'o') -Encoding ASCII -Force -ErrorAction SilentlyContinue } catch { }
+})
 Translate-PswTree $c
 
 function Set-Line($g, [bool]$Current, [string]$Text) {
@@ -114,7 +145,7 @@ function New-Line([string]$Text, [bool]$Current) {
   Set-Line $g $Current $Text; $g
 }
 function Set-Pct([int]$p) {
-  $p = [Math]::Max(0, [Math]::Min(100, $p)); $pctText.Text = "$p %"
+  $p = [Math]::Max(0, [Math]::Min(100, $p)); $script:curPct = $p; $pctText.Text = "$p %"
   $w = $track.ActualWidth; if ($w -le 0) { $w = 616 }; $bar.Width = [Math]::Max(0, $w * $p / 100)
 }
 $script:shown = 0
@@ -149,28 +180,92 @@ if ($Preview) {
 }
 
 $script:released = $false; $script:start = Get-Date; $script:lastProgAt = Get-Date; $script:begun = $false; $script:restartAt = $null
+function Unlock-Controls {
+  if ($script:controlsUnlocked) { return }
+  $script:controlsUnlocked = $true
+  try { [PswUpdBlock.Hooks]::Off() } catch { }
+  $win.Cursor = $null
+  if (-not $script:released -and -not $script:restartAt) {
+    $cancelBtn.Visibility = 'Visible'
+    $escHint.Visibility = 'Collapsed'
+  }
+}
 $win.Cursor = [System.Windows.Input.Cursors]::None
-$win.Add_PreviewKeyDown({ if (-not $script:released) { $_.Handled = $true } })
+$win.Add_PreviewKeyDown({
+  if ($_.Key -eq 'Escape' -and -not $script:released) {
+    Unlock-Controls
+    $_.Handled = $true
+    return
+  }
+  if (-not $script:released -and -not $script:controlsUnlocked) { $_.Handled = $true }
+})
 $win.Add_Closing({ param($s, $e) if (-not $script:released) { $e.Cancel = $true } })
-$win.Add_Deactivated({ if (-not $script:released) { try { $this.Topmost = $true; $this.Activate() | Out-Null } catch { } } })
+$win.Add_Deactivated({ if (-not $script:released -and -not $script:controlsUnlocked) { try { $this.Topmost = $true; $this.Activate() | Out-Null } catch { } } })
 $closeBtn.Add_Click({ $win.Close() })
 $timer = New-Object System.Windows.Threading.DispatcherTimer; $timer.Interval = [TimeSpan]::FromMilliseconds(400)
 $timer.Add_Tick({
   try {
     Update-Steps
+    $el = (Get-Date) - $script:start
+    $timerText.Text = ('{0:00}:{1:00}' -f [int][Math]::Floor($el.TotalMinutes), $el.Seconds)
     if ($script:released) { return }
+    # Read live detail/timer/slow-disk telemetry directly when available
+    if (Test-Path -LiteralPath $DetailPath) {
+      try {
+        $pd = Get-Content -LiteralPath $DetailPath -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        if ($pd) {
+          if ($null -ne $pd.percent -and ([int]$pd.percent -gt $script:curPct -or $pd.phase -in 'rolling_back','cancelled')) {
+            Set-Pct ([int]$pd.percent)
+          }
+          $parts = @()
+          if ($pd.step) { $parts += (L ([string]$pd.step)) }
+          if ($pd.detail -and ([string]$pd.detail -ne [string]$pd.step)) { $parts += [string]$pd.detail }
+          $detailLine.Text = ($parts -join ' · ')
+          if ($pd.slowDisk) {
+            $slowBanner.Visibility = 'Visible'
+            $slowText.Text = if ($pd.slowReason) { [string]$pd.slowReason } else { L 'Slow storage detected - this step can take longer, please wait.' }
+            Unlock-Controls
+          }
+          $script:lastProgAt = Get-Date
+        }
+      } catch { }
+    }
     $st = try { Get-Content -LiteralPath $Status -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json } catch { $null }
     if ($st -and $st.version -and $head.Text -eq (L 'Updating PSWloader ...')) { $head.Text = (L "Updating PSWloader $($st.version) ...") }
     $fresh = $st -and ([datetime]$st.at) -ge $script:start.AddSeconds(-60)   # wide window so fast failures while WPF starts still release input immediately
-    if ($fresh -and @('installing', 'restarting', 'failed') -contains [string]$st.phase) { $script:begun = $true }
-    if ($fresh -and $st.phase -eq 'restarting') {
+    if ($fresh -and @('installing', 'rolling_back', 'cancelled', 'restarting', 'failed') -contains [string]$st.phase) { $script:begun = $true }
+    if ($fresh -and $st.phase -eq 'installing') {
+      if ($null -ne $st.percent -and [int]$st.percent -gt $script:curPct) { Set-Pct ([int]$st.percent) }
+      if ($st.slowDisk) {
+        $slowBanner.Visibility = 'Visible'
+        $slowText.Text = if ($st.slowReason) { [string]$st.slowReason } else { L 'Slow storage detected - this step can take longer, please wait.' }
+        Unlock-Controls
+      }
+      if ($st.detail -and -not $detailLine.Text) { $detailLine.Text = [string]$st.detail }
+    }
+    if ($fresh -and $st.phase -eq 'rolling_back') {
+      Unlock-Controls
+      $cancelBtn.IsEnabled = $false; $cancelBtn.Content = L 'Rolling back...'
+      $sub.Text = L 'Cancelling update and restoring your previous version...'
+    }
+    elseif ($fresh -and $st.phase -eq 'cancelled') {
+      $cancelBtn.Visibility = 'Collapsed'; $escHint.Visibility = 'Collapsed'
+      Release-Input 'Update cancelled' 'The update was cancelled and rolled back. Your previous version is still installed.'
+    }
+    elseif ($fresh -and $st.phase -eq 'restarting') {
+      $cancelBtn.Visibility = 'Collapsed'; $escHint.Visibility = 'Collapsed'
       $head.Text = L 'Restarting ...'; $sub.Text = L 'The update is installed. The console restarts now and finishes the update.'
       if (-not $script:restartAt) { $script:restartAt = Get-Date }
       elseif (((Get-Date) - $script:restartAt).TotalSeconds -ge 150) { Release-Input 'Windows did not restart' 'The update is installed. Keyboard and mouse work again - restart the console from the Start menu.' }
     }
-    elseif ($fresh -and $st.phase -eq 'failed') { Release-Input 'The update could not be installed' ((L ([string]$st.text)) + ' ' + (L 'The log is in C:\PSWSetup\Update.')) }
+    elseif ($fresh -and $st.phase -eq 'failed') { $cancelBtn.Visibility = 'Collapsed'; $escHint.Visibility = 'Collapsed'; Release-Input 'The update could not be installed' ((L ([string]$st.text)) + ' ' + (L 'The log is in C:\PSWSetup\Update.')) }
     elseif (-not $script:begun -and ((Get-Date) - $script:start).TotalSeconds -ge 75) { Release-Input 'The update did not start' 'Keyboard and mouse work again. Open the Updates page of the PSWloader Dashboard and try again.' }
-    elseif ($script:begun -and -not $script:restartAt -and ((Get-Date) - $script:lastProgAt).TotalSeconds -ge 240) { Release-Input 'The update stopped responding' 'Keyboard and mouse work again. Check C:\PSWSetup\Update for the log or restart the console.' }
+    elseif ($script:begun -and -not $script:restartAt -and ((Get-Date) - $script:lastProgAt).TotalSeconds -ge 45 -and -not $script:controlsUnlocked) {
+      Unlock-Controls
+      $slowBanner.Visibility = 'Visible'
+      $slowText.Text = L 'This step is taking longer than usual - Cancel & Rollback is now unlocked.'
+    }
+    elseif ($script:begun -and -not $script:restartAt -and ((Get-Date) - $script:lastProgAt).TotalSeconds -ge 360) { Release-Input 'The update stopped responding' 'Keyboard and mouse work again. Check C:\PSWSetup\Update for the log or restart the console.' }
     elseif (((Get-Date) - $script:start).TotalMinutes -ge $MaxMinutes) { Release-Input 'The update takes unusually long' 'Keyboard and mouse work again. Check the Updates page of the PSWloader Dashboard.' }
   } catch { }
 })

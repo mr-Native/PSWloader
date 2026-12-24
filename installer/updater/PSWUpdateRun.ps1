@@ -94,7 +94,21 @@ try {
   Set-DirAcl $SetupDir @('*S-1-5-32-545:(OI)(CI)RX')
 } catch { Log "folder rights: $($_.Exception.Message)" }
 $mutex = New-Object Threading.Mutex($false, 'Global\PSWloaderUpdateRun')
-if (-not $mutex.WaitOne(0)) { exit 0 }   # one worker at a time (the task also says IgnoreNew)
+$hasMutex = $false
+try {
+  if ((Test-Path -LiteralPath $ReqFile) -and -not (Test-Reparse $ReqFile) -and (Test-Path -LiteralPath $ReqFile -PathType Leaf)) {
+    $peekReq = Read-Json $ReqFile
+    if ($peekReq -and [string]$peekReq.action -eq 'cancel-running') {
+      Remove-Item -LiteralPath $ReqFile -Force -ErrorAction SilentlyContinue
+      Set-Content -LiteralPath "$SetupDir\Update\cancel.flag" -Value (Get-Date -Format 'o') -Encoding ASCII -ErrorAction SilentlyContinue
+      Log 'cancel-running requested: wrote cancel.flag'
+      Set-Status 'rolling_back' 'Cancelling update and rolling back ...' -1 @{ cancellable = $false }
+      exit 0
+    }
+  }
+} catch { }
+$hasMutex = $mutex.WaitOne(0)
+if (-not $hasMutex) { exit 0 }   # one worker at a time (the task also says IgnoreNew)
 try {
   if ((Get-Item -LiteralPath $LogFile -ErrorAction SilentlyContinue).Length -gt 1MB) { Remove-Item -LiteralPath $LogFile -Force }
   if ((Test-Path -LiteralPath $ReqFile) -and ((Test-Reparse $ReqFile) -or -not (Test-Path -LiteralPath $ReqFile -PathType Leaf))) { Log 'refused: request.json is not a plain file'; exit 1 }
@@ -216,18 +230,56 @@ try {
     $prev = [string](Read-Json "$Data\version.json").version
     Set-Status 'installing' "Installing PSWloader $tag ..." 0 @{ version = $tag }
     New-Item -ItemType Directory -Force "$SetupDir\Update" | Out-Null
-    Remove-Item -LiteralPath "$SetupDir\Update\last-result.txt", "$SetupDir\Update\last-warnings.txt" -Force -ErrorAction SilentlyContinue
+    $DetailFile = "$SetupDir\Update\progress-detail.json"
+    Remove-Item -LiteralPath "$SetupDir\Update\last-result.txt", "$SetupDir\Update\last-warnings.txt", "$SetupDir\Update\cancel.flag", $DetailFile -Force -ErrorAction SilentlyContinue
     Set-Content -LiteralPath $ProgressFile -Value "1`tStarting the update to PSWloader $tag" -Encoding UTF8
     $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
-    $p = Start-Process -FilePath $ps -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "`"$PkgDir\engine\PSWUpdate.ps1`"", '-Root', "`"$PkgDir`"", '-Quiet') -WindowStyle Hidden -Wait -PassThru
+    $p = Start-Process -FilePath $ps -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "`"$PkgDir\engine\PSWUpdate.ps1`"", '-Root', "`"$PkgDir`"", '-Quiet') -WindowStyle Hidden -PassThru
+    $null = $p.Handle
+    $lastMirrorAt = [DateTime]::MinValue
+    while (-not $p.WaitForExit(400)) {
+      try {
+        if ((Test-Path -LiteralPath $ReqFile) -and -not (Test-Reparse $ReqFile)) {
+          $midReq = Read-Json $ReqFile
+          if ($midReq -and [string]$midReq.action -eq 'cancel-running') {
+            Remove-Item -LiteralPath $ReqFile -Force -ErrorAction SilentlyContinue
+            Set-Content -LiteralPath "$SetupDir\Update\cancel.flag" -Value (Get-Date -Format 'o') -Encoding ASCII -ErrorAction SilentlyContinue
+            Log 'cancel-running received in worker loop'
+          }
+        }
+      } catch { }
+      $now = Get-Date
+      if (($now - $lastMirrorAt).TotalMilliseconds -ge 500 -and (Test-Path -LiteralPath $DetailFile)) {
+        $lastMirrorAt = $now
+        $pd = Read-Json $DetailFile
+        if ($pd) {
+          $ph = if ($pd.phase -in 'rolling_back','cancelled') { [string]$pd.phase } else { 'installing' }
+          $pctV = if ($null -ne $pd.percent) { [int]$pd.percent } else { -1 }
+          $txtV = if ($pd.step) { [string]$pd.step } else { "Installing PSWloader $tag ..." }
+          Set-Status $ph $txtV $pctV @{
+            version = $tag
+            detail = [string]$pd.detail
+            slowDisk = [bool]$pd.slowDisk
+            slowReason = [string]$pd.slowReason
+            cancellable = [bool]$pd.cancellable
+          }
+        }
+      }
+    }
+    $p.WaitForExit()
     $code = $p.ExitCode
     $lr = try { [string](Get-Content -LiteralPath "$SetupDir\Update\last-result.txt" -Raw -ErrorAction Stop).Trim() } catch { '' }
     $status = ($lr -split '\|')[0]
-    if (-not $status) { $status = if ($code -eq 0) { 'OK' } elseif ($code -eq 3) { 'BLOCKED' } else { 'FAIL' } }
+    if (-not $status) { $status = if ($code -eq 0) { 'OK' } elseif ($code -eq 4) { 'CANCELLED' } elseif ($code -eq 3) { 'BLOCKED' } else { 'FAIL' } }
     $warn = @(try { Get-Content -LiteralPath "$SetupDir\Update\last-warnings.txt" -Encoding UTF8 -ErrorAction Stop | ForEach-Object { [string]$_ } | Where-Object { $_ } } catch { })
     $res = [ordered]@{ version = $tag; previous = $prev; status = $status; exit = $code; payloadChanged = [bool]$pv.payloadChanged; elfRequiredRev = [string]$pv.elfRequiredRev; warnings = $warn; log = ($lr -split '\|')[2]; at = (Get-Date).ToString('o') }
     ($res | ConvertTo-Json -Depth 3) | Set-Content -LiteralPath $ResultFile -Encoding UTF8
     Log "PSWUpdate exit $code ($status)"
+    if ($status -eq 'CANCELLED' -or $code -eq 4) {
+      Remove-Item -LiteralPath "$SetupDir\Update\reboot-pending.txt", "$SetupDir\Update\cancel.flag" -Force -ErrorAction SilentlyContinue
+      Set-Status 'cancelled' 'The update was cancelled and rolled back. Your previous version is still installed.' 100 @{ version = $tag; cancellable = $false }
+      exit 0
+    }
     if ($status -eq 'FAIL' -or $status -eq 'BLOCKED') {
       Add-Content -LiteralPath $ProgressFile -Value "100`tThe update could not be installed" -Encoding UTF8
       Fail $(if ($status -eq 'BLOCKED') { 'This update cannot be installed on this installation - see the update log.' } else { 'The update could not be installed - see the update log.' })
@@ -274,4 +326,4 @@ try {
 } catch {
   Log "ERROR: $($_.Exception.Message)"; try { Set-Status 'failed' "The update worker stopped: $($_.Exception.Message)" } catch { }
   exit 1
-} finally { $mutex.ReleaseMutex() }
+} finally { if ($hasMutex) { $mutex.ReleaseMutex() } }
