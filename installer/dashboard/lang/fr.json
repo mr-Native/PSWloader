@@ -128,7 +128,7 @@
   "Troubleshooting not available": "Dépannage indisponible",
   "Troubleshooting: starting ...": "Dépannage : démarrage ...",
   "The check task is missing - run the PSWloader updater once.": "La tâche de vérification est manquante : lancez l'outil de mise à jour PSWloader une fois.",
-  "The check did not finish within 90 seconds - the results shown are from the last finished check. Create a support zip if this repeats.": "La vérification ne s'est pas terminée en 90 secondes ; les derniers résultats sont affichés. Créez un ZIP de support si cela se répète.",
+  "The check did not finish within 150 seconds - the results shown are from the last finished check. Create a support zip if this repeats.": "La vérification ne s'est pas terminée en 150 secondes ; les derniers résultats sont affichés. Créez un ZIP de support si cela se répète.",
   "Open the PSWloader Dashboard in front when you sign in. Closing it keeps it running in the notification area, where it keeps checking PSWloader and notifies you of problems.": "Ouvre le tableau de bord PSWloader à la connexion. Le fermer le laisse actif dans la zone de notification pour surveiller PSWloader et signaler tout problème.",
   "Later": "Plus tard",
   "Restart not available": "Redémarrage indisponible",

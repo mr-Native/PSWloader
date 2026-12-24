@@ -1248,9 +1248,6 @@ $xaml = @"
             <TextBlock FontSize="12.5" Foreground="#9A9A9A" TextWrapping="Wrap" Text="Also offer pre-releases. They are experimental: drivers can stop working or your installation can be damaged. Use them at your own risk. The newest version is always offered - a newer stable release wins over an older pre-release."/></StackPanel>
         </DockPanel>
       </Border>
-      <TextBlock FontSize="11.5" Foreground="#8C8C87" TextWrapping="Wrap" Margin="4,12,4,0">
-        <Run Text="Thanks to our Supporters!: " Foreground="#B4B4AE" FontWeight="SemiBold"/><Run Text="melongasoil, nolla58, OMEGA-ALMIGHTY, blackie chan, Raiyan Hussain"/><Run Text=" &amp; all other supporters"/>
-      </TextBlock>
     </StackPanel>
     <!-- support -->
     <Grid x:Name="PageSupport" Visibility="Collapsed">
@@ -1813,7 +1810,10 @@ $i.VersionJson = $vj
 $i.Version = if ($vj -and $vj.version) { $vj.version } else { 'unknown' }
 $i.Firmware = [string](Get-ItemProperty 'HKLM:\HARDWARE\DESCRIPTION\System\BIOS' -ErrorAction SilentlyContinue).BIOSVersion
 if ($i.Firmware -notmatch 'r\d+\.\d+') { $i.Firmware = [string](Get-CimInstance Win32_BIOS -ErrorAction SilentlyContinue).SMBIOSBIOSVersion }   # v1.3: the registry value can be empty
-$ch = $null; try { $ch = Get-Content $ChecksFile -Raw | ConvertFrom-Json } catch { }
+$ch = $null
+for ($ri = 0; $ri -lt 4 -and -not $ch; $ri++) {
+  try { if (Test-Path -LiteralPath $ChecksFile) { $ch = Get-Content -LiteralPath $ChecksFile -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json } } catch { Start-Sleep -Milliseconds 120 }
+}
 $i.Checks = $ch; $i.Console = if ($ch -and $ch.console) { $ch.console } else { $null }
 Step 2 'Reading Windows'
 $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
@@ -2034,7 +2034,9 @@ if ($DoLive) {   # v1.6: live checks (cheap, every 30 s) - the drive test and th
 }
 $cf = Get-Item -LiteralPath $ChecksFile -ErrorAction SilentlyContinue
 if ($cf -and $cf.LastWriteTimeUtc.Ticks -gt [int64]$LastChecksTicks) {
-  try { $d.Checks = Get-Content $ChecksFile -Raw | ConvertFrom-Json; $d.ChecksTicks = $cf.LastWriteTimeUtc.Ticks } catch { }
+  for ($ri = 0; $ri -lt 3 -and -not $d.Checks; $ri++) {
+    try { $d.Checks = Get-Content -LiteralPath $ChecksFile -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json; $d.ChecksTicks = $cf.LastWriteTimeUtc.Ticks } catch { Start-Sleep -Milliseconds 100 }
+  }
 }
 $d
 '@
@@ -2874,7 +2876,7 @@ function Fill-Health($i) {
   if (-not $script:FixTimer.IsEnabled) { $u.HealthSub.Text = ''; $u.HealthSub.Visibility = 'Collapsed' }
 
   if ($u.HealthFacts) {
-    $totExpected = if (@($periodic.Keys).Count -gt 0) { @($periodic.Keys).Count } else { $list.Count }
+    $totExpected = if (@($periodic.Keys).Count -gt 0) { @($periodic.Keys).Count } elseif ($pend) { [Math]::Max(38, $script:ProgressDone.Count) } else { $list.Count }
     $stTitle = if ($pend) { L 'Checking ...' } else { $u.StatusHead.Text }
     $stSub = if ($pend) { LF '{0} of {1} done' @($script:ProgressDone.Count, $totExpected) }
              elseif ($updPend -eq 'repair') { L 'Restart Windows to apply repair' }
@@ -3453,7 +3455,7 @@ function Update-OverviewScanUI {
   $u.OverviewScanBtn.Visibility = 'Collapsed'
   $u.OverviewScanProg.Visibility = 'Visible'
   $u.OverviewScanDots.Children.Clear()
-  $tot = if ($script:Info -and $script:Info.Checks -and @($script:Info.Checks.checks).Count -gt 0) { @($script:Info.Checks.checks).Count } else { 29 }
+  $tot = if ($script:Info -and $script:Info.Checks -and @($script:Info.Checks.checks).Count -gt 0) { @($script:Info.Checks.checks).Count } else { 38 }
   $done = $script:ProgressDone.Count
   if ($done -gt $tot) { $tot = $done }
   $maxDots = 29
@@ -3490,11 +3492,14 @@ $script:CheckTimer.Add_Tick({
     Update-OverviewScanUI
     if ($u.PageHealth.Visibility -eq 'Visible') { Fill-Health $script:Info }
   }
-  if ($fresh -or $secs -gt 90) {
+  if ($fresh -or $secs -gt 150) {
     $script:HealthPending = $false
     $script:CheckTimer.Stop(); $u.CheckNow.IsEnabled = $true; $u.CheckNow.Content = (L 'Check now')
-    $script:Info = Get-Info; $script:Info.Cores = $script:Cores; Fill-Health $script:Info; Fill-Overview $script:Info; Update-OverviewScanUI
-    if (-not $fresh) { $u.HealthSub.Text = (L 'The check did not finish within 90 seconds - the results shown are from the last finished check. Create a support zip if this repeats.') }
+    $script:Info = Get-Info; $script:Info.Cores = $script:Cores
+    $cfDone = Get-Item -LiteralPath $ChecksFile -ErrorAction SilentlyContinue
+    if ($cfDone -and $script:Info.Checks) { $script:LastChecksTicks = $cfDone.LastWriteTimeUtc.Ticks }
+    Fill-Health $script:Info; Fill-Overview $script:Info; Update-OverviewScanUI
+    if (-not $fresh) { $u.HealthSub.Text = (L 'The check did not finish within 150 seconds - the results shown are from the last finished check. Create a support zip if this repeats.'); $u.HealthSub.Visibility = 'Visible' }
     if ($script:AfterCheck) { $a = $script:AfterCheck; $script:AfterCheck = $null; & $a } }
   else { $u.CheckNow.Content = (LF 'Checking ... {0} s' @($secs)) }
 })
@@ -3511,7 +3516,7 @@ function Start-Check {
   if ($script:HealthPending) { return }
   $script:CheckHadFile = (Test-Path -LiteralPath $ChecksFile)
   $script:CheckStart = (Get-Date).AddSeconds(-2)
-  if (-not (Start-UserTask 'PSWloader Check')) { $u.HealthSub.Text = (L 'The check task is missing - run the PSWloader updater once.'); $script:AfterCheck = $null; return }
+  if (-not (Start-UserTask 'PSWloader Check')) { $u.HealthSub.Text = (L 'The check task is missing - run the PSWloader updater once.'); $u.HealthSub.Visibility = 'Visible'; $script:AfterCheck = $null; return }
   $u.CheckNow.IsEnabled = $false; $u.FixNow.IsEnabled = $false; $u.CheckNow.Content = (L 'Checking ...'); Set-HealthPending; $script:CheckTimer.Start()
 }
 $u.CheckNow.Add_Click({ Start-Check })
@@ -6735,7 +6740,7 @@ $script:BgTimer.Add_Tick({
       $script:Info = if ($res) { $res } else { Get-Info }
       if ($script:Cores) { $script:Info.Cores = $script:Cores }
       $cf0 = Get-Item -LiteralPath $ChecksFile -ErrorAction SilentlyContinue
-      if ($cf0) { $script:LastChecksTicks = $cf0.LastWriteTimeUtc.Ticks }
+      if ($cf0 -and $script:Info.Checks) { $script:LastChecksTicks = $cf0.LastWriteTimeUtc.Ticks }
       Show-Info
       # a fresh check in the background when the last one is older than an hour
       if (-not $cf0 -or $cf0.LastWriteTime -lt (Get-Date).AddHours(-1)) { Start-Check }

@@ -522,17 +522,27 @@ try {
       Remove-Item $marker -Force -ErrorAction SilentlyContinue
       Unregister-ScheduledTask -TaskName 'PSWloader Reboot Cover' -Confirm:$false -ErrorAction SilentlyContinue
       try {
-        $sc = @('C:\PSWloader\selfcheck\PSWSelfCheck.ps1', "$env:ProgramFiles\PSWloader\PSWSelfCheck.ps1") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-        if ($sc) { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $sc -ChecksOnly 2>&1 | Out-Null }
+        $chkTask = Get-ScheduledTask -TaskName 'PSWloader Check' -ErrorAction SilentlyContinue
+        if ($chkTask) {
+          if ([string]$chkTask.State -ne 'Running') { Start-ScheduledTask -TaskName 'PSWloader Check' -ErrorAction SilentlyContinue }
+        } else {
+          $sc = @("$env:ProgramFiles\PSWloader\PSWSelfCheck.ps1", 'C:\PSWloader\selfcheck\PSWSelfCheck.ps1') | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          if ($sc) { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $sc -ChecksOnly 2>&1 | Out-Null }
+        }
       } catch { }
-      L "reboot-cover: verification complete (stage=$stage desktop=$deskNow) -> marker removed + cover task unregistered + checks refreshed"
+      L "reboot-cover: verification complete (stage=$stage desktop=$deskNow) -> marker removed + cover task unregistered + checks triggered"
     } else {
       L "reboot-cover: waiting for desktop (stage=$stage reasons=$($reasons -join ','))"
     }
   } elseif ($violaStagedCount -gt 0) {
     try {
-      $sc = @('C:\PSWloader\selfcheck\PSWSelfCheck.ps1', "$env:ProgramFiles\PSWloader\PSWSelfCheck.ps1") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-      if ($sc) { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $sc -ChecksOnly 2>&1 | Out-Null }
+      $chkTask = Get-ScheduledTask -TaskName 'PSWloader Check' -ErrorAction SilentlyContinue
+      if ($chkTask) {
+        if ([string]$chkTask.State -ne 'Running') { Start-ScheduledTask -TaskName 'PSWloader Check' -ErrorAction SilentlyContinue }
+      } else {
+        $sc = @("$env:ProgramFiles\PSWloader\PSWSelfCheck.ps1", 'C:\PSWloader\selfcheck\PSWSelfCheck.ps1') | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+        if ($sc) { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $sc -ChecksOnly 2>&1 | Out-Null }
+      }
     } catch { }
     if ($vpStateNow -ne 1 -and -not (Test-Path $violaRebootFlag) -and $desk) {
       New-Item -ItemType Directory -Force 'C:\ProgramData\PSWloader' -ErrorAction SilentlyContinue | Out-Null

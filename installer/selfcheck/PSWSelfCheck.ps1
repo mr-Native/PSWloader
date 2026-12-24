@@ -7,6 +7,26 @@ Run as administrator (PSWSelfCheck.cmd does that).
 param([switch]$NoExplorer, [switch]$Gui, [string]$ProgressFile = '', [string]$Preview = '', [switch]$ChecksOnly, [string]$ResultFile = '', [switch]$SilentDiag, [string]$DiagTrigger = 'manual_selfcheck', [switch]$NoDiagUpload, [switch]$SkipDriveBench, [switch]$OneTimeDiag, [string]$DiagResultFile = '')
 if ($OneTimeDiag) { $SilentDiag = $true; $NoExplorer = $true; $DiagTrigger = 'one_time' }
 if ($SilentDiag) { $NoExplorer = $true }
+$script:DiagCollectLock = ''
+if ($SilentDiag -and -not $OneTimeDiag -and $DiagTrigger -eq 'health_check') {
+  try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = [System.Diagnostics.ProcessPriorityClass]::BelowNormal } catch { }
+  $lockDir = "$env:ProgramData\PSWloader\logs"
+  $lockPath = Join-Path $lockDir 'diag-collect.lock'
+  try {
+    New-Item -ItemType Directory -Force -Path $lockDir | Out-Null
+    if (Test-Path -LiteralPath $lockPath) {
+      $li = Get-Item -LiteralPath $lockPath -ErrorAction SilentlyContinue
+      if ($li -and ((Get-Date) - $li.LastWriteTime).TotalMinutes -lt 15) {
+        $lpid = 0; $rawPid = (Get-Content -LiteralPath $lockPath -Raw -ErrorAction SilentlyContinue)
+        if ($rawPid -and [int]::TryParse($rawPid.Trim(), [ref]$lpid) -and $lpid -gt 0 -and $lpid -ne $PID) {
+          if (Get-Process -Id $lpid -ErrorAction SilentlyContinue) { exit 0 }
+        }
+      }
+    }
+    Set-Content -LiteralPath $lockPath -Value "$PID" -Encoding ASCII -Force -ErrorAction SilentlyContinue
+    $script:DiagCollectLock = $lockPath
+  } catch { }
+}
 # v1.5: progress for the window - "<percent><TAB><text>" per line, "ZIP<TAB><path>" at the end
 function Prog([int]$Pct, [string]$Text) { if ($ProgressFile) { try { Add-Content -LiteralPath $ProgressFile -Value "$Pct`t$Text" -Encoding UTF8 } catch { } } }
 if ($ChecksOnly -and -not $ProgressFile) { $ProgressFile = "$env:ProgramData\PSWloader\dashboard\check-progress.txt" }   # v1.12: the Dashboard colours each check as soon as it is done
@@ -1292,30 +1312,78 @@ Step 'pswloader check' {
 }
 
 # v1.7 (PSWloader Dashboard): -ChecksOnly writes the results as JSON (default C:\ProgramData\PSWloader\dashboard\checks.json) immediately.
-# v1.16 (PSWloader v1.4): when Share anonymous diagnostics is active and prompted, -ChecksOnly then continues in the background (after
-# publishing checks.json so the Dashboard UI completes immediately) to package the anonymized logs + checks and transmit them encrypted.
-$script:DiagActiveForChecks = $false
+# v1.17 (PSWloader v1.4.1): write atomically via PID-unique temp file + retry, then detach background diagnostics collection into a
+# separate BelowNormal process so the "PSWloader Check" scheduled task exits 0 immediately (never locking manual "Check now" with 0x800710E0).
 if ($ChecksOnly) {
   $out = if ($ResultFile) { $ResultFile } else { "$env:ProgramData\PSWloader\dashboard\checks.json" }
   New-Item -ItemType Directory -Force -Path (Split-Path -Parent $out) | Out-Null
   $json = [ordered]@{ schema = 1; time = (Get-Date).ToString('s'); restartPending = [bool]$script:RestartPending; console = $script:Console
     checks = @($Checks | ForEach-Object { [ordered]@{ state = $_.State; name = $_.Name; detail = $_.Detail; fix = $_.Fix } })
     drives = @($script:DriveCheck | ForEach-Object { [ordered]@{ drive = $_.drive; model = $_.model; bus = $_.bus; readMBs = $_.readMBs; writeMBs = $_.writeMBs; verified = $_.verified; contended = [bool]$_.contended; result = $_.result } }) } | ConvertTo-Json -Depth 5
-  Set-Content -LiteralPath "$out.tmp" -Value $json -Encoding UTF8; Move-Item -LiteralPath "$out.tmp" -Destination $out -Force
+  $tmpOut = "$out.$PID.tmp"
+  try {
+    Set-Content -LiteralPath $tmpOut -Value $json -Encoding UTF8 -ErrorAction Stop
+    $moved = $false
+    for ($mi = 0; $mi -lt 8 -and -not $moved; $mi++) {
+      try {
+        Move-Item -LiteralPath $tmpOut -Destination $out -Force -ErrorAction Stop
+        $moved = $true
+      } catch {
+        try {
+          [IO.File]::Copy($tmpOut, $out, $true)
+          Remove-Item -LiteralPath $tmpOut -Force -ErrorAction SilentlyContinue
+          $moved = $true
+        } catch { Start-Sleep -Milliseconds 150 }
+      }
+    }
+    if (-not $moved) { Remove-Item -LiteralPath $tmpOut -Force -ErrorAction SilentlyContinue }
+  } catch {
+    try { Set-Content -LiteralPath $out -Value $json -Encoding UTF8 -ErrorAction SilentlyContinue } catch { }
+    Remove-Item -LiteralPath $tmpOut -Force -ErrorAction SilentlyContinue
+  }
+  $diagActive = $false
   if (-not $NoDiagUpload) {
     $dp = Get-ItemProperty 'HKLM:\SOFTWARE\PSWloader' -ErrorAction SilentlyContinue
     if ($dp -and [int]$dp.DiagnosticsPrompted -eq 1 -and ($null -eq $dp.ShareDiagnostics -or [int]$dp.ShareDiagnostics -ne 0)) {
-      $script:DiagActiveForChecks = $true
+      $diagActive = $true
     }
   }
-  if (-not $script:DiagActiveForChecks) {
-    Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue
-    exit 0
+  if ($diagActive) {
+    $lockPath = "$env:ProgramData\PSWloader\logs\diag-collect.lock"
+    $diagBusy = $false
+    try {
+      if (Test-Path -LiteralPath $lockPath) {
+        $li = Get-Item -LiteralPath $lockPath -ErrorAction SilentlyContinue
+        if ($li -and ((Get-Date) - $li.LastWriteTime).TotalMinutes -lt 15) {
+          $lpid = 0; $rawPid = (Get-Content -LiteralPath $lockPath -Raw -ErrorAction SilentlyContinue)
+          if ($rawPid -and [int]::TryParse($rawPid.Trim(), [ref]$lpid) -and $lpid -gt 0 -and (Get-Process -Id $lpid -ErrorAction SilentlyContinue)) {
+            $diagBusy = $true
+          }
+        }
+      }
+    } catch { }
+    if (-not $diagBusy) {
+      $selfScript = if ($PSCommandPath -and (Test-Path -LiteralPath $PSCommandPath)) { $PSCommandPath } else {
+        @("$env:ProgramFiles\PSWloader\PSWSelfCheck.ps1", 'C:\PSWloader\selfcheck\PSWSelfCheck.ps1') | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+      }
+      if ($selfScript) {
+        $psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+        $cmdLine = "`"$psExe`" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$selfScript`" -SilentDiag -SkipDriveBench -DiagTrigger health_check"
+        $spawned = $false
+        try {
+          $wmiRet = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmdLine } -ErrorAction Stop
+          if ($wmiRet -and [int]$wmiRet.ReturnValue -eq 0) { $spawned = $true }
+        } catch { }
+        if (-not $spawned) {
+          try {
+            Start-Process -FilePath $psExe -WindowStyle Hidden -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$selfScript`"", '-SilentDiag', '-SkipDriveBench', '-DiagTrigger', 'health_check') | Out-Null
+          } catch { }
+        }
+      }
+    }
   }
-  $ProgressFile = ''
-  $NoExplorer = $true
-  $DiagTrigger = 'health_check'
-  try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = [System.Diagnostics.ProcessPriorityClass]::BelowNormal } catch { }
+  Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue
+  exit 0
 }
 
 Prog 5 'Collecting system information'
@@ -2251,4 +2319,5 @@ if (-not $NoDiagUpload) {
 } elseif ($isTempDiag) {
   Remove-Item -LiteralPath $Zip -Force -ErrorAction SilentlyContinue
 }
+if ($script:DiagCollectLock) { Remove-Item -LiteralPath $script:DiagCollectLock -Force -ErrorAction SilentlyContinue }
 if (-not $NoExplorer -and -not $isTempDiag) { Start-Process explorer.exe "/select,`"$Zip`"" }

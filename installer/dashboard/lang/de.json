@@ -128,7 +128,7 @@
   "Troubleshooting not available": "Problembehandlung nicht verfügbar",
   "Troubleshooting: starting ...": "Problembehandlung: wird gestartet ...",
   "The check task is missing - run the PSWloader updater once.": "Die Prüfaufgabe fehlt – führe den PSWloader-Updater einmal aus.",
-  "The check did not finish within 90 seconds - the results shown are from the last finished check. Create a support zip if this repeats.": "Die Prüfung wurde nicht innerhalb von 90 Sekunden abgeschlossen – es werden die Ergebnisse der letzten Prüfung angezeigt. Erstelle eine Support-ZIP, falls dies wiederholt auftritt.",
+  "The check did not finish within 150 seconds - the results shown are from the last finished check. Create a support zip if this repeats.": "Die Prüfung wurde nicht innerhalb von 150 Sekunden abgeschlossen – es werden die Ergebnisse der letzten Prüfung angezeigt. Erstelle eine Support-ZIP, falls dies wiederholt auftritt.",
   "Open the PSWloader Dashboard in front when you sign in. Closing it keeps it running in the notification area, where it keeps checking PSWloader and notifies you of problems.": "Öffnet das PSWloader Dashboard beim Anmelden im Vordergrund. Beim Schließen läuft es im Infobereich weiter, überwacht PSWloader und meldet Probleme.",
   "Later": "Später",
   "Restart not available": "Neustart nicht verfügbar",

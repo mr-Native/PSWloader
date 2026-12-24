@@ -128,7 +128,7 @@
   "Troubleshooting not available": "故障排查不可用",
   "Troubleshooting: starting ...": "故障排查：正在启动 ...",
   "The check task is missing - run the PSWloader updater once.": "缺少检查任务，请运行一次 PSWloader 更新程序。",
-  "The check did not finish within 90 seconds - the results shown are from the last finished check. Create a support zip if this repeats.": "检查未在 90 秒内完成，当前显示上次检查的结果。如果频繁出现，请创建支持压缩包。",
+  "The check did not finish within 150 seconds - the results shown are from the last finished check. Create a support zip if this repeats.": "检查未在 150 秒内完成，当前显示上次检查的结果。如果频繁出现，请创建支持压缩包。",
   "Open the PSWloader Dashboard in front when you sign in. Closing it keeps it running in the notification area, where it keeps checking PSWloader and notifies you of problems.": "登录 Windows 时自动打开 PSWloader 控制面板。关闭窗口后会在系统托盘继续运行，持续监测状态并提醒异常。",
   "Later": "稍后",
   "Restart not available": "无法重启",
