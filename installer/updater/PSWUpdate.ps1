@@ -1204,6 +1204,55 @@ namespace PswMftReg {
             LogOk "GPU: AMD Adrenalin identity set ($amdVer / $amdRelVer)"
         }
     } catch { }
+    # v1.4.1: Ensure Khronos Vulkan Runtime loader (System32 + SysWOW64 vulkan-1.dll >= 1.4.363.0) for native Vulkan 1.3/1.4 & OpenGL/Zink apps
+    try {
+        $vkrtExe = Join-Path $PayloadDir 'redist\VulkanRT-X64-1.4.363.0-Installer.exe'
+        if (Test-Path -LiteralPath $vkrtExe) {
+            if (Test-Path -LiteralPath 'C:\PSWSetup\payload') {
+                New-Item -ItemType Directory -Force -Path 'C:\PSWSetup\payload\redist' -ErrorAction SilentlyContinue | Out-Null
+                Copy-Item -LiteralPath $vkrtExe -Destination 'C:\PSWSetup\payload\redist\VulkanRT-X64-1.4.363.0-Installer.exe' -Force -ErrorAction SilentlyContinue
+            }
+            $vkWant = [version]'1.4.363.0'
+            $getVkVer = {
+                param([string]$p)
+                if (-not (Test-Path -LiteralPath $p)) { return $null }
+                try {
+                    $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($p)
+                    if ($vi.FileMajorPart -gt 0 -or $vi.FileMinorPart -gt 0) {
+                        return [version]("{0}.{1}.{2}.{3}" -f $vi.FileMajorPart, $vi.FileMinorPart, $vi.FileBuildPart, $vi.FilePrivatePart)
+                    }
+                } catch { }
+                $null
+            }
+            $vk64V = & $getVkVer "$env:SystemRoot\System32\vulkan-1.dll"
+            $vk32V = & $getVkVer "$env:SystemRoot\SysWOW64\vulkan-1.dll"
+            if ($vk64V -and $vk64V -ge $vkWant -and $vk32V -and $vk32V -ge $vkWant) {
+                LogOk "GPU: Vulkan Runtime loader up to date (x64=$vk64V, x86=$vk32V)"
+            } else {
+                Unblock-File -LiteralPath $vkrtExe -ErrorAction SilentlyContinue
+                $vkSig = Get-AuthenticodeSignature -LiteralPath $vkrtExe -ErrorAction SilentlyContinue
+                if ($vkSig -and $vkSig.Status -eq 'Valid' -and $vkSig.SignerCertificate.Subject -match 'LunarG') {
+                    $psi = New-Object System.Diagnostics.ProcessStartInfo $vkrtExe, '/S'
+                    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+                    $pr = [System.Diagnostics.Process]::Start($psi)
+                    if ($pr.WaitForExit(180000)) {
+                        $vk64After = & $getVkVer "$env:SystemRoot\System32\vulkan-1.dll"
+                        $vk32After = & $getVkVer "$env:SystemRoot\SysWOW64\vulkan-1.dll"
+                        if ($vk64After -and $vk64After -ge $vkWant -and $vk32After -and $vk32After -ge $vkWant) {
+                            LogOk "GPU: installed Vulkan Runtime loader (x64=$vk64After, x86=$vk32After)"
+                        } else {
+                            LogWarn "GPU: VulkanRT exit $($pr.ExitCode) (x64=$vk64After, x86=$vk32After)"
+                        }
+                    } else {
+                        & taskkill.exe /PID $pr.Id /T /F 2>&1 | Out-Null
+                        LogWarn 'GPU: VulkanRT installer timed out after 3 minutes'
+                    }
+                } else {
+                    LogWarn 'GPU: VulkanRT Authenticode signature check failed - skipped'
+                }
+            }
+        }
+    } catch { LogWarn "GPU: Vulkan Runtime loader step failed: $_" }
     if (-not (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\USB')) { New-Item -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\USB' -Force | Out-Null }
     New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\USB' -Name 'DisableSelectiveSuspend' -Value 1 -PropertyType DWord -Force | Out-Null
     try {

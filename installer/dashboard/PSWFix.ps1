@@ -2091,6 +2091,34 @@ function Fix-GpuStack {
     if ($pcvrRes -and $pcvrRes.action) { $acts.Add($pcvrRes.action) }
   }
 
+  # 6. Ensure Khronos Vulkan Runtime loader (System32 + SysWOW64 vulkan-1.dll >= 1.4.363.0)
+  try {
+    $vkWant = [version]'1.4.363.0'
+    $vkNeed = $false
+    foreach ($vp in @("$env:SystemRoot\System32\vulkan-1.dll", "$env:SystemRoot\SysWOW64\vulkan-1.dll")) {
+      if (-not (Test-Path -LiteralPath $vp)) { $vkNeed = $true; break }
+      $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($vp)
+      if ([version]("{0}.{1}.{2}.{3}" -f $vi.FileMajorPart, $vi.FileMinorPart, $vi.FileBuildPart, $vi.FilePrivatePart) -lt $vkWant) { $vkNeed = $true; break }
+    }
+    if ($vkNeed) {
+      $vkSrc = $null
+      foreach ($cand in (@(Get-PswPayloadRoots | ForEach-Object { Join-Path $_ 'redist\VulkanRT-X64-1.4.363.0-Installer.exe' }) + @('C:\PSWSetup\payload\redist\VulkanRT-X64-1.4.363.0-Installer.exe', 'C:\ProgramData\PSWloader\vcredist\VulkanRT-X64-1.4.363.0-Installer.exe'))) {
+        if ($cand -and (Test-Path -LiteralPath $cand)) { $vkSrc = $cand; break }
+      }
+      if ($vkSrc) {
+        $causes.Add('Vulkan Runtime loader (vulkan-1.dll) was missing or outdated')
+        $vkSig = Get-AuthenticodeSignature -LiteralPath $vkSrc -ErrorAction SilentlyContinue
+        if ($vkSig -and $vkSig.Status -eq 'Valid' -and $vkSig.SignerCertificate.Subject -match 'LunarG') {
+          $psi = New-Object System.Diagnostics.ProcessStartInfo $vkSrc, '/S'
+          $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+          $pr = [System.Diagnostics.Process]::Start($psi)
+          if ($pr.WaitForExit(180000)) { $acts.Add('installed Khronos Vulkan Runtime 1.4.363.0 loader (x64+x86)') }
+          else { & taskkill.exe /PID $pr.Id /T /F 2>&1 | Out-Null; $acts.Add('VulkanRT installer timed out') }
+        }
+      }
+    }
+  } catch { }
+
   if (-not $acts.Count) { return New-FixResult 'graphics runtime, VBIOS, UMDs and TDR settings are intact' 'nothing needed' 'fixed' '' }
   New-FixResult ($causes -join '; ') ($acts -join '; ') $(if ($needRestart) { 'restart' } else { 'fixed' }) $(if ($needRestart) { $NextRestart } else { '' })
 }

@@ -817,50 +817,6 @@ $Comp.UsbMsi = @{ Default = $true; Phase = 2
     }
   }
 }
-# v0.7.0: network controllers behind the Sony proxy (bus 0x40) whose third-party driver needs interrupts (e.g. MediaTek Wi-Fi):
-# Windows only sees the shadow config there, so their MSI never reaches the real function. ps5nvmsi (0.9.0+) arms the real MSI
-# as a device LowerFilter, the same way as for the internal NVMe. Our own polling drivers (ps5gbe, ps5wifi) are left alone.
-function Get-ProxyNetInstanceKeys {
-  $out = @()
-  foreach ($dev in Get-ChildItem "$CS\Enum\PCI" -ErrorAction SilentlyContinue) {
-    foreach ($inst in Get-ChildItem $dev.PSPath -ErrorAction SilentlyContinue) {
-      $p = Get-ItemProperty $inst.PSPath -ErrorAction SilentlyContinue
-      if (-not $p -or ([string]$p.LocationInformation) -notmatch '\(64,\d+,\d+\)\s*$') { continue }
-      if ((@($p.CompatibleIDs) -join "`n") -notmatch '(?i)PCI\\CC_02') { continue }
-      if ([string]$p.Service -in @('ps5gbe', 'ps5wifi')) { continue }
-      $out += "$CS\Enum\PCI\$($dev.PSChildName)\$($inst.PSChildName)" } }
-  $out
-}
-$Comp.NetMsi = @{ Default = $true; Phase = 2
-  Detect = {
-    $inst = @(Get-ProxyNetInstanceKeys)
-    # 0.7.2: ps5nvmsi exactly once and no entry with a space (an update before 0.7.2 joined the list into one name)
-    [ordered]@{ Filter = ($inst.Count -eq 0) -or (@($inst | Where-Object { $v = [string[]](Get-RegValue $_ 'LowerFilters')
-                    @($v | Where-Object { $_ -ieq 'ps5nvmsi' }).Count -ne 1 -or @($v | Where-Object { $_ -match '\s' }).Count }).Count -eq 0)
-                MsiLimit1 = ($inst.Count -eq 0) -or (@($inst | Where-Object { (Get-RegValue "$_\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties" 'MessageNumberLimit') -ne 1 }).Count -eq 0)
-                DriverCurrent = ($inst.Count -eq 0) -or (Test-FileHashIs "$env:SystemRoot\System32\drivers\ps5nvmsi.sys" (Get-PayloadEntry 'drivers/ps5nvmsi/ps5nvmsi.sys').sha256) } }
-  Install = {
-    $inst = @(Get-ProxyNetInstanceKeys)
-    if ($inst.Count -eq 0) { Log '  no third-party network controller behind the proxy - nothing to do'; return }
-    if (Install-PayloadFile NetMsi 'drivers/ps5nvmsi/ps5nvmsi.sys' "$env:SystemRoot\System32\drivers\ps5nvmsi.sys") { $script:RebootNeeded = $true }
-    $sv = "$CS\Services\ps5nvmsi"
-    if (-not (Test-Path $sv)) {   # Windows on a USB drive without an internal NVMe: the Storage component did not create it
-      foreach ($kv in @(@('Type', 1, 'DWord'), @('Start', 3, 'DWord'), @('ErrorControl', 1, 'DWord'), @('ImagePath', 'System32\drivers\ps5nvmsi.sys', 'ExpandString'),
-                        @('DisplayName', 'ps5nvmsi', 'String'))) { Set-RegValue NetMsi $sv $kv[0] $kv[1] $kv[2] | Out-Null } }
-    foreach ($kv in @(@('MsiAddrTemplate', 0xFEE0000C, 'DWord'), @('MsiDataTemplate', 0x4900, 'DWord'), @('MsiDestKind', 2, 'DWord'))) {
-      if ($null -eq (Get-RegValue "$sv\Parameters" $kv[0])) { Set-RegValue NetMsi "$sv\Parameters" $kv[0] $kv[1] $kv[2] | Out-Null } }
-    foreach ($k in $inst) {
-      # 0.7.2: Get-RegValue returns the list as ONE object - @(...) | Where-Object kept it nested, -notcontains never matched, the
-      # filter was appended at every run and the nested list was joined with a space ("ps5nvmsi ps5nvmsi" = no such service,
-      # Wi-Fi code 10/CM_PROB_REGISTRY after the second update). Now flattened, split, duplicates out, ps5nvmsi once at the end.
-      $lf = @(@(Get-RegValue $k 'LowerFilters') | ForEach-Object { $_ } | ForEach-Object { "$_" -split '\s+' } | Where-Object { $_ })
-      $want = @(@($lf | Where-Object { $_ -ine 'ps5nvmsi' } | Select-Object -Unique) + 'ps5nvmsi')
-      if (($lf -join '|') -ne ($want -join '|')) { Set-RegValue NetMsi $k 'LowerFilters' ([string[]]$want) MultiString | Out-Null; $script:RebootNeeded = $true }
-      $msi = "$k\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties"
-      if (Set-RegValue NetMsi $msi 'MSISupported' 1 DWord) { $script:RebootNeeded = $true }
-      if (Set-RegValue NetMsi $msi 'MessageNumberLimit' 1 DWord) { $script:RebootNeeded = $true } }
-  }
-}
 $Comp.Storage = @{ Phase = 2
   # only when an NVMe sits in the internal M.2 slot (any vendor, PCI class 01/08/02 - e.g. SanDisk 15B7:5063, Samsung 144D:A80C); boot-start filters, MSI limit 1.
   # Skipped when the filters already came in as INF packages through Windows Setup (winpe-drivers\): never twice (GPT shift).
@@ -1359,30 +1315,55 @@ $Comp.Tasks = @{ Default = $true; Phase = 2   # one boot-confirm task instead of
       (New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries)
   }
 }
-$Comp.VCRedist = @{ Default = $true; Phase = 2   # v0.5.0: Microsoft Visual C++ 2015-2022 Redistributable x64 + x86, offline (payload\vcredist)
+function Get-VulkanLoaderVer([string]$Path) {
+  if (-not (Test-Path -LiteralPath $Path)) { return $null }
+  try {
+    $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($Path)
+    if ($vi.FileMajorPart -gt 0 -or $vi.FileMinorPart -gt 0) {
+      return [version]("{0}.{1}.{2}.{3}" -f $vi.FileMajorPart, $vi.FileMinorPart, $vi.FileBuildPart, $vi.FilePrivatePart)
+    }
+  } catch { }
+  $null
+}
+function Test-VulkanLoaderCurrent([version]$Want = [version]'1.4.363.0') {
+  $v64 = Get-VulkanLoaderVer "$env:SystemRoot\System32\vulkan-1.dll"
+  $v32 = Get-VulkanLoaderVer "$env:SystemRoot\SysWOW64\vulkan-1.dll"
+  ($v64 -and $v64 -ge $Want -and $v32 -and $v32 -ge $Want)
+}
+$Comp.VCRedist = @{ Default = $true; Phase = 2   # v0.5.0: Microsoft Visual C++ 2015-2022 Redistributable x64 + x86 + LunarG VulkanRT 1.4.363.0 loader, offline
   Detect = { $r = [ordered]@{}
     foreach ($a in 'x64', 'x86') {
       $e = Get-PayloadEntry "vcredist/VC_redist.$a.exe"; $want = if ($e -and $e.version) { [version]$e.version } else { [version]'14.0' }
       $k = if ($a -eq 'x86') { 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\VisualStudio\14.0\VC\Runtimes\x86' } else { 'HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64' }
       $have = $null; try { $have = [version]("$(Get-RegValue $k 'Version')".TrimStart('v')) } catch { }
       $r[$a] = ((Get-RegValue $k 'Installed') -eq 1) -and $have -and $have -ge $want }
+    $vkE = Get-PayloadEntry 'redist/VulkanRT-X64-1.4.363.0-Installer.exe'
+    if ($vkE) {
+      $vkWant = if ($vkE.version) { [version]$vkE.version } else { [version]'1.4.363.0' }
+      $r['vulkanrt'] = (Test-VulkanLoaderCurrent $vkWant)
+    }
     # v0.5.13: a pending install by task PSW-VCRedist (after the first sign-in) counts as done
-    if ([bool](Get-ScheduledTask -TaskName 'PSW-VCRedist' -ErrorAction SilentlyContinue)) { $r['x64'] = $true; $r['x86'] = $true }
+    if ([bool](Get-ScheduledTask -TaskName 'PSW-VCRedist' -ErrorAction SilentlyContinue)) { $r['x64'] = $true; $r['x86'] = $true; if ($r.Contains('vulkanrt')) { $r['vulkanrt'] = $true } }
     $r }
   Install = {
+    $vkEntry = Get-PayloadEntry 'redist/VulkanRT-X64-1.4.363.0-Installer.exe'
+    $vkWant = if ($vkEntry -and $vkEntry.version) { [version]$vkEntry.version } else { [version]'1.4.363.0' }
     if ($FromSetupComplete) {
       # v0.5.13 (with v0.5.12 the console still sat on "Just a moment..." too long): before the first sign-in no
       # installer runs at all. The redistributables go to C:\ProgramData\PSWloader\vcredist and task PSW-VCRedist (SYSTEM, at
-      # sign-in + 1 minute) installs them in the background, each at most 10 minutes, and removes itself when both are in.
+      # sign-in + 1 minute) installs them in the background, each at most 10 minutes, and removes itself when all are in.
       # The DLLs the GPU user-mode driver needs are copied now (Install-VcRuntimeDlls), so the desktop does not wait for it.
       $dir = "$Data\vcredist"
-      if ($PSCmdlet.ShouldProcess($dir, 'stage VC_redist for task PSW-VCRedist')) {
+      if ($PSCmdlet.ShouldProcess($dir, 'stage VC_redist & VulkanRT for task PSW-VCRedist')) {
         New-Item -ItemType Directory -Force $dir | Out-Null
         foreach ($a in 'x64', 'x86') {
           if ((& $Comp.VCRedist.Detect)[$a]) { continue }
           Copy-Item -LiteralPath (Test-PayloadFile (Get-PayloadEntry "vcredist/VC_redist.$a.exe")) -Destination "$dir\VC_redist.$a.exe" -Force }
+        if ($vkEntry -and -not (Test-VulkanLoaderCurrent $vkWant)) {
+          Copy-Item -LiteralPath (Test-PayloadFile $vkEntry) -Destination "$dir\VulkanRT-X64-1.4.363.0-Installer.exe" -Force
+        }
         Set-Content -LiteralPath "$dir\psw-vcredist.ps1" -Encoding ASCII -Value @'
-# psw-vcredist.ps1 (PSWSetup 0.5.13) - task PSW-VCRedist: installs the Visual C++ runtime after the first sign-in
+# psw-vcredist.ps1 (PSWSetup 0.5.14) - task PSW-VCRedist: installs Visual C++ & VulkanRT 1.4.363.0 after the first sign-in
 $ErrorActionPreference = 'Continue'
 $d = Split-Path -Parent $MyInvocation.MyCommand.Path
 $log = 'C:\ProgramData\PSWloader\logs\vcredist.log'
@@ -1398,13 +1379,39 @@ foreach ($a in 'x64', 'x86') {
   L "VC_redist.$a.exe exit $($p.ExitCode)"
   if (@(0, 1638, 3010) -contains $p.ExitCode) { Remove-Item $f -Force -ErrorAction SilentlyContinue } else { $ok = $false }
 }
+$vkf = Join-Path $d 'VulkanRT-X64-1.4.363.0-Installer.exe'
+if (Test-Path -LiteralPath $vkf) {
+  $want = [version]'1.4.363.0'
+  $vkOk = {
+    $okAll = $true
+    foreach ($rp in @("$env:SystemRoot\System32\vulkan-1.dll", "$env:SystemRoot\SysWOW64\vulkan-1.dll")) {
+      if (-not (Test-Path -LiteralPath $rp)) { $okAll = $false; break }
+      try { $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($rp); if ([version]("{0}.{1}.{2}.{3}" -f $vi.FileMajorPart, $vi.FileMinorPart, $vi.FileBuildPart, $vi.FilePrivatePart) -lt $want) { $okAll = $false; break } } catch { $okAll = $false; break }
+    }
+    $okAll
+  }
+  if (& $vkOk) {
+    Remove-Item -LiteralPath $vkf -Force -ErrorAction SilentlyContinue
+    L 'VulkanRT already >= 1.4.363.0 - skipped'
+  } else {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo $vkf, '/S'
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    $p = [System.Diagnostics.Process]::Start($psi)
+    if (-not $p.WaitForExit(300000)) { & taskkill.exe /PID $p.Id /T /F | Out-Null; L 'VulkanRT did not finish in 5 minutes - stopped'; $ok = $false }
+    else {
+      L "VulkanRT exit $($p.ExitCode)"
+      if (& $vkOk) { Remove-Item -LiteralPath $vkf -Force -ErrorAction SilentlyContinue; L 'VulkanRT 1.4.363.0 verified (x64+x86)' }
+      else { L 'VulkanRT did not install both x64+x86 loaders yet'; $ok = $false }
+    }
+  }
+}
 if ($ok) { Unregister-ScheduledTask -TaskName 'PSW-VCRedist' -Confirm:$false -ErrorAction SilentlyContinue; L 'done - task PSW-VCRedist removed' }
 '@
       }
       $t = New-ScheduledTaskTrigger -AtLogOn; $t.Delay = 'PT1M'
       Register-Task VCRedist 'PSW-VCRedist' (New-ScheduledTaskAction -Execute "$PSHOME\powershell.exe" -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$dir\psw-vcredist.ps1`"") $t `
         (New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries)
-      Log "  VC_redist deferred: task PSW-VCRedist installs it after the first sign-in (log $Data\logs\vcredist.log)"
+      Log "  VC_redist & VulkanRT deferred: task PSW-VCRedist installs them after the first sign-in (log $Data\logs\vcredist.log)"
       Install-VcRuntimeDlls
       return
     }
@@ -1432,6 +1439,29 @@ if ($ok) { Unregister-ScheduledTask -TaskName 'PSW-VCRedist' -Confirm:$false -Er
         Log "  VC_redist.$a.exe exit $($pr.ExitCode)"
         if ($pr.ExitCode -eq 3010) { $script:RebootNeeded = $true }
         elseif ($pr.ExitCode -ne 0 -and $pr.ExitCode -ne 1638) { LogWarn "VC_redist.$a.exe exit $($pr.ExitCode)" } } }
+    if ($vkEntry -and -not (Test-VulkanLoaderCurrent $vkWant)) {
+      $vkf = Test-PayloadFile $vkEntry
+      if ($PSCmdlet.ShouldProcess('VulkanRT-X64-1.4.363.0-Installer.exe', 'install /S')) {
+        Unblock-File -LiteralPath $vkf -ErrorAction SilentlyContinue
+        $vkSig = Get-AuthenticodeSignature -LiteralPath $vkf -ErrorAction SilentlyContinue
+        if ($vkSig -and $vkSig.Status -eq 'Valid' -and $vkSig.SignerCertificate.Subject -match 'LunarG') {
+          $psi = New-Object System.Diagnostics.ProcessStartInfo $vkf, '/S'
+          $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+          $pr = [System.Diagnostics.Process]::Start($psi)
+          Log "  VulkanRT 1.4.363.0 started (pid $($pr.Id)), waiting at most 3 minutes"
+          if (-not $pr.WaitForExit(180000)) {
+            & taskkill.exe /PID $pr.Id /T /F 2>&1 | Out-Null
+            LogWarn 'VulkanRT did not finish in 3 minutes - ended'
+          } else {
+            $v64 = Get-VulkanLoaderVer "$env:SystemRoot\System32\vulkan-1.dll"
+            $v32 = Get-VulkanLoaderVer "$env:SystemRoot\SysWOW64\vulkan-1.dll"
+            Log "  VulkanRT exit $($pr.ExitCode) (x64=$v64 x86=$v32)"
+          }
+        } else {
+          LogWarn 'VulkanRT signature check failed - skipped'
+        }
+      }
+    }
     # v0.5.9: the GPU user-mode driver (desktop\bc250d3d_router.dll, amdgpu_wddm_radv.dll, bc250d3d_zink.dll) needs msvcp140,
     # vcruntime140 and vcruntime140_1. Without them DWM cannot create its D3D device (0x889800B2 MILERR_AMD_DEVICE_CREATION_FAILURE)
     # and the screen stays black after the GPU driver - the case whenever VC_redist hangs and is ended above. The three x64 DLLs

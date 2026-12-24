@@ -832,10 +832,27 @@ Step 'pswloader check' {
       $gfxIssues.Add('AMD Adrenalin version registry entry missing (needed by 3DMark / launchers)')
       if ($gfxSev -lt 1) { $gfxSev = 1 }
     }
+    $vk64Ver = $null; $vk32Ver = $null
+    try {
+      $vk64P = "$env:SystemRoot\System32\vulkan-1.dll"
+      if (Test-Path -LiteralPath $vk64P) { $vi64 = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($vk64P); $vk64Ver = [version]("{0}.{1}.{2}.{3}" -f $vi64.FileMajorPart, $vi64.FileMinorPart, $vi64.FileBuildPart, $vi64.FilePrivatePart) }
+      $vk32P = "$env:SystemRoot\SysWOW64\vulkan-1.dll"
+      if (Test-Path -LiteralPath $vk32P) { $vi32 = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($vk32P); $vk32Ver = [version]("{0}.{1}.{2}.{3}" -f $vi32.FileMajorPart, $vi32.FileMinorPart, $vi32.FileBuildPart, $vi32.FilePrivatePart) }
+    } catch { }
+    if (-not $vk64Ver) {
+      $gfxIssues.Add('Vulkan Runtime loader (System32\vulkan-1.dll) is missing - native Vulkan 1.3/1.4 and OpenGL apps need VulkanRT 1.4')
+      if ($gfxSev -lt 1) { $gfxSev = 1 }
+    } elseif ($vk64Ver -lt [version]'1.3.0.0') {
+      $gfxIssues.Add("Vulkan Runtime loader (System32\vulkan-1.dll $vk64Ver) is older than Vulkan 1.3")
+      if ($gfxSev -lt 1) { $gfxSev = 1 }
+    } elseif (-not $vk32Ver -or $vk32Ver -lt [version]'1.3.0.0') {
+      $gfxIssues.Add("32-bit Vulkan Runtime loader (SysWOW64\vulkan-1.dll) is missing or older than Vulkan 1.3")
+      if ($gfxSev -lt 1) { $gfxSev = 1 }
+    }
     if ($gfxSev -gt 0) {
       Chk $gfxSev 'Graphics runtime' (($gfxIssues -join '; ') + '. Run Troubleshoot to repair.') 'gpustack'
     } else {
-      Chk 0 'Graphics runtime' "VBIOS, D3D11/D3D12/Vulkan UMDs, TDR ($([int]$tdrKey.TdrDelay) s) and Adrenalin $amdCnVer verified."
+      Chk 0 'Graphics runtime' "VBIOS, D3D11/D3D12/Vulkan UMDs, VulkanRT $vk64Ver, TDR ($([int]$tdrKey.TdrDelay) s) and Adrenalin $amdCnVer verified."
     }
   } catch { }
   # #109: detect Display Rescue / Safe Display mode (EnableHotplugModeSet=0 or ps5pwr HotplugMode=0) locking Windows to 1080p60
