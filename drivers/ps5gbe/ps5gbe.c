@@ -25,6 +25,7 @@
  */
 #include <ndis.h>
 #include "ps5gbe-vlan.h"
+#include "../common/ps5-salina-spcie.h"
 
 #define PS5GBE_TAG 'ebg5'
 #define PS5GBE_VERSION 0x00010000
@@ -442,68 +443,19 @@ static __forceinline ULONG g2r(PADAPTER a, ULONG o) { return READ_REGISTER_ULONG
 static __forceinline void g2w(PADAPTER a, ULONG o, ULONG v) { WRITE_REGISTER_ULONG((volatile ULONG *)(a->glue2 + o), v); }
 static __forceinline ULONG g4r(PADAPTER a, ULONG o) { return READ_REGISTER_ULONG((volatile ULONG *)(a->glue + o)); }
 static __forceinline void g4w(PADAPTER a, ULONG o, ULONG v) { WRITE_REGISTER_ULONG((volatile ULONG *)(a->glue + o), v); }
-static void spcie_init_dev(PADAPTER a, int ip)
-{
-    static const ULONG o0[5] = {0x142020, 0x143820, 0x144820, 0x144020, 0x42420};
-    static const ULONG o1[5] = {0x142028, 0x143828, 0x144828, 0x144028, 0x42428};
-    static const ULONG o2[5] = {0x180020, 0x18002c, 0x180030, 0x180024, 0x7010};
-    ULONG (*br)(PADAPTER, ULONG) = ip == 4 ? g4r : g2r;
-    void (*bw)(PADAPTER, ULONG, ULONG) = ip == 4 ? g4w : g2w;
-    bw(a, o0[ip], br(a, o0[ip]) | 0x10);
-    for (int i = 0; i < 10000; i++) {
-        if (!(br(a, o1[ip]) & 0xf0)) break;
-        KeStallExecutionProcessor(10);
-    }
-    bw(a, o0[ip], br(a, o0[ip]) | 0x1);
-    if (ip == 4) {
-        g4w(a, o2[ip], 1);
-        g4w(a, 0x74b4, 3);
-    } else {
-        g2w(a, o2[ip], 3);
-        switch (ip) {
-        case 0: g4w(a, 0x74c8, 1); g4w(a, 0x7c28, 0x1f); break;
-        case 1: g4w(a, 0x74c4, 3); g4w(a, 0x7c14, 7); break;
-        case 2: g4w(a, 0x7498, 3); g4w(a, 0x7c18, 7); break;
-        case 3: g4w(a, 0x74cc, (a->chip & 0xff0000) == 0x110000 ? 7 : 1); g4w(a, 0x7c1c, 0xf); break;
-        }
-    }
-    bw(a, o0[ip], br(a, o0[ip]) & ~0x11u);
-    if (ip == 4) {
-        g4w(a, o2[ip], 0);
-    } else if (ip == 0) {
-        g2w(a, o2[ip], 0);
-        g4w(a, 0x7c28, g4r(a, 0x7c28) & ~8u);
-        g4w(a, 0x7c28, g4r(a, 0x7c28) & ~1u);
-        g2w(a, o2[ip], 1);
-        g2w(a, o2[ip], 0);
-        g4w(a, 0x7c28, g4r(a, 0x7c28) | 8);
-        g4w(a, 0x7c28, g4r(a, 0x7c28) | 1);
-        KeStallExecutionProcessor(680);
-    }
-}
-/* v1.0.8: once per boot only. A live driver update (v3.23, pnputil /install) re-ran the
- * glue init while the Salina fabric was in use and the system froze. */
+/* v1.0.15: hardware-idempotent Salina glue init shared with ps5pwr and ps5nvmsi.
+ * If ps5pwr/ps5nvmsi or a previous warm boot already initialized Salina in hardware,
+ * skip the global fabric quiesce (0x22004=1) and IP resets so late ps5gbe startup never
+ * disrupts already-running MediaTek/IW620 Wi-Fi or Salina Bluetooth. */
 static LONG g_spcie_done;
 static BOOLEAN spcie_init(PADAPTER a)
 {
-    int i;
     if (g_spcie_done) { OK(16); return TRUE; }
     if (!a->glue || !a->glue2) return FALSE;
-    g4w(a, 0x22004, 1);
-    for (i = 0; i < 100000 && (g4r(a, 0x22000) & 7) != 4; i++) KeStallExecutionProcessor(10);
-    if (i == 100000) return FALSE;
     OK(14);
-    spcie_init_dev(a, 0);
-    if ((a->chip & 0xff0000) == 0x110000) spcie_init_dev(a, 1);
-    spcie_init_dev(a, 2);
-    spcie_init_dev(a, 3);
-    spcie_init_dev(a, 4);
+    int r = ps5_spcie_ensure_init(a->glue2, a->glue, NULL);
+    if (r < 0) return FALSE;
     OK(15);
-    g2w(a, 0x18004c, 1);
-    g4w(a, 0x7c08, 1);
-    g2w(a, 0x18004c, 0);
-    g4w(a, 0x22004, 0);
-    for (i = 0; i < 100000 && (g4r(a, 0x22000) & 4); i++) KeStallExecutionProcessor(10);
     OK(16);
     InterlockedExchange(&g_spcie_done, 1);
     return TRUE;

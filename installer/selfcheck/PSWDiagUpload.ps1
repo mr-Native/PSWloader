@@ -10,7 +10,7 @@ PSWDiagUpload.ps1 v1.0 (PSWloader v1.4) - End-to-End Encrypted Anonymous Diagnos
 #>
 param(
   [string]$ZipPath = '',
-  [ValidateSet('periodic', 'manual_selfcheck', 'health_check', 'install', 'update', 'heartbeat', 'one_time')]
+  [ValidateSet('periodic', 'manual_selfcheck', 'health_check', 'install', 'update', 'heartbeat', 'one_time', 'remote_pull')]
   [string]$Trigger = 'manual_selfcheck',
   [switch]$DeleteZipAfter,
   [switch]$InitIdOnly,
@@ -722,6 +722,7 @@ function Collect-PswHeartbeatSnapshot([string]$DeviceId) {
       ($b -in [uint64]'0x3002020101000400', [uint64]'0x3002020101000500') { "B-Eiger/Denali $mem"; break }
       ($b -in [uint64]'0x3002030101000400', [uint64]'0x3002030101000500') { "C-Eiger/Denali $mem"; break }
       ($b -in [uint64]'0x3002040101000400', [uint64]'0x3002040101000500') { "D-Eiger/Denali $mem"; break }
+      ($b -in [uint64]'0x3002050101000400', [uint64]'0x3002050101000500') { "E-Eiger/Denali $mem"; break }
       default { 'unknown board' }
     }
   }
@@ -947,6 +948,24 @@ function Collect-PswHeartbeatSnapshot([string]$DeviceId) {
 # --- Entry execution ---
 if ($OneTime) { $Trigger = 'one_time' }
 $allowCand = (-not $InitIdOnly)
+$diagLockFs = $null
+if (-not $PeriodicRun) {
+  try {
+    New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
+    $lockPath = Join-Path $DataDir 'diag-upload.lock'
+    $lockDeadline = (Get-Date).AddSeconds(90)
+    while ($null -eq $diagLockFs) {
+      try {
+        $diagLockFs = [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+      } catch {
+        if ((Get-Date) -ge $lockDeadline) { break }
+        Start-Sleep -Milliseconds 250
+      }
+    }
+  } catch { }
+}
+$idInfo = $null
+try {
 $idInfo = Ensure-PswDiagIdentity -OverrideEnabled $SetEnabled -OverridePrompted $SetPrompted -AllowCandidate:$allowCand
 try {
   if ($InitIdOnly) {
@@ -961,6 +980,24 @@ try {
     $why = if (-not $idInfo.Enabled) { 'disabled_by_user' } else { 'awaiting_one_time_prompt' }
     Write-DiagLog "Upload skipped ($Trigger): $why"
     exit 0
+  }
+
+  # v1.4.1: Deduplicate concurrent/back-to-back uploads after acquiring cross-process lock
+  if (-not $PeriodicRun -and -not $Heartbeat -and -not $OneTime) {
+    $stDup = Read-JsonSafe $StatusJson
+    if ($stDup -and $stDup.lastSentUtc) {
+      try {
+        $secAgo = ((Get-Date).ToUniversalTime() - ([datetime]$stDup.lastSentUtc).ToUniversalTime()).TotalSeconds
+        if (($secAgo -ge 0 -and $secAgo -lt 30 -and [string]$stDup.lastTrigger -eq $Trigger) -or
+            ($Trigger -eq 'periodic' -and $secAgo -ge 0 -and $secAgo -lt 120)) {
+          if ($DeleteZipAfter -and $ZipPath -and (Test-Path -LiteralPath $ZipPath)) {
+            Remove-Item -LiteralPath $ZipPath -Force -ErrorAction SilentlyContinue
+          }
+          Write-DiagLog "Upload deduplicated ($Trigger): previous report ($($stDup.lastTrigger)) sent $([math]::Round($secAgo,1))s ago"
+          exit 0
+        }
+      } catch { }
+    }
   }
 
   if ($Heartbeat) {
@@ -1020,18 +1057,49 @@ try {
       Save-PswDiagConfirmedIdentity -DeviceId $idInfo.DeviceId -RawKeyBlob $idInfo.KeyBlob
       $nowIso = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
       $prevSt = Read-JsonSafe $StatusJson
+      $wantPull = $false
+      $pullId = ''
+      if ($resObj.pullPending -eq $true -and $resObj.pullId -and ([string]$resObj.pullId -cmatch '^[0-9a-fA-F]{8,32}$')) {
+        $pullId = [string]$resObj.pullId
+        $pullReqEpoch = 0L
+        try { if ($resObj.pullRequestedAt) { $pullReqEpoch = [int64]$resObj.pullRequestedAt } } catch { }
+        $skipPull = $false
+        if ($prevSt -and [string]$prevSt.lastFulfilledPullId -eq $pullId) { $skipPull = $true }
+        if (-not $skipPull -and $prevSt -and [string]$prevSt.lastPullStartedId -eq $pullId -and $prevSt.lastPullStartedUtc) {
+          try {
+            if (((Get-Date).ToUniversalTime() - ([datetime]$prevSt.lastPullStartedUtc).ToUniversalTime()).TotalMinutes -lt 20.0) { $skipPull = $true }
+          } catch { }
+        }
+        # Skip if auto-send already uploaded a fresh full report after this pull was requested (or within the last 10 min)
+        if (-not $skipPull -and $prevSt -and $prevSt.lastSentUtc) {
+          try {
+            $lastSentDt = ([datetime]$prevSt.lastSentUtc).ToUniversalTime()
+            $lastSentEpoch = [int64]([DateTimeOffset]$lastSentDt).ToUnixTimeSeconds()
+            if (($pullReqEpoch -gt 0 -and $lastSentEpoch -ge $pullReqEpoch) -or (((Get-Date).ToUniversalTime() - $lastSentDt).TotalMinutes -lt 10.0)) {
+              $skipPull = $true
+            }
+          } catch { }
+        }
+        if (-not $skipPull) { $wantPull = $true }
+      }
       Write-JsonAtomic $StatusJson ([ordered]@{
-        deviceId         = $idInfo.DeviceId
-        lastAttemptUtc   = $nowIso
-        lastSentUtc      = $(if ($prevSt -and $prevSt.lastSentUtc) { [string]$prevSt.lastSentUtc } else { '' })
-        lastPeriodicUtc  = $(if ($prevSt -and $prevSt.lastPeriodicUtc) { [string]$prevSt.lastPeriodicUtc } else { '' })
-        lastHeartbeatUtc = $nowIso
-        lastTrigger      = 'heartbeat'
-        lastSeverity     = [string]$resObj.severity
-        lastReportId     = $(if ($prevSt -and $prevSt.lastReportId) { [string]$prevSt.lastReportId } else { '' })
-        lastStatus       = 'sent'
+        deviceId            = $idInfo.DeviceId
+        lastAttemptUtc      = $nowIso
+        lastSentUtc         = $(if ($prevSt -and $prevSt.lastSentUtc) { [string]$prevSt.lastSentUtc } else { '' })
+        lastPeriodicUtc     = $(if ($prevSt -and $prevSt.lastPeriodicUtc) { [string]$prevSt.lastPeriodicUtc } else { '' })
+        lastHeartbeatUtc    = $nowIso
+        lastTrigger         = 'heartbeat'
+        lastSeverity        = [string]$resObj.severity
+        lastReportId        = $(if ($prevSt -and $prevSt.lastReportId) { [string]$prevSt.lastReportId } else { '' })
+        lastStatus          = 'sent'
+        lastPullStartedId   = $(if ($wantPull) { $pullId } elseif ($prevSt -and $prevSt.lastPullStartedId) { [string]$prevSt.lastPullStartedId } else { '' })
+        lastPullStartedUtc  = $(if ($wantPull) { $nowIso } elseif ($prevSt -and $prevSt.lastPullStartedUtc) { [string]$prevSt.lastPullStartedUtc } else { '' })
+        lastFulfilledPullId = $(if ($prevSt -and $prevSt.lastFulfilledPullId) { [string]$prevSt.lastFulfilledPullId } else { '' })
       })
-      Write-DiagLog "Heartbeat ok severity=$($resObj.severity) country=$($resObj.country) bytes=$($envelope.Length)"
+      Write-DiagLog "Heartbeat ok severity=$($resObj.severity) country=$($resObj.country) bytes=$($envelope.Length)$(if ($wantPull) { " pull=$pullId" } else { '' })"
+      if ($wantPull) {
+        $script:SpawnRemotePullId = $pullId
+      }
       exit 0
     } catch {
       Write-DiagLog "Heartbeat failed: $($_.Exception.Message)"
@@ -1169,15 +1237,18 @@ try {
     $lastPer = if ($Trigger -eq 'periodic') { $nowIso } elseif ($prevSt -and $prevSt.lastPeriodicUtc) { [string]$prevSt.lastPeriodicUtc } else { '' }
 
     Write-JsonAtomic $StatusJson ([ordered]@{
-      deviceId         = $idInfo.DeviceId
-      lastAttemptUtc   = $nowIso
-      lastSentUtc      = $nowIso
-      lastPeriodicUtc  = $lastPer
-      lastHeartbeatUtc = $(if ($prevSt -and $prevSt.lastHeartbeatUtc) { [string]$prevSt.lastHeartbeatUtc } else { '' })
-      lastTrigger      = $Trigger
-      lastSeverity     = [string]$resObj.severity
-      lastReportId     = [string]$resObj.reportId
-      lastStatus       = 'sent'
+      deviceId            = $idInfo.DeviceId
+      lastAttemptUtc      = $nowIso
+      lastSentUtc         = $nowIso
+      lastPeriodicUtc     = $lastPer
+      lastHeartbeatUtc    = $(if ($prevSt -and $prevSt.lastHeartbeatUtc) { [string]$prevSt.lastHeartbeatUtc } else { '' })
+      lastTrigger         = $Trigger
+      lastSeverity        = [string]$resObj.severity
+      lastReportId        = [string]$resObj.reportId
+      lastStatus          = 'sent'
+      lastPullStartedId   = $(if ($prevSt -and $prevSt.lastPullStartedId) { [string]$prevSt.lastPullStartedId } else { '' })
+      lastPullStartedUtc  = $(if ($prevSt -and $prevSt.lastPullStartedUtc) { [string]$prevSt.lastPullStartedUtc } else { '' })
+      lastFulfilledPullId = $(if ($prevSt -and $prevSt.lastPullStartedId) { [string]$prevSt.lastPullStartedId } elseif ($prevSt -and $prevSt.lastFulfilledPullId) { [string]$prevSt.lastFulfilledPullId } else { '' })
     })
     Write-OneTimeResult $ResultFile @{
       status    = 'sent'
@@ -1231,5 +1302,29 @@ try {
 } finally {
   if ($idInfo -and $idInfo.KeyBlob) {
     [Array]::Clear($idInfo.KeyBlob, 0, $idInfo.KeyBlob.Length)
+  }
+}
+} finally {
+  if ($diagLockFs) {
+    try { $diagLockFs.Close(); $diagLockFs.Dispose() } catch { }
+  }
+  if ($script:SpawnRemotePullId) {
+    try {
+      $scCandidates = @(
+        (Join-Path $PSScriptRoot 'PSWSelfCheck.ps1'),
+        "$env:ProgramFiles\PSWloader\PSWSelfCheck.ps1",
+        'C:\PSWloader\selfcheck\PSWSelfCheck.ps1'
+      )
+      $scPath = $scCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+      if ($scPath) {
+        Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -WindowStyle Hidden -ArgumentList @(
+          '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+          '-File', "`"$scPath`"", '-NoExplorer', '-SilentDiag', '-SkipDriveBench', '-DiagTrigger', 'remote_pull'
+        ) | Out-Null
+        Write-DiagLog "Spawned silent remote_pull health check (pullId=$($script:SpawnRemotePullId))"
+      }
+    } catch {
+      Write-DiagLog "Failed to spawn remote_pull: $($_.Exception.Message)"
+    }
   }
 }

@@ -11,8 +11,8 @@ Class       = System
 ClassGUID   = {4d36e97d-e325-11ce-bfc1-08002be10318}
 Provider    = %Mfg%
 CatalogFile = ps5pwr.cat
-; v1.4-PRE1: dynamic backup servo target/min per active fan profile + seamless warm-reentry fan table
-DriverVer   = 12/22/2026,1.36.22.0
+; v1.4.1: early hardware-idempotent Salina spcie_init() on 104D:9107 start (eliminates Wi-Fi/BT boot race)
+DriverVer   = 12/23/2026,1.36.23.0
 PnpLockdown = 1
 
 [Manufacturer]

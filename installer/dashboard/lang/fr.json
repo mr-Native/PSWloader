@@ -2,7 +2,7 @@
   "_meta": {
     "language": "Français",
     "code": "fr",
-    "version": "v1.4"
+    "version": "v1.4.1"
   },
   "Overview": "Aperçu",
   "Power & Fan": "Alimentation et ventilateur",
@@ -903,6 +903,7 @@
   "Pagefile active ({0} GB allocated).": "Fichier d'échange actif ({0} Go alloués).",
   "Pagefile is small ({0} MB allocated) - games using shared VRAM can run out of memory. Run Troubleshoot to expand.": "Le fichier d'échange est petit ({0} Mo alloués) - les jeux utilisant la VRAM partagée peuvent manquer de mémoire. Lancez Dépanner pour l'agrandir.",
   "Pagefile configured - activates after the next restart.": "Fichier d'échange configuré - sera actif après le prochain redémarrage.",
+  "Pagefile is configured, but Windows blocked it on this USB/Windows To Go drive. Use an internal M.2 NVMe or fixed USB SSD for full pagefile support.": "Le fichier d'échange est configuré, mais Windows le bloque sur ce lecteur USB/Windows To Go. Utilisez un M.2 NVMe interne ou un SSD USB fixe pour un support complet.",
   "Windows pagefile is turned off - games can crash when RAM and shared VRAM fill up. Run Troubleshoot to enable.": "Le fichier d'échange Windows est désactivé - les jeux peuvent planter lorsque la RAM et la VRAM partagée sont pleines. Lancez Dépanner pour l'activer.",
   "{0}: write {1} MB/s, read {2} MB/s (verified).": "{0} : écriture {1} Mo/s, lecture {2} Mo/s (vérifié).",
   "System tasks": "Tâches système",

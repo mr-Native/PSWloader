@@ -2,7 +2,7 @@
   "_meta": {
     "language": "简体中文",
     "code": "zh-CN",
-    "version": "v1.4"
+    "version": "v1.4.1"
   },
   "Overview": "概览",
   "Power & Fan": "电源与风扇",
@@ -903,6 +903,7 @@
   "Pagefile active ({0} GB allocated).": "分页文件已启用（已分配 {0} GB）。",
   "Pagefile is small ({0} MB allocated) - games using shared VRAM can run out of memory. Run Troubleshoot to expand.": "分页文件较小（仅分配 {0} MB）— 使用共享显存的游戏可能内存不足。请运行“故障排除”扩容。",
   "Pagefile configured - activates after the next restart.": "分页文件已配置 — 将在下次重启后生效。",
+  "Pagefile is configured, but Windows blocked it on this USB/Windows To Go drive. Use an internal M.2 NVMe or fixed USB SSD for full pagefile support.": "分页文件已配置，但 Windows 在此 USB/Windows To Go 驱动器上阻止了分配。请使用内置 M.2 NVMe 或固定式 USB SSD 以获得完整分页文件支持。",
   "Windows pagefile is turned off - games can crash when RAM and shared VRAM fill up. Run Troubleshoot to enable.": "Windows 分页文件已关闭 — 当系统内存与共享显存耗尽时游戏可能崩溃。请运行“故障排除”启用。",
   "{0}: write {1} MB/s, read {2} MB/s (verified).": "{0}：写入 {1} MB/s，读取 {2} MB/s（已验证）。",
   "System tasks": "系统计划任务",

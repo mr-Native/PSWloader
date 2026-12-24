@@ -2,7 +2,7 @@
   "_meta": {
     "language": "Deutsch",
     "code": "de",
-    "version": "v1.4"
+    "version": "v1.4.1"
   },
   "Overview": "Übersicht",
   "Power & Fan": "Leistung & Lüfter",
@@ -929,6 +929,7 @@
   "Pagefile active ({0} GB allocated).": "Auslagerungsdatei aktiv ({0} GB zugewiesen).",
   "Pagefile is small ({0} MB allocated) - games using shared VRAM can run out of memory. Run Troubleshoot to expand.": "Auslagerungsdatei zu klein ({0} MB zugewiesen) – Spiele mit geteiltem VRAM können abstürzen. Problembehandlung starten, um sie zu vergrößern.",
   "Pagefile configured - activates after the next restart.": "Auslagerungsdatei konfiguriert – wird nach dem nächsten Neustart aktiv.",
+  "Pagefile is configured, but Windows blocked it on this USB/Windows To Go drive. Use an internal M.2 NVMe or fixed USB SSD for full pagefile support.": "Auslagerungsdatei ist konfiguriert, aber Windows blockiert sie auf diesem USB-/Windows-To-Go-Laufwerk. Nutze eine interne M.2-NVMe oder eine feste USB-SSD für volle Auslagerungsdatei-Unterstützung.",
   "Windows pagefile is turned off - games can crash when RAM and shared VRAM fill up. Run Troubleshoot to enable.": "Windows-Auslagerungsdatei ist deaktiviert – Spiele können abstürzen, wenn RAM und geteilter VRAM voll sind. Problembehandlung starten, um sie zu aktivieren.",
   "{0}: write {1} MB/s, read {2} MB/s (verified).": "{0}: Schreiben {1} MB/s, Lesen {2} MB/s (verifiziert).",
   "System tasks": "Systemaufgaben",

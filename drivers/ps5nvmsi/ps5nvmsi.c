@@ -82,6 +82,7 @@
 #define NT_PROCESSOR_GROUPS 1
 #include <ntddk.h>
 #include <ntstrsafe.h>
+#include "../common/ps5-salina-spcie.h"
 
 #define TAG 'mvn5'
 #define ECAM_PHYS 0xF0000000ULL
@@ -498,6 +499,48 @@ static NTSTATUS Arm (PFDX F, PCM_RESOURCE_LIST Raw, PCM_RESOURCE_LIST Translated
     FAIL ("real identity / not NVMe or a network controller");
   }
   LOGP ("real %s %04lx:%04lx class %06lx rid %04lx\n", F->Generic ? "network controller" : "NVMe", RealId & 0xFFFFU, RealId >> 16, RealClass, F->Rid);
+  if (F->Generic) {
+    /* v0.9.8: guarantee Salina glue IP clocks/power (104D:9107) are ready synchronously before
+     * MediaTek/proxy Wi-Fi MiniportInitializeEx runs (prevents Event 5006 / Code 10 when ps5gbe starts late). */
+    PHYSICAL_ADDRESS Ep; Ep.QuadPart = (LONGLONG)(ECAM_PHYS + ((ULONGLONG)PROXY_BUS << 20));
+    PUCHAR BusCfg = (PUCHAR)MmMapIoSpaceEx (Ep, 1U << 20, PAGE_READWRITE | PAGE_NOCACHE);
+    if (BusCfg) {
+      ULONGLONG Bar2 = 0, Bar4 = 0;
+      for (ULONG Df = 0; Df < 256; Df++) {
+        PUCHAR Fn = BusCfg + ((ULONG_PTR)Df << 12);
+        if (READ_REGISTER_ULONG ((PULONG)Fn) != 0x9107104DU) continue;
+        USHORT Gcmd = READ_REGISTER_USHORT ((PUSHORT)(Fn + 4));
+        if (!(Gcmd & 2)) WRITE_REGISTER_USHORT ((PUSHORT)(Fn + 4), (USHORT)(Gcmd | 2));
+        ULONG L2 = READ_REGISTER_ULONG ((PULONG)(Fn + 0x18));
+        ULONG L4 = READ_REGISTER_ULONG ((PULONG)(Fn + 0x20));
+        if (!(L2 & 1)) {
+          Bar2 = L2 & ~0xFULL;
+          if ((L2 & 6) == 4) Bar2 |= (ULONGLONG)READ_REGISTER_ULONG ((PULONG)(Fn + 0x1C)) << 32;
+        }
+        if (!(L4 & 1)) {
+          Bar4 = L4 & ~0xFULL;
+          if ((L4 & 6) == 4) Bar4 |= (ULONGLONG)READ_REGISTER_ULONG ((PULONG)(Fn + 0x24)) << 32;
+        }
+        break;
+      }
+      MmUnmapIoSpace (BusCfg, 1U << 20);
+      if (Bar2 && Bar4) {
+        PHYSICAL_ADDRESS P2, P4;
+        P2.QuadPart = (LONGLONG)Bar2; P4.QuadPart = (LONGLONG)Bar4;
+        volatile UCHAR *B2 = (volatile UCHAR *)MmMapIoSpaceEx (P2, PS5_SPCIE_BAR2_MIN_LEN, PAGE_READWRITE | PAGE_NOCACHE);
+        volatile UCHAR *B4 = (volatile UCHAR *)MmMapIoSpaceEx (P4, PS5_SPCIE_BAR4_MIN_LEN, PAGE_READWRITE | PAGE_NOCACHE);
+        if (B2 && B4) {
+          ULONG Schip = 0;
+          int Sr = ps5_spcie_ensure_init (B2, B4, &Schip);
+          LOGP ("salina spcie: %s (rc %d chip %06lx)\n",
+                Sr == PS5_SPCIE_ALREADY_READY ? "already-ready" : (Sr == PS5_SPCIE_INITIALIZED ? "initialized" : "error"),
+                Sr, Schip);
+        }
+        if (B4) MmUnmapIoSpace ((PVOID)B4, PS5_SPCIE_BAR4_MIN_LEN);
+        if (B2) MmUnmapIoSpace ((PVOID)B2, PS5_SPCIE_BAR2_MIN_LEN);
+      }
+    }
+  }
   ULONG Bar0Lo = RealRead32 (F, 0x10), Bar0Hi = (Bar0Lo & 6) == 4 ? RealRead32 (F, 0x14) : 0;
   ULONGLONG RealBar = ((ULONGLONG)Bar0Hi << 32) | (Bar0Lo & ~0xFU);
   if (!NT_SUCCESS (PairResources (Raw, Translated, RealBar, F->Generic ? GENERIC_BAR0_MAX : BAR0_MAX_SIZE, &Res))) FAIL ("resources (shape, BAR, single message)");
@@ -569,12 +612,24 @@ static NTSTATUS Arm (PFDX F, PCM_RESOURCE_LIST Raw, PCM_RESOURCE_LIST Translated
   if (F->UseMsi) {
     USHORT Mc = RealRead16 (F, F->MsiCap + 2);
     F->Msi64 = (Mc & 0x80) != 0;
-    if (F->Generic && (Mc & 1)) FAIL ("real MSI already enabled");
+    if (F->Generic && (Mc & 1)) {
+      LOGP ("real MSI was already enabled on proxy NIC (ctl %04x) - clearing\n", Mc);
+      RealWrite16 (F, 4, (USHORT)(RealRead16 (F, 4) & ~4U));
+      RealWrite16 (F, F->MsiCap + 2, (USHORT)(Mc & ~0x71U));
+      Mc = RealRead16 (F, F->MsiCap + 2);
+      if (Mc & 1) FAIL ("real MSI failed to disable");
+    }
     LOGP ("MSI mode: cap @%x ctl %04x 64bit %u\n", F->MsiCap, Mc, (ULONG)F->Msi64);
   } else {
     F->Entries = CandEntries;
     F->TableOff = CandTableOff;
-    if (F->Generic && (Ctl & 0x8000) != 0) FAIL ("MSI-X already enabled");
+    if (F->Generic && (Ctl & 0x8000) != 0) {
+      LOGP ("real MSI-X was already enabled on proxy NIC (ctl %04x) - clearing\n", Ctl);
+      RealWrite16 (F, 4, (USHORT)(RealRead16 (F, 4) & ~4U));
+      RealWrite16 (F, F->MsixCap + 2, (USHORT)(Ctl & ~0xC000U));
+      Ctl = RealRead16 (F, F->MsixCap + 2);
+      if (Ctl & 0x8000) FAIL ("real MSI-X failed to disable");
+    }
   }
   ULONG HalAddr = 0, HalData = 0;
   if (gDestKind == 2) {
@@ -1158,7 +1213,7 @@ NTSTATUS DriverEntry (PDRIVER_OBJECT Drv, PUNICODE_STRING RegPath)
     if (gFormatOk) RtlQueryRegistryValues (RTL_REGISTRY_ABSOLUTE, Path, Q3, NULL, NULL);
     if (gDevCtlMode > 2) gDevCtlMode = 0;
   }
-  LOGP ("v0.9.7 msi-mode %lu, format %s (addr %08lx data %08lx kind %lu)\n", gUseMsi, gFormatOk ? "ok" : "MISSING/INCONSISTENT - will not arm", gAddrTemplate, gDataTemplate, gDestKind);
+  LOGP ("v0.9.8 msi-mode %lu, format %s (addr %08lx data %08lx kind %lu)\n", gUseMsi, gFormatOk ? "ok" : "MISSING/INCONSISTENT - will not arm", gAddrTemplate, gDataTemplate, gDestKind);
   for (ULONG I = 0; I <= IRP_MJ_MAXIMUM_FUNCTION; I++) Drv->MajorFunction[I] = PassThrough;
   Drv->MajorFunction[IRP_MJ_PNP] = DispatchPnp;
   Drv->MajorFunction[IRP_MJ_POWER] = DispatchPower;

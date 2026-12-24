@@ -726,10 +726,8 @@ if (Test-Path $DriversDir) {
             $script:DriversInstalled++
             LogOk "  Driver $rel staged; it is installed at the next start"
         } elseif (($p.ExitCode -eq 0 -or $p.ExitCode -eq 3010 -or $p.ExitCode -eq 259) -and $deferLive) {
-            foreach ($d in $deferredDevs) {
-                if (Set-ReinstallAtBoot $d.InstanceId) { LogOk "  $($d.InstanceId): driver put in at the next start (no live device restart now)" }
-            }
-            if ($infLower -in @('ps5nvmsi.inf', 'ps5m2flt.inf')) {
+            $imgUpdated = $false
+            if ($infLower -in @('ps5nvmsi.inf', 'ps5m2flt.inf') -or ($infLower -eq 'ps5gbe.inf' -and -not $hasLocalCat)) {
                 $sName = $ps5SafeMap[$infLower][0]; $sFile = $ps5SafeMap[$infLower][1]
                 $srcSys = Join-Path $inf.DirectoryName $sFile
                 if (Test-Path -LiteralPath $srcSys) {
@@ -755,6 +753,7 @@ if (Test-Path $DriversDir) {
                             if (Test-Path $svcPath) {
                                 Set-ItemProperty -LiteralPath $svcPath -Name ImagePath -Value $newImg -Type ExpandString -ErrorAction Stop
                                 Remove-Item -LiteralPath "$svcPath\StartOverride" -Recurse -Force -ErrorAction SilentlyContinue
+                                $imgUpdated = $true
                                 LogOk "  Driver $rel staged; service $sName ImagePath updated for next start ($newImg)"
                             }
                         } else {
@@ -763,6 +762,11 @@ if (Test-Path $DriversDir) {
                     } catch {
                         LogWarn "  Could not update $sName ImagePath after staging ${rel}: $_"
                     }
+                }
+            }
+            if (-not ($infLower -eq 'ps5gbe.inf' -and $imgUpdated)) {
+                foreach ($d in $deferredDevs) {
+                    if (Set-ReinstallAtBoot $d.InstanceId) { LogOk "  $($d.InstanceId): driver put in at the next start (no live device restart now)" }
                 }
             }
             $script:DriversInstalled++

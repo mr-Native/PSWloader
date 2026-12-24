@@ -609,7 +609,7 @@ namespace PswMftReg {
     }
   } catch { }
 
-  # v1.8.2 (PSWloader v1.4): Lightweight E2EE heartbeat every >=8 min when anonymous diagnostics are enabled & prompted
+  # v1.8.3 (PSWloader v1.4.1): Lightweight E2EE heartbeat on startup (>=60s) and every >=8 min when anonymous diagnostics are enabled & prompted
   try {
     $dReg = Get-ItemProperty $pswKey -ErrorAction SilentlyContinue
     if ($dReg -and [int]$dReg.DiagnosticsPrompted -eq 1 -and ($null -eq $dReg.ShareDiagnostics -or [int]$dReg.ShareDiagnostics -ne 0)) {
@@ -619,8 +619,9 @@ namespace PswMftReg {
         try {
           $stHb = Get-Content -LiteralPath $stHbPath -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
           if ($stHb -and $stHb.lastHeartbeatUtc) {
-            $hbAgeMin = ((Get-Date).ToUniversalTime() - ([datetime]$stHb.lastHeartbeatUtc).ToUniversalTime()).TotalMinutes
-            if ($hbAgeMin -lt 8.0) { $needHb = $false }
+            $hbAgeSec = ((Get-Date).ToUniversalTime() - ([datetime]$stHb.lastHeartbeatUtc).ToUniversalTime()).TotalSeconds
+            $minGapSec = if ($newBoot) { 60.0 } else { 480.0 }
+            if ($hbAgeSec -lt $minGapSec) { $needHb = $false }
           }
         } catch { }
       }

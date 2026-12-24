@@ -313,9 +313,10 @@ typedef struct { PS5PWR_GFXCLK_OUT b; ULONG query_mhz, freq_mhz; } PS5PWR_GFXCLK
 #define IOCTL_PS5PWR_BAPM CTL_CODE(0x8002, 0x90C, METHOD_BUFFERED, FILE_WRITE_ACCESS)
 #define IOCTL_PS5PWR_VERSION CTL_CODE(0x8002, 0x90A, METHOD_BUFFERED, FILE_READ_ACCESS)   /* v1.12.1 = 0x80026428 */
 typedef struct { ULONG size, major, minor, patch, caps; } PS5PWR_VERSION_OUT;
+#include "../common/ps5-salina-spcie.h"
 #define PS5PWR_VER_MAJOR 1u
 #define PS5PWR_VER_MINOR 36u
-#define PS5PWR_VER_PATCH 22u
+#define PS5PWR_VER_PATCH 23u
 #define PS5PWR_CAPS (0x20000000u | 0x10000000u | 0x8000000u | 0x4000000u | 0x2000000u | 0x1000000u | 0x800000u | 0x400000u | 0x200000u | 0x100000u | 0x08u | 0x10u | 0x20u | 0x40u | 0x80u | 0x100u | 0x200u | 0x400u | 0x800u | 0x1000u | 0x2000u | 0x4000u | 0x8000u | 0x10000u | 0x20000u | 0x40000u | 0x80000u)   /* v1.36.21: 0x20000000 HP_AUDIO_REFRESH */   /* v1.36.0: 0x1000000 per-core MP1 CPU P-states 0x0B/0x0C, 0x2000000 read-only PS5 hardware RTC, 0x4000000 VERDE HDR EDID strip, 0x8000000 PS5 hardware buzzer IOCTL, 0x10000000 VERDE hotplug storm guard */   /* v1.35.0: 0x800000 FLAVA3 native FRL 4K100/120 + high-refresh TMDS */   /* v1.27.0: 0x80000 GPU_FW (Viola WGPs / SMU block) */   /* v1.24.0: 0x40000 own LED mix (Led\Mix) */   /* v1.23.0: 0x20000 LED colour + brightness */   /* v1.22.0: 0x10000 CPU clock bridge */   /* v1.21.0: 0x8000 CpbDis cleared at start */   /* v1.18.0: 0x4000 hotplug FLAVA3+VERDE, on by default */   /* v1.17.0: 0x2000 PS5 Linux fan curve in the driver */   /* v1.16.0: 0x1000 warm restart left to the firmware */   /* v1.15.0: 0x400 op 21 boost window ceiling, 0x800 BAPM op 3 GFX CAC scale */   /* v1.14.0: 0x200 OC ops 7..20 */   /* v1.13: 0x100 hotplug pick + program */
 #define IOCTL_PS5PWR_RTC_READ     CTL_CODE(0x8002, 0x913, METHOD_BUFFERED, FILE_READ_ACCESS)  /* v1.36.0: read-only PS5 hardware RTC = 0x8002644c */
 #define IOCTL_PS5PWR_CORE_PSTATE  CTL_CODE(0x8002, 0x914, METHOD_BUFFERED, FILE_READ_ACCESS)  /* v1.36.0: live per-core MP1 P-state query = 0x80026450 */
@@ -435,6 +436,9 @@ typedef struct _EXT {
     LONGLONG rtc_correction;
     ULONG rtc_last_counter, rtc_last_status;
     UCHAR rtc_nvs_buf[PS5_RTC_REG_IMAGE_SIZE];
+    /* v1.36.23: full Salina BAR2/BAR4 physical bases for early hardware-idempotent spcie_init() */
+    PHYSICAL_ADDRESS bar2_pa, bar4_pa;
+    ULONG spcie_state;
 } EXT, *PEXT;
 static PDEVICE_OBJECT g_ctl;                     /* \\.\Ps5Pwr */
 static PEXT g_fdo_ext;                           /* the (single) started 9107 FDO */
@@ -1106,7 +1110,7 @@ static NTSTATUS read_config(PEXT e, ULONG off, PVOID buf, ULONG len)
  * 0x85400000 / 0x85308000; the BARs come from config space, the window must also be in the resources */
 static NTSTATUS map_resources(PEXT e, PCM_RESOURCE_LIST rl)
 {
-    PHYSICAL_ADDRESS mbox = { 0 }, bell = { 0 }, rtc_pa = { 0 };
+    PHYSICAL_ADDRESS mbox = { 0 }, bell = { 0 }, rtc_pa = { 0 }, b2_pa = { 0 }, b4_pa = { 0 };
     ULONG bar[6] = { 0 };
     if (!rl || !rl->Count) return STATUS_DEVICE_CONFIGURATION_ERROR;
     if (!NT_SUCCESS(read_config(e, 0x10, bar, sizeof(bar)))) return STATUS_DEVICE_CONFIGURATION_ERROR;
@@ -1120,11 +1124,14 @@ static NTSTATUS map_resources(PEXT e, PCM_RESOURCE_LIST rl)
         else continue;
         start = (ULONG64)d->u.Memory.Start.QuadPart;
         if (bar2 && start <= bar2 + DOORBELL_OFF && bar2 + DOORBELL_OFF + PAGE_SIZE <= start + len) bell.QuadPart = (LONGLONG)(bar2 + DOORBELL_OFF);
+        if (bar2 && start <= bar2 && bar2 + PS5_SPCIE_BAR2_MIN_LEN <= start + len) b2_pa.QuadPart = (LONGLONG)bar2;
         if (bar4 && start <= bar4 && bar4 + PAGE_SIZE <= start + len) mbox.QuadPart = (LONGLONG)bar4;
+        if (bar4 && start <= bar4 && bar4 + PS5_SPCIE_BAR4_MIN_LEN <= start + len) b4_pa.QuadPart = (LONGLONG)bar4;
         if (bar4 && start <= bar4 + PS5_RTC_BAR4_PAGE && bar4 + PS5_RTC_BAR4_PAGE + PAGE_SIZE <= start + len)
             rtc_pa.QuadPart = (LONGLONG)(bar4 + PS5_RTC_BAR4_PAGE);
     }
     e->mbox_pa = mbox; e->bell_pa = bell;
+    e->bar2_pa = b2_pa; e->bar4_pa = b4_pa;
     if (!mbox.QuadPart || !bell.QuadPart) return STATUS_DEVICE_CONFIGURATION_ERROR;
     e->mbox = MmMapIoSpaceEx(mbox, PAGE_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
     e->bell = MmMapIoSpaceEx(bell, PAGE_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
@@ -2175,6 +2182,20 @@ static NTSTATUS dispatch_pnp(PDEVICE_OBJECT d, PIRP irp)
         if (NT_SUCCESS(st)) {
             st = map_resources(e, s->Parameters.StartDevice.AllocatedResourcesTranslated);
             if (NT_SUCCESS(st)) {
+                /* v1.36.23: initialize Salina glue IP blocks (exact PS5 Linux spcie_init, hardware-idempotent)
+                 * on 104D:9107 start so Wi-Fi/BT/GbE never race a delayed or disabled ps5gbe. */
+                if (e->bar2_pa.QuadPart && e->bar4_pa.QuadPart) {
+                    volatile UCHAR *sb2 = (volatile UCHAR *)MmMapIoSpaceEx(e->bar2_pa, PS5_SPCIE_BAR2_MIN_LEN, PAGE_READWRITE | PAGE_NOCACHE);
+                    volatile UCHAR *sb4 = (volatile UCHAR *)MmMapIoSpaceEx(e->bar4_pa, PS5_SPCIE_BAR4_MIN_LEN, PAGE_READWRITE | PAGE_NOCACHE);
+                    if (sb2 && sb4) {
+                        ULONG schip = 0;
+                        int sr = ps5_spcie_ensure_init(sb2, sb4, &schip);
+                        e->spcie_state = (sr > 0) ? (ULONG)sr : 0u;
+                        reg_set(L"SalinaSpcieInit", REG_DWORD, &e->spcie_state, sizeof(e->spcie_state));
+                    }
+                    if (sb4) MmUnmapIoSpace((PVOID)sb4, PS5_SPCIE_BAR4_MIN_LEN);
+                    if (sb2) MmUnmapIoSpace((PVOID)sb2, PS5_SPCIE_BAR2_MIN_LEN);
+                }
                 icc_acquire(e);
                 {   /* v1.23.0: the configured LED colour/brightness when set, else white/dim as before */
                     UCHAR lb[25]; ULONG lc, lp, lm;

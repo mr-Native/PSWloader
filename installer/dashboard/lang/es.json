@@ -2,7 +2,7 @@
   "_meta": {
     "language": "Español",
     "code": "es",
-    "version": "v1.4"
+    "version": "v1.4.1"
   },
   "Overview": "Resumen",
   "Power & Fan": "Energía y ventilador",
@@ -903,6 +903,7 @@
   "Pagefile active ({0} GB allocated).": "Archivo de paginación activo ({0} GB asignados).",
   "Pagefile is small ({0} MB allocated) - games using shared VRAM can run out of memory. Run Troubleshoot to expand.": "El archivo de paginación es pequeño ({0} MB asignados) - los juegos con VRAM compartida pueden quedarse sin memoria. Ejecuta Solucionar para ampliarlo.",
   "Pagefile configured - activates after the next restart.": "Archivo de paginación configurado - se activará tras el próximo reinicio.",
+  "Pagefile is configured, but Windows blocked it on this USB/Windows To Go drive. Use an internal M.2 NVMe or fixed USB SSD for full pagefile support.": "El archivo de paginación está configurado, pero Windows lo bloqueó en esta unidad USB/Windows To Go. Usa un M.2 NVMe interno o un SSD USB fijo para soporte completo.",
   "Windows pagefile is turned off - games can crash when RAM and shared VRAM fill up. Run Troubleshoot to enable.": "El archivo de paginación de Windows está desactivado - los juegos pueden cerrarse al llenarse la RAM y la VRAM compartida. Ejecuta Solucionar para activarlo.",
   "{0}: write {1} MB/s, read {2} MB/s (verified).": "{0}: escritura {1} MB/s, lectura {2} MB/s (verificado).",
   "System tasks": "Tareas del sistema",

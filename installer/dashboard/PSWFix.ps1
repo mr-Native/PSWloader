@@ -169,20 +169,66 @@ function Invoke-Tool([string]$Exe, [string[]]$ArgList, [int]$Sec = 120) {   # ex
     @{ Code = $code; Out = $out; TimedOut = -not $done }
   } finally { Remove-Item -LiteralPath $o, $e -Force -ErrorAction SilentlyContinue } }
 function Hex([object]$v) { if ($null -eq $v) { return '' }; '0x{0:X}' -f ([BitConverter]::ToUInt32([BitConverter]::GetBytes([int64]$v), 0)) }
+function Convert-ProbCode($Val, [string]$InstanceId = '') {
+  if ($null -ne $Val) {
+    $n = 0
+    if ([int]::TryParse("$Val", [ref]$n)) { return $n }
+    $s = "$Val".Trim().ToUpperInvariant()
+    $map = @{
+      'CM_PROB_NONE' = 0; 'CM_PROB_NOT_CONFIGURED' = 1; 'CM_PROB_DEVLOADER_FAILED' = 2; 'CM_PROB_OUT_OF_MEMORY' = 3;
+      'CM_PROB_FAILED_START' = 10; 'CM_PROB_NORMAL_CONFLICT' = 12; 'CM_PROB_NEED_RESTART' = 14; 'CM_PROB_REINSTALL' = 18;
+      'CM_PROB_REGISTRY' = 19; 'CM_PROB_WILL_BE_REMOVED' = 21; 'CM_PROB_DISABLED' = 22; 'CM_PROB_DEVICE_NOT_THERE' = 24;
+      'CM_PROB_FAILED_INSTALL' = 28; 'CM_PROB_FAILED_ADD' = 31; 'CM_PROB_DISABLED_SERVICE' = 32; 'CM_PROB_FAILED_DRIVER_ENTRY' = 37;
+      'CM_PROB_DRIVER_FAILED_LOAD' = 39; 'CM_PROB_DRIVER_SERVICE_KEY_INVALID' = 40; 'CM_PROB_FAILED_POST_START' = 43;
+      'CM_PROB_PHANTOM' = 45; 'CM_PROB_HELD_FOR_EJECT' = 47; 'CM_PROB_DRIVER_BLOCKED' = 48; 'CM_PROB_UNSIGNED_DRIVER' = 52
+    }
+    if ($map.ContainsKey($s)) { return [int]$map[$s] }
+  }
+  if ($InstanceId) {
+    $pc = Get-DevProp $InstanceId 'DEVPKEY_Device_ProblemCode'
+    if ($null -ne $pc) { $n2 = 0; if ([int]::TryParse("$pc", [ref]$n2)) { return $n2 } }
+  }
+  return 0
+}
 function Get-SvcDevices([string]$Svc) {
   $list = @(Get-CimInstance Win32_PnPEntity -Filter "Service='$Svc'" -ErrorAction SilentlyContinue)
-  if ($list.Count) { return $list }
-  # #107: WMI Win32_PnPEntity can return empty for a Code 43 device on 26H2; fall back to Get-PnpDevice
+  if ($list.Count) {
+    return @(foreach ($item in $list) {
+      $ec = Convert-ProbCode $item.ConfigManagerErrorCode $item.PNPDeviceID
+      [pscustomobject]@{ PNPDeviceID = $item.PNPDeviceID; Name = $item.Name; Service = $item.Service; ConfigManagerErrorCode = $ec }
+    })
+  }
+  # #107 / v1.4.1: Win32_PnPEntity can return empty for Code 10/43 devices on Win11 26H2, and Get-PnpDevice.Service
+  # can be empty when Status != OK. Match by Service, DEVPKEY_Device_Service, or known PS5 hardware IDs.
+  $hwPat = switch ($Svc) {
+    'bc250kmd' { 'VEN_1002&DEV_13(F[0-9A-F]|D[0-9A-F])' }
+    'mtkwlex'  { 'VEN_14C3&DEV_(7961|7921|7922|0608|0616)' }
+    'mtkwecx'  { 'VEN_14C3&DEV_7925' }
+    'ps5wifi'  { 'VEN_1B4B' }
+    'ps5gbe'   { 'VEN_104D&DEV_9104' }
+    'ps5pwr'   { 'VEN_104D&DEV_9107' }
+    'ps5btx'   { 'VEN_104D&DEV_9108' }
+    default    { '' }
+  }
   $pnp = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object {
-    $_.Service -eq $Svc -or ($Svc -eq 'bc250kmd' -and (($_.Class -eq 'Display' -and $_.InstanceId -match 'VEN_1002&DEV_13[0-9A-F]{2}') -or $_.InstanceId -match 'VEN_1002&DEV_13(F[0-9A-F]|D[0-9A-F])'))
+    if ($_.Service -ieq $Svc) { return $true }
+    if ($Svc -eq 'bc250kmd' -and $_.Class -eq 'Display' -and $_.InstanceId -match 'VEN_1002&DEV_13[0-9A-F]{2}') { return $true }
+    if ($hwPat -and $_.InstanceId -match $hwPat) {
+      $ds = [string](Get-DevProp $_.InstanceId 'DEVPKEY_Device_Service')
+      if (-not $ds -or $ds -ieq $Svc) { return $true }
+    }
+    $false
   })
   @(foreach ($d in $pnp) {
     $errCode = 0
     if ($d.Status -ne 'OK') {
       $pc = Get-DevProp $d.InstanceId 'DEVPKEY_Device_ProblemCode'
-      $errCode = if ($null -ne $pc -and [int]$pc -gt 0) { [int]$pc } else { 43 }
+      $errCode = Convert-ProbCode $pc $d.InstanceId
+      if ($errCode -le 0) { $errCode = Convert-ProbCode $d.Problem $d.InstanceId }
+      if ($errCode -le 0) { $errCode = 10 }
     }
-    [pscustomobject]@{ PNPDeviceID = $d.InstanceId; Name = $d.FriendlyName; Service = $d.Service; ConfigManagerErrorCode = $errCode }
+    $svcActual = if ($d.Service) { [string]$d.Service } else { [string](Get-DevProp $d.InstanceId 'DEVPKEY_Device_Service') }
+    [pscustomobject]@{ PNPDeviceID = $d.InstanceId; Name = $d.FriendlyName; Service = $(if ($svcActual) { $svcActual } else { $Svc }); ConfigManagerErrorCode = $errCode }
   })
 }
 function Get-DevProp([string]$Id, [string]$Key) { try { (Get-PnpDeviceProperty -InstanceId $Id -KeyName $Key -ErrorAction Stop).Data } catch { $null } }
@@ -211,7 +257,7 @@ $StatusText = @{ '0xC0000182' = 'configuration error'; '0xC0000428' = 'invalid s
   '0xC000009A' = 'out of resources'; '0xC0000017' = 'out of memory'; '0xC0000034' = 'file not found'; '0xC00000BB' = 'not supported'
   '0xC000000E' = 'no such device'; '0xC00002B6' = 'device removed'; '0xC0000001' = 'general failure'; '0xC00000E5' = 'internal driver error' }
 function Get-CodeCause($Dev) {
-  $code = [int]$Dev.ConfigManagerErrorCode
+  $code = Convert-ProbCode $Dev.ConfigManagerErrorCode $Dev.PNPDeviceID
   $st = Hex (Get-DevProp $Dev.PNPDeviceID 'DEVPKEY_Device_ProblemStatus')
   $t = if ($CodeText.ContainsKey($code)) { $CodeText[$code] } else { "Windows reports code $code" }
   $s = if ($st -and $st -ne '0x0') { " (status $st$(if ($StatusText.ContainsKey($st)) { ', ' + $StatusText[$st] }))" } else { '' }
@@ -393,8 +439,12 @@ function Fix-Device([string]$Svc, $c, [bool]$Missing) {
     if (-not $r.Ok) { return New-FixResult $cause $r.Text 'failed' $NextUpdater }
     [void](Restart-Devices $Svc); $left = Wait-Devices $Svc 20
     return New-FixResult $cause "$($r.Text); device restarted" $(if ($left.Count -or $r.Restart) { 'restart' } else { 'fixed' }) $(if ($left.Count -or $r.Restart) { $NextRestart }) }
-  # start failed: the GPU state first (v1.1), then a device restart, then the package again
+  # start failed: the GPU state first (v1.1), MediaTek NetMsi check (v1.4.1), then a device restart, then the package again
   if ($Svc -eq 'bc250kmd') { $g = Repair-GpuState; if ($g) { return $g } }
+  if ($Svc -in 'mtkwlex', 'mtkwecx') {
+    $nmPre = Ensure-ProxyWifiNetMsi
+    if ($nmPre.Changed) { L "Fix-Device($Svc): restored PS5 NetMsi before device restart" }
+  }
   [void](Restart-Devices $Svc); $left = Wait-Devices $Svc 25
   if (-not $left.Count) { return New-FixResult $cause 'device restarted - it works again' 'fixed' }
   $c2 = Get-CodeCause $left[0]
@@ -1455,6 +1505,24 @@ function Fix-SignedDrivers {
     }
   }
 
+  # v1.4.1: Salina drivers (ps5pwr/ps5btx/ps5gbe) upgrade safely via Services\<svc>\ImagePath without rebinding PnP oem*.inf.
+  # If the active ImagePath already runs a validly CKS-signed DriverStore .sys, prune unreferenced stale oem*.inf silently and skip re-staging.
+  $salInfSvc = @{ 'ps5pwr.inf' = 'ps5pwr'; 'ps5btx.inf' = 'ps5btx'; 'ps5gbe.inf' = 'ps5gbe' }
+  foreach ($sInf in @($staleByInf.Keys)) {
+    if (-not $salInfSvc.ContainsKey($sInf)) { continue }
+    $sSvc = $salInfSvc[$sInf]
+    $imgRaw = [string](Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$sSvc" -Name ImagePath -ErrorAction SilentlyContinue).ImagePath
+    if (-not $imgRaw) { continue }
+    $liveSys = $imgRaw -replace '^\\\?\?\\', '' -replace '^\\SystemRoot', $env:SystemRoot
+    if ($liveSys -match '^System32\\') { $liveSys = Join-Path $env:SystemRoot $liveSys }
+    if (-not (Test-Path -LiteralPath $liveSys)) { continue }
+    $sysSig = Get-AuthenticodeSignature -FilePath $liveSys -ErrorAction SilentlyContinue
+    if ($sysSig -and $sysSig.Status -eq 'Valid' -and $sysSig.SignerCertificate -and ($sysSig.SignerCertificate.Subject -notmatch 'local driver signing')) {
+      foreach ($oldOem in $staleByInf[$sInf]) { [void](Invoke-Tool 'pnputil.exe' @('/delete-driver', $oldOem, '/force') 30) }
+      $staleByInf.Remove($sInf)
+    }
+  }
+
   if (-not $staleByInf.Count) {
     return New-FixResult 'all PS5/platform driver catalogs are CKS/WHQL signed' 'nothing changed' 'fixed' ''
   }
@@ -1510,157 +1578,6 @@ function Fix-SignedDrivers {
     return New-FixResult "driver catalog(s) used a device-local fallback signature" "replaced $($replaced -join ', '); failed: $($failed -join ', ')" 'restart' $NextRestart
   }
   return New-FixResult "could not replace local-signed driver catalogs ($($failed -join ', '))" 'nothing changed' 'manual' $NextUpdater
-}
-
-function Fix-Crashes($c) {
-  $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 1001; StartTime = (Get-Date).AddDays(-7) } -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -match 'WER-SystemErrorReporting|BugCheck' })
-  $codes = @($ev | ForEach-Object { if (($_.Properties | ForEach-Object { "$($_.Value)" }) -join ' ' -match '0x([0-9a-fA-F]{8})') { '0x{0:X}' -f [Convert]::ToUInt32($Matches[1], 16) } })
-  $hard = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 41; StartTime = (Get-Date).AddDays(-7) } -ErrorAction SilentlyContinue | Where-Object { [int64]$_.Properties[0].Value -eq 0 }).Count
-  $parts = @($codes | Group-Object | Sort-Object Count -Descending | ForEach-Object { "$($_.Name)$(if ($BugText.ContainsKey($_.Name)) { ' = ' + $BugText[$_.Name] }) ($($_.Count)x)" })
-  if ($hard) { $parts += "$hard start$(if ($hard -gt 1) { 's' }) after the console was switched off without shutting down or froze" }
-  $cause = if ($parts.Count) { 'stop codes: ' + ($parts -join '; ') } else { [string]$c.detail }
-  $arch = Join-Path $Data 'logs\minidump-archive'
-  try { New-Item -ItemType Directory -Force -Path $arch | Out-Null } catch { }
-  $dumps = @(Get-ChildItem "$env:SystemRoot\Minidump" -Filter *.dmp -ErrorAction SilentlyContinue)
-  $cleared = 0
-  foreach ($d in $dumps) {
-    try {
-      Move-Item -LiteralPath $d.FullName -Destination (Join-Path $arch $d.Name) -Force -ErrorAction Stop
-      $cleared++
-    } catch {
-      try { Remove-Item -LiteralPath $d.FullName -Force -ErrorAction Stop; $cleared++ } catch { }
-    }
-  }
-  $md = Get-Item "$env:SystemRoot\MEMORY.DMP" -ErrorAction SilentlyContinue
-  if ($md) { try { Remove-Item -LiteralPath $md.FullName -Force -ErrorAction Stop } catch { } }
-  $left = @(Get-ChildItem "$env:SystemRoot\Minidump" -Filter *.dmp -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt (Get-Date).AddDays(-7) }).Count
-  if ($left -gt 0) {
-    return New-FixResult $cause "could not clear all crash dumps ($left remaining)" 'failed' $NextZip
-  }
-  if ($cleared -eq 0) {
-    return New-FixResult 'no recent crash dumps remain' 'nothing needed' 'fixed'
-  }
-  New-FixResult $cause "cleared $cleared crash dump(s) from Windows Minidump (archived in PSWloader logs)" 'fixed'
-}
-
-function Fix-ServiceCrashes($c) {
-  $clrFile = Join-Path $Data 'services-cleared-at.txt'
-  try {
-    Set-Content -LiteralPath $clrFile -Value ((Get-Date).ToUniversalTime().ToString('o')) -Encoding UTF8 -ErrorAction Stop
-    return New-FixResult ([string]$c.detail) 'cleared the unexpected service stop history for the health check' 'fixed'
-  } catch {
-    return New-FixResult ([string]$c.detail) "could not save the clear timestamp ($($_.Exception.Message))" 'failed' $NextZip
-  }
-}
-
-function Fix-BootPart {
-  $espType = '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}'
-  $sysLetter = $env:SystemDrive.TrimEnd(':')
-  try { $sysPart = Get-Partition -DriveLetter $sysLetter -ErrorAction Stop }
-  catch { return New-FixResult 'Windows boot partition lookup failed' $_.Exception.Message 'failed' $NextZip }
-  $dn = $sysPart.DiskNumber
-  $diskObj = Get-Disk -Number $dn -ErrorAction SilentlyContinue
-  if ($diskObj -and $diskObj.PartitionStyle -ne 'GPT') {
-    return New-FixResult "disk $dn uses $($diskObj.PartitionStyle) instead of GPT" 'nothing changed' 'manual' 'Convert the Windows disk to GPT or reinstall Windows in UEFI GPT mode.'
-  }
-  $dp = Join-Path $env:TEMP "psw-fix-esp-$PID.txt"
-  $own = Get-Partition -DiskNumber $dn -ErrorAction SilentlyContinue | Where-Object { $_.GptType -eq $espType } | Select-Object -First 1
-  if (-not $own) {
-    $candFat = Get-Partition -DiskNumber $dn -ErrorAction SilentlyContinue | Where-Object { $_.Size -ge 100MB -and $_.Size -le 2GB } | Where-Object {
-      $v = ($_.AccessPaths | Where-Object { $_ -like '\\?\Volume*' } | Select-Object -First 1)
-      $v -and (Test-Path -LiteralPath (Join-Path $v 'EFI\Microsoft\Boot\BCD'))
-    } | Select-Object -First 1
-    if ($candFat) { $own = $candFat }
-  }
-  if (-not $own) {
-    $freeMB = if ($diskObj) { [int][math]::Floor($diskObj.LargestFreeExtent / 1MB) } else { 0 }
-    if ($freeMB -lt 260) {
-      Set-Content -Path $dp -Encoding ascii -Value @("select volume $sysLetter", 'shrink desired=300 minimum=150')
-      $so = (& diskpart /s $dp 2>&1) -join ' | '; L "Fix-BootPart shrink: $so"
-      $diskObj = Get-Disk -Number $dn -ErrorAction SilentlyContinue
-      $freeMB = if ($diskObj) { [int][math]::Floor($diskObj.LargestFreeExtent / 1MB) } else { 0 }
-      if ($freeMB -lt 200) {
-        try {
-          $sup = Get-PartitionSupportedSize -DiskNumber $dn -PartitionNumber $sysPart.PartitionNumber -ErrorAction Stop
-          $wantSz = $sysPart.Size - 300MB; if ($wantSz -lt $sup.SizeMin) { $wantSz = $sysPart.Size - 200MB }
-          if ($wantSz -ge $sup.SizeMin -and $wantSz -lt $sysPart.Size) {
-            Resize-Partition -DiskNumber $dn -PartitionNumber $sysPart.PartitionNumber -Size $wantSz -ErrorAction Stop
-          }
-        } catch { L "Fix-BootPart Resize-Partition: $($_.Exception.Message)" }
-      }
-    }
-    Set-Content -Path $dp -Encoding ascii -Value @("select disk $dn", 'create partition efi size=300', 'format quick fs=fat32 label=System')
-    $o = (& diskpart /s $dp 2>&1) -join ' | '; L "Fix-BootPart diskpart efi: $o"
-    $own = Get-Partition -DiskNumber $dn -ErrorAction SilentlyContinue | Where-Object { $_.GptType -eq $espType } | Select-Object -First 1
-    if (-not $own) {
-      try {
-        $np = New-Partition -DiskNumber $dn -Size 300MB -GptType $espType -ErrorAction Stop
-        Format-Volume -Partition $np -FileSystem FAT32 -NewFileSystemLabel 'System' -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
-        $own = Get-Partition -DiskNumber $dn -ErrorAction SilentlyContinue | Where-Object { $_.GptType -eq $espType } | Select-Object -First 1
-      } catch { L "Fix-BootPart New-Partition: $($_.Exception.Message)" }
-    }
-    if (-not $own) {
-      $beforeP = @(Get-Partition -DiskNumber $dn -ErrorAction SilentlyContinue | ForEach-Object PartitionNumber)
-      Set-Content -Path $dp -Encoding ascii -Value @("select disk $dn", 'create partition primary size=300', 'format quick fs=fat32 label=System')
-      $o1 = (& diskpart /s $dp 2>&1) -join ' | '; L "Fix-BootPart primary: $o1"
-      $candP = Get-Partition -DiskNumber $dn -ErrorAction SilentlyContinue | Where-Object { $_.PartitionNumber -notin $beforeP } | Sort-Object Offset -Descending | Select-Object -First 1
-      if (-not $candP) {
-        Set-Content -Path $dp -Encoding ascii -Value @("select disk $dn", 'create partition primary', 'format quick fs=fat32 label=System')
-        $o2 = (& diskpart /s $dp 2>&1) -join ' | '; L "Fix-BootPart primary max: $o2"
-        $candP = Get-Partition -DiskNumber $dn -ErrorAction SilentlyContinue | Where-Object { $_.PartitionNumber -notin $beforeP } | Sort-Object Offset -Descending | Select-Object -First 1
-      }
-      if ($candP) {
-        try { Set-Partition -DiskNumber $dn -PartitionNumber $candP.PartitionNumber -GptType $espType -ErrorAction Stop }
-        catch {
-          Set-Content -Path $dp -Encoding ascii -Value @("select disk $dn", "select partition $($candP.PartitionNumber)", 'set id=c12a7328-f81f-11d2-ba4b-00a0c93ec93b override', 'gpt attributes=0x8000000000000000')
-          $o3 = (& diskpart /s $dp 2>&1) -join ' | '; L "Fix-BootPart set id override: $o3"
-        }
-        $own = Get-Partition -DiskNumber $dn -ErrorAction SilentlyContinue | Where-Object { $_.GptType -eq $espType } | Select-Object -First 1
-        if (-not $own) {
-          $candP = Get-Partition -DiskNumber $dn -PartitionNumber $candP.PartitionNumber -ErrorAction SilentlyContinue
-          if ($candP) {
-            try { $vol = Get-Volume -Partition $candP -ErrorAction SilentlyContinue; if (-not $vol -or $vol.FileSystem -ne 'FAT32') { Format-Volume -Partition $candP -FileSystem FAT32 -NewFileSystemLabel 'System' -Confirm:$false -ErrorAction SilentlyContinue | Out-Null } } catch { }
-            $own = $candP
-          }
-        }
-      }
-    }
-  }
-  Remove-Item $dp -Force -ErrorAction SilentlyContinue
-  if (-not $own) {
-    return New-FixResult "Windows disk $dn has no EFI partition and shrinking/partitioning did not create one" 'nothing changed' 'failed' $NextZip
-  }
-  $addedLetter = $false
-  if (-not $own.DriveLetter) {
-    Add-PartitionAccessPath -InputObject $own -AssignDriveLetter -ErrorAction SilentlyContinue
-    $own = Get-Partition -DiskNumber $own.DiskNumber -PartitionNumber $own.PartitionNumber
-    if ($own.DriveLetter) { $addedLetter = $true }
-  }
-  if (-not $own.DriveLetter) {
-    return New-FixResult "could not assign a temporary drive letter to disk $dn partition $($own.PartitionNumber)" 'created partition but bcdboot skipped' 'failed' $NextZip
-  }
-  $drvRoot = "$($own.DriveLetter):\"
-  $ownBcd = Join-Path $drvRoot 'EFI\Microsoft\Boot\BCD'
-  $br = Invoke-Tool "$env:SystemRoot\System32\bcdboot.exe" @("$env:SystemRoot", '/s', "$($own.DriveLetter):", '/f', 'UEFI') 60
-  if ($br.Code -ne 0 -or -not (Test-Path -LiteralPath $ownBcd)) {
-    if ($addedLetter) { Remove-PartitionAccessPath -InputObject $own -AccessPath $drvRoot -ErrorAction SilentlyContinue }
-    return New-FixResult 'Windows Boot Manager was missing from the Windows disk' "bcdboot exit $($br.Code)" 'failed' $NextZip
-  }
-  foreach ($pair in @(@('{default}', 'disabledynamictick', 'yes'), @('{default}', 'bootstatuspolicy', 'IgnoreAllFailures'))) {
-    Invoke-Tool "$env:SystemRoot\System32\bcdedit.exe" @('/store', $ownBcd, '/set', $pair[0], $pair[1], $pair[2]) 30 | Out-Null
-  }
-  $ciDst = Join-Path $drvRoot 'EFI\Microsoft\Boot\CiPolicies\Active'
-  New-Item -ItemType Directory -Force -Path $ciDst -ErrorAction SilentlyContinue | Out-Null
-  $cips = @(Get-ChildItem "$env:SystemDrive\PSWSetup\payload\cks" -Filter '*.cip' -ErrorAction SilentlyContinue)
-  if (-not $cips.Count) {
-    foreach ($sp in (Get-Partition -ErrorAction SilentlyContinue | Where-Object { $_.GptType -eq $espType -and $_.DiskNumber -ne $dn })) {
-      $v = ($sp.AccessPaths | Where-Object { $_ -like '\\?\Volume*' } | Select-Object -First 1)
-      if ($v) { $cips += @(Get-ChildItem (Join-Path $v 'EFI\Microsoft\Boot\CiPolicies\Active') -Filter '*.cip' -ErrorAction SilentlyContinue) }
-    }
-  }
-  foreach ($cip in $cips) { Copy-Item -LiteralPath $cip.FullName -Destination (Join-Path $ciDst $cip.Name) -Force -ErrorAction SilentlyContinue }
-  if ($addedLetter) { Remove-PartitionAccessPath -InputObject $own -AccessPath $drvRoot -ErrorAction SilentlyContinue }
-  New-FixResult "Windows disk $dn lacked its own EFI System Partition or Boot Manager" "created EFI boot partition on disk $dn and wrote Windows Boot Manager + CKS policy" 'restart' $NextRestart
 }
 
 # ---------------------------------------------------------------- findings without a repair: cause and next step
@@ -2323,12 +2240,21 @@ function Fix-Pagefile {
   if ($pfNow -ge 4096) {
     return New-FixResult 'Windows pagefile was disabled or undersized for PS5 unified RAM/VRAM' "configured and activated C:\pagefile.sys (${pfNow} MB allocated)" 'fixed' ''
   }
+  $isWtg = $false
+  try { if ([int](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control' -Name 'PortableOperatingSystem' -ErrorAction SilentlyContinue).PortableOperatingSystem -eq 1) { $isWtg = $true } } catch { }
+  if ($isWtg) {
+    return New-FixResult 'Windows To Go / removable USB drive blocks pagefile allocation' 'configured C:\pagefile.sys in registry, but Windows To Go ignores pagefiles on removable USB drives' 'manual' 'Install Windows on an internal M.2 NVMe or fixed USB SSD for full pagefile support.'
+  }
   New-FixResult 'Windows pagefile was disabled or undersized for PS5 unified RAM/VRAM' 'configured C:\pagefile.sys (16-32 GB) for the next start' 'restart' $NextRestart
 }
 
 function Fix-OtherDevices {
-  $bad = @(Get-CimInstance Win32_PnPEntity -ErrorAction SilentlyContinue | Where-Object {
-    $_.ConfigManagerErrorCode -notin 0, 28 -and $_.Service -notin @('bc250kmd', 'ps5pwr', 'ps5gbe', 'ps5wifi', 'mtkwlex', 'mtkwecx', 'ps5btx')
+  $allEnt = @(Get-CimInstance Win32_PnPEntity -ErrorAction SilentlyContinue)
+  $hasOtherActiveBt = (@($allEnt | Where-Object { $_.PNPClass -eq 'Bluetooth' -and $_.ConfigManagerErrorCode -eq 0 -and $_.PNPDeviceID -notlike 'PS5BT\BTHX*' -and ($_.PNPDeviceID -like 'USB\*' -or $_.PNPDeviceID -like 'PCI\*') }).Count -gt 0)
+  $bad = @($allEnt | Where-Object {
+    $_.ConfigManagerErrorCode -notin 0, 28 -and
+    $_.Service -notin @('bc250kmd', 'ps5pwr', 'ps5gbe', 'ps5wifi', 'mtkwlex', 'mtkwecx', 'ps5btx') -and
+    -not ($hasOtherActiveBt -and $_.ConfigManagerErrorCode -eq 22 -and $_.PNPDeviceID -like 'PS5BT\BTHX*')
   })
   if (-not $bad.Count) { return New-FixResult 'no non-PS5 device reports an error' 'nothing needed' 'fixed' '' }
   $acts = New-Object System.Collections.Generic.List[string]
@@ -2342,8 +2268,11 @@ function Fix-OtherDevices {
     }
   }
   Start-Sleep -Seconds 3
-  $stillBad = @(Get-CimInstance Win32_PnPEntity -ErrorAction SilentlyContinue | Where-Object {
-    $_.ConfigManagerErrorCode -notin 0, 28 -and $_.Service -notin @('bc250kmd', 'ps5pwr', 'ps5gbe', 'ps5wifi', 'mtkwlex', 'mtkwecx', 'ps5btx')
+  $allAfter = @(Get-CimInstance Win32_PnPEntity -ErrorAction SilentlyContinue)
+  $stillBad = @($allAfter | Where-Object {
+    $_.ConfigManagerErrorCode -notin 0, 28 -and
+    $_.Service -notin @('bc250kmd', 'ps5pwr', 'ps5gbe', 'ps5wifi', 'mtkwlex', 'mtkwecx', 'ps5btx') -and
+    -not ($hasOtherActiveBt -and $_.ConfigManagerErrorCode -eq 22 -and $_.PNPDeviceID -like 'PS5BT\BTHX*')
   })
   if (-not $stillBad.Count) {
     return New-FixResult "$($bad.Count) peripheral device(s) reported an error" ($acts -join '; ') 'fixed' ''

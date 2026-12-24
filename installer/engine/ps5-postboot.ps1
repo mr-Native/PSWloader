@@ -586,6 +586,31 @@ try {
   }
 } catch { }
 
+# v1.4.1: one-shot per-boot Wi-Fi Code 10 (CM_PROB_FAILED_START) recovery guard for all PS5 Wi-Fi adapters
+# (MediaTek MT7921/MT7922/MT7925 on Fat C/Slim/Pro and IW620 on Fat A/B), e.g. on upgrade boot from pre-v1.4.1.
+try {
+  $wfHealKey = 'HKLM:\SOFTWARE\PSWloader\PendingWifiHeal'
+  $bootId = (Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue).LastBootUpTime
+  $bootTag = if ($bootId) { $bootId.ToString('yyyyMMddHHmmss') } else { 'boot' }
+  $prevTag = [string](Get-ItemProperty -LiteralPath $wfHealKey -Name BootTag -ErrorAction SilentlyContinue).BootTag
+  if ($prevTag -ne $bootTag) {
+    $badWifi = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object {
+      $_.Status -ne 'OK' -and ($_.InstanceId -match '^PCI\\VEN_14C3&DEV_(7961|7921|7922|7925|0608|0616)' -or $_.Service -in @('mtkwlex', 'mtkwecx', 'ps5wifi'))
+    })
+    foreach ($wd in $badWifi) {
+      $pc = (Get-PnpDeviceProperty -InstanceId $wd.InstanceId -KeyName DEVPKEY_Device_ProblemCode -ErrorAction SilentlyContinue).Data
+      if ($null -ne $pc -and [int]$pc -eq 10) {
+        if (-not (Test-Path -LiteralPath $wfHealKey)) { New-Item -Path $wfHealKey -Force -ErrorAction SilentlyContinue | Out-Null }
+        Set-ItemProperty -LiteralPath $wfHealKey -Name BootTag -Value $bootTag -Type String -Force -ErrorAction SilentlyContinue
+        & pnputil.exe /restart-device "$($wd.InstanceId)" *>$null
+        Start-Sleep -Seconds 3
+        $afterW = Get-PnpDevice -InstanceId $wd.InstanceId -ErrorAction SilentlyContinue
+        L "wifi-heal: restarted $($wd.InstanceId) after Code 10 -> status=$(if ($afterW) { $afterW.Status } else { 'unknown' })"
+      }
+    }
+  }
+} catch { }
+
 # v1.3.4: sync GameOS Bluetooth pairings (DualSense / headsets) handoff into Windows BTHPORT registry
 try {
   $btSync = 'C:\ps5-work\PSWBluetoothSync.ps1'

@@ -1,8 +1,8 @@
-# PSWloader (release 2026-12-23, v1.4) – GameOS payload source
+# PSWloader (release 2026-12-24, v1.4.1) – GameOS payload source
 
 Written for: release maintainers and anyone who wants to rebuild the payload.
 
-The payload carries a release date instead of a version; the start banner shows **Release 2026-12-23**. It stays the
+The payload carries a release date instead of a version; the start banner shows **Release 2026-12-24**. It stays the
 same across firmware updates: the firmware built into it starts a newer firmware from the EFI partition by itself.
 
 PSWloader is a modified build of **ps5-linux-loader** (https://github.com/ps5-linux/ps5-linux-loader), licensed under the
@@ -37,7 +37,7 @@ PSWloader is a modified build of **ps5-linux-loader** (https://github.com/ps5-li
 - Writes every step to `pswloader-elf.log` in `/data/pswloader/` and in `PSW/` on USB drives 0–3 (fsync per line).
 - Stops before anything is staged when kstuff or etaHEN is running (release 2026-12-01): both hook the kernel, and the
   console crashed after the hypervisor step (kernel panic back to GameOS). PS5 Linux documents them as incompatible.
-- Shows "Welcome to PSWloader! / Release 2026-12-23" at start and "Starting UEFI Boot Manager in 7 seconds..." before the console enters rest mode
+- Shows "Welcome to PSWloader! / Release 2026-12-24" at start and "Starting UEFI Boot Manager in 7 seconds..." before the console enters rest mode
   and the UEFI firmware starts.
 
 ## Rebuild

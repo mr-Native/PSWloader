@@ -7,8 +7,8 @@ Class       = Extension
 ClassGuid   = {e2f84ce7-8efa-411c-aa69-97454ca4cb57}
 ExtensionId = {12ea1901-7342-487c-bbca-f4744b82d03a}
 Provider    = %Provider%
-; v1.4-PRE1.2: All PS5 xHCI (1022:13DE/13DD/13ED/13EE) Stage 2 1-MSI on CPU 0 single-descriptor resource clamp
-DriverVer   = 12/15/2026,0.9.7.0
+; v1.4.1: synchronous Salina spcie_init guard + stale real MSI/MSI-X recovery on proxy NIC (40:00.7)
+DriverVer   = 12/23/2026,0.9.8.0
 CatalogFile = ps5nvmsi.cat
 PnpLockdown = 1
 

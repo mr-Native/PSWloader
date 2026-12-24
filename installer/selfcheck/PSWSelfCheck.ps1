@@ -397,6 +397,7 @@ Step 'pswloader check' {
       ($b -in [uint64]'0x3002020101000400', [uint64]'0x3002020101000500') { "B-Eiger/Denali $mem"; break }
       ($b -in [uint64]'0x3002030101000400', [uint64]'0x3002030101000500') { "C-Eiger/Denali $mem"; break }
       ($b -in [uint64]'0x3002040101000400', [uint64]'0x3002040101000500') { "D-Eiger/Denali $mem"; break }
+      ($b -in [uint64]'0x3002050101000400', [uint64]'0x3002050101000500') { "E-Eiger/Denali $mem"; break }
       default { 'unknown board' } }
   }
   $bn = if ($script:Console.board -eq 'unknown board') { "board not in the PS5 Linux list$(if ($script:Console.boardId) { " (id $($script:Console.boardId), GDDR6 $($script:Console.gddr6))" })" } else { "board $($script:Console.board)" }
@@ -643,7 +644,44 @@ Step 'pswloader check' {
     foreach ($drv in $ps5Sigs) {
       $catFile = Join-Path $catRoot ([IO.Path]::ChangeExtension($drv.InfName, '.cat'))
       $sig = if (Test-Path -LiteralPath $catFile) { Get-AuthenticodeSignature -FilePath $catFile -ErrorAction SilentlyContinue } else { $null }
-      if ($sig -and $sig.SignerCertificate -and ($sig.SignerCertificate.Subject -match 'local driver signing')) { $localCat += $drv; continue }
+      if ($sig -and $sig.SignerCertificate -and ($sig.SignerCertificate.Subject -match 'local driver signing')) {
+        # v1.4.1: Salina drivers (ps5pwr/ps5btx/ps5gbe) upgrade safely via Services\<svc>\ImagePath to a CKS-signed
+        # DriverStore .sys without rebinding the PnP oem*.inf. Verify the actually loaded ImagePath .sys/.cat before
+        # flagging an orphaned PnP oem*.inf catalog as a local-signed fallback driver.
+        $liveCksOk = $false
+        try {
+          $liveSvc = ''
+          if ($drv.DeviceID) {
+            $liveSvc = [string](Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Enum\$($drv.DeviceID)" -Name Service -ErrorAction SilentlyContinue).Service
+          }
+          if (-not $liveSvc) {
+            if ($drv.DeviceName -match 'Power|Fan') { $liveSvc = 'ps5pwr' }
+            elseif ($drv.DeviceName -match 'Bluetooth') { $liveSvc = 'ps5btx' }
+            elseif ($drv.DeviceName -match 'Ethernet|GbE') { $liveSvc = 'ps5gbe' }
+            elseif ($drv.DeviceName -match 'GPU|Oberon|Viola') { $liveSvc = 'bc250kmd' }
+          }
+          if ($liveSvc) {
+            $imgRaw = [string](Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$liveSvc" -Name ImagePath -ErrorAction SilentlyContinue).ImagePath
+            if ($imgRaw) {
+              $liveSys = $imgRaw -replace '^\\\?\?\\', '' -replace '^\\SystemRoot', $env:SystemRoot
+              if ($liveSys -match '^System32\\') { $liveSys = Join-Path $env:SystemRoot $liveSys }
+              if (Test-Path -LiteralPath $liveSys) {
+                $sysSig = Get-AuthenticodeSignature -FilePath $liveSys -ErrorAction SilentlyContinue
+                $sysOk = ($sysSig -and $sysSig.Status -eq 'Valid' -and $sysSig.SignerCertificate -and ($sysSig.SignerCertificate.Subject -notmatch 'local driver signing'))
+                $catOk = $true
+                $dsCat = Get-ChildItem -LiteralPath (Split-Path -Parent $liveSys) -Filter '*.cat' -File -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($dsCat) {
+                  $dsSig = Get-AuthenticodeSignature -FilePath $dsCat.FullName -ErrorAction SilentlyContinue
+                  $catOk = ($dsSig -and $dsSig.Status -eq 'Valid' -and $dsSig.SignerCertificate -and ($dsSig.SignerCertificate.Subject -notmatch 'local driver signing'))
+                }
+                if ($sysOk -and $catOk) { $liveCksOk = $true }
+              }
+            }
+          }
+        } catch { }
+        if ($liveCksOk) { continue }
+        $localCat += $drv; continue
+      }
       if ($drv.IsSigned) { continue }
       if (($cksOk -or ($ts -match 'Yes')) -and $sig -and $sig.Status -eq 'Valid') { continue }
       $unsigned += $drv
@@ -697,12 +735,18 @@ Step 'pswloader check' {
         Chk 1 $d[1] 'MediaTek Wi-Fi is missing the PS5 MSI filter (ps5nvmsi / 1-MSI limit) - run Troubleshoot to restore.' 'netmsi'; continue
       }
     }
-    if ($svc -in 'ps5pwr', 'ps5btx') {   # v1.9: an update points the service at the new package (no device reinstall) - its INF tells the version
+    if ($svc -in 'ps5pwr', 'ps5btx', 'ps5gbe') {   # v1.9/v1.4.1: an update points the service at the new package (no device reinstall) - its INF tells the version
       $ip = [string](Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$svc" -Name ImagePath -ErrorAction SilentlyContinue).ImagePath
       $pinf = Join-Path (Split-Path -Parent ($ip -replace '^\\SystemRoot', $env:SystemRoot)) "$svc.inf"
       $m = if (Test-Path -LiteralPath $pinf) { Select-String -LiteralPath $pinf -Pattern '^\s*DriverVer\s*=\s*[^,]+,\s*([0-9.]+)' | Select-Object -First 1 } else { $null }
       if ($m) { $ver = $m.Matches[0].Groups[1].Value } }
-    if ($err.Count) { Chk 2 $d[1] "The device reports a problem (code $($err[0].ConfigManagerErrorCode))." "device:$svc" }
+    if ($err.Count) {
+      $errNum = 0; $errStr = if ([int]::TryParse("$($err[0].ConfigManagerErrorCode)", [ref]$errNum)) { "$errNum" } else {
+        $pc0 = (Get-PnpDeviceProperty -InstanceId $err[0].PNPDeviceID -KeyName DEVPKEY_Device_ProblemCode -ErrorAction SilentlyContinue).Data
+        if ($null -ne $pc0 -and [int]::TryParse("$pc0", [ref]$errNum)) { "$errNum" } else { "$($err[0].ConfigManagerErrorCode)" }
+      }
+      Chk 2 $d[1] "The device reports a problem (code $errStr)." "device:$svc"
+    }
     elseif ($ver -and $expect[$svc] -and ([version]$ver -lt [version]$expect[$svc])) {
       if ($script:RestartPending) { Chk 1 $d[1] "Version $ver still loaded - $($expect[$svc]) is installed and loads after the restart." }
       else { Chk 1 $d[1] "Running, version $ver - older than expected for PSWloader $relVer ($($expect[$svc])). Run the updater." } }
@@ -928,7 +972,14 @@ Step 'pswloader check' {
     else { Chk 1 'PCVR / VR readiness' (($vrParts -join ', ') + ' (use Troubleshoot to repair).') 'pcvr' }
   } catch { }
   # code 28 = no driver: about 20 Sony PCI functions of the console have no Windows driver - expected, not counted
-  $bad = @(Get-CimInstance Win32_PnPEntity -ErrorAction SilentlyContinue | Where-Object { $_.ConfigManagerErrorCode -notin 0, 28 -and $_.Service -notin @('bc250kmd', 'ps5pwr', 'ps5gbe', 'ps5wifi', 'mtkwlex', 'mtkwecx', 'ps5btx') })
+  # v1.4.1: if the user intentionally disabled PS5BT\BTHX\* (code 22) because another USB/PCI Bluetooth radio is active, do not flag it
+  $allPnpEnt = @(Get-CimInstance Win32_PnPEntity -ErrorAction SilentlyContinue)
+  $hasOtherActiveBt = (@($allPnpEnt | Where-Object { $_.PNPClass -eq 'Bluetooth' -and $_.ConfigManagerErrorCode -eq 0 -and $_.PNPDeviceID -notlike 'PS5BT\BTHX*' -and ($_.PNPDeviceID -like 'USB\*' -or $_.PNPDeviceID -like 'PCI\*') }).Count -gt 0)
+  $bad = @($allPnpEnt | Where-Object {
+    $_.ConfigManagerErrorCode -notin 0, 28 -and
+    $_.Service -notin @('bc250kmd', 'ps5pwr', 'ps5gbe', 'ps5wifi', 'mtkwlex', 'mtkwecx', 'ps5btx') -and
+    -not ($hasOtherActiveBt -and $_.ConfigManagerErrorCode -eq 22 -and $_.PNPDeviceID -like 'PS5BT\BTHX*')
+  })
   if ($bad.Count) { Chk 1 'Other devices' ("$($bad.Count) device(s) with a problem: " + (($bad | Select-Object -First 3 | ForEach-Object { "$($_.Name) (code $($_.ConfigManagerErrorCode))" }) -join ', ') + '. Run Troubleshoot to re-enable or restart.') 'otherdevs' } else { Chk 0 'Other devices' 'No device reports a problem.' }
   # v1.19: Bluetooth & DualSense controller integration check (bthserv, BT RAM firmware, GameOS pairing sync, PSWController daemon)
   try {
@@ -961,7 +1012,14 @@ Step 'pswloader check' {
       $exCheck = @(Get-Process explorer -ErrorAction SilentlyContinue | Sort-Object StartTime | Select-Object -First 1)
       $exMin = if ($exCheck.Count) { ((Get-Date) - $exCheck[0].StartTime).TotalMinutes } else { 0 }
       $extMapper = @(Get-Process DS4Windows, DualSenseX, DSX, reWASD -ErrorAction SilentlyContinue).Count -gt 0
-      if ($exCheck.Count -gt 0 -and $exMin -ge 1.5 -and -not $extMapper -and -not (Get-Process PSWController -ErrorAction SilentlyContinue)) {
+      $ctrlStartupDisabled = $false
+      foreach ($saKey in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run')) {
+        try {
+          $saBytes = (Get-ItemProperty -LiteralPath $saKey -Name 'PSWloader Controller' -ErrorAction SilentlyContinue).'PSWloader Controller'
+          if ($saBytes -is [byte[]] -and $saBytes.Length -gt 0 -and (($saBytes[0] -band 1) -eq 1)) { $ctrlStartupDisabled = $true }
+        } catch { }
+      }
+      if ($exCheck.Count -gt 0 -and $exMin -ge 3.0 -and -not $extMapper -and -not $ctrlStartupDisabled -and -not (Get-Process PSWController -ErrorAction SilentlyContinue)) {
         $btIssues.Add('DualSense desktop/RGB service (PSWController) is not running')
         if ($btSev -lt 1) { $btSev = 1 }
       }
@@ -1051,11 +1109,19 @@ Step 'pswloader check' {
     $pfTotalMb = [int](($pfUsages | Measure-Object -Property AllocatedBaseSize -Sum).Sum)
     $mmProp = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management' -ErrorAction SilentlyContinue
     $pfCfg = @($mmProp.PagingFiles | Where-Object { $_ -and "$_".Trim() -ne '' })
+    $isWtg = $false
+    try { if ([int](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control' -Name 'PortableOperatingSystem' -ErrorAction SilentlyContinue).PortableOperatingSystem -eq 1) { $isWtg = $true } } catch { }
+    $bootBus = ''
+    try { $bootBus = [string](Get-Disk -ErrorAction SilentlyContinue | Where-Object { $_.IsBoot } | Select-Object -First 1 -ExpandProperty BusType) } catch { }
     if ($pfTotalMb -ge 4096) {
       Chk 0 'Virtual memory' "Pagefile active ($([math]::Round($pfTotalMb / 1024.0, 1)) GB allocated)."
     } elseif ($pfTotalMb -gt 0 -and $pfCfg.Count -gt 0) {
       Chk 1 'Virtual memory' "Pagefile is small ($pfTotalMb MB allocated) - games using shared VRAM can run out of memory. Run Troubleshoot to expand." 'pagefile'
     } elseif ($pfCfg.Count -gt 0 -and $script:RestartPending) {
+      Chk 1 'Virtual memory' 'Pagefile configured - activates after the next restart.' 'restart'
+    } elseif ($pfCfg.Count -gt 0 -and ($isWtg -or $bootBus -eq 'USB')) {
+      Chk 1 'Virtual memory' 'Pagefile is configured, but Windows blocked it on this USB/Windows To Go drive. Use an internal M.2 NVMe or fixed USB SSD for full pagefile support.'
+    } elseif ($pfCfg.Count -gt 0) {
       Chk 1 'Virtual memory' 'Pagefile configured - activates after the next restart.' 'restart'
     } else {
       Chk 2 'Virtual memory' 'Windows pagefile is turned off - games can crash when RAM and shared VRAM fill up. Run Troubleshoot to enable.' 'pagefile'
@@ -1093,6 +1159,7 @@ Step 'pswloader check' {
       } catch { }
       @{ Queue = 0; BytesPerSec = 0.0; IdlePct = 100 }
     }
+    $busyDisks = @{}
     foreach ($v in @(Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and [string]$_.DriveType -in 'Fixed', 'Removable' -and $_.FileSystem } | Sort-Object DriveLetter)) {
       $dl = "$($v.DriveLetter):"; $dk = $null; $pt = $null
       try {
@@ -1110,7 +1177,18 @@ Step 'pswloader check' {
         Chk 0 "Drive $dl" ([string]::Format($inv, '{0}: write {1:N0} MB/s, read {2:N0} MB/s (verified).', $desc, [int]$rec.writeMBs, [int]$rec.readMBs))
         $drv.Add($rec); continue
       }
-      if (((Get-Date) - $dStart).TotalSeconds -gt 30) { $rec.result = 'skipped: time limit'; Chk 1 "Drive $dl" "$desc - not tested, the drive check reached its time limit."; $drv.Add($rec); continue }
+      if ($dk -and $busyDisks.ContainsKey([int]$dk.Number)) {
+        $prev = $prevDrives[$dl]
+        if ($prev -and $prev.verified) {
+          if ($null -ne $prev.readMBs) { $rec.readMBs = [int]$prev.readMBs }
+          if ($null -ne $prev.writeMBs) { $rec.writeMBs = [int]$prev.writeMBs }
+          $rec.verified = [bool]$prev.verified
+        }
+        $rec.contended = $true; $rec.result = 'skipped: drive busy'
+        Chk 0 "Drive $dl" "$desc - drive is busy right now, write test skipped."
+        $drv.Add($rec); continue
+      }
+      if (((Get-Date) - $dStart).TotalSeconds -gt 45) { $rec.result = 'skipped: time limit'; Chk 0 "Drive $dl" "$desc - not tested, the drive check reached its time limit."; $drv.Add($rec); continue }
       if ($v.SizeRemaining -lt 1GB) { $rec.result = 'skipped: less than 1 GB free'; Chk 1 "Drive $dl" "$desc - not tested, less than 1 GB free."; $drv.Add($rec); continue }
       $isNvme = ($bus -eq 'NVMe')
       $blkMB = if ($isNvme -and $v.SizeRemaining -ge 1280MB) { 32 } else { 16 }
@@ -1125,6 +1203,7 @@ Step 'pswloader check' {
       $busyBefore = ($qWait.Queue -ge 2 -or $qWait.BytesPerSec -ge 20MB)
       $anyActivity = ($qWait.Queue -ge 1 -or $qWait.BytesPerSec -ge 5MB)
       if ($busyBefore -and $bus -eq 'USB') {
+        if ($dk) { $busyDisks[[int]$dk.Number] = $true }
         $prev = $prevDrives[$dl]
         if ($prev -and $prev.verified) {
           if ($null -ne $prev.readMBs) { $rec.readMBs = [int]$prev.readMBs }
@@ -1266,7 +1345,16 @@ Step 'summary' {
     'memory GB'             = [math]::Round($cs.TotalPhysicalMemory / 1GB, 1)
     'gpu'                   = $(if ($gpu) { "$($gpu.FriendlyName) | $($gpu.Status) $($gpu.Problem) | driver $(& $drv $gpu) | $($gpu.InstanceId)" } else { 'not found' })
     'viola gpu'             = $(if ($script:Console.gpu -in @('13DA','13DC')) { $vp = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters' -ErrorAction SilentlyContinue; if ($vp) { $vResStr = if ($null -ne $vp.ViolaWgpResult) { $v64 = [int64]$vp.ViolaWgpResult; if ($v64 -gt 2147483647) { [int]($v64 - 4294967296) } else { [int]$v64 } } else { '' }; "state=$($vp.ViolaState) wgp=$($vp.ViolaWgpBefore)->$($vp.ViolaWgpAfter) ($([int]$vp.ViolaWgpAfter * 2) CU) result=$vResStr fw=$($vp.ViolaFirmware)" } else { 'no ps5pwr parameters' } } else { 'n/a (Oberon non-Pro)' })
-    'ps5pwr'                = $(if ($pwr) { "$($pwr.Status) | driver $(& $drv $pwr)" } else { 'not found' })
+    'ps5pwr'                = $(if ($pwr) {
+      $pv = & $drv $pwr
+      try {
+        $pip = [string](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr' -Name ImagePath -ErrorAction SilentlyContinue).ImagePath
+        $pinf2 = if ($pip) { Join-Path (Split-Path -Parent ($pip -replace '^\\SystemRoot', $env:SystemRoot)) 'ps5pwr.inf' } else { '' }
+        $pm2 = if ($pinf2 -and (Test-Path -LiteralPath $pinf2)) { Select-String -LiteralPath $pinf2 -Pattern '^\s*DriverVer\s*=\s*[^,]+,\s*([0-9.]+)' | Select-Object -First 1 } else { $null }
+        if ($pm2) { $pv = $pm2.Matches[0].Groups[1].Value }
+      } catch { }
+      "$($pwr.Status) | driver $pv"
+    } else { 'not found' })
     'devices not ok'        = $bad.Count
     'testsigning'           = ((bcdedit /enum '{current}' 2>$null | Select-String -Pattern 'testsigning') -join ' ').Trim()
     'memory integrity'      = $(try { $g = Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard -ClassName Win32_DeviceGuard -ErrorAction Stop; "VBS status $($g.VirtualizationBasedSecurityStatus), running $(@($g.SecurityServicesRunning) -join ',') (2 = HVCI on: PS5 drivers cannot load)" } catch { 'unknown' })
@@ -1589,11 +1677,30 @@ public static class PswSvcDir {
   $drv = @{}; foreach ($svc in 'bc250kmd', 'ps5pwr', 'ps5gbe', 'ps5wifi', 'mtkwlex', 'mtkwecx', 'ps5btx', 'ps5nvmsi', 'ps5m2flt') {
     $e2 = Get-CimInstance Win32_PnPEntity -Filter "Service='$svc'" -ErrorAction SilentlyContinue | Select-Object -First 1
     $sd2 = Get-CimInstance Win32_SystemDriver -Filter "Name='$svc'" -ErrorAction SilentlyContinue | Select-Object -First 1
+    $imgVer = ''
+    try {
+      $ip2 = [string](Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$svc" -Name ImagePath -ErrorAction SilentlyContinue).ImagePath
+      if ($ip2) {
+        $infBase = if ($svc -eq 'bc250kmd') { 'ps5gpu.inf' } elseif ($svc -eq 'mtkwlex') { 'mtkwl6ex.inf' } else { "$svc.inf" }
+        $pinf2 = Join-Path (Split-Path -Parent ($ip2 -replace '^\\SystemRoot', $env:SystemRoot)) $infBase
+        if (Test-Path -LiteralPath $pinf2) {
+          $m2 = Select-String -LiteralPath $pinf2 -Pattern '^\s*DriverVer\s*=\s*[^,]+,\s*([0-9.]+)' | Select-Object -First 1
+          if ($m2) { $imgVer = $m2.Matches[0].Groups[1].Value }
+        }
+      }
+    } catch { }
     if ($e2) {
-      $ver2 = (Get-PnpDeviceProperty -InstanceId $e2.PNPDeviceID -KeyName DEVPKEY_Device_DriverVersion -ErrorAction SilentlyContinue).Data
-      $drv[$svc] = [ordered]@{ version = [string]$ver2; error = [int]$e2.ConfigManagerErrorCode; state = $(if ($sd2) { [string]$sd2.State } else { [string]$e2.Status }) }
+      $ver2 = if ($imgVer -and $svc -in 'ps5pwr', 'ps5btx', 'ps5gbe') { $imgVer } else { (Get-PnpDeviceProperty -InstanceId $e2.PNPDeviceID -KeyName DEVPKEY_Device_DriverVersion -ErrorAction SilentlyContinue).Data }
+      $err2 = 0; if (-not [int]::TryParse("$($e2.ConfigManagerErrorCode)", [ref]$err2)) {
+        $pc2 = (Get-PnpDeviceProperty -InstanceId $e2.PNPDeviceID -KeyName DEVPKEY_Device_ProblemCode -ErrorAction SilentlyContinue).Data
+        if ($null -ne $pc2) { [void][int]::TryParse("$pc2", [ref]$err2) }
+      }
+      $drv[$svc] = [ordered]@{ version = [string]$ver2; error = $err2; state = $(if ($sd2) { [string]$sd2.State } else { [string]$e2.Status }) }
     } elseif ($sd2) {
-      $drv[$svc] = [ordered]@{ version = ''; error = 0; state = [string]$sd2.State }
+      $drv[$svc] = [ordered]@{ version = $imgVer; error = 0; state = [string]$sd2.State }
+    } elseif ($svc -in 'ps5nvmsi', 'ps5m2flt' -and $imgVer) {
+      $enumCnt = [int](Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$svc\Enum" -Name Count -ErrorAction SilentlyContinue).Count
+      $drv[$svc] = [ordered]@{ version = $imgVer; error = 0; state = $(if ($enumCnt -gt 0) { 'Running' } else { 'Installed' }) }
     } else {
       $drv[$svc] = $null
     }
@@ -1989,14 +2096,26 @@ Step 'anonymize' {
     }
   }
   & $add $env:COMPUTERNAME '<computer>'
-  $i = 0; foreach ($u in Get-ChildItem C:\Users -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin 'Public', 'Default', 'Default User', 'All Users' }) { $i++; & $addUser $u.Name "<user$i>" }
+  try { $i = 0; foreach ($u in Get-ChildItem C:\Users -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin 'Public', 'Default', 'Default User', 'All Users' }) { $i++; & $addUser $u.Name "<user$i>" } } catch { }
   & $addUser $env:USERNAME '<user>'
   try { foreach ($lu in Get-LocalUser -ErrorAction Stop) { if ($lu.FullName) { & $addUser $lu.FullName '<user-name>' } } } catch { }
-  $j = 0; foreach ($l in (netsh wlan show profiles 2>$null)) { if ($l -match ':\s*(.+)$' -and $l -match 'All User Profile|Profil f|Perfil de todos|Profil Tous|所有用户') { $j++; & $add $Matches[1].Trim() "<wifi$j>" } }
-  $k = 0; foreach ($sn in @((Get-PhysicalDisk -ErrorAction SilentlyContinue).SerialNumber) + @((Get-Disk -ErrorAction SilentlyContinue).SerialNumber) + @((Get-CimInstance Win32_BIOS).SerialNumber)) { if ($sn -and "$sn".Trim().Length -ge 4) { $k++; & $add "$sn".Trim() "<serial$k>" } }
-  & $add (Get-CimInstance Win32_ComputerSystemProduct).UUID '<device-uuid>'
-  & $add (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue).ProductId '<product-id>'
-  $keys = @($map.Keys | Sort-Object Length -Descending)
+  try {
+    $j = 0
+    foreach ($l in @(netsh wlan show profiles 2>$null)) {
+      if ($l -and ($l -match 'All User Profile|Profil f|Perfil de todos|Profil Tous|所有用户') -and ($l -match ':\s*(.+)$') -and $Matches[1]) {
+        $j++; & $add $Matches[1].Trim() "<wifi$j>"
+      }
+    }
+  } catch { }
+  try {
+    $k = 0
+    foreach ($sn in @((Get-PhysicalDisk -ErrorAction SilentlyContinue).SerialNumber) + @((Get-Disk -ErrorAction SilentlyContinue).SerialNumber) + @((Get-CimInstance Win32_BIOS -ErrorAction SilentlyContinue).SerialNumber)) {
+      if ($sn -and "$sn".Trim().Length -ge 4) { $k++; & $add "$sn".Trim() "<serial$k>" }
+    }
+  } catch { }
+  try { & $add (Get-CimInstance Win32_ComputerSystemProduct -ErrorAction SilentlyContinue).UUID '<device-uuid>' } catch { }
+  try { & $add (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue).ProductId '<product-id>' } catch { }
+  $keys = @($map.Keys | Where-Object { $_ } | Sort-Object Length -Descending)
   Get-ChildItem $Work -Recurse -File -Include *.evtx -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
   foreach ($f in Get-ChildItem $Work -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -match '^\.(txt|log|json|xml|csv|ini|cfg|reg|inf)$' -or $_.Extension -eq '' }) {
     try {
@@ -2014,7 +2133,7 @@ Step 'anonymize' {
     } catch { }
   }
   # Same-length in-place ASCII + UTF-16LE redaction inside binary .dmp crash dumps (preserves 100% of WinDbg RVAs/offsets/stacks)
-  $dmpSecrets = @($keys | Where-Object { $_.Length -ge 5 -and ($_.ToLowerInvariant() -notin @('driver', 'drivers', 'kernel', 'directx', 'microsoft', 'radeon', 'vulkan', 'desktop')) })
+  $dmpSecrets = @($keys | Where-Object { $_ -and ([string]$_).Length -ge 5 -and (([string]$_).ToLowerInvariant() -notin @('driver', 'drivers', 'kernel', 'directx', 'microsoft', 'radeon', 'vulkan', 'desktop')) })
   $dmpFiles = @(Get-ChildItem $Work -Recurse -File -Filter '*.dmp' -ErrorAction SilentlyContinue)
   if ($dmpFiles.Count -gt 0 -and $dmpSecrets.Count -gt 0) {
     try {
