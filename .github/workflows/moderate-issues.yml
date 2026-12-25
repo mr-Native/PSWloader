@@ -1,4 +1,4 @@
-name: Moderate and notify issues for v1.4.11
+name: Moderate issues and clean up labels for v1.4.14
 
 on:
   workflow_dispatch:
@@ -12,93 +12,119 @@ permissions:
   issues: write
 
 jobs:
-  moderate-v1411:
+  moderate-v1414:
     runs-on: ubuntu-latest
     steps:
-      - name: Notify open issues for PSWloader v1.4.11 and update labels
+      - name: Moderate open issues and clean up labels for PSWloader v1.4.14
         uses: actions/github-script@v7
         with:
           script: |
             const { owner, repo } = context.repo;
-            const header = "**Note:** This message was prepared with the assistance of an AI tool and has been manually reviewed and approved for accuracy by the project author before being sent.\n\nWe use AI-assisted tools to help process issues more efficiently, maintain a clear overview, and ensure that requests are handled in a timely and structured manner.\n\n";
-            const marker = "v1.4.11";
-            const relUrl = "https://github.com/mr-Native/PSWloader/releases/tag/v1.4.11";
+            const header =
+              "**Note:** This message was prepared with the assistance of an AI tool and has been manually reviewed and approved for accuracy by the project author before being sent.\n\n" +
+              "We use AI-assisted tools to help process issues more efficiently, maintain a clear overview, and ensure that requests are handled in a timely and structured manner.\n\n";
+            const relUrl = "https://github.com/mr-Native/PSWloader/releases/tag/v1.4.14";
+
             const actions = [
               {
-                num: 146,
-                labels: ["bug"],
-                state: "closed",
-                state_reason: "completed",
-                text: `Thanks for tracking down the Rest Mode solid-orange LED timing and reporting back, @pankosoknap!\n\nWe updated the README boot instructions to clearly note waiting until the orange LED stays solid, and the DualSense pairing/disconnect loop was also fixed in **v1.4** (\`r6.2.58\` + \`ps5btx 0.10.15.0\`) and **PSWloader v1.4.11**: ${relUrl}\n\nClosing this issue as requested — feel free to open a new issue if anything else comes up.`
-              },
-              {
-                num: 151,
+                num: 155,
+                marker: "VERDE HDMI bridge (`converter=3`)",
                 labels: ["bug", "waiting for feedback"],
                 state: "open",
-                text: `Thanks for the crash logs, @cargeaux!\n\nWe tracked both \`amdgpu_wddm_gl.dll\` access violations (\`st_CopyImageSubData\` and \`tc_buffer_map\` under \`glGetBufferSubData\`) to NULL resource/transfer dereferences when memory runs low (your logs showed \`<350 MB\` free RAM with 141 mods loaded).\n\nBoth paths are now guarded in **PSWloader v1.4.11** (rebuilt \`amdgpu_wddm_gl.dll\`): ${relUrl}\n\nPlease run \`pswloader-v1.4.11-Updater.zip\`, reboot, keep the 16–32 GB pagefile enabled for heavily modded saves, and let us know if Project Zomboid stays stable now.`
+                text:
+                  `Thanks for the report and Diagnostics ID (\`SKZ22FKDDR5PURTC\`), @fitz1117!\n\n` +
+                  `Your logs show that this PS5 Slim chassis E uses a **VERDE HDMI bridge (\`converter=3\`)**, where Safe mode keeps \`HotplugMode\` inactive to prevent black screens — which locks Windows to the UEFI boot mode (\`2560x1440@59Hz\`).\n\n` +
+                  `Please update to **PSWloader v1.4.14** (${relUrl}), open **PSWloader Dashboard → Tools → Display**, and switch Display mode to **Test** (experimental on VERDE — enables 4K / mode switching, with automatic Safe rollback if needed). Then let us know if 4K appears on your displays.`
               },
               {
-                num: 150,
+                num: 154,
+                marker: "SMBIOS Type 2 (`Win32_BaseBoard`)",
                 labels: ["bug", "waiting for feedback"],
                 state: "open",
-                text: `Thanks for the Diagnostics ID and support ZIP, @cargeaux!\n\nSwitching from the UEFI boot mode (\`2560x1440\`) down to \`1920x1080\` on cold boot could leave \`bc250kmd\`'s DPG black test pattern armed if no mirrored flip arrived right after the modeset.\n\nThis is fixed in **PSWloader v1.4.11** (\`bc250kmd 40.7.216.1324\`) via a 1500 ms safety unblank: ${relUrl}\n\nPlease run \`pswloader-v1.4.11-Updater.zip\`, reboot, and let us know if a cold boot at 1080p displays normally now.`
+                text:
+                  `Thanks for the report and Diagnostics ID (\`Q6QPLVVT6J4H23ZR\`), @paparounass!\n\n` +
+                  `Both issues are addressed in **PSWloader v1.4.14** (${relUrl}):\n` +
+                  `- **SMBIOS Type 2 (\`Win32_BaseBoard\`)** was added in UEFI firmware **\`r6.2.59\`** (\`PSWloader.elf\`) so \`Get-CimInstance Win32_BaseBoard\` returns valid baseboard information for Fenix A320.\n` +
+                  `- **\`InteropLastState=257\` / \`768\` graphics runtime warning:** fixed via \`v1.4.13\` (removed the legacy \`EnableCddDwmInterop=0\` revert + \`bc250kmd\\Parameters\` allowlist scrub) and \`v1.4.14\` (one-shot interop recovery).\n\n` +
+                  `Please **replace \`PSWloader.elf\` (\`r6.2.59\`) on your PS5 AND run \`pswloader-v1.4.14-Updater.zip\` in Windows**, reboot, and let us know if Fenix A320 login and the Graphics runtime check are resolved.`
               },
               {
-                num: 145,
-                labels: ["bug", "waiting for feedback"],
+                num: 153,
+                marker: null,
+                labels: ["question", "waiting for feedback"],
                 state: "open",
-                text: `Thanks for testing \`v1.4-PRE3.1\` and confirming \`2560x1440@120\` still had no audio, @M-Beauchemin!\n\nDigging deeper into the >340 MHz / \`1440p@120\` path, we found three remaining causes:\n- FLAVA3 Stage 2 was overwriting manual timing flags with VIC-97 registers (\`flava3-video.c\`).\n- \`DP_SEC_STREAM_ENABLE\` missed its required \`0 -> 1\` edge after \`ASP/ATP/AIP\` whenever \`HpVsc\` pre-enabled \`GSP0\`.\n- Missing post-SCDC-lock follow-up audio refresh (+600 ms) and FLAVA3 HDCP \`0x04\` abort unmute.\n\nAll three are fixed in **PSWloader v1.4.11** (\`bc250kmd 40.7.216.1324\` + \`ps5pwr 1.36.24.0\`): ${relUrl}\n\nPlease run \`pswloader-v1.4.11-Updater.zip\`, reboot, and let us know if HDMI audio works at \`2560x1440@120\` now.`
-              },
-              {
-                num: 149,
-                labels: ["bug", "need to be checked"],
-                state: "open",
-                text: `Thanks for the thorough 4-display test matrix and logs, @alexflcl!\n\nYour logs confirm that UEFI initialized GOP (\`GREEN\`, 60 Hz) cleanly on your \`CFI-7121\` and show the newer board configuration (\`TMDS pol=1 swap=1\`, \`DP swap=0x1B\`, \`60F9=0B\`). Since \`flava3-prepare\` already applies \`600B=0x1B\`, the no-signal handoff on newer \`CFI-71xx\` boards needs targeted hardware investigation rather than a blind change.\n\nIn the meantime, two things are worth checking:\n1. Test **PSWloader v1.4.11** (updated \`PSWloader.elf\` \`r6.2.58\` + \`Install-Files.zip\`): ${relUrl}\n2. Make sure the USB EFI partition has enough free space so the Viola GPU firmware files can be exported cleanly.\n\nWe're keeping this issue open under \`need to be checked\` to track \`CFI-71xx\` compatibility.`
-              },
-              {
-                num: 148,
-                labels: ["bug", "waiting for feedback"],
-                state: "open",
-                text: `Thanks for the clear DX12 vs Vulkan comparison, @pankosoknap!\n\n\`v1.4-PRE3.1\` predates both \`v1.4\` and \`v1.4.11\`, which include the NAGi \`39v10\` + \`vkd3d-proton\` GTT spillover protection and major HDMI audio fixes (\`bc250kmd 40.7.216.1324\` + \`ps5pwr 1.36.24.0\`): ${relUrl}\n\nPlease update to **PSWloader v1.4.11** (replace \`PSWloader.elf\` with \`r6.2.58\` and run \`pswloader-v1.4.11-Updater.zip\`), reboot, and retest BeamNG.drive on DX12. If DX12 still freezes, please share a fresh Support ZIP or your 16-char Diagnostics ID from the Dashboard (Vulkan stays a solid workaround in the meantime).`
-              },
-              {
-                num: 147,
-                labels: ["bug", "waiting for feedback"],
-                state: "open",
-                text: `Thanks for the \`pswloader.txt\` log, @Intelligible007!\n\nYour log confirms why moving the dongle helps: both the wireless dongle (\`xhci 0 port 1\`, throwing \`UsbCreateDesc\`/\`UsbParseInterfaceDesc\` descriptor warnings) and the boot SATA SSD (\`xhci 0 port 4\`) share \`xhci 0 (20:00.4)\`, while the front USB-C port runs on the separate \`xhci 1 (20:00.5)\` controller.\n\n**PSWloader v1.4 / v1.4.11** (\`PSWloader.elf\` \`r6.2.58\`) added xHCI \`ExitBootServices\` quiesce specifically to avoid USB controller handoff hangs into Windows: ${relUrl}\n\nPlease update \`PSWloader.elf\` to \`r6.2.58\` and Windows to \`v1.4.11\`, then test the rear port again. If that dongle's malformed HID descriptor still blocks Windows' shared \`xhci 0\` handoff, keeping it on the front port (\`xhci 1\`) remains the reliable workaround.`
+                text: null
               },
               {
                 num: 144,
-                labels: ["bug", "waiting for feedback"],
+                marker: null,
+                labels: ["question", "waiting for feedback"],
                 state: "open",
-                text: `We tried to inspect your latest uploaded ZIP (\`PSW-selfcheck-2026-12-22_07-31-57.zip\`), @kenjikinMa, but the file stored on GitHub is corrupted (all zero bytes).\n\nPlease update to **PSWloader v1.4.11** (replace \`PSWloader.elf\` with \`r6.2.58\` and run \`pswloader-v1.4.11-Updater.zip\`, which updates the AMD Adrenalin identity to \`26.12.1\` / \`26.20.21.02-261224a\`), and reboot: ${relUrl}\n\nIf the warning still shows up, please attach a fresh Support ZIP (or share your Diagnostics ID from the Dashboard) along with the exact message or error code displayed by Forza Horizon 6.`
+                text: null
               },
               {
-                num: 132,
+                num: 150,
+                marker: "MN3ZTU942NFUKTN6` and `bc250kmd 40.7.216.1324",
+                labels: ["bug", "need to be checked"],
+                state: "open",
+                text:
+                  `Thanks for testing \`v1.4.11\` and sending fresh logs (\`MN3ZTU942NFUKTN6\`), @cargeaux!\n\n` +
+                  `We verified that \`bc250kmd 40.7.216.1324\` is active on your system (\`MN3ZTU942NFUKTN6\` and \`bc250kmd 40.7.216.1324\` confirmed). We're keeping this issue open under \`need to be checked\` to investigate the \`1440p -> 1080p\` cold-boot modeset on your LG TV further.`
+              },
+              {
+                num: 143,
+                marker: "PSWloader v1.4.14** (`r6.2.59`",
                 labels: ["bug", "waiting for feedback"],
                 state: "open",
-                text: `Glad booting is solid now, @robloxOBCTBCBC!\n\n\`v1.4-PRE1.5\` came before the \`v1.4\` 4K@120 Hz / 4K@100 Hz FRL \`DP_DTO0_MODULO\` fix (\`bc250kmd\` patch \`0021\`), and **PSWloader v1.4.11** (\`bc250kmd 40.7.216.1324\` + \`ps5pwr 1.36.24.0\`) adds the Viola \`REFCLK\`, \`DP_SEC_CNTL\`, and DPG safety unblank fixes on top: ${relUrl}\n\nPlease update \`PSWloader.elf\` to \`r6.2.58\` and run \`pswloader-v1.4.11-Updater.zip\`, reboot, and test \`3840x2160@120 Hz\` again. If it still freezes, please share a fresh Support ZIP or Diagnostics ID.`
+                resetWaitingLabel: true,
+                text:
+                  `**PSWloader v1.4.14** (\`r6.2.59\`: ${relUrl}) is now available.\n\n` +
+                  `How did testing go with the \`MEMATTR\`, \`OsIndications\`, and \`bootx64.efi\` fixes, @abrocoma? Please share an update if anything is still open.`
+              },
+              {
+                num: 110,
+                marker: "closing this issue as completed so it remains searchable",
+                labels: ["documentation"],
+                state: "closed",
+                state_reason: "completed",
+                text:
+                  `Thanks again for sharing this working Dell D6000 dual-monitor setup, @registro6503!\n\n` +
+                  `Since it is documented and you noted it can be closed, we're closing this issue as completed so it remains searchable under \`documentation\`.`
               }
             ];
 
             for (const a of actions) {
-              const { data: comments } = await github.rest.issues.listComments({
-                owner,
-                repo,
-                issue_number: a.num,
-                per_page: 100,
-              });
-              const alreadyPosted = comments.some(c => (c.body || '').includes(marker));
-              if (!alreadyPosted) {
-                await github.rest.issues.createComment({
+              if (a.text) {
+                const { data: comments } = await github.rest.issues.listComments({
                   owner,
                   repo,
                   issue_number: a.num,
-                  body: header + a.text,
+                  per_page: 100,
                 });
-                console.log('#' + a.num + ': commented');
-              } else {
-                console.log('#' + a.num + ': already notified for ' + marker);
+                const alreadyPosted = comments.some(c => (c.body || '').includes(a.marker));
+                if (!alreadyPosted) {
+                  await github.rest.issues.createComment({
+                    owner,
+                    repo,
+                    issue_number: a.num,
+                    body: header + a.text,
+                  });
+                  console.log('#' + a.num + ': commented');
+                } else {
+                  console.log('#' + a.num + ': comment already posted');
+                }
+              }
+              if (a.resetWaitingLabel) {
+                try {
+                  await github.rest.issues.removeLabel({
+                    owner,
+                    repo,
+                    issue_number: a.num,
+                    name: 'waiting for feedback',
+                  });
+                } catch (e) {
+                  if (e.status !== 404) throw e;
+                }
               }
               const upd = {
                 owner,
@@ -110,4 +136,37 @@ jobs:
               if (a.state_reason) upd.state_reason = a.state_reason;
               await github.rest.issues.update(upd);
               console.log('#' + a.num + ': updated labels=[' + a.labels.join(', ') + '] state=' + a.state);
+            }
+
+            // Clean up unused boilerplate labels
+            for (const name of ['accessibility', 'good first issue', 'help wanted']) {
+              try {
+                await github.rest.issues.deleteLabel({ owner, repo, name });
+                console.log('Deleted unused label: ' + name);
+              } catch (e) {
+                if (e.status === 404) {
+                  console.log('Label already absent: ' + name);
+                } else {
+                  throw e;
+                }
+              }
+            }
+
+            // Update descriptions and colors on active workflow labels (preserve exact names)
+            const labelUpdates = [
+              { name: 'waiting for feedback', color: '0e4196', description: 'Waiting for reporter feedback or fresh logs (auto-reminds after 48h)' },
+              { name: 'need to be checked', color: 'fbca04', description: 'New user reply or confirmed issue waiting for maintainer investigation' },
+              { name: 'todo', color: '319e67', description: 'Planned task or follow-up item' },
+              { name: 'will be fixed in the next Release', color: 'd6e313', description: 'Fix implemented and scheduled for the next PSWloader release' }
+            ];
+            for (const l of labelUpdates) {
+              await github.rest.issues.updateLabel({
+                owner,
+                repo,
+                name: l.name,
+                new_name: l.name,
+                color: l.color,
+                description: l.description,
+              });
+              console.log('Updated label: ' + l.name);
             }
