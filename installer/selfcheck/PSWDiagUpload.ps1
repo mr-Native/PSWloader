@@ -16,7 +16,9 @@ param(
   [switch]$InitIdOnly,
   [switch]$PeriodicRun,
   [switch]$Heartbeat,
+  [switch]$HeartbeatDaemon,
   [switch]$OneTime,
+  [string]$PullId = '',
   [string]$ResultFile = '',
   [int]$SetEnabled = -1,
   [int]$SetPrompted = -1
@@ -30,7 +32,7 @@ try {
   [Threading.Thread]::CurrentThread.CurrentCulture = $enUs
   [Threading.Thread]::CurrentThread.CurrentUICulture = $enUs
 } catch { }
-if ($PeriodicRun -or $DeleteZipAfter -or $Heartbeat) {
+if ($PeriodicRun -or $DeleteZipAfter -or $Heartbeat -or $HeartbeatDaemon) {
   try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = [System.Diagnostics.ProcessPriorityClass]::Idle } catch { }
 }
 
@@ -68,9 +70,66 @@ function Write-JsonAtomic([string]$Path, $Obj) {
   $dir = Split-Path -Parent $Path
   if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
   $txt = ($Obj | ConvertTo-Json -Depth 6)
-  $tmp = "$Path.tmp"
+  $tmp = "$Path.$PID.tmp"
   [IO.File]::WriteAllText($tmp, $txt, [Text.UTF8Encoding]::new($false))
   Move-Item -LiteralPath $tmp -Destination $Path -Force
+}
+
+function Write-DiagStatusMerged([hashtable]$Overrides) {
+  $prevSt = Read-JsonSafe $StatusJson
+  $merged = [ordered]@{
+    deviceId            = $(if ($prevSt -and $prevSt.deviceId) { [string]$prevSt.deviceId } else { '' })
+    lastAttemptUtc      = $(if ($prevSt -and $prevSt.lastAttemptUtc) { [string]$prevSt.lastAttemptUtc } else { '' })
+    lastSentUtc         = $(if ($prevSt -and $prevSt.lastSentUtc) { [string]$prevSt.lastSentUtc } else { '' })
+    lastPeriodicUtc     = $(if ($prevSt -and $prevSt.lastPeriodicUtc) { [string]$prevSt.lastPeriodicUtc } else { '' })
+    lastHeartbeatUtc    = $(if ($prevSt -and $prevSt.lastHeartbeatUtc) { [string]$prevSt.lastHeartbeatUtc } else { '' })
+    lastTrigger         = $(if ($prevSt -and $prevSt.lastTrigger) { [string]$prevSt.lastTrigger } else { '' })
+    lastSeverity        = $(if ($prevSt -and $prevSt.lastSeverity) { [string]$prevSt.lastSeverity } else { '' })
+    lastReportId        = $(if ($prevSt -and $prevSt.lastReportId) { [string]$prevSt.lastReportId } else { '' })
+    lastStatus          = $(if ($prevSt -and $prevSt.lastStatus) { [string]$prevSt.lastStatus } else { '' })
+    lastPullStartedId   = $(if ($prevSt -and $prevSt.lastPullStartedId) { [string]$prevSt.lastPullStartedId } else { '' })
+    lastPullStartedUtc  = $(if ($prevSt -and $prevSt.lastPullStartedUtc) { [string]$prevSt.lastPullStartedUtc } else { '' })
+    lastFulfilledPullId = $(if ($prevSt -and $prevSt.lastFulfilledPullId) { [string]$prevSt.lastFulfilledPullId } else { '' })
+  }
+  foreach ($k in $Overrides.Keys) {
+    $merged[$k] = $Overrides[$k]
+  }
+  Write-JsonAtomic $StatusJson $merged
+}
+
+function Test-DiagLockLive([string]$LockFile, [int]$MaxAgeSec = 900) {
+  try {
+    if (-not (Test-Path -LiteralPath $LockFile)) { return $false }
+    $li = Get-Item -LiteralPath $LockFile -ErrorAction SilentlyContinue
+    if (-not $li -or ((Get-Date) - $li.LastWriteTime).TotalSeconds -ge $MaxAgeSec) { return $false }
+    $lpid = 0
+    $raw = Get-Content -LiteralPath $LockFile -Raw -ErrorAction SilentlyContinue
+    if ($raw -and [int]::TryParse($raw.Trim(), [ref]$lpid) -and $lpid -gt 0) {
+      return [bool](Get-Process -Id $lpid -ErrorAction SilentlyContinue)
+    }
+  } catch { }
+  return $false
+}
+
+function Start-PswRemotePull([string]$ReqPullId) {
+  if (-not $ReqPullId -or ($ReqPullId -cnotmatch '^[0-9a-fA-F]{8,32}$')) { return }
+  try {
+    $scCandidates = @(
+      (Join-Path $PSScriptRoot 'PSWSelfCheck.ps1'),
+      "$env:ProgramFiles\PSWloader\PSWSelfCheck.ps1",
+      'C:\PSWloader\selfcheck\PSWSelfCheck.ps1'
+    )
+    $scPath = $scCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if ($scPath) {
+      Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -WindowStyle Hidden -ArgumentList @(
+        '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+        '-File', "`"$scPath`"", '-NoExplorer', '-SilentDiag', '-SkipDriveBench', '-DiagTrigger', 'remote_pull', '-PullId', $ReqPullId
+      ) | Out-Null
+      Write-DiagLog "Spawned silent remote_pull health check immediately (pullId=$ReqPullId)"
+    }
+  } catch {
+    Write-DiagLog "Failed to spawn remote_pull ($ReqPullId): $($_.Exception.Message)"
+  }
 }
 
 function Get-PswEspVolumeRoots {
@@ -614,6 +673,11 @@ function Prepare-UploadZipAndTriage([string]$SrcZip, [string]$DeviceId, [string]
   if ($summaryObj -and $summaryObj.checks) { $chkList = @($summaryObj.checks) }
   elseif ($checksObj -and $checksObj.checks) { $chkList = @($checksObj.checks) }
 
+  if ($chkList.Count -eq 0 -and -not $summaryObj -and -not $checksObj) {
+    Remove-Item -LiteralPath $workZip -Force -ErrorAction SilentlyContinue
+    throw 'Refusing to upload incomplete diagnostics archive (missing summary.json and checks.json)'
+  }
+
   foreach ($c in $chkList) {
     $st = $c.state
     $nm = [string]$c.name
@@ -625,10 +689,25 @@ function Prepare-UploadZipAndTriage([string]$SrcZip, [string]$DeviceId, [string]
     }
   }
 
+  $vj = Read-JsonSafe (Join-Path $DataDir 'version.json')
+  $updCutoff = $null
+  if ($vj -and $vj.updatedAt) {
+    try { $updCutoff = ([datetime]::Parse([string]$vj.updatedAt, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)).ToUniversalTime() } catch { }
+  }
+  $ageCutoff = (Get-Date).ToUniversalTime().AddDays(-7)
+
   if ($summaryObj -and $summaryObj.bootHistory) {
     $recentBoots = @($summaryObj.bootHistory | Select-Object -Last 2)
     foreach ($b in $recentBoots) {
       if ($b.before -eq 'bug check') {
+        $bStale = $false
+        if ($b.start) {
+          try {
+            $bDt = ([datetime]::Parse([string]$b.start, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)).ToUniversalTime()
+            if ($bDt -lt $ageCutoff -or ($updCutoff -and $bDt -lt $updCutoff.AddMinutes(-2))) { $bStale = $true }
+          } catch { }
+        }
+        if ($bStale) { continue }
         $bc = if ($b.bugCheck) { [string]$b.bugCheck } else { 'BSOD' }
         if (-not ($reasons -contains "bugcheck:$bc")) { $reasons.Add("bugcheck:$bc") }
       }
@@ -652,7 +731,6 @@ function Prepare-UploadZipAndTriage([string]$SrcZip, [string]$DeviceId, [string]
     $reasons.Add('all_checks_ok')
   }
 
-  $vj = Read-JsonSafe (Join-Path $DataDir 'version.json')
   $pswVer = if ($summaryObj -and $summaryObj.pswloader) { [string]$summaryObj.pswloader } elseif ($vj -and $vj.version) { [string]$vj.version } else { 'v1.4' }
   $fwStr = if ($summaryObj -and $summaryObj.firmware) { [string]$summaryObj.firmware } else { [string](Get-CimInstance Win32_BIOS -ErrorAction SilentlyContinue).SMBIOSBIOSVersion }
   $conStr = if ($summaryObj -and $summaryObj.console) {
@@ -694,7 +772,7 @@ function Prepare-UploadZipAndTriage([string]$SrcZip, [string]$DeviceId, [string]
   }
 }
 
-function Collect-PswHeartbeatSnapshot([string]$DeviceId) {
+function Collect-PswStaticHardwareCache {
   $con = [ordered]@{ model = 'PlayStation 5'; chassis = ''; board = 'unknown'; boardId = ''; gddr6 = ''; gpu = '' }
   $pwrP = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters' -ErrorAction SilentlyContinue
   $kmdP = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters' -ErrorAction SilentlyContinue
@@ -732,7 +810,6 @@ function Collect-PswHeartbeatSnapshot([string]$DeviceId) {
   if (-not $vc) { $vc = Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Select-Object -First 1 }
   $os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
   $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue
-  $vj = Read-JsonSafe (Join-Path $DataDir 'version.json')
   $sbOn = $false
   try { $sbOn = [bool](Confirm-SecureBootUEFI -ErrorAction Stop) } catch {
     try { $sbOn = ((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\State' -Name UEFISecureBootEnabled -ErrorAction Stop).UEFISecureBootEnabled -eq 1) } catch { }
@@ -748,7 +825,7 @@ function Collect-PswHeartbeatSnapshot([string]$DeviceId) {
     $con.viola = [ordered]@{ state = $pwrP.ViolaState; wgpBefore = $pwrP.ViolaWgpBefore; wgpAfter = $pwrP.ViolaWgpAfter; result = $pwrP.ViolaWgpResult }
   }
 
-  # Lightweight PCIe topology
+  # Lightweight PCIe topology (cached by daemon for 600s)
   $pcieList = New-Object System.Collections.Generic.List[object]
   foreach ($pd in @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'PCI\*' } | Sort-Object InstanceId)) {
     $iid = [string]$pd.InstanceId
@@ -848,8 +925,39 @@ function Collect-PswHeartbeatSnapshot([string]$DeviceId) {
     }
   }
 
-  # Cached checks & drives from Dashboard checks.json (no drive benchmark executed!)
-  $chkJson = Read-JsonSafe (Join-Path $DataDir 'dashboard\checks.json')
+  $usbModeStr = ''
+  try {
+    $uipS = [string](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\UASPStor' -Name ImagePath -ErrorAction SilentlyContinue).ImagePath
+    $usbModeStr = if ($uipS -match '(?i)\\pswbot\.sys$') { 'BOT' } elseif ($uipS -match '(?i)\\uaspstor\.sys$') { 'UASP' } else { '' }
+  } catch { }
+
+  $lastBootUtcDt = $null; $lastBootUtc = ''
+  if ($os -and $os.LastBootUpTime) {
+    $lastBootUtcDt = $os.LastBootUpTime.ToUniversalTime()
+    $lastBootUtc = $lastBootUtcDt.ToString('yyyy-MM-ddTHH:mm:ssZ')
+  }
+
+  return @{
+    collectedUtc   = (Get-Date).ToUniversalTime()
+    checksMtimeUtc = $(try { $ci = Get-Item -LiteralPath (Join-Path $DataDir 'dashboard\checks.json') -ErrorAction Stop; $ci.LastWriteTimeUtc } catch { [datetime]::MinValue })
+    firmware       = [string](Get-CimInstance Win32_BIOS -ErrorAction SilentlyContinue).SMBIOSBIOSVersion
+    windows        = $(if ($cv) { "$($cv.DisplayVersion) $($cv.CurrentBuild).$($cv.UBR)" } else { [System.Environment]::OSVersion.VersionString })
+    language       = $(if ($script:OrigUiCulture) { $script:OrigUiCulture } else { 'en-US' })
+    lastBootUtcDt  = $lastBootUtcDt
+    lastBootUtc    = $lastBootUtc
+    displaySummary = $dispSum
+    console        = $con
+    pcie           = @($pcieList.ToArray())
+    edid           = $edidObj
+    drivers        = $drvObj
+    usbModeStr     = $usbModeStr
+  }
+}
+
+function Build-PswHeartbeatPayload([string]$DeviceId, $StaticCache, [int]$IntervalSec = 60, [switch]$IncludeFullStatic) {
+  $chkPath = Join-Path $DataDir 'dashboard\checks.json'
+  $chkJson = Read-JsonSafe $chkPath
+  $vj = Read-JsonSafe (Join-Path $DataDir 'version.json')
   $chkList = @()
   $problems = New-Object System.Collections.Generic.List[string]
   $notes = New-Object System.Collections.Generic.List[string]
@@ -866,18 +974,13 @@ function Collect-PswHeartbeatSnapshot([string]$DeviceId) {
   $sev = if ($problems.Count -gt 0) { 'red' } elseif ($notes.Count -gt 0) { 'orange' } else { 'green' }
   $reasons = if ($problems.Count -gt 0) { @($problems | Select-Object -First 6 | ForEach-Object { "problem:$_" }) } elseif ($notes.Count -gt 0) { @($notes | Select-Object -First 6 | ForEach-Object { "note:$_" }) } else { @('all_checks_ok') }
 
-  $usbModeStr = ''
-  try {
-    $uipS = [string](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\UASPStor' -Name ImagePath -ErrorAction SilentlyContinue).ImagePath
-    $usbModeStr = if ($uipS -match '(?i)\\pswbot\.sys$') { 'BOT' } elseif ($uipS -match '(?i)\\uaspstor\.sys$') { 'UASP' } else { '' }
-  } catch { }
   $storageArr = @()
   if ($chkJson -and $chkJson.drives) {
     foreach ($dc in @($chkJson.drives)) {
       $storageArr += [ordered]@{
         drive = [string]$dc.drive; model = [string]$dc.model; bus = [string]$dc.bus
         readMBs = $dc.readMBs; writeMBs = $dc.writeMBs; verified = [bool]$dc.verified
-        result = [string]$dc.result; usbMode = $(if ([string]$dc.bus -eq 'USB') { $usbModeStr } else { '' })
+        result = [string]$dc.result; usbMode = $(if ([string]$dc.bus -eq 'USB') { $StaticCache.usbModeStr } else { '' })
       }
     }
   }
@@ -914,42 +1017,227 @@ function Collect-PswHeartbeatSnapshot([string]$DeviceId) {
     }
   } catch { }
 
-  $uptimeSec = 0; $lastBootUtc = ''
-  if ($os -and $os.LastBootUpTime) {
-    $uptimeSec = [int][math]::Max(0, ((Get-Date) - $os.LastBootUpTime).TotalSeconds)
-    $lastBootUtc = $os.LastBootUpTime.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+  $uptimeSec = 0
+  if ($StaticCache.lastBootUtcDt) {
+    $uptimeSec = [int][math]::Max(0, ((Get-Date).ToUniversalTime() - $StaticCache.lastBootUtcDt).TotalSeconds)
   }
 
-  return [ordered]@{
-    schema         = 2
-    deviceId       = $DeviceId
-    trigger        = 'heartbeat'
-    severity       = $sev
-    reasons        = $reasons
-    restartPending = $(if ($chkJson) { [bool]$chkJson.restartPending } else { $false })
-    pswVersion     = $(if ($vj -and $vj.version) { [string]$vj.version } else { 'v1.4' })
-    firmware       = [string](Get-CimInstance Win32_BIOS -ErrorAction SilentlyContinue).SMBIOSBIOSVersion
-    windows        = $(if ($cv) { "$($cv.DisplayVersion) $($cv.CurrentBuild).$($cv.UBR)" } else { [System.Environment]::OSVersion.VersionString })
-    language       = $(if ($script:OrigUiCulture) { $script:OrigUiCulture } else { 'en-US' })
-    uptimeSec      = $uptimeSec
-    lastBootUtc    = $lastBootUtc
-    displaySummary = $dispSum
-    console        = $con
-    thermal        = $thObj
-    pcie           = @($pcieList.ToArray())
-    edid           = $edidObj
-    storage        = $storageArr
-    drivers        = $drvObj
-    checks         = $chkList
-    createdUtc     = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+  $obj = [ordered]@{
+    schema               = 2
+    deviceId             = $DeviceId
+    trigger              = 'heartbeat'
+    heartbeatIntervalSec = $IntervalSec
+    severity             = $sev
+    reasons              = $reasons
+    restartPending       = $(if ($chkJson) { [bool]$chkJson.restartPending } else { $false })
+    pswVersion           = $(if ($vj -and $vj.version) { [string]$vj.version } else { 'v1.4.13' })
+    firmware             = $StaticCache.firmware
+    windows              = $StaticCache.windows
+    language             = $StaticCache.language
+    uptimeSec            = $uptimeSec
+    lastBootUtc          = $StaticCache.lastBootUtc
+    displaySummary       = $StaticCache.displaySummary
+    console              = $StaticCache.console
+    thermal              = $thObj
+    storage              = $storageArr
+    drivers              = $StaticCache.drivers
+    checks               = $chkList
+    createdUtc           = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+  }
+  if ($IncludeFullStatic) {
+    $obj.pcie = $StaticCache.pcie
+    $obj.edid = $StaticCache.edid
+  }
+  return $obj
+}
+
+function Collect-PswHeartbeatSnapshot([string]$DeviceId) {
+  $cache = Collect-PswStaticHardwareCache
+  return (Build-PswHeartbeatPayload -DeviceId $DeviceId -StaticCache $cache -IntervalSec 0 -IncludeFullStatic)
+}
+
+function Invoke-PswHeartbeatOnce($IdInfo, $HbObj) {
+  $hbLockFs = $null
+  try {
+    New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
+    $hbLockPath = Join-Path $DataDir 'diag-heartbeat.lock'
+    $hbDeadline = (Get-Date).AddSeconds(15)
+    while ($null -eq $hbLockFs) {
+      try {
+        $hbLockFs = [IO.File]::Open($hbLockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+      } catch {
+        if ((Get-Date) -ge $hbDeadline) { break }
+        Start-Sleep -Milliseconds 150
+      }
+    }
+    $pubB64 = [Convert]::ToBase64String($IdInfo.PubKeyBytes)
+    $hbJson = ($HbObj | ConvertTo-Json -Depth 6 -Compress)
+    $metaBytes = [Text.Encoding]::UTF8.GetBytes($hbJson)
+    if ($metaBytes.Length -gt 500000 -and $HbObj.Contains('pcie')) {
+      $HbObj.pcie = @()
+      $hbJson = ($HbObj | ConvertTo-Json -Depth 6 -Compress)
+      $metaBytes = [Text.Encoding]::UTF8.GetBytes($hbJson)
+    }
+
+    $chalReq = (@{ v = 1; deviceId = $IdInfo.DeviceId; pubKey = $pubB64; trigger = 'heartbeat' } | ConvertTo-Json -Compress)
+    $chalResp = Invoke-RestMethod -Method Post -Uri "$EdgeBase/challenge" -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes($chalReq)) -TimeoutSec 15
+    $cid = [string]$chalResp.challengeId; $seed = [string]$chalResp.seed; $bits = [int]$chalResp.bits; $exp = [int64]$chalResp.expiresAt; $tok = [string]$chalResp.token
+    if (-not $cid -or -not $seed -or -not $tok -or $bits -lt 1 -or $bits -gt 24) { throw 'Invalid challenge parameters' }
+
+    $powNonce = [PswDiagCrypto]::SolvePow($cid, $seed, $IdInfo.DeviceId, $bits)
+    $lenBytes = [BitConverter]::GetBytes([uint32]$metaBytes.Length)
+    $inner = New-Object byte[] (4 + $metaBytes.Length)
+    [Buffer]::BlockCopy($lenBytes, 0, $inner, 0, 4)
+    [Buffer]::BlockCopy($metaBytes, 0, $inner, 4, $metaBytes.Length)
+
+    $aadStr = "PSWDIAG1|$($IdInfo.DeviceId)|$cid|heartbeat|$powNonce"
+    $envelope = [PswDiagCrypto]::EncryptEnvelope([Convert]::FromBase64String($RsaModB64), [Convert]::FromBase64String($RsaExpB64), [Text.Encoding]::ASCII.GetBytes($aadStr), $inner)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { $ctSha = (-join ($sha.ComputeHash($envelope) | ForEach-Object { '{0:x2}' -f $_ })) } finally { $sha.Dispose() }
+    $sigB64 = [Convert]::ToBase64String([PswDiagCrypto]::SignP256Sha256($IdInfo.KeyBlob, [Text.Encoding]::ASCII.GetBytes("$aadStr|$ctSha")))
+
+    $req = [System.Net.HttpWebRequest]::Create("$EdgeBase/submit")
+    $req.Method = 'POST'
+    $req.ContentType = 'application/octet-stream'
+    $req.UserAgent = 'PSWloader-Diagnostics/1.4.13'
+    $req.Timeout = 20000
+    $req.ReadWriteTimeout = 20000
+    $req.Headers['X-PSW-Proto'] = 'PSWDIAG1'
+    $req.Headers['X-PSW-Device'] = $IdInfo.DeviceId
+    $req.Headers['X-PSW-PubKey'] = $pubB64
+    $req.Headers['X-PSW-Trigger'] = 'heartbeat'
+    $req.Headers['X-PSW-Challenge'] = "${cid}:${exp}:${bits}:${seed}:${tok}"
+    $req.Headers['X-PSW-PoW'] = $powNonce
+    $req.Headers['X-PSW-Sig'] = $sigB64
+    $req.ContentLength = $envelope.Length
+    $reqStream = $req.GetRequestStream()
+    try { $reqStream.Write($envelope, 0, $envelope.Length) } finally { $reqStream.Close() }
+    $resp = $req.GetResponse()
+    $respBody = ''
+    try {
+      $rs = New-Object IO.StreamReader($resp.GetResponseStream(), [Text.Encoding]::UTF8)
+      $respBody = $rs.ReadToEnd(); $rs.Close()
+    } finally { $resp.Close() }
+    $resObj = $respBody | ConvertFrom-Json
+    if (-not $resObj -or -not $resObj.ok) { throw 'Server did not confirm heartbeat receipt' }
+
+    Save-PswDiagConfirmedIdentity -DeviceId $IdInfo.DeviceId -RawKeyBlob $IdInfo.KeyBlob
+    $nowIso = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $prevSt = Read-JsonSafe $StatusJson
+    $wantPull = $false
+    $reqPullId = ''
+    if ($resObj.pullPending -eq $true -and $resObj.pullId -and ([string]$resObj.pullId -cmatch '^[0-9a-fA-F]{8,32}$')) {
+      $reqPullId = [string]$resObj.pullId
+      $skipPull = $false
+      $pullLockPath = Join-Path $LogDir 'diag-pull.lock'
+      if ($prevSt -and [string]$prevSt.lastFulfilledPullId -eq $reqPullId) { $skipPull = $true }
+      elseif (Test-DiagLockLive -LockFile $pullLockPath -MaxAgeSec 300) { $skipPull = $true }
+      elseif ($prevSt -and [string]$prevSt.lastPullStartedId -eq $reqPullId -and $prevSt.lastPullStartedUtc -and (Test-Path -LiteralPath $pullLockPath)) {
+        try {
+          if (((Get-Date).ToUniversalTime() - ([datetime]$prevSt.lastPullStartedUtc).ToUniversalTime()).TotalSeconds -lt 180.0) { $skipPull = $true }
+        } catch { }
+      }
+      if (-not $skipPull) { $wantPull = $true }
+    }
+    $ov = @{
+      deviceId         = $IdInfo.DeviceId
+      lastAttemptUtc   = $nowIso
+      lastHeartbeatUtc = $nowIso
+      lastTrigger      = 'heartbeat'
+      lastSeverity     = [string]$resObj.severity
+      lastStatus       = 'sent'
+    }
+    if ($wantPull) {
+      $ov.lastPullStartedId  = $reqPullId
+      $ov.lastPullStartedUtc = $nowIso
+    }
+    Write-DiagStatusMerged $ov
+    Write-DiagLog "Heartbeat ok severity=$($resObj.severity) country=$($resObj.country) bytes=$($envelope.Length)$(if ($wantPull) { " pull=$reqPullId" } else { '' })"
+    return @{ Ok = $true; PullId = $(if ($wantPull) { $reqPullId } else { '' }) }
+  } catch {
+    Write-DiagLog "Heartbeat failed: $($_.Exception.Message)"
+    return @{ Ok = $false; PullId = '' }
+  } finally {
+    if ($hbLockFs) {
+      try { $hbLockFs.Close(); $hbLockFs.Dispose() } catch { }
+    }
   }
 }
 
 # --- Entry execution ---
 if ($OneTime) { $Trigger = 'one_time' }
+if ($HeartbeatDaemon) {
+  $hbMutex = $null
+  $created = $false
+  try {
+    $hbMutex = New-Object System.Threading.Mutex($true, 'Global\PSWloaderDiagHeartbeatDaemon', [ref]$created)
+  } catch {
+    $created = $false
+  }
+  if (-not $created) {
+    exit 0
+  }
+  $selfMtime = try { (Get-Item -LiteralPath $PSCommandPath -ErrorAction Stop).LastWriteTimeUtc } catch { [datetime]::MinValue }
+  $staticCache = $null
+  $tickCount = 0
+  try {
+    Initialize-PswDiagCryptoType
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor ([Net.SecurityProtocolType]12288) } catch { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 }
+    Write-DiagLog 'Heartbeat daemon started (60s silent interval)'
+    # Small random startup jitter (0..3s) to smooth fleet bursts
+    Start-Sleep -Milliseconds (Get-Random -Minimum 0 -Maximum 3000)
+    while ($true) {
+      # Self-exit cleanly when PSWDiagUpload.ps1 is updated on disk so the task restarts with the new code
+      try {
+        $curMtime = (Get-Item -LiteralPath $PSCommandPath -ErrorAction Stop).LastWriteTimeUtc
+        if ($selfMtime -ne [datetime]::MinValue -and $curMtime -ne $selfMtime) {
+          Write-DiagLog 'Heartbeat daemon exiting cleanly for updated script reload'
+          break
+        }
+      } catch { }
+      $tickStart = [datetime]::UtcNow
+      $dIdInfo = $null
+      try {
+        $dIdInfo = Ensure-PswDiagIdentity -OverrideEnabled -1 -OverridePrompted -1 -AllowCandidate:$true
+        if ($dIdInfo.Enabled -and $dIdInfo.Prompted) {
+          $chkFile = Join-Path $DataDir 'dashboard\checks.json'
+          $curChkMtime = try { (Get-Item -LiteralPath $chkFile -ErrorAction Stop).LastWriteTimeUtc } catch { [datetime]::MinValue }
+          $needStatic = ($null -eq $staticCache) -or (((Get-Date).ToUniversalTime() - $staticCache.collectedUtc).TotalSeconds -ge 600.0) -or ($curChkMtime -ne $staticCache.checksMtimeUtc)
+          if ($needStatic) {
+            $staticCache = Collect-PswStaticHardwareCache
+          }
+          $hbPayload = Build-PswHeartbeatPayload -DeviceId $dIdInfo.DeviceId -StaticCache $staticCache -IntervalSec 60 -IncludeFullStatic:$needStatic
+          $hbRes = Invoke-PswHeartbeatOnce -IdInfo $dIdInfo -HbObj $hbPayload
+          if ($hbRes -and $hbRes.PullId) {
+            Start-PswRemotePull -ReqPullId ([string]$hbRes.PullId)
+          }
+        }
+      } catch {
+        Write-DiagLog "Heartbeat daemon tick error: $($_.Exception.Message)"
+      } finally {
+        if ($dIdInfo -and $dIdInfo.KeyBlob) {
+          [Array]::Clear($dIdInfo.KeyBlob, 0, $dIdInfo.KeyBlob.Length)
+        }
+      }
+      $tickCount++
+      if (($tickCount % 10) -eq 0) {
+        try { [GC]::Collect() } catch { }
+      }
+      $elapsedSec = ([datetime]::UtcNow - $tickStart).TotalSeconds
+      $sleepMs = [int]([Math]::Max(5000, [Math]::Round((60.0 - $elapsedSec) * 1000)))
+      Start-Sleep -Milliseconds $sleepMs
+    }
+  } finally {
+    if ($hbMutex) {
+      try { $hbMutex.ReleaseMutex() } catch { }
+      try { $hbMutex.Dispose() } catch { }
+    }
+  }
+  exit 0
+}
 $allowCand = (-not $InitIdOnly)
 $diagLockFs = $null
-if (-not $PeriodicRun) {
+if (-not $PeriodicRun -and -not $Heartbeat) {
   try {
     New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
     $lockPath = Join-Path $DataDir 'diag-upload.lock'
@@ -982,8 +1270,8 @@ try {
     exit 0
   }
 
-  # v1.4.1: Deduplicate concurrent/back-to-back uploads after acquiring cross-process lock
-  if (-not $PeriodicRun -and -not $Heartbeat -and -not $OneTime) {
+  # v1.4.1/v1.4.13: Deduplicate concurrent/back-to-back uploads after acquiring cross-process lock (never deduplicate remote_pull!)
+  if (-not $PeriodicRun -and -not $Heartbeat -and -not $OneTime -and $Trigger -ne 'remote_pull') {
     $stDup = Read-JsonSafe $StatusJson
     if ($stDup -and $stDup.lastSentUtc) {
       try {
@@ -1003,108 +1291,12 @@ try {
   if ($Heartbeat) {
     Initialize-PswDiagCryptoType
     try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor ([Net.SecurityProtocolType]12288) } catch { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 }
-    $pubB64 = [Convert]::ToBase64String($idInfo.PubKeyBytes)
     $hbObj = Collect-PswHeartbeatSnapshot -DeviceId $idInfo.DeviceId
-    $hbJson = ($hbObj | ConvertTo-Json -Depth 6 -Compress)
-    $metaBytes = [Text.Encoding]::UTF8.GetBytes($hbJson)
-    if ($metaBytes.Length -gt 500000) {
-      $hbObj.pcie = @()
-      $hbJson = ($hbObj | ConvertTo-Json -Depth 6 -Compress)
-      $metaBytes = [Text.Encoding]::UTF8.GetBytes($hbJson)
+    $hbRes = Invoke-PswHeartbeatOnce -IdInfo $idInfo -HbObj $hbObj
+    if ($hbRes -and $hbRes.PullId) {
+      $script:SpawnRemotePullId = [string]$hbRes.PullId
     }
-    try {
-      $chalReq = (@{ v = 1; deviceId = $idInfo.DeviceId; pubKey = $pubB64; trigger = 'heartbeat' } | ConvertTo-Json -Compress)
-      $chalResp = Invoke-RestMethod -Method Post -Uri "$EdgeBase/challenge" -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes($chalReq)) -TimeoutSec 15
-      $cid = [string]$chalResp.challengeId; $seed = [string]$chalResp.seed; $bits = [int]$chalResp.bits; $exp = [int64]$chalResp.expiresAt; $tok = [string]$chalResp.token
-      if (-not $cid -or -not $seed -or -not $tok -or $bits -lt 1 -or $bits -gt 24) { throw 'Invalid challenge parameters' }
-
-      $powNonce = [PswDiagCrypto]::SolvePow($cid, $seed, $idInfo.DeviceId, $bits)
-      $lenBytes = [BitConverter]::GetBytes([uint32]$metaBytes.Length)
-      $inner = New-Object byte[] (4 + $metaBytes.Length)
-      [Buffer]::BlockCopy($lenBytes, 0, $inner, 0, 4)
-      [Buffer]::BlockCopy($metaBytes, 0, $inner, 4, $metaBytes.Length)
-
-      $aadStr = "PSWDIAG1|$($idInfo.DeviceId)|$cid|heartbeat|$powNonce"
-      $envelope = [PswDiagCrypto]::EncryptEnvelope([Convert]::FromBase64String($RsaModB64), [Convert]::FromBase64String($RsaExpB64), [Text.Encoding]::ASCII.GetBytes($aadStr), $inner)
-      $sha = [System.Security.Cryptography.SHA256]::Create()
-      try { $ctSha = (-join ($sha.ComputeHash($envelope) | ForEach-Object { '{0:x2}' -f $_ })) } finally { $sha.Dispose() }
-      $sigB64 = [Convert]::ToBase64String([PswDiagCrypto]::SignP256Sha256($idInfo.KeyBlob, [Text.Encoding]::ASCII.GetBytes("$aadStr|$ctSha")))
-
-      $req = [System.Net.HttpWebRequest]::Create("$EdgeBase/submit")
-      $req.Method = 'POST'
-      $req.ContentType = 'application/octet-stream'
-      $req.UserAgent = 'PSWloader-Diagnostics/1.4'
-      $req.Timeout = 20000
-      $req.ReadWriteTimeout = 20000
-      $req.Headers['X-PSW-Proto'] = 'PSWDIAG1'
-      $req.Headers['X-PSW-Device'] = $idInfo.DeviceId
-      $req.Headers['X-PSW-PubKey'] = $pubB64
-      $req.Headers['X-PSW-Trigger'] = 'heartbeat'
-      $req.Headers['X-PSW-Challenge'] = "${cid}:${exp}:${bits}:${seed}:${tok}"
-      $req.Headers['X-PSW-PoW'] = $powNonce
-      $req.Headers['X-PSW-Sig'] = $sigB64
-      $req.ContentLength = $envelope.Length
-      $reqStream = $req.GetRequestStream()
-      try { $reqStream.Write($envelope, 0, $envelope.Length) } finally { $reqStream.Close() }
-      $resp = $req.GetResponse()
-      $respBody = ''
-      try {
-        $rs = New-Object IO.StreamReader($resp.GetResponseStream(), [Text.Encoding]::UTF8)
-        $respBody = $rs.ReadToEnd(); $rs.Close()
-      } finally { $resp.Close() }
-      $resObj = $respBody | ConvertFrom-Json
-      if (-not $resObj -or -not $resObj.ok) { throw 'Server did not confirm heartbeat receipt' }
-      Save-PswDiagConfirmedIdentity -DeviceId $idInfo.DeviceId -RawKeyBlob $idInfo.KeyBlob
-      $nowIso = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-      $prevSt = Read-JsonSafe $StatusJson
-      $wantPull = $false
-      $pullId = ''
-      if ($resObj.pullPending -eq $true -and $resObj.pullId -and ([string]$resObj.pullId -cmatch '^[0-9a-fA-F]{8,32}$')) {
-        $pullId = [string]$resObj.pullId
-        $pullReqEpoch = 0L
-        try { if ($resObj.pullRequestedAt) { $pullReqEpoch = [int64]$resObj.pullRequestedAt } } catch { }
-        $skipPull = $false
-        if ($prevSt -and [string]$prevSt.lastFulfilledPullId -eq $pullId) { $skipPull = $true }
-        if (-not $skipPull -and $prevSt -and [string]$prevSt.lastPullStartedId -eq $pullId -and $prevSt.lastPullStartedUtc) {
-          try {
-            if (((Get-Date).ToUniversalTime() - ([datetime]$prevSt.lastPullStartedUtc).ToUniversalTime()).TotalMinutes -lt 20.0) { $skipPull = $true }
-          } catch { }
-        }
-        # Skip if auto-send already uploaded a fresh full report after this pull was requested (or within the last 10 min)
-        if (-not $skipPull -and $prevSt -and $prevSt.lastSentUtc) {
-          try {
-            $lastSentDt = ([datetime]$prevSt.lastSentUtc).ToUniversalTime()
-            $lastSentEpoch = [int64]([DateTimeOffset]$lastSentDt).ToUnixTimeSeconds()
-            if (($pullReqEpoch -gt 0 -and $lastSentEpoch -ge $pullReqEpoch) -or (((Get-Date).ToUniversalTime() - $lastSentDt).TotalMinutes -lt 10.0)) {
-              $skipPull = $true
-            }
-          } catch { }
-        }
-        if (-not $skipPull) { $wantPull = $true }
-      }
-      Write-JsonAtomic $StatusJson ([ordered]@{
-        deviceId            = $idInfo.DeviceId
-        lastAttemptUtc      = $nowIso
-        lastSentUtc         = $(if ($prevSt -and $prevSt.lastSentUtc) { [string]$prevSt.lastSentUtc } else { '' })
-        lastPeriodicUtc     = $(if ($prevSt -and $prevSt.lastPeriodicUtc) { [string]$prevSt.lastPeriodicUtc } else { '' })
-        lastHeartbeatUtc    = $nowIso
-        lastTrigger         = 'heartbeat'
-        lastSeverity        = [string]$resObj.severity
-        lastReportId        = $(if ($prevSt -and $prevSt.lastReportId) { [string]$prevSt.lastReportId } else { '' })
-        lastStatus          = 'sent'
-        lastPullStartedId   = $(if ($wantPull) { $pullId } elseif ($prevSt -and $prevSt.lastPullStartedId) { [string]$prevSt.lastPullStartedId } else { '' })
-        lastPullStartedUtc  = $(if ($wantPull) { $nowIso } elseif ($prevSt -and $prevSt.lastPullStartedUtc) { [string]$prevSt.lastPullStartedUtc } else { '' })
-        lastFulfilledPullId = $(if ($prevSt -and $prevSt.lastFulfilledPullId) { [string]$prevSt.lastFulfilledPullId } else { '' })
-      })
-      Write-DiagLog "Heartbeat ok severity=$($resObj.severity) country=$($resObj.country) bytes=$($envelope.Length)$(if ($wantPull) { " pull=$pullId" } else { '' })"
-      if ($wantPull) {
-        $script:SpawnRemotePullId = $pullId
-      }
-      exit 0
-    } catch {
-      Write-DiagLog "Heartbeat failed: $($_.Exception.Message)"
-      exit 1
-    }
+    exit $(if ($hbRes -and $hbRes.Ok) { 0 } else { 1 })
   }
 
   if ($PeriodicRun) {
@@ -1206,7 +1398,7 @@ try {
     $req = [System.Net.HttpWebRequest]::Create("$EdgeBase/submit")
     $req.Method = 'POST'
     $req.ContentType = 'application/octet-stream'
-    $req.UserAgent = 'PSWloader-Diagnostics/1.4'
+    $req.UserAgent = 'PSWloader-Diagnostics/1.4.13'
     $req.Timeout = 90000
     $req.ReadWriteTimeout = 90000
     $req.Headers['X-PSW-Proto'] = 'PSWDIAG1'
@@ -1235,21 +1427,18 @@ try {
     $nowIso = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     $prevSt = Read-JsonSafe $StatusJson
     $lastPer = if ($Trigger -eq 'periodic') { $nowIso } elseif ($prevSt -and $prevSt.lastPeriodicUtc) { [string]$prevSt.lastPeriodicUtc } else { '' }
-
-    Write-JsonAtomic $StatusJson ([ordered]@{
+    $fulfilledId = if ($PullId) { $PullId } elseif ($prevSt -and $prevSt.lastPullStartedId) { [string]$prevSt.lastPullStartedId } elseif ($prevSt -and $prevSt.lastFulfilledPullId) { [string]$prevSt.lastFulfilledPullId } else { '' }
+    Write-DiagStatusMerged @{
       deviceId            = $idInfo.DeviceId
       lastAttemptUtc      = $nowIso
       lastSentUtc         = $nowIso
       lastPeriodicUtc     = $lastPer
-      lastHeartbeatUtc    = $(if ($prevSt -and $prevSt.lastHeartbeatUtc) { [string]$prevSt.lastHeartbeatUtc } else { '' })
       lastTrigger         = $Trigger
       lastSeverity        = [string]$resObj.severity
       lastReportId        = [string]$resObj.reportId
       lastStatus          = 'sent'
-      lastPullStartedId   = $(if ($prevSt -and $prevSt.lastPullStartedId) { [string]$prevSt.lastPullStartedId } else { '' })
-      lastPullStartedUtc  = $(if ($prevSt -and $prevSt.lastPullStartedUtc) { [string]$prevSt.lastPullStartedUtc } else { '' })
-      lastFulfilledPullId = $(if ($prevSt -and $prevSt.lastPullStartedId) { [string]$prevSt.lastPullStartedId } elseif ($prevSt -and $prevSt.lastFulfilledPullId) { [string]$prevSt.lastFulfilledPullId } else { '' })
-    })
+      lastFulfilledPullId = $fulfilledId
+    }
     Write-OneTimeResult $ResultFile @{
       status    = 'sent'
       encrypted = $true
@@ -1277,19 +1466,14 @@ try {
       timeUtc   = $nowFailIso
       error     = $errMsg
     }
-    $prevSt = Read-JsonSafe $StatusJson
     if ($idInfo.Confirmed) {
-      Write-JsonAtomic $StatusJson ([ordered]@{
-        deviceId        = $idInfo.DeviceId
-        lastAttemptUtc  = $nowFailIso
-        lastSentUtc     = $(if ($prevSt -and $prevSt.lastSentUtc) { [string]$prevSt.lastSentUtc } else { '' })
-        lastPeriodicUtc = $(if ($prevSt -and $prevSt.lastPeriodicUtc) { [string]$prevSt.lastPeriodicUtc } else { '' })
-        lastHeartbeatUtc = $(if ($prevSt -and $prevSt.lastHeartbeatUtc) { [string]$prevSt.lastHeartbeatUtc } else { '' })
-        lastTrigger     = $Trigger
-        lastSeverity    = [string]$prep.Triage.severity
-        lastReportId    = $(if ($prevSt -and $prevSt.lastReportId) { [string]$prevSt.lastReportId } else { '' })
-        lastStatus      = 'offline'
-      })
+      Write-DiagStatusMerged @{
+        deviceId       = $idInfo.DeviceId
+        lastAttemptUtc = $nowFailIso
+        lastTrigger    = $Trigger
+        lastSeverity   = [string]$prep.Triage.severity
+        lastStatus     = 'offline'
+      }
     }
   } finally {
     if ($workZip -and (Test-Path -LiteralPath $workZip)) {
@@ -1309,22 +1493,6 @@ try {
     try { $diagLockFs.Close(); $diagLockFs.Dispose() } catch { }
   }
   if ($script:SpawnRemotePullId) {
-    try {
-      $scCandidates = @(
-        (Join-Path $PSScriptRoot 'PSWSelfCheck.ps1'),
-        "$env:ProgramFiles\PSWloader\PSWSelfCheck.ps1",
-        'C:\PSWloader\selfcheck\PSWSelfCheck.ps1'
-      )
-      $scPath = $scCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-      if ($scPath) {
-        Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -WindowStyle Hidden -ArgumentList @(
-          '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-          '-File', "`"$scPath`"", '-NoExplorer', '-SilentDiag', '-SkipDriveBench', '-DiagTrigger', 'remote_pull'
-        ) | Out-Null
-        Write-DiagLog "Spawned silent remote_pull health check (pullId=$($script:SpawnRemotePullId))"
-      }
-    } catch {
-      Write-DiagLog "Failed to spawn remote_pull: $($_.Exception.Message)"
-    }
+    Start-PswRemotePull -ReqPullId $script:SpawnRemotePullId
   }
 }

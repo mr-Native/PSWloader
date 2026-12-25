@@ -88,6 +88,35 @@ STATIC VOID Ps5CpuNameSmbios (VOID)
     Status = Smbios->Add (Smbios, NULL, &H, (EFI_SMBIOS_TABLE_HEADER *)Buf);
     DEBUG ((DEBUG_ERROR, "PS5 name: SMBIOS type 0 add %r (handle %x)\n", Status, H));
   }
+  { /* r6.2.59: Type 2 - Baseboard Information (fixes empty Win32_BaseBoard in WMI/CIM, GitHub #154) */
+    ZeroMem (Buf, sizeof (Buf));
+    SMBIOS_TABLE_TYPE2 *T2 = (SMBIOS_TABLE_TYPE2 *)Buf;
+    BOOLEAN IsPro = Ps5IsViolaCpu ();
+    T2->Hdr.Type = EFI_SMBIOS_TYPE_BASEBOARD_INFORMATION;
+    T2->Hdr.Length = (UINT8)OFFSET_OF (SMBIOS_TABLE_TYPE2, ContainedObjectHandles);
+    T2->Hdr.Handle = SMBIOS_HANDLE_PI_RESERVED;
+    T2->Manufacturer = 1;
+    T2->ProductName = 2;
+    T2->Version = 3;
+    T2->SerialNumber = 4;
+    T2->AssetTag = 5;
+    T2->FeatureFlag.Motherboard = 1;
+    T2->LocationInChassis = 6;
+    T2->ChassisHandle = 0xFFFE;
+    T2->BoardType = BaseBoardTypeMotherBoard;
+    T2->NumberOfContainedObjectHandles = 0;
+    UINT8 *P2 = Buf + T2->Hdr.Length;
+    Ps5AddSmbiosString (&P2, "Sony Interactive Entertainment");
+    Ps5AddSmbiosString (&P2, IsPro ? "PlayStation 5 Pro" : "PlayStation 5");
+    Ps5AddSmbiosString (&P2, IsPro ? "Trinity (PS5 Pro)" : "Oberon (PS5)");
+    Ps5AddSmbiosString (&P2, IsPro ? "PS5PRO-MB-0001" : "PS5-MB-0001");
+    Ps5AddSmbiosString (&P2, "PS5-BASEBOARD");
+    Ps5AddSmbiosString (&P2, "PS5 Chassis");
+    *P2++ = 0;
+    H = SMBIOS_HANDLE_PI_RESERVED;
+    Status = Smbios->Add (Smbios, NULL, &H, (EFI_SMBIOS_TABLE_HEADER *)Buf);
+    DEBUG ((DEBUG_ERROR, "PS5 name: SMBIOS type 2 add %r (handle %x)\n", Status, H));
+  }
   /* Type 4: strings 1 socket, 2 manufacturer, 3 version */
   ZeroMem (Buf, sizeof (Buf));
   SMBIOS_TABLE_TYPE4 *T4 = (SMBIOS_TABLE_TYPE4 *)Buf;

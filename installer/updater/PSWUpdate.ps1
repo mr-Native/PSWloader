@@ -450,6 +450,7 @@ function Compare-PswVersion([string]$A, [string]$B) {   # -1 / 0 / 1, $null when
         [void]($v -match $re)
         $n = @($Matches[1].Split('.') | ForEach-Object { [int]$_ }); while ($n.Count -lt 3) { $n += 0 }
         if ($n.Count -eq 3 -and $n[0] -eq 1 -and $n[1] -eq 3 -and $n[2] -eq 31) { $n = @(1, 3, 3, 1) }   # historical hotfix 1.3.3.1
+        if ($n.Count -eq 3 -and $n[0] -eq 1 -and $n[1] -eq 4 -and $n[2] -ge 11 -and $n[2] -le 19) { $n = @(1, 4, 1, ($n[2] - 10)) }   # historical hotfixes 1.4.1.x
         , @($n, $Matches[2]) }
     for ($i = 0; $i -lt [Math]::Max($p[0][0].Count, $p[1][0].Count); $i++) {
         $x = if ($i -lt $p[0][0].Count) { $p[0][0][$i] } else { 0 }; $y = if ($i -lt $p[1][0].Count) { $p[1][0][$i] } else { 0 }
@@ -675,6 +676,36 @@ try {
 if ($localSignedOems.Count -gt 0) {
     LogInfo ("Detected device-local fallback driver catalog(s) to replace with CKS-signed packages: " + (($localSignedOems.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value -join ',')" }) -join '; '))
 }
+
+# v1.4.13: scrub any non-allowlisted values from bc250kmd\Parameters BEFORE driver staging.
+# KMD ParametersOnlyKnownPs5Values() only allows these 13 values; any other value (such as
+# EnableGpuPresentBlit / EnableCddDwmInterop written by v1.4.12) causes Factory() to return
+# 0xC0000182 (Code 37) on CatalogId upgrades.
+try {
+    $kmdAllowedParamsPre = @(
+        'EnableHotplugModeSet', 'CuMode', 'Ps5EdidDescriptor', 'Ps5RejectedModes',
+        'Ps5IgnoreBootEdid', 'Ps5DlgMode', 'Ps5AllowHdrEdid', 'DwmUseDxvk',
+        'EnableHardwarePointer', 'EnableComputeQueue', 'EnableSharedResidency',
+        'EnableDpAudio', 'EnableDpAudioForceStream'
+    )
+    $kmdParamPre = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters'
+    if (Test-Path -LiteralPath $kmdParamPre) {
+        $kmdPreItem = Get-Item -LiteralPath $kmdParamPre -ErrorAction SilentlyContinue
+        if ($kmdPreItem) {
+            $scrubPre = @()
+            foreach ($vn in @($kmdPreItem.GetValueNames())) {
+                if (-not $vn) { continue }
+                if ($kmdAllowedParamsPre -notcontains $vn) {
+                    Remove-ItemProperty -LiteralPath $kmdParamPre -Name $vn -Force -ErrorAction SilentlyContinue
+                    $scrubPre += $vn
+                }
+            }
+            if ($scrubPre.Count -gt 0) {
+                LogOk ("GPU: scrubbed forbidden bc250kmd\Parameters value(s) before driver update: " + ($scrubPre -join ', '))
+            }
+        }
+    }
+} catch { LogWarn "Could not scrub bc250kmd\Parameters before driver update: $_" }
 
 $DriversDir = Join-Path $PayloadDir 'drivers'
 if (Test-Path $DriversDir) {
@@ -988,7 +1019,11 @@ if (Test-Path $DriversDir) {
             LogInfo "  Driver $rel staged / already up to date (exit 259)"
         } else {
             $script:DriversFailed++
-            LogWarn "  Driver $rel returned exit code $($p.ExitCode)"
+            if ($p.ExitCode -eq -536870325) {
+                LogWarn "  Driver $rel returned exit code -536870325 / 0xE000024B (ERROR_FILE_HASH_NOT_IN_CATALOG - extracted driver file corrupted or mismatched; re-download the updater package)"
+            } else {
+                LogWarn "  Driver $rel returned exit code $($p.ExitCode)"
+            }
         }
     }
     Remove-Item "$env:TEMP\pswupd-pnp-out.txt", "$env:TEMP\pswupd-pnp-err.txt" -Force -ErrorAction SilentlyContinue
@@ -1213,14 +1248,33 @@ try {
                 Remove-ItemProperty -Path $genDataPath -Name 'InteropClosedReason', 'InteropAutoRetry' -ErrorAction SilentlyContinue
                 New-ItemProperty -Path $genDataPath -Name 'EnableGpuPresentBlit' -Value 1 -PropertyType DWord -Force | Out-Null
                 New-ItemProperty -Path $genDataPath -Name 'EnableCddDwmInterop' -Value 1 -PropertyType DWord -Force | Out-Null
-                $kmdParamPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters'
-                if (Test-Path $kmdParamPath) {
-                    New-ItemProperty -Path $kmdParamPath -Name 'EnableGpuPresentBlit' -Value 1 -PropertyType DWord -Force | Out-Null
-                    New-ItemProperty -Path $kmdParamPath -Name 'EnableCddDwmInterop' -Value 1 -PropertyType DWord -Force | Out-Null
-                }
-                LogOk "GPU: re-enabled desktop/present interop (cleared InteropClosedReason for post-update restart)"
+                LogOk "GPU: re-enabled desktop/present interop (cleared InteropClosedReason in StateV2 for post-update restart)"
             }
             LogOk "GPU: reset BootLoopGuard UnconfirmedStarts=0 & BootGuardAutoRetry=0 for post-update restart"
+        }
+        # v1.4.13: ALWAYS scrub any non-allowlisted values from bc250kmd\Parameters (never write interop keys there!)
+        $kmdAllowedParams = @(
+            'EnableHotplugModeSet', 'CuMode', 'Ps5EdidDescriptor', 'Ps5RejectedModes',
+            'Ps5IgnoreBootEdid', 'Ps5DlgMode', 'Ps5AllowHdrEdid', 'DwmUseDxvk',
+            'EnableHardwarePointer', 'EnableComputeQueue', 'EnableSharedResidency',
+            'EnableDpAudio', 'EnableDpAudioForceStream'
+        )
+        $kmdParamPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters'
+        if (Test-Path -LiteralPath $kmdParamPath) {
+            $kpItem = Get-Item -LiteralPath $kmdParamPath -ErrorAction SilentlyContinue
+            if ($kpItem) {
+                $scrubbed = @()
+                foreach ($vn in @($kpItem.GetValueNames())) {
+                    if (-not $vn) { continue }
+                    if ($kmdAllowedParams -notcontains $vn) {
+                        Remove-ItemProperty -LiteralPath $kmdParamPath -Name $vn -Force -ErrorAction SilentlyContinue
+                        $scrubbed += $vn
+                    }
+                }
+                if ($scrubbed.Count -gt 0) {
+                    LogOk ("GPU: scrubbed forbidden bc250kmd\Parameters value(s): " + ($scrubbed -join ', '))
+                }
+            }
         }
         $kmdSvc = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd'
         if ((Get-ItemProperty $kmdSvc -Name Start -ErrorAction SilentlyContinue).Start -eq 4) {
@@ -1450,8 +1504,15 @@ namespace PswMftReg {
                 LogOk "GPU: Vulkan Runtime loader up to date (x64=$vk64V, x86=$vk32V)"
             } else {
                 Unblock-File -LiteralPath $vkrtExe -ErrorAction SilentlyContinue
+                $vkWantSha = '3F03BDA2522D1D10D05461CE8A47364F9AF6F5DC8642B7C45E43943DBA164303'
                 $vkSig = Get-AuthenticodeSignature -LiteralPath $vkrtExe -ErrorAction SilentlyContinue
-                if ($vkSig -and $vkSig.Status -eq 'Valid' -and $vkSig.SignerCertificate.Subject -match 'LunarG') {
+                $vkSigValid = ($vkSig -and $vkSig.Status -eq 'Valid' -and $vkSig.SignerCertificate -and $vkSig.SignerCertificate.Subject -match 'LunarG')
+                $vkShaOk = $false
+                if (-not $vkSigValid -and $vkSig -and $vkSig.Status -ne 'HashMismatch' -and $vkSig.SignerCertificate -and $vkSig.SignerCertificate.Subject -match 'LunarG') {
+                    try { $vkShaOk = ((Get-FileHash -LiteralPath $vkrtExe -Algorithm SHA256).Hash -eq $vkWantSha) } catch { $vkShaOk = $false }
+                }
+                if ($vkSigValid -or $vkShaOk) {
+                    if ($vkShaOk -and -not $vkSigValid) { LogInfo "GPU: VulkanRT offline signature fallback accepted (pinned SHA-256 + LunarG signer; status=$($vkSig.Status))" }
                     $psi = New-Object System.Diagnostics.ProcessStartInfo $vkrtExe, '/S'
                     $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
                     $pr = [System.Diagnostics.Process]::Start($psi)
@@ -1748,14 +1809,18 @@ if (Test-Path $PbSrc) {
         New-Item -ItemType Directory -Path 'C:\ps5-work' -Force | Out-Null
         Copy-Item -Path $PbSrc -Destination 'C:\ps5-work\ps5-postboot.ps1' -Force
         $BtSrc = Join-Path $ToolsSrc 'PSWBluetoothSync.ps1'
+        try {
+            $bthSvc = Get-Service -Name 'bthserv' -ErrorAction SilentlyContinue
+            if ($bthSvc) {
+                if ($bthSvc.StartType -eq 'Disabled' -or ((Test-Path $BtSrc) -and $bthSvc.StartType -ne 'Automatic')) {
+                    Set-Service -Name 'bthserv' -StartupType Automatic -ErrorAction SilentlyContinue
+                }
+                if ($bthSvc.Status -ne 'Running') { Start-Service -Name 'bthserv' -ErrorAction SilentlyContinue }
+            }
+        } catch { }
         if (Test-Path $BtSrc) {
             Copy-Item -Path $BtSrc -Destination 'C:\ps5-work\PSWBluetoothSync.ps1' -Force
             try {
-                $bthSvc = Get-Service -Name 'bthserv' -ErrorAction SilentlyContinue
-                if ($bthSvc) {
-                    if ($bthSvc.StartType -ne 'Automatic') { Set-Service -Name 'bthserv' -StartupType Automatic -ErrorAction SilentlyContinue }
-                    if ($bthSvc.Status -ne 'Running') { Start-Service -Name 'bthserv' -ErrorAction SilentlyContinue }
-                }
                 $tBt = New-ScheduledTaskTrigger -AtStartup
                 $bta = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\ps5-work\PSWBluetoothSync.ps1'
                 $btp = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
@@ -1779,6 +1844,7 @@ if (Test-Path $PbSrc) {
 $SelfSrc = Join-Path $ToolsSrc 'selfcheck'
 if (Test-Path $SelfSrc) {
     try {
+        try { Stop-ScheduledTask -TaskName 'PSWloader Heartbeat' -ErrorAction SilentlyContinue } catch { }
         New-Item -ItemType Directory -Path 'C:\PSWloader\selfcheck\results' -Force | Out-Null
         Copy-Item -Path (Join-Path $SelfSrc '*') -Destination 'C:\PSWloader\selfcheck' -Force
         LogOk "Installed the support tool to C:\PSWloader\selfcheck"
@@ -1941,6 +2007,28 @@ if (Test-Path $SetupEngine) {
                 LogOk 'Started PSWController daemon in the current session'
             }
         } catch { LogWarn "PSWController restart skipped: $_" }
+        try {
+            $hbDst = "$env:ProgramFiles\PSWloader\PSWDiagUpload.ps1"
+            if (-not (Test-Path -LiteralPath $hbDst) -and (Test-Path -LiteralPath 'C:\PSWloader\selfcheck\PSWDiagUpload.ps1')) {
+                $hbDst = 'C:\PSWloader\selfcheck\PSWDiagUpload.ps1'
+            }
+            if (Test-Path -LiteralPath $hbDst) {
+                $hbPs = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+                $hbBoot = New-ScheduledTaskTrigger -AtStartup; $hbBoot.Delay = 'PT20S'
+                $hbTrg = @($hbBoot, (New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes 10)))
+                $hbAct = New-ScheduledTaskAction -Execute $hbPs -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$hbDst`" -HeartbeatDaemon"
+                $hbPrn = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+                $hbSet = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -RestartInterval (New-TimeSpan -Minutes 1) -RestartCount 999
+                Register-ScheduledTask -TaskName 'PSWloader Heartbeat' -Action $hbAct -Trigger $hbTrg -Principal $hbPrn -Settings $hbSet -Force -ErrorAction Stop | Out-Null
+                try {
+                    $svcHb = New-Object -ComObject Schedule.Service; $svcHb.Connect()
+                    $tHb = $svcHb.GetFolder('\').GetTask('PSWloader Heartbeat'); $sdHb = $tHb.GetSecurityDescriptor(4)
+                    if ($sdHb -notmatch '\(A;;[^;]*;;;AU\)') { $tHb.SetSecurityDescriptor($sdHb + '(A;;GRGX;;;AU)', 0) }
+                } catch { }
+                Start-ScheduledTask -TaskName 'PSWloader Heartbeat' -ErrorAction SilentlyContinue
+                LogOk "Background 60s heartbeat daemon 'PSWloader Heartbeat' registered & started"
+            }
+        } catch { LogWarn "PSWloader Heartbeat registration skipped: $_" }
     } catch { LogWarn "PSWSetup components could not run: $_" }
 } else { LogInfo 'No setup\ folder in this package - PSWSetup components skipped' }
 
@@ -2109,6 +2197,28 @@ if (Test-Path $uplSrc) {
         foreach ($esp in $esps) { Dismount-PswEsp $esp }
     }
 }
+
+# v1.4.13: Ensure no OS/fixed-disk EFI System Partition is left exposed with a drive letter in Explorer (never unmount a USB installer stick)
+try {
+    $espTypeHide = '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}'
+    $osDiskHide = try { (Get-Partition -DriveLetter $env:SystemDrive[0] -ErrorAction Stop).DiskNumber } catch { -1 }
+    foreach ($epH in @(Get-Partition -ErrorAction SilentlyContinue | Where-Object { [string]$_.GptType -eq $espTypeHide -and $_.DriveLetter })) {
+        $dlH = "$($epH.DriveLetter):"
+        $isSafeEsp = ($epH.DiskNumber -eq $osDiskHide) -or (
+            (Test-Path -LiteralPath "$dlH\EFI\Microsoft\Boot\bootmgfw.efi") -and
+            -not (Test-Path -LiteralPath "$dlH\PSW\PSWSetup.ps1") -and
+            -not (Test-Path -LiteralPath "$dlH\sources\install.wim") -and
+            -not (Test-Path -LiteralPath "$dlH\sources\install.esd")
+        )
+        if (-not $isSafeEsp) { continue }
+        try {
+            Remove-PartitionAccessPath -DiskNumber $epH.DiskNumber -PartitionNumber $epH.PartitionNumber -AccessPath "$dlH\" -ErrorAction Stop
+        } catch {
+            & mountvol.exe $dlH /D 2>$null | Out-Null
+        }
+        LogOk "Boot: hid exposed EFI System Partition drive letter $dlH"
+    }
+} catch { }
 
 Progress 95 'Setting up the update check' 'Finalizing update check and optimizations...'
 # 7. Install / refresh silent boot-time auto-update checker (preserves the existing config)

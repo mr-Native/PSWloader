@@ -442,10 +442,10 @@ from pathlib import Path
 
 out = Path(sys.argv[1])
 rel  = os.environ.get("RELEASE_VERSION", "v1.4")
-fw   = os.environ.get("RELEASE_FWREV", "r6.2.58")
-kmd  = os.environ.get("KMD_DRIVERVER", "40.7.216.1323")
-pwr  = os.environ.get("PS5PWR_DRIVERVER", "1.36.22.0")
-gbe  = os.environ.get("PS5GBE_VER", "1.0.14.0")
+fw   = os.environ.get("RELEASE_FWREV", "r6.2.59")
+kmd  = os.environ.get("KMD_DRIVERVER", "40.7.216.1324")
+pwr  = os.environ.get("PS5PWR_DRIVERVER", "1.36.24.0")
+gbe  = os.environ.get("PS5GBE_VER", "1.0.15.0")
 wifi = os.environ.get("PS5WIFI_VER", "1.0.34.0")
 btx  = os.environ.get("PS5BTX_VER", "0.10.15.0")
 
@@ -559,6 +559,23 @@ if grep -rn -iE "testsigning['\", ]+on|SecureBootOff" "$OUT_DIR" --include="*.ps
   exit 1
 fi
 
+# v1.4.1: Stage signed LunarG Vulkan Runtime 1.4.363.0 loader (System32 + SysWOW64 vulkan-1.dll) from NAGi 39v10 upstream
+VULKANRT_VER="1.4.363.0"
+VULKANRT_NAME="VulkanRT-X64-${VULKANRT_VER}-Installer.exe"
+VULKANRT_SHA="3f03bda2522d1d10d05461ce8a47364f9af6f5dc8642b7c45e43943dba164303"
+VULKANRT_CACHE="/root/ps5-v1.3.4-out/redist/${VULKANRT_NAME}"
+if [ ! -f "$VULKANRT_CACHE" ]; then
+  mkdir -p "$(dirname "$VULKANRT_CACHE")"
+  NAGI_ZIP="/root/ps5-v1.3.4-out/upstream-39v10/amdgpu-wddm-tester-0.7.216.122-tester.39v10.zip"
+  [ -f "$NAGI_ZIP" ] || { echo "MISSING $NAGI_ZIP for $VULKANRT_NAME" >&2; exit 1; }
+  unzip -p "$NAGI_ZIP" "*/files/payload/redist/${VULKANRT_NAME}" > "${VULKANRT_CACHE}.tmp"
+  mv -f "${VULKANRT_CACHE}.tmp" "$VULKANRT_CACHE"
+fi
+got_vk_sha=$(sha256sum "$VULKANRT_CACHE" | cut -d' ' -f1)
+[ "$got_vk_sha" = "$VULKANRT_SHA" ] || { echo "SHA256 MISMATCH for $VULKANRT_CACHE ($got_vk_sha != $VULKANRT_SHA)" >&2; exit 1; }
+mkdir -p "$OUT_DIR/sources/\$OEM\$/\$1/PSWSetup/payload/redist"
+cp "$VULKANRT_CACHE" "$OUT_DIR/sources/\$OEM\$/\$1/PSWSetup/payload/redist/${VULKANRT_NAME}"
+
 # Refresh payload manifest.json SHA-256 hashes if manifest.json exists
 MANIFEST="$OUT_DIR/sources/\$OEM\$/\$1/PSWSetup/payload/manifest.json"
 if [ -f "$MANIFEST" ]; then
@@ -620,6 +637,10 @@ if btx_dir.is_dir():
         if rel not in have:
             data.setdefault("files", []).append({"component": "Bluetooth", "path": rel})
             have.add(rel)
+vkrt_rel = "redist/VulkanRT-X64-1.4.363.0-Installer.exe"
+if (pdir / vkrt_rel).is_file() and vkrt_rel not in have:
+    data.setdefault("files", []).append({"component": "VCRedist", "path": vkrt_rel, "version": "1.4.363.0"})
+    have.add(vkrt_rel)
 updated = 0
 for item in data.get("files", []):
     rel = item.get("path", "").replace("\\", "/")

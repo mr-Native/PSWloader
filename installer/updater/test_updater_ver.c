@@ -33,6 +33,7 @@ static int parse_ver(const wchar_t *s, long n[4], const wchar_t **pre)
         break;
     }
     if (i == 3 && n[0] == 1 && n[1] == 3 && n[2] == 31) { n[2] = 3; n[3] = 1; }
+    if (i == 3 && n[0] == 1 && n[1] == 4 && n[2] >= 11 && n[2] <= 19) { long h = n[2] - 10; n[2] = 1; n[3] = h; }
     if (*s == L'-' && s[1]) { *pre = s + 1; return 1; }
     while (*s == L' ') s++;
     return *s == 0;
@@ -121,6 +122,16 @@ int main(void)
     CHECK(ver_cmp(L"v1.4-PRE1", L"v1.4-PRE1") == 0);
     CHECK(ver_cmp(L"v1.4-PRE3.1", L"v1.4-PRE1") == 1);
     CHECK(ver_cmp(L"v1.4", L"v1.4-PRE1") == 1);
+
+    /* Historical 1.4.1x hotfix ordering (v1.4 < v1.4.1 < v1.4.11 < v1.4.12 < v1.4.13 < v1.4.2 < v1.4.3 < v1.5) */
+    {
+        const wchar_t *h14[] = { L"v1.4", L"v1.4.1", L"v1.4.11", L"v1.4.12", L"v1.4.13", L"v1.4.2", L"v1.4.3", L"v1.5" };
+        const size_t n_h14 = sizeof(h14) / sizeof(h14[0]);
+        for (size_t i = 0; i + 1 < n_h14; i++) {
+            CHECK(ver_cmp(h14[i], h14[i + 1]) == -1);
+            CHECK(ver_cmp(h14[i + 1], h14[i]) == 1);
+        }
+    }
 
     /* Invalid strings */
     CHECK(ver_cmp(L"unknown", L"v1.3") == 2);

@@ -1485,7 +1485,7 @@ $xaml = @"
                 </StackPanel>
                 <StackPanel VerticalAlignment="Center">
                   <TextBlock Style="{DynamicResource Cap}" Text="Desktop control"/>
-                  <TextBlock Text="Use the controller like a mouse and keyboard in Windows. Turns off automatically in games or when DS4Windows / DSX is running." FontSize="12" Foreground="#8E8E8E" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                  <TextBlock Text="Use the controller like a mouse and keyboard in Windows. Turns off automatically in games or when DS4Windows / DSX is running. Toggle here to disable permanently, or press PS + Options anytime." FontSize="12" Foreground="#8E8E8E" TextWrapping="Wrap" Margin="0,3,0,0"/>
                 </StackPanel>
               </DockPanel>
               <DockPanel Margin="0,0,0,12">
@@ -3755,6 +3755,7 @@ function Compare-PswVersion([string]$A, [string]$B) {   # -1 / 0 / 1, $null when
         [void]($v -match $re)
         $n = @($Matches[1].Split('.') | ForEach-Object { [int]$_ }); while ($n.Count -lt 3) { $n += 0 }
         if ($n.Count -eq 3 -and $n[0] -eq 1 -and $n[1] -eq 3 -and $n[2] -eq 31) { $n = @(1, 3, 3, 1) }   # historical hotfix 1.3.3.1
+        if ($n.Count -eq 3 -and $n[0] -eq 1 -and $n[1] -eq 4 -and $n[2] -ge 11 -and $n[2] -le 19) { $n = @(1, 4, 1, ($n[2] - 10)) }   # historical hotfixes 1.4.1.x
         , @($n, $Matches[2]) }
     for ($i = 0; $i -lt [Math]::Max($p[0][0].Count, $p[1][0].Count); $i++) {
         $x = if ($i -lt $p[0][0].Count) { $p[0][0][$i] } else { 0 }; $y = if ($i -lt $p[1][0].Count) { $p[1][0][$i] } else { 0 }
@@ -5721,30 +5722,6 @@ function Load-ControllerUi {
   if ($u.CtrlBrightSlider) { $u.CtrlBrightSlider.Value = $script:CtrlBright }
   if ($u.CtrlSpeedSlider)  { $u.CtrlSpeedSlider.Value  = $script:CtrlSpeed }
   if ($u.CtrlSensSlider)   { $u.CtrlSensSlider.Value   = $script:CtrlSens }
-  if ($u.CtrlDisconnectBtn) {
-  $u.CtrlDisconnectBtn.Add_Click({
-    $btn = $u.CtrlDisconnectBtn
-    $btn.IsEnabled = $false
-    $btn.Content = L 'Disconnecting ...'
-    try {
-      $exe = @((Join-Path $PSScriptRoot 'PSWController.exe'), "$env:ProgramFiles\PSWloader\PSWController.exe", "$Data\tools\dashboard\PSWController.exe") |
-        Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
-      if ($exe) { Start-Process -FilePath $exe -ArgumentList '--disconnect' -WindowStyle Hidden -ErrorAction SilentlyContinue }
-    } catch { }
-    $t = New-Object System.Windows.Threading.DispatcherTimer
-    $t.Interval = [TimeSpan]::FromMilliseconds(1200)
-    $t.Add_Tick({
-      param($sender, $args)
-      $sender.Stop()
-      if ($u.CtrlDisconnectBtn) {
-        $u.CtrlDisconnectBtn.IsEnabled = $true
-        $u.CtrlDisconnectBtn.Content = L 'Disconnect'
-      }
-      Update-ControllerLive
-    })
-    $t.Start()
-  })
-}
 if ($u.CtrlGameLedToggle) { $u.CtrlGameLedToggle.IsChecked = $script:CtrlAllowGameLed }
   if ($u.CtrlDesktopToggle) { $u.CtrlDesktopToggle.IsChecked = $script:CtrlDesktop }
   $script:CtrlLoading = $false
@@ -5823,7 +5800,13 @@ function Update-ControllerLive {
         $gm = if ($st.ActiveGameExe) { [string]$st.ActiveGameExe } else { 'Game' }
         $u.CtrlDesktopState.Text = "{0} ({1})" -f (L 'Game Mode'), $gm
         $u.CtrlDesktopState.Foreground = Br '#66B0FF'
-      } elseif (-not $script:CtrlDesktop -or [int]$st.DesktopActive -eq 0) {
+      } elseif (-not $script:CtrlDesktop) {
+        $u.CtrlDesktopState.Text = L 'Off'
+        $u.CtrlDesktopState.Foreground = Br '#8E8E8E'
+      } elseif ($null -ne $st.ManualDesktopPaused -and [int]$st.ManualDesktopPaused -ne 0) {
+        $u.CtrlDesktopState.Text = L 'Paused (PS + Options)'
+        $u.CtrlDesktopState.Foreground = Br '#E8A33D'
+      } elseif ([int]$st.DesktopActive -eq 0) {
         $u.CtrlDesktopState.Text = L 'Off'
         $u.CtrlDesktopState.Foreground = Br '#8E8E8E'
       } else {

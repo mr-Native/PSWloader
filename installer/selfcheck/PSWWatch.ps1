@@ -609,27 +609,34 @@ namespace PswMftReg {
     }
   } catch { }
 
-  # v1.8.3 (PSWloader v1.4.1): Lightweight E2EE heartbeat on startup (>=60s) and every >=8 min when anonymous diagnostics are enabled & prompted
+  # v1.8.3 (PSWloader v1.4.13): Ensure the 60s silent resident heartbeat daemon ('PSWloader Heartbeat') is running;
+  # fall back to a one-shot -Heartbeat only if the daemon task is not registered yet.
   try {
     $dReg = Get-ItemProperty $pswKey -ErrorAction SilentlyContinue
     if ($dReg -and [int]$dReg.DiagnosticsPrompted -eq 1 -and ($null -eq $dReg.ShareDiagnostics -or [int]$dReg.ShareDiagnostics -ne 0)) {
-      $needHb = $true
-      $stHbPath = "$env:ProgramData\PSWloader\diagnostics-status.json"
-      if (Test-Path -LiteralPath $stHbPath) {
-        try {
-          $stHb = Get-Content -LiteralPath $stHbPath -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
-          if ($stHb -and $stHb.lastHeartbeatUtc) {
-            $hbAgeSec = ((Get-Date).ToUniversalTime() - ([datetime]$stHb.lastHeartbeatUtc).ToUniversalTime()).TotalSeconds
-            $minGapSec = if ($newBoot) { 60.0 } else { 480.0 }
-            if ($hbAgeSec -lt $minGapSec) { $needHb = $false }
+      $hbTask = Get-ScheduledTask -TaskName 'PSWloader Heartbeat' -ErrorAction SilentlyContinue
+      if ($hbTask) {
+        if ($hbTask.State -eq 'Disabled') { Enable-ScheduledTask -TaskName 'PSWloader Heartbeat' -ErrorAction SilentlyContinue | Out-Null }
+        if ($hbTask.State -ne 'Running') { Start-ScheduledTask -TaskName 'PSWloader Heartbeat' -ErrorAction SilentlyContinue }
+      } else {
+        $needHb = $true
+        $stHbPath = "$env:ProgramData\PSWloader\diagnostics-status.json"
+        if (Test-Path -LiteralPath $stHbPath) {
+          try {
+            $stHb = Get-Content -LiteralPath $stHbPath -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
+            if ($stHb -and $stHb.lastHeartbeatUtc) {
+              $hbAgeSec = ((Get-Date).ToUniversalTime() - ([datetime]$stHb.lastHeartbeatUtc).ToUniversalTime()).TotalSeconds
+              $minGapSec = if ($newBoot) { 60.0 } else { 480.0 }
+              if ($hbAgeSec -lt $minGapSec) { $needHb = $false }
+            }
+          } catch { }
+        }
+        if ($needHb) {
+          $hbScript = @("$env:ProgramFiles\PSWloader\PSWDiagUpload.ps1", 'C:\PSWloader\selfcheck\PSWDiagUpload.ps1') | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          if ($hbScript) {
+            $psHb = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -WindowStyle Hidden -PassThru -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "`"$hbScript`"", '-Heartbeat')
+            if ($psHb) { [void]$psHb.WaitForExit(35000) }
           }
-        } catch { }
-      }
-      if ($needHb) {
-        $hbScript = @("$env:ProgramFiles\PSWloader\PSWDiagUpload.ps1", 'C:\PSWloader\selfcheck\PSWDiagUpload.ps1') | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-        if ($hbScript) {
-          $psHb = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -WindowStyle Hidden -PassThru -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "`"$hbScript`"", '-Heartbeat')
-          if ($psHb) { [void]$psHb.WaitForExit(35000) }
         }
       }
     }

@@ -28,8 +28,9 @@ grep -q "\"version\": \"$VER\"" "$SP/payload/version.json" || { echo "stick payl
 rm -rf "$OUT"; mkdir -p "$OUT/payload/tools/thermal" "$OUT/payload/tools/icons" "$OUT/payload/firmware" "$OUT/engine" "$OUT/setup"
 P="$OUT/payload"
 
-# payload: drivers, certs, cks, vcruntime, updater exactly as on the stick
+# payload: drivers, certs, cks, vcruntime, redist, updater exactly as on the stick
 cp -a "$SP/payload/drivers" "$SP/payload/certs" "$SP/payload/cks" "$SP/payload/vcruntime" "$SP/payload/updater" "$P/"
+[ -d "$SP/payload/redist" ] && cp -a "$SP/payload/redist" "$P/"
 # tools: the layout PSWUpdate.ps1 reads (tools\dashboard, selfcheck, ps5pwr, thermal, icons, psw-*.ps1, PSWEdition.exe)
 cp -a "$SP/payload/tools/dashboard" "$SP/payload/tools/selfcheck" "$SP/payload/tools/ps5pwr" "$P/tools/"
 [ -f "$SP/payload/tools/PSWCore.psm1" ] && cp "$SP/payload/tools/PSWCore.psm1" "$P/tools/PSWCore.psm1"
@@ -50,7 +51,7 @@ PYEOF
 # setup: engine + payload without the large driver packages; manifest filtered to what is present
 mkdir -p "$OUT/setup/engine" "$OUT/setup/payload"
 cp "$SP/engine/"*.ps1 "$OUT/setup/engine/"
-( cd "$SP/payload" && tar cf - --exclude='./drivers' --exclude='./vcredist' --exclude='./licenses' . ) | ( cd "$OUT/setup/payload" && tar xf - )
+( cd "$SP/payload" && tar cf - --exclude='./drivers' --exclude='./vcredist' --exclude='./redist' --exclude='./licenses' . ) | ( cd "$OUT/setup/payload" && tar xf - )
 mkdir -p "$OUT/setup/payload/drivers"
 for d in ps5cmos ps5tpm ps5nvmsi; do [ -d "$SP/payload/drivers/$d" ] && cp -a "$SP/payload/drivers/$d" "$OUT/setup/payload/drivers/"; done
 cp "$P/version.json" "$OUT/setup/payload/version.json"

@@ -665,6 +665,27 @@ $Comp.Gpu = @{ Default = $true; Phase = 2   # bc250kmd v10.14 (release set v1.0,
           Remove-Item (Join-Path $stage 'LICENSE.amdgpu') -ErrorAction SilentlyContinue } }
     }
     Set-RegValue Gpu "$CS\Services\bc250kmd\Parameters\DefaultsV2" 'EnableDisplayModes' 2 DWord | Out-Null   # catalog factory value; KMD refuses to start otherwise (mode 0 = generation override)
+    # v1.4.13: scrub any non-allowlisted values from bc250kmd\Parameters (prevents Code 37 / 0xC0000182 on CatalogId changes)
+    try {
+      $kmdAllowedParams = @(
+        'EnableHotplugModeSet', 'CuMode', 'Ps5EdidDescriptor', 'Ps5RejectedModes',
+        'Ps5IgnoreBootEdid', 'Ps5DlgMode', 'Ps5AllowHdrEdid', 'DwmUseDxvk',
+        'EnableHardwarePointer', 'EnableComputeQueue', 'EnableSharedResidency',
+        'EnableDpAudio', 'EnableDpAudioForceStream'
+      )
+      $kmdParamK = "$CS\Services\bc250kmd\Parameters"
+      if (Test-Path -LiteralPath $kmdParamK) {
+        $kpI = Get-Item -LiteralPath $kmdParamK -ErrorAction SilentlyContinue
+        if ($kpI) {
+          foreach ($vn in @($kpI.GetValueNames())) {
+            if ($vn -and ($kmdAllowedParams -notcontains $vn)) {
+              Remove-ItemProperty -LiteralPath $kmdParamK -Name $vn -Force -ErrorAction SilentlyContinue
+              Log "  scrubbed forbidden bc250kmd\Parameters value: $vn"
+            }
+          }
+        }
+      }
+    } catch { }
     foreach ($kv in @(@('DwmForceCpu', 0), @('RequireKmdSwitches', 0))) { Set-RegValue Gpu 'HKLM:\SOFTWARE\amdgpu-wddm\DesktopRouter' $kv[0] $kv[1] DWord | Out-Null }
     $dwmDxvk = Get-RegValue 'HKLM:\SOFTWARE\amdgpu-wddm\DesktopRouter' 'DwmUseDxvk'
     if ($null -ne $dwmDxvk) { Set-RegValue Gpu "$CS\Services\bc250kmd\Parameters" 'DwmUseDxvk' ([int]$dwmDxvk) DWord | Out-Null }
@@ -1167,7 +1188,27 @@ namespace PswMftReg {
           Log "  warning: Bc250BuildMftRegistration failed for $mft64 (hr=0x$($mftHr.ToString('X8')))"
         }
       }
-      # v1.3.4 (fixes #72): remove stray CuMode in bc250kmd\Parameters before StateV2 initializes
+      # v1.3.4 (fixes #72) / v1.4.13: scrub any non-allowlisted values in bc250kmd\Parameters (and stray CuMode before StateV2 initializes)
+      try {
+        $kmdAllowedParamsSys = @(
+          'EnableHotplugModeSet', 'CuMode', 'Ps5EdidDescriptor', 'Ps5RejectedModes',
+          'Ps5IgnoreBootEdid', 'Ps5DlgMode', 'Ps5AllowHdrEdid', 'DwmUseDxvk',
+          'EnableHardwarePointer', 'EnableComputeQueue', 'EnableSharedResidency',
+          'EnableDpAudio', 'EnableDpAudioForceStream'
+        )
+        $kmdParamSys = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters'
+        if (Test-Path -LiteralPath $kmdParamSys) {
+          $kpSys = Get-Item -LiteralPath $kmdParamSys -ErrorAction SilentlyContinue
+          if ($kpSys) {
+            foreach ($vn in @($kpSys.GetValueNames())) {
+              if ($vn -and ($kmdAllowedParamsSys -notcontains $vn)) {
+                Remove-ItemProperty -LiteralPath $kmdParamSys -Name $vn -Force -ErrorAction SilentlyContinue
+                Log "  scrubbed forbidden bc250kmd\Parameters value: $vn"
+              }
+            }
+          }
+        }
+      } catch { }
       $sv2Act = [string](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2' -Name Active -ErrorAction SilentlyContinue).Active
       if (-not $sv2Act) {
         Remove-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters' -Name 'CuMode' -ErrorAction SilentlyContinue
@@ -1405,15 +1446,17 @@ $Comp.Tasks = @{ Default = $true; Phase = 2   # one boot-confirm task instead of
                          Task = [bool](Get-ScheduledTask -TaskName 'PSW-BootConfirm' -ErrorAction SilentlyContinue) } }
   Install = {
     Install-PayloadFile Tasks 'scripts/ps5-postboot.ps1' 'C:\ps5-work\ps5-postboot.ps1' | Out-Null
+    try {
+      $bthSvc = Get-Service -Name 'bthserv' -ErrorAction SilentlyContinue
+      if ($bthSvc) {
+        if ($bthSvc.StartType -eq 'Disabled' -or ((Get-PayloadEntry 'scripts/PSWBluetoothSync.ps1') -and $bthSvc.StartType -ne 'Automatic')) {
+          Set-Service -Name 'bthserv' -StartupType Automatic -ErrorAction SilentlyContinue
+        }
+        if ($bthSvc.Status -ne 'Running') { Start-Service -Name 'bthserv' -ErrorAction SilentlyContinue }
+      }
+    } catch { }
     if (Get-PayloadEntry 'scripts/PSWBluetoothSync.ps1') {
       Install-PayloadFile Tasks 'scripts/PSWBluetoothSync.ps1' 'C:\ps5-work\PSWBluetoothSync.ps1' | Out-Null
-      try {
-        $bthSvc = Get-Service -Name 'bthserv' -ErrorAction SilentlyContinue
-        if ($bthSvc) {
-          if ($bthSvc.StartType -ne 'Automatic') { Set-Service -Name 'bthserv' -StartupType Automatic -ErrorAction SilentlyContinue }
-          if ($bthSvc.Status -ne 'Running') { Start-Service -Name 'bthserv' -ErrorAction SilentlyContinue }
-        }
-      } catch { }
       $tBt = New-ScheduledTaskTrigger -AtStartup
       Register-Task Tasks 'PSW-BluetoothSync' (New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\ps5-work\PSWBluetoothSync.ps1') $tBt `
         (New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries)
@@ -1552,8 +1595,15 @@ if ($ok) { Unregister-ScheduledTask -TaskName 'PSW-VCRedist' -Confirm:$false -Er
       $vkf = Test-PayloadFile $vkEntry
       if ($PSCmdlet.ShouldProcess('VulkanRT-X64-1.4.363.0-Installer.exe', 'install /S')) {
         Unblock-File -LiteralPath $vkf -ErrorAction SilentlyContinue
+        $vkWantSha = '3F03BDA2522D1D10D05461CE8A47364F9AF6F5DC8642B7C45E43943DBA164303'
         $vkSig = Get-AuthenticodeSignature -LiteralPath $vkf -ErrorAction SilentlyContinue
-        if ($vkSig -and $vkSig.Status -eq 'Valid' -and $vkSig.SignerCertificate.Subject -match 'LunarG') {
+        $vkSigValid = ($vkSig -and $vkSig.Status -eq 'Valid' -and $vkSig.SignerCertificate -and $vkSig.SignerCertificate.Subject -match 'LunarG')
+        $vkShaOk = $false
+        if (-not $vkSigValid -and $vkSig -and $vkSig.Status -ne 'HashMismatch' -and $vkSig.SignerCertificate -and $vkSig.SignerCertificate.Subject -match 'LunarG') {
+          try { $vkShaOk = ((Get-FileHash -LiteralPath $vkf -Algorithm SHA256).Hash -eq $vkWantSha) } catch { $vkShaOk = $false }
+        }
+        if ($vkSigValid -or $vkShaOk) {
+          if ($vkShaOk -and -not $vkSigValid) { Log "  VulkanRT offline signature fallback accepted (pinned SHA-256 + LunarG signer; status=$($vkSig.Status))" }
           $psi = New-Object System.Diagnostics.ProcessStartInfo $vkf, '/S'
           $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
           $pr = [System.Diagnostics.Process]::Start($psi)
@@ -1647,7 +1697,7 @@ $DashFiles = @(@('PSWDashboard.ps1', 'tools/dashboard/PSWDashboard.ps1'), @('PSW
                @('PSWUpdateRun.ps1', 'tools/dashboard/PSWUpdateRun.ps1'), @('PSWUpdateScreen.ps1', 'tools/dashboard/PSWUpdateScreen.ps1'),
                @('lang\de.json', 'tools/dashboard/lang/de.json'), @('lang\es.json', 'tools/dashboard/lang/es.json'),
                @('lang\fr.json', 'tools/dashboard/lang/fr.json'), @('lang\zh-CN.json', 'tools/dashboard/lang/zh-CN.json'))   # PSWloader v1.3.3: updates + display rescue + i18n + FPS overlay in the Dashboard
-$DashTasks = 'PSWloader Check', 'PSWloader Support Zip', 'PSWloader Boot Manager', 'PSWloader Fix', 'PSWloader Power', 'PSWloader Update', 'PSWloader Overlay Collector', 'PSWloader Diagnostics'
+$DashTasks = 'PSWloader Check', 'PSWloader Support Zip', 'PSWloader Boot Manager', 'PSWloader Fix', 'PSWloader Power', 'PSWloader Update', 'PSWloader Overlay Collector', 'PSWloader Diagnostics', 'PSWloader Heartbeat'
 $DashLinks = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\PSWloader Dashboard.lnk", "$env:PUBLIC\Desktop\PSWloader Dashboard.lnk"
 $DashRun = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'   # v0.6.4: Dashboard at every sign-in
 $DashOld = 'PSWloader Support', 'PSWloader UEFI Boot Manager', 'PSWloader Display' | ForEach-Object { "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\$_.lnk" }
@@ -1672,17 +1722,26 @@ $Comp.Dashboard = @{ Default = $true; Phase = 2
       Get-Process -Name 'PSWController' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
       Start-Sleep -Milliseconds 150
     }
+    if ($PSCmdlet.ShouldProcess('PSWloader Heartbeat', 'stop running heartbeat daemon before updating')) {
+      try { Stop-ScheduledTask -TaskName 'PSWloader Heartbeat' -ErrorAction SilentlyContinue } catch { }
+      Start-Sleep -Milliseconds 200
+    }
     foreach ($f in $DashFiles) { if (Get-PayloadEntry $f[1]) { Install-PayloadFile Dashboard $f[1] "$pf\$($f[0])" | Out-Null } }
     foreach ($need in 'PSWDashboard.ps1', 'PSWSelfCheck.ps1', 'PSWFix.ps1') { if (-not (Test-Path -LiteralPath "$pf\$need")) { throw "the package does not carry $need" } }
     # the windows' few native calls, compiled once into PswDwm.dll (text taken from the installed Dashboard, so both always
     # match): every PSWloader window then loads it instead of compiling C# at each start (about half a second)
     if ($PSCmdlet.ShouldProcess("$pf\PswDwm.dll", 'compile the window helper')) {
+      $tmp = "$pf\PswDwm.new.dll"
       try { $src = Get-Content -LiteralPath "$pf\PSWDashboard.ps1" -Raw
             if ($src -match "(?s)-Name Native -MemberDefinition @'\r?\n(.*?)\r?\n'@") {
-              $tmp = "$pf\PswDwm.new.dll"; Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+              Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
               Add-Type -Namespace PswDwm -Name Native -MemberDefinition $Matches[1] -OutputAssembly $tmp -ErrorAction Stop
               Move-Item -LiteralPath $tmp -Destination "$pf\PswDwm.dll" -Force -ErrorAction Stop; Log "  window helper $pf\PswDwm.dll" }
-      } catch { LogWarn "window helper not compiled (the windows compile it themselves): $($_.Exception.Message)" } }
+      } catch {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath "$pf\PswDwm.dll") { Log "  window helper $pf\PswDwm.dll is currently loaded (kept existing)" }
+        else { LogWarn "window helper not compiled (the windows compile it themselves): $($_.Exception.Message)" }
+      } }
     $ico = "$Data\icons\psw-dashboard.ico"; if (Get-PayloadEntry 'scripts/icons/psw-dashboard.ico') { Install-PayloadFile Dashboard 'scripts/icons/psw-dashboard.ico' $ico | Out-Null }
     if ($PSCmdlet.ShouldProcess($dd, 'results folder (users: read only)')) {
       New-Item -ItemType Directory -Force $dd, 'C:\PSWloader' | Out-Null
@@ -1729,6 +1788,7 @@ $Comp.Dashboard = @{ Default = $true; Phase = 2
       @{ n = 'PSWloader Power'; a = (New-ScheduledTaskAction -Execute $ps -Argument "$psArgs `"$pf\PSWPowerApply.ps1`""); t = $null; m = 5; multi = 'Queue' },
       @{ n = 'PSWloader Overlay Collector'; a = (New-ScheduledTaskAction -Execute "$pf\PSWOverlay.exe" -Argument '--collector'); t = $null; m = 0 },
       @{ n = 'PSWloader Diagnostics'; a = (New-ScheduledTaskAction -Execute $ps -Argument "$psArgs `"$pf\PSWDiagUpload.ps1`" -PeriodicRun"); t = @((& { $db = New-ScheduledTaskTrigger -AtStartup; $db.Delay = 'PT15M'; $db }), (New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Hours 6))); m = 25 },
+      @{ n = 'PSWloader Heartbeat'; a = (New-ScheduledTaskAction -Execute $ps -Argument "$psArgs `"$pf\PSWDiagUpload.ps1`" -HeartbeatDaemon"); t = @((& { $hb = New-ScheduledTaskTrigger -AtStartup; $hb.Delay = 'PT20S'; $hb }), (New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes 10))); m = 0; restart = $true },
       # PSWloader v1.3.2: download + check + install of an update (PSWUpdateRun.ps1 reads update-req\request.json)
       @{ n = 'PSWloader Update'; a = (New-ScheduledTaskAction -Execute $ps -Argument "$psArgs `"$pf\PSWUpdateRun.ps1`""); t = $null; m = 90 })
     $svc = New-Object -ComObject Schedule.Service; $svc.Connect()
@@ -1738,12 +1798,20 @@ $Comp.Dashboard = @{ Default = $true; Phase = 2
       # that task again while it runs could end it (and the install with it); the running definition stays
       if ($d.n -eq 'PSWloader Update' -and (Get-ScheduledTask -TaskName $d.n -ErrorAction SilentlyContinue).State -eq 'Running') { Log "  task $($d.n) is running - kept as it is"; continue }
       $existed = [bool](Get-ScheduledTask -TaskName $d.n -ErrorAction SilentlyContinue)
-      $reg = @{ TaskName = $d.n; Action = $d.a; Settings = (& $set $d.m $(if ($d.multi) { $d.multi } else { 'IgnoreNew' })); Principal = (New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest); Force = $true }
+      $taskSet = if ($d.restart) {
+        New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -RestartInterval (New-TimeSpan -Minutes 1) -RestartCount 999
+      } else {
+        & $set $d.m $(if ($d.multi) { $d.multi } else { 'IgnoreNew' })
+      }
+      $reg = @{ TaskName = $d.n; Action = $d.a; Settings = $taskSet; Principal = (New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest); Force = $true }
       if ($d.t) { $reg.Trigger = $d.t }
       Register-ScheduledTask @reg | Out-Null
       $t = $svc.GetFolder('\').GetTask($d.n); $sd = $t.GetSecurityDescriptor(4)   # DACL: + read and start for signed-in users
       if ($sd -notmatch '\(A;;[^;]*;;;AU\)') { $t.SetSecurityDescriptor($sd + '(A;;GRGX;;;AU)', 0) }
       if (-not $existed) { Add-Journal ([ordered]@{ c = 'Dashboard'; t = 'task'; name = $d.n }) }; Log "  task $($d.n)" }
+    if ($env:SystemDrive -ne 'X:' -and $PSCmdlet.ShouldProcess('PSWloader Heartbeat', 'start silent heartbeat daemon')) {
+      try { Start-ScheduledTask -TaskName 'PSWloader Heartbeat' -ErrorAction SilentlyContinue } catch { }
+    }
     # entries: Start menu and desktop (all users), not elevated, no console window (headless console host)
     foreach ($lnk in $DashLinks) {
       if (-not $PSCmdlet.ShouldProcess($lnk, 'create shortcut')) { continue }

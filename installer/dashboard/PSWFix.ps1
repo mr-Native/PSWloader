@@ -234,7 +234,7 @@ function Get-SvcDevices([string]$Svc) {
 function Get-DevProp([string]$Id, [string]$Key) { try { (Get-PnpDeviceProperty -InstanceId $Id -KeyName $Key -ErrorAction Stop).Data } catch { $null } }
 function Wait-Devices([string]$Svc, [int]$Sec) {   # until every device of the service works, at most $Sec seconds; -> the devices with a problem
   $t0 = Get-Date
-  do { Start-Sleep -Seconds 2; $bad = @(Get-SvcDevices $Svc | Where-Object { $_.ConfigManagerErrorCode -ne 0 }); $any = (Get-SvcDevices $Svc).Count
+  do { Start-Sleep -Seconds 2; $bad = @(@(Get-SvcDevices $Svc) | Where-Object { $_.ConfigManagerErrorCode -ne 0 }); $any = @(Get-SvcDevices $Svc).Count
   } while (($bad.Count -or -not $any) -and ((Get-Date) - $t0).TotalSeconds -lt $Sec)
   , $bad }
 function Get-SecureBoot { try { [bool](Confirm-SecureBootUEFI -ErrorAction Stop) } catch { $false } }
@@ -300,7 +300,7 @@ function Install-Package([string]$Svc) {
   if (-not $src) { return @{ Ok = $false; Restart = $false; Text = 'the driver package is not in the Windows driver store' } }
   # v1.2+: Salina drivers (ps5pwr on 104D:9107, ps5btx on 104D:9108) are never reinstalled or restarted while Windows runs.
   # A live stop/restart on Salina can reset the USB boot disk or power off the console. Point the service at the newest package for the next boot.
-  if ($Svc -in 'ps5pwr', 'ps5btx' -and (Get-SvcDevices $Svc).Count) {
+  if ($Svc -in 'ps5pwr', 'ps5btx' -and @(Get-SvcDevices $Svc).Count) {
     $srcDir = Split-Path -Parent $src
     $img = '\SystemRoot\System32\DriverStore\FileRepository\' + (Split-Path -Leaf $srcDir) + "\$Svc.sys"
     Set-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$Svc" -Name ImagePath -Value $img -Type ExpandString
@@ -333,7 +333,7 @@ function Set-NoWindowsUpdateDrivers {   # Windows Update stops replacing device 
   Set-ItemProperty -LiteralPath $dk -Name SearchOrderConfig -Value 0 -Type DWord }
 function Restart-Devices([string]$Svc) {
   if ($Svc -in 'ps5pwr', 'ps5btx') { return $false }   # never while Windows runs (Salina 104D:9107/9108)
-  foreach ($dev in Get-SvcDevices $Svc) { [void](Invoke-Tool 'pnputil.exe' @('/restart-device', $dev.PNPDeviceID) 90) }
+  foreach ($dev in @(Get-SvcDevices $Svc)) { [void](Invoke-Tool 'pnputil.exe' @('/restart-device', $dev.PNPDeviceID) 90) }
   $true }
 function Invoke-Watch {   # PSWloader Watch once, until it ended (at most 90 s) -> $null or why it could not run
   $t = Get-ScheduledTask -TaskName 'PSWloader Watch' -ErrorAction SilentlyContinue
@@ -352,7 +352,7 @@ $TaskResText = @{ '0x1' = 'its script stopped with an error'; '0x2' = 'a file it
 
 # ---------------------------------------------------------------- repairs (one per fix key; each returns R cause action result next)
 function Fix-Device([string]$Svc, $c, [bool]$Missing) {
-  if ($Svc -eq 'ps5wifi' -and -not (Get-SvcDevices 'ps5wifi').Count) {
+  if ($Svc -eq 'ps5wifi' -and -not @(Get-SvcDevices 'ps5wifi').Count) {
     $mtkHw = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -match '^PCI\\VEN_14C3&DEV_(7961|7921|7922|7925|0608|0616)' })
     if ($mtkHw.Count) {
       $Svc = if ($mtkHw[0].InstanceId -match 'DEV_7925') { 'mtkwecx' } else { 'mtkwlex' }
@@ -361,7 +361,7 @@ function Fix-Device([string]$Svc, $c, [bool]$Missing) {
   $what = if ($DevName.ContainsKey($Svc)) { $DevName[$Svc] } else { $Svc }
   $pkg = Get-StorePackage $Svc
   $foreign = @(Get-ForeignDevices $Svc $pkg)
-  $devs = Get-SvcDevices $Svc
+  $devs = @(Get-SvcDevices $Svc)
   # 1. the hardware runs with another driver or none
   if ($foreign.Count -and -not $devs.Count) {
     $f = $foreign[0].Dev
@@ -376,7 +376,7 @@ function Fix-Device([string]$Svc, $c, [bool]$Missing) {
     $r = Install-Package $Svc; $act = $r.Text
     if ($fromWu) { Set-NoWindowsUpdateDrivers; $act += '; Windows Update no longer replaces device drivers' }
     if (-not $r.Ok) { return New-FixResult $cause $act 'failed' $NextZip }
-    $now = Get-SvcDevices $Svc
+    $now = @(Get-SvcDevices $Svc)
     if ($now.Count -and -not @($now | Where-Object { $_.ConfigManagerErrorCode -ne 0 }).Count -and -not $r.Restart) { return New-FixResult $cause $act 'fixed' }
     return New-FixResult $cause $act 'restart' $NextRestart }
   # 2. not visible at all
@@ -412,13 +412,13 @@ function Fix-Device([string]$Svc, $c, [bool]$Missing) {
              if (Test-Path $dk) { New-ItemProperty -Path $dk -Name State -PropertyType String -Value 'normal' -Force | Out-Null }
            }
          }
-         [void](Invoke-Tool 'pnputil.exe' @('/enable-device', $bad[0].PNPDeviceID) 60); $left = Wait-Devices $Svc 20
+         [void](Invoke-Tool 'pnputil.exe' @('/enable-device', $bad[0].PNPDeviceID) 60); $left = @(Wait-Devices $Svc 20)
          if ($Svc -eq 'bc250kmd' -and $wasRescue) {
            return New-FixResult "$cause (disabled by display rescue)" 'graphics device turned on and normal display mode restored (EnableHotplugModeSet=7, Ps5EdidDescriptor=1)' 'restart' $NextRestart
          }
          return New-FixResult $cause 'device turned on again' $(if ($left.Count) { 'failed' } else { 'fixed' }) $(if ($left.Count) { $NextRestart }) }
     32 { $k = "HKLM:\SYSTEM\CurrentControlSet\Services\$Svc"; $was = (Get-ItemProperty $k -Name Start -ErrorAction SilentlyContinue).Start
-         Set-ItemProperty $k -Name Start -Value 3 -Type DWord; [void](Restart-Devices $Svc); $left = Wait-Devices $Svc 20
+         Set-ItemProperty $k -Name Start -Value 3 -Type DWord; [void](Restart-Devices $Svc); $left = @(Wait-Devices $Svc 20)
          return New-FixResult "$cause (start type was $was)" 'driver service set back to start with its device, device restarted' $(if ($left.Count) { 'restart' } else { 'fixed' }) $(if ($left.Count) { $NextRestart }) }
     { $_ -in 14, 21, 47 } { return New-FixResult $cause 'nothing to do while Windows runs' 'restart' $NextRestart }
   }
@@ -437,7 +437,7 @@ function Fix-Device([string]$Svc, $c, [bool]$Missing) {
     if ($ip -and -not (Test-Path -LiteralPath $file)) { $cause += " - the driver file $(Split-Path -Leaf $file) is missing" }
     $r = Install-Package $Svc
     if (-not $r.Ok) { return New-FixResult $cause $r.Text 'failed' $NextUpdater }
-    [void](Restart-Devices $Svc); $left = Wait-Devices $Svc 20
+    [void](Restart-Devices $Svc); $left = @(Wait-Devices $Svc 20)
     return New-FixResult $cause "$($r.Text); device restarted" $(if ($left.Count -or $r.Restart) { 'restart' } else { 'fixed' }) $(if ($left.Count -or $r.Restart) { $NextRestart }) }
   # start failed: the GPU state first (v1.1), MediaTek NetMsi check (v1.4.1), then a device restart, then the package again
   if ($Svc -eq 'bc250kmd') { $g = Repair-GpuState; if ($g) { return $g } }
@@ -445,12 +445,12 @@ function Fix-Device([string]$Svc, $c, [bool]$Missing) {
     $nmPre = Ensure-ProxyWifiNetMsi
     if ($nmPre.Changed) { L "Fix-Device($Svc): restored PS5 NetMsi before device restart" }
   }
-  [void](Restart-Devices $Svc); $left = Wait-Devices $Svc 25
+  [void](Restart-Devices $Svc); $left = @(Wait-Devices $Svc 25)
   if (-not $left.Count) { return New-FixResult $cause 'device restarted - it works again' 'fixed' }
   $c2 = Get-CodeCause $left[0]
   $r = Install-Package $Svc
   if (-not $r.Ok) { return New-FixResult $cause "device restarted (still: $($c2.Text)); $($r.Text)" 'failed' $NextZip }
-  [void](Restart-Devices $Svc); $left = Wait-Devices $Svc 25
+  [void](Restart-Devices $Svc); $left = @(Wait-Devices $Svc 25)
   if (-not $left.Count -and -not $r.Restart) { return New-FixResult $cause "device restarted, $($r.Text) - it works again" 'fixed' }
   New-FixResult $cause "device restarted (still: $($c2.Text)); $($r.Text)" 'restart' "$NextRestart If it stays, $($NextZip.Substring(0,1).ToLower())$($NextZip.Substring(1))" }
 
@@ -485,25 +485,78 @@ function Reset-GpuBootLoopGuard {
 
 function Repair-GpuState {
   $p = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters'; $st = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2'
-  if (Test-Path $st) {
+  $kmdAllowedParams = @(
+    'EnableHotplugModeSet', 'CuMode', 'Ps5EdidDescriptor', 'Ps5RejectedModes',
+    'Ps5IgnoreBootEdid', 'Ps5DlgMode', 'Ps5AllowHdrEdid', 'DwmUseDxvk',
+    'EnableHardwarePointer', 'EnableComputeQueue', 'EnableSharedResidency',
+    'EnableDpAudio', 'EnableDpAudioForceStream'
+  )
+  # v1.4.13: FIRST permanently scrub any forbidden non-allowlisted values in bc250kmd\Parameters
+  # (e.g. EnableGpuPresentBlit / EnableCddDwmInterop written by v1.4.12 -> Code 37 / 0xC0000182).
+  $scrubbed = @()
+  if (Test-Path -LiteralPath $p) {
+    $pItem = Get-Item -LiteralPath $p -ErrorAction SilentlyContinue
+    if ($pItem) {
+      foreach ($vn in @($pItem.GetValueNames())) {
+        if ($vn -and ($kmdAllowedParams -notcontains $vn)) {
+          Remove-ItemProperty -LiteralPath $p -Name $vn -Force -ErrorAction SilentlyContinue
+          $scrubbed += $vn
+        }
+      }
+    }
+  }
+  $hasActive = $false
+  if (Test-Path -LiteralPath $st) {
+    $actVal = [string](Get-ItemProperty -LiteralPath $st -Name Active -ErrorAction SilentlyContinue).Active
+    $hasActive = [bool]($actVal -and (Test-Path -LiteralPath "$st\Generations\$actVal\Data"))
+  }
+  if ($scrubbed.Count -gt 0) {
+    $cause = "forbidden value(s) in bc250kmd\Parameters ($($scrubbed -join ', ')) blocked the graphics driver factory init (Code 37 / 0xC0000182)"
+    if (Test-Path -LiteralPath $st) { [void](Reset-GpuBootLoopGuard) }
+    [void](Restart-Devices 'bc250kmd'); $left = @(Wait-Devices 'bc250kmd' 25)
+    $actNow = $false
+    if (Test-Path -LiteralPath $st) {
+      $av2 = [string](Get-ItemProperty -LiteralPath $st -Name Active -ErrorAction SilentlyContinue).Active
+      $actNow = [bool]($av2 -and (Test-Path -LiteralPath "$st\Generations\$av2\Data"))
+    }
+    if ($actNow -and -not $left.Count) { return New-FixResult $cause "removed forbidden value(s) ($($scrubbed -join ', ')) and restarted graphics driver - it works again" 'fixed' }
+    return New-FixResult $cause "removed forbidden value(s) ($($scrubbed -join ', ')) and restarted graphics driver" 'restart' $NextRestart
+  }
+  if ($hasActive) {
     if (Reset-GpuBootLoopGuard) {
       $cause = 'the graphics driver boot-loop guard refused to start after repeated unconfirmed starts'
-      [void](Restart-Devices 'bc250kmd'); $left = Wait-Devices 'bc250kmd' 25
+      [void](Restart-Devices 'bc250kmd'); $left = @(Wait-Devices 'bc250kmd' 25)
       if (-not $left.Count) { return New-FixResult $cause 'boot-loop counter reset to 0 and graphics driver restarted - it works again' 'fixed' }
       return New-FixResult $cause 'boot-loop counter reset to 0 and graphics driver restarted' 'restart' $NextRestart
     }
     return $null
   }
-  if (-not (Test-Path $p)) { return $null }
-  $vals = @((Get-Item $p).Property); if (-not $vals.Count) { return $null }
+  if (-not (Test-Path -LiteralPath $p)) { return $null }
+  $pItem2 = Get-Item -LiteralPath $p -ErrorAction SilentlyContinue
+  $vals = if ($pItem2) { @($pItem2.GetValueNames() | Where-Object { $_ -and ($kmdAllowedParams -contains $_) }) } else { @() }
+  if (-not $vals.Count) {
+    [void](Restart-Devices 'bc250kmd'); $left = @(Wait-Devices 'bc250kmd' 20)
+    $actNow2 = $false
+    if (Test-Path -LiteralPath $st) {
+      $av3 = [string](Get-ItemProperty -LiteralPath $st -Name Active -ErrorAction SilentlyContinue).Active
+      $actNow2 = [bool]($av3 -and (Test-Path -LiteralPath "$st\Generations\$av3\Data"))
+    }
+    if ($actNow2 -and -not $left.Count) { return New-FixResult 'the graphics driver state was missing Active generation' 'restarted graphics driver - state created' 'fixed' }
+    return New-FixResult 'the graphics driver state was missing Active generation' 'restarted graphics driver, but state is still missing' 'failed' $NextZip
+  }
   $cause = 'the graphics driver could not create its state at its first start - its settings were already filled in by the installation'
-  $keep = @{}; foreach ($v in $vals) { $keep[$v] = (Get-ItemProperty $p -Name $v).$v }
+  $keep = @{}; foreach ($v in $vals) { $keep[$v] = (Get-ItemProperty -LiteralPath $p -Name $v).$v }
   try {
-    foreach ($v in $vals) { Remove-ItemProperty $p -Name $v }
-    [void](Restart-Devices 'bc250kmd'); $left = Wait-Devices 'bc250kmd' 20
-  } finally { foreach ($k in $keep.Keys) { New-ItemProperty $p -Name $k -Value $keep[$k] -PropertyType DWord -Force | Out-Null } }
-  if ((Test-Path $st) -and -not $left.Count) { return New-FixResult $cause 'settings moved aside, device restarted, state created, settings put back' 'restart' 'Restart Windows so the graphics driver reads its settings again.' }
-  New-FixResult $cause "settings moved aside and the device restarted, but the state is $(if (Test-Path $st) { 'there and the device still reports a problem' } else { 'still missing' }); settings put back" 'failed' $NextZip }
+    foreach ($v in $vals) { Remove-ItemProperty -LiteralPath $p -Name $v -Force -ErrorAction SilentlyContinue }
+    [void](Restart-Devices 'bc250kmd'); $left = @(Wait-Devices 'bc250kmd' 20)
+  } finally { foreach ($k in $keep.Keys) { if ($kmdAllowedParams -contains $k) { New-ItemProperty -LiteralPath $p -Name $k -Value $keep[$k] -PropertyType DWord -Force | Out-Null } } }
+  $actAfter = $false
+  if (Test-Path -LiteralPath $st) {
+    $av4 = [string](Get-ItemProperty -LiteralPath $st -Name Active -ErrorAction SilentlyContinue).Active
+    $actAfter = [bool]($av4 -and (Test-Path -LiteralPath "$st\Generations\$av4\Data"))
+  }
+  if ($actAfter -and -not $left.Count) { return New-FixResult $cause 'settings moved aside, device restarted, state created, allowlisted settings put back' 'restart' 'Restart Windows so the graphics driver reads its settings again.' }
+  New-FixResult $cause "settings moved aside and the device restarted, but the state is $(if ($actAfter) { 'there and the device still reports a problem' } else { 'still missing' }); allowlisted settings put back" 'failed' $NextZip }
 
 function Fix-WifiChip {   # ps5wifi records how far the chip start got (Stage 10 = ready), firmware hangs and scans
   $k = 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5wifi\Parameters'; $w = Get-ItemProperty $k -ErrorAction SilentlyContinue
@@ -799,7 +852,7 @@ function Ensure-ProxyWifiNetMsi([switch]$RestartDevs) {
 function Fix-NetMsi {
   $r = Ensure-ProxyWifiNetMsi -RestartDevs
   if (-not $r.Found) { return New-FixResult 'no proxy MediaTek Wi-Fi device found' 'nothing changed' 'fixed' '' }
-  $left = @((Get-SvcDevices 'mtkwlex') + (Get-SvcDevices 'mtkwecx') | Where-Object { $_.ConfigManagerErrorCode -ne 0 })
+  $left = @(@(Get-SvcDevices 'mtkwlex') + @(Get-SvcDevices 'mtkwecx') | Where-Object { $_.ConfigManagerErrorCode -ne 0 })
   $cause = 'the PS5 MSI filter (ps5nvmsi / 1-MSI limit) was missing or corrupt on the proxy MediaTek Wi-Fi device'
   if (-not $left.Count -and -not $r.Restart) {
     return New-FixResult $cause 'restored ps5nvmsi LowerFilters + 1-MSI limit and restarted MediaTek Wi-Fi (device OK)' 'fixed' ''
@@ -931,6 +984,15 @@ function Register-MissingCoreTask([string]$TaskName) {
       $tr = @($td, (New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Hours 6)))
       Register-ScheduledTask -TaskName $TaskName -Action (New-ScheduledTaskAction -Execute $ps -Argument "$psArgs `"$pf\PSWDiagUpload.ps1`" -PeriodicRun") -Trigger $tr -Principal $sysPrn -Settings (& $mkSet 25) -Force | Out-Null
       $grantAu = $true
+    }
+    'PSWloader Heartbeat' {
+      if (-not (Test-Path -LiteralPath "$pf\PSWDiagUpload.ps1")) { [void](Restore-PayloadFile 'tools/selfcheck/PSWDiagUpload.ps1' "$pf\PSWDiagUpload.ps1") }
+      $hbBoot = New-ScheduledTaskTrigger -AtStartup; $hbBoot.Delay = 'PT20S'
+      $hbTr = @($hbBoot, (New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes 10)))
+      $hbSet = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -RestartInterval (New-TimeSpan -Minutes 1) -RestartCount 999
+      Register-ScheduledTask -TaskName $TaskName -Action (New-ScheduledTaskAction -Execute $ps -Argument "$psArgs `"$pf\PSWDiagUpload.ps1`" -HeartbeatDaemon") -Trigger $hbTr -Principal $sysPrn -Settings $hbSet -Force | Out-Null
+      $grantAu = $true
+      try { Start-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue } catch { }
     }
     default { return $false }
   }
@@ -1173,7 +1235,7 @@ function Fix-BootPart {
   }
   $exposedNow = @(Get-Partition -ErrorAction SilentlyContinue | Where-Object { [string]$_.GptType -eq $espType -and $_.DriveLetter })
   if ($primaryHasBcd -and $cEspCheck.Count -gt 0 -and $exposedNow.Count -gt 0) {
-    $hid = Hide-ExposedEspLetters
+    $hid = @(Hide-ExposedEspLetters)
     if ($hid.Count -gt 0) {
       return New-FixResult "EFI System Partition was exposed in Windows Explorer ($($hid -join ', '))" "unmounted drive letter ($($hid -join ', ')) and marked GPT NO_DRIVE_LETTER" 'fixed' $NextNone
     }
@@ -1421,6 +1483,10 @@ function Fix-CksPolicy {
         Copy-Item -LiteralPath $srcCip -Destination $actCip -Force
         [void](Invoke-Tool 'bcdedit.exe' @('/deletevalue', '{current}', 'testsigning') 30)
         return New-FixResult "Windows supports and locked CKS (CustomKernelSigners=1, LockedEnabled=1 on $edId $osBuild) but PS5-CKS-2026 policy was not in ESP CiPolicies\Active" 'restored PS5-CKS-2026 policy to ESP and cleared BCD testsigning' 'restart' $NextRestart
+      }
+      if ((Test-Path -LiteralPath $actCip) -and -not $sbOn -and $tsOn) {
+        [void](Invoke-Tool 'bcdedit.exe' @('/deletevalue', '{current}', 'testsigning') 30)
+        return New-FixResult "Windows supports and locked CKS (CustomKernelSigners=1, LockedEnabled=1 on $edId $osBuild) and PS5-CKS-2026 is on ESP, but test signing was active with Secure Boot OFF" 'cleared BCD testsigning so Secure Boot + CKS can activate on next start' 'restart' $NextRestart
       }
     }
   } finally {
@@ -1778,7 +1844,7 @@ function Fix-PswMeta {
     } else {
       $biosV = [string](Get-CimInstance Win32_BIOS -ErrorAction SilentlyContinue).SMBIOSBIOSVersion
       $relGuess = if ($biosV -match 'PSWloader\s+(v[\d.\w-]+)') { $Matches[1] } else { 'v1.4' }
-      $fwGuess = if ($biosV -match '(r\d+\.\d+\.\d+)') { $Matches[1] } else { 'r6.2.58' }
+      $fwGuess = if ($biosV -match '(r\d+\.\d+\.\d+)') { $Matches[1] } else { 'r6.2.59' }
       ([ordered]@{ version = $relGuess; minFirmware = $fwGuess; amdAdrenalinVersion = '26.12.1'; updatedAt = (Get-Date).ToString('o') } | ConvertTo-Json) | Set-Content -LiteralPath "$Data\version.json" -Encoding UTF8
       $acts.Add("recreated version.json ($relGuess)")
     }
@@ -2107,8 +2173,14 @@ function Fix-GpuStack {
       }
       if ($vkSrc) {
         $causes.Add('Vulkan Runtime loader (vulkan-1.dll) was missing or outdated')
+        $vkWantSha = '3F03BDA2522D1D10D05461CE8A47364F9AF6F5DC8642B7C45E43943DBA164303'
         $vkSig = Get-AuthenticodeSignature -LiteralPath $vkSrc -ErrorAction SilentlyContinue
-        if ($vkSig -and $vkSig.Status -eq 'Valid' -and $vkSig.SignerCertificate.Subject -match 'LunarG') {
+        $vkSigValid = ($vkSig -and $vkSig.Status -eq 'Valid' -and $vkSig.SignerCertificate -and $vkSig.SignerCertificate.Subject -match 'LunarG')
+        $vkShaOk = $false
+        if (-not $vkSigValid -and $vkSig -and $vkSig.Status -ne 'HashMismatch' -and $vkSig.SignerCertificate -and $vkSig.SignerCertificate.Subject -match 'LunarG') {
+          try { $vkShaOk = ((Get-FileHash -LiteralPath $vkSrc -Algorithm SHA256).Hash -eq $vkWantSha) } catch { $vkShaOk = $false }
+        }
+        if ($vkSigValid -or $vkShaOk) {
           $psi = New-Object System.Diagnostics.ProcessStartInfo $vkSrc, '/S'
           $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
           $pr = [System.Diagnostics.Process]::Start($psi)
@@ -2119,8 +2191,33 @@ function Fix-GpuStack {
     }
   } catch { }
 
-  # 7. v1.4.12: Re-enable GPU desktop/present interop if bc250kmd closed it after an unclean boot (InteropClosedReason=4)
+  # 7. v1.4.12/v1.4.13: Scrub forbidden non-allowlisted values from bc250kmd\Parameters (never write interop keys there!)
+  # and re-enable GPU desktop/present interop in StateV2\Generations\<Active>\Data if closed or disabled.
   try {
+    $kmdAllowedF = @(
+      'EnableHotplugModeSet', 'CuMode', 'Ps5EdidDescriptor', 'Ps5RejectedModes',
+      'Ps5IgnoreBootEdid', 'Ps5DlgMode', 'Ps5AllowHdrEdid', 'DwmUseDxvk',
+      'EnableHardwarePointer', 'EnableComputeQueue', 'EnableSharedResidency',
+      'EnableDpAudio', 'EnableDpAudioForceStream'
+    )
+    $pkF = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters'
+    $scrubF = @()
+    if (Test-Path -LiteralPath $pkF) {
+      $pkItemF = Get-Item -LiteralPath $pkF -ErrorAction SilentlyContinue
+      if ($pkItemF) {
+        foreach ($vn in @($pkItemF.GetValueNames())) {
+          if ($vn -and ($kmdAllowedF -notcontains $vn)) {
+            Remove-ItemProperty -LiteralPath $pkF -Name $vn -Force -ErrorAction SilentlyContinue
+            $scrubF += $vn
+          }
+        }
+      }
+    }
+    if ($scrubF.Count -gt 0) {
+      $causes.Add("forbidden value(s) in bc250kmd\Parameters ($($scrubF -join ', '))")
+      $acts.Add("removed forbidden bc250kmd\Parameters value(s): $($scrubF -join ', ')")
+      $needRestart = $true
+    }
     $sv2F = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2'
     $actF = [string](Get-ItemProperty -Path $sv2F -Name Active -ErrorAction SilentlyContinue).Active
     if ($actF -and (Test-Path -LiteralPath "$sv2F\Generations\$actF\Data")) {
@@ -2134,13 +2231,14 @@ function Fix-GpuStack {
         Remove-ItemProperty -Path $gdPathF -Name 'InteropClosedReason', 'InteropAutoRetry' -ErrorAction SilentlyContinue
         New-ItemProperty -Path $gdPathF -Name 'EnableGpuPresentBlit' -Value 1 -PropertyType DWord -Force | Out-Null
         New-ItemProperty -Path $gdPathF -Name 'EnableCddDwmInterop' -Value 1 -PropertyType DWord -Force | Out-Null
-        $pkF = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters'
-        if (Test-Path -LiteralPath $pkF) {
-          New-ItemProperty -Path $pkF -Name 'EnableGpuPresentBlit' -Value 1 -PropertyType DWord -Force | Out-Null
-          New-ItemProperty -Path $pkF -Name 'EnableCddDwmInterop' -Value 1 -PropertyType DWord -Force | Out-Null
-        }
-        $acts.Add('re-enabled GPU desktop/present interop (cleared InteropClosedReason; active after restart)')
+        $acts.Add('re-enabled GPU desktop/present interop in StateV2 (cleared InteropClosedReason; active after restart)')
         $needRestart = $true
+      }
+    } elseif ($scrubF.Count -gt 0) {
+      [void](Restart-Devices 'bc250kmd')
+      $leftF = @(Wait-Devices 'bc250kmd' 25)
+      if (-not $leftF.Count) {
+        $acts.Add('restarted graphics driver after scrubbing Parameters')
       }
     }
   } catch { }
@@ -2224,6 +2322,19 @@ function Fix-Bluetooth {
     }
   }
 
+  # 2b. v1.4.13: Restart failing virtual PS5BT\BTHX\* child radio (safe child device, NOT Salina 104D:9108) if no other USB/PCI BT radio is active
+  try {
+    $allBt = @(Get-CimInstance Win32_PnPEntity -ErrorAction SilentlyContinue | Where-Object { $_.PNPClass -eq 'Bluetooth' })
+    $hasOtherBt = (@($allBt | Where-Object { $_.ConfigManagerErrorCode -eq 0 -and $_.PNPDeviceID -notlike 'PS5BT\BTHX*' -and ($_.PNPDeviceID -like 'USB\*' -or $_.PNPDeviceID -like 'PCI\*') }).Count -gt 0)
+    if (-not $hasOtherBt) {
+      foreach ($btxChild in @($allBt | Where-Object { $_.PNPDeviceID -like 'PS5BT\BTHX*' -and $_.ConfigManagerErrorCode -ne 0 })) {
+        $causes.Add("PS5 Bluetooth Radio child reported code $($btxChild.ConfigManagerErrorCode)")
+        [void](Invoke-Tool 'pnputil.exe' @('/restart-device', $btxChild.PNPDeviceID) 45)
+        $acts.Add("restarted $($btxChild.PNPDeviceID)")
+      }
+    }
+  } catch { }
+
   # 3. Run PSWBluetoothSync.ps1 (imports GameOS DualSense link keys if available)
   $btSyncScript = 'C:\ps5-work\PSWBluetoothSync.ps1'
   if (-not (Test-Path -LiteralPath $btSyncScript)) {
@@ -2303,6 +2414,7 @@ function Fix-Pagefile {
 }
 
 function Fix-OtherDevices {
+  $fixRestartPending = Test-Path -LiteralPath 'C:\PSWSetup\Update\reboot-pending.txt'
   $allEnt = @(Get-CimInstance Win32_PnPEntity -ErrorAction SilentlyContinue)
   $hasOtherActiveBt = (@($allEnt | Where-Object { $_.PNPClass -eq 'Bluetooth' -and $_.ConfigManagerErrorCode -eq 0 -and $_.PNPDeviceID -notlike 'PS5BT\BTHX*' -and ($_.PNPDeviceID -like 'USB\*' -or $_.PNPDeviceID -like 'PCI\*') }).Count -gt 0)
   $virtDispRx = '(?i)Virtual Desktop Monitor|Parsec Virtual Display|IddSampleDriver|Indirect Display|Meta Virtual Monitor|Oculus Virtual|Steam Streaming|Virtual Display Driver|Apollo|Sunshine Virtual|Spacedesk|Amyuni|LuminonCore'
@@ -2310,7 +2422,10 @@ function Fix-OtherDevices {
     $_.ConfigManagerErrorCode -notin 0, 28 -and
     $_.Service -notin @('bc250kmd', 'ps5pwr', 'ps5gbe', 'ps5wifi', 'mtkwlex', 'mtkwecx', 'ps5btx') -and
     -not ($hasOtherActiveBt -and $_.ConfigManagerErrorCode -eq 22 -and $_.PNPDeviceID -like 'PS5BT\BTHX*') -and
-    -not ($_.ConfigManagerErrorCode -eq 22 -and $_.Name -match $virtDispRx)
+    -not ($_.ConfigManagerErrorCode -eq 22 -and $_.Name -match $virtDispRx) -and
+    -not ($_.PNPDeviceID -match '^PCI\\VEN_1022&DEV_13E[CF]' -and $_.ConfigManagerErrorCode -eq 12) -and
+    -not ($fixRestartPending -and $_.PNPDeviceID -like 'PCI\VEN_1002&DEV_13EA*') -and
+    -not ($_.PNPDeviceID -like 'SWD\SYNTHETICGAMEPADENUM\*')
   })
   if (-not $bad.Count) { return New-FixResult 'no non-PS5 device reports an error' 'nothing needed' 'fixed' '' }
   $acts = New-Object System.Collections.Generic.List[string]
@@ -2329,7 +2444,10 @@ function Fix-OtherDevices {
     $_.ConfigManagerErrorCode -notin 0, 28 -and
     $_.Service -notin @('bc250kmd', 'ps5pwr', 'ps5gbe', 'ps5wifi', 'mtkwlex', 'mtkwecx', 'ps5btx') -and
     -not ($hasOtherActiveBt -and $_.ConfigManagerErrorCode -eq 22 -and $_.PNPDeviceID -like 'PS5BT\BTHX*') -and
-    -not ($_.ConfigManagerErrorCode -eq 22 -and $_.Name -match $virtDispRx)
+    -not ($_.ConfigManagerErrorCode -eq 22 -and $_.Name -match $virtDispRx) -and
+    -not ($_.PNPDeviceID -match '^PCI\\VEN_1022&DEV_13E[CF]' -and $_.ConfigManagerErrorCode -eq 12) -and
+    -not ($fixRestartPending -and $_.PNPDeviceID -like 'PCI\VEN_1002&DEV_13EA*') -and
+    -not ($_.PNPDeviceID -like 'SWD\SYNTHETICGAMEPADENUM\*')
   })
   if (-not $stillBad.Count) {
     return New-FixResult "$($bad.Count) peripheral device(s) reported an error" ($acts -join '; ') 'fixed' ''

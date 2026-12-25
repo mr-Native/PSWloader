@@ -54,7 +54,7 @@ function Set-Status([string]$Phase, [string]$Text, [int]$Percent = -1, [hashtabl
 function Compare-PswVersion([string]$A, [string]$B) {
   $re = '^\s*[vV]?(\d+(?:\.\d+)*)(?:-(\S+))?\s*$'
   if ($A -notmatch $re -or $B -notmatch $re) { return $null }
-  $p = foreach ($v in $A, $B) { [void]($v -match $re); $n = @($Matches[1].Split('.') | ForEach-Object { [int]$_ }); while ($n.Count -lt 3) { $n += 0 }; if ($n.Count -eq 3 -and $n[0] -eq 1 -and $n[1] -eq 3 -and $n[2] -eq 31) { $n = @(1, 3, 3, 1) }; , @($n, $Matches[2]) }
+  $p = foreach ($v in $A, $B) { [void]($v -match $re); $n = @($Matches[1].Split('.') | ForEach-Object { [int]$_ }); while ($n.Count -lt 3) { $n += 0 }; if ($n.Count -eq 3 -and $n[0] -eq 1 -and $n[1] -eq 3 -and $n[2] -eq 31) { $n = @(1, 3, 3, 1) }; if ($n.Count -eq 3 -and $n[0] -eq 1 -and $n[1] -eq 4 -and $n[2] -ge 11 -and $n[2] -le 19) { $n = @(1, 4, 1, ($n[2] - 10)) }; , @($n, $Matches[2]) }
   for ($i = 0; $i -lt [Math]::Max($p[0][0].Count, $p[1][0].Count); $i++) {
     $x = if ($i -lt $p[0][0].Count) { $p[0][0][$i] } else { 0 }; $y = if ($i -lt $p[1][0].Count) { $p[1][0][$i] } else { 0 }
     if ($x -ne $y) { return [Math]::Sign($x - $y) } }
@@ -141,7 +141,12 @@ try {
     $url = [string]$asset.browser_download_url
     if ($url -notlike "https://github.com/$Repo/releases/download/*") { Fail "Unexpected download address for $tag." }
     $want = ''; if ([string]$asset.digest -match '^sha256:([0-9a-fA-F]{64})$') { $want = $Matches[1].ToUpperInvariant() }
+    # v1.4.13: remove any leftover pkg.old-* folders and rotate locked $PkgDir out of the way before extracting
+    Get-ChildItem -LiteralPath $UpdDir -Directory -Filter 'pkg.old-*' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $PkgDir, $DlDir -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $PkgDir) {
+      try { Move-Item -LiteralPath $PkgDir -Destination "$PkgDir.old-$PID" -Force -ErrorAction Stop } catch { }
+    }
     New-Item -ItemType Directory -Force -Path $DlDir | Out-Null
     $zip = Join-Path $DlDir 'package.zip'
     # download with progress (HttpWebRequest, 1 MB blocks; the status file at most 4 times a second)
@@ -200,7 +205,15 @@ try {
     $have = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToUpperInvariant()
     if ($want -and $have -ne $want) { Fail 'The package does not match the checksum GitHub lists for it. Try again.' }
     Log "package $([IO.Path]::GetFileName($url)) $done bytes sha256 $have (GitHub $(if ($want) { 'digest matches' } else { 'lists no digest' }))"
-    try { Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory($zip, $PkgDir) }
+    try {
+      if (Test-Path -LiteralPath $PkgDir) {
+        Remove-Item -LiteralPath $PkgDir -Recurse -Force -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $PkgDir) { Move-Item -LiteralPath $PkgDir -Destination "$PkgDir.old-$PID-$(Get-Random)" -Force -ErrorAction Stop }
+      }
+      New-Item -ItemType Directory -Force -Path $PkgDir | Out-Null
+      Add-Type -AssemblyName System.IO.Compression.FileSystem
+      [IO.Compression.ZipFile]::ExtractToDirectory($zip, $PkgDir)
+    }
     catch { Fail "The package could not be unpacked ($($_.Exception.Message))." }
     Remove-Item -LiteralPath $DlDir -Recurse -Force -ErrorAction SilentlyContinue
     $pv = Read-Json (Join-Path $PkgDir 'payload\version.json')

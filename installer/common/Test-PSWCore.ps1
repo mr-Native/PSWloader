@@ -31,7 +31,8 @@ $ladder  = @(
     'v1.4-PRE2', 'v1.4-PRE3', 'v1.4-PRE3.1', 'v1.4-PRE4',
     'v1.4'
 )
-$newer = @('v1.4.1', 'v1.5')
+$newer = @('v1.4.1', 'v1.4.11', 'v1.4.12', 'v1.4.13', 'v1.4.2', 'v1.5')
+$h14   = @('v1.4', 'v1.4.1', 'v1.4.11', 'v1.4.12', 'v1.4.13', 'v1.4.2', 'v1.5')
 
 # Test PSWCore.psm1 directly
 Assert-True ((Compare-PswVersion 'v1.4' 'v1.4') -eq 0) 'PSWCore version equal'
@@ -41,6 +42,9 @@ for ($i = 0; $i -lt ($ladder.Count - 1); $i++) {
     Assert-True ((Compare-PswVersion $ladder[$i] $ladder[$i + 1]) -eq -1) "PSWCore ladder: $($ladder[$i]) < $($ladder[$i + 1])"
 }
 foreach ($n in $newer) { Assert-True ((Compare-PswVersion 'v1.4' $n) -eq -1) "PSWCore downgrade blocked: v1.4 < $n" }
+for ($i = 0; $i -lt ($h14.Count - 1); $i++) {
+    Assert-True ((Compare-PswVersion $h14[$i] $h14[$i + 1]) -eq -1) "PSWCore h14 ladder: $($h14[$i]) < $($h14[$i + 1])"
+}
 
 # Extract & verify the other 4 embedded Compare-PswVersion definitions match identically
 $cmpFiles = @(
@@ -61,6 +65,9 @@ foreach ($rel in $cmpFiles) {
             Assert-True ((Invoke-CmpUnderTest $ladder[$i] $ladder[$i + 1]) -eq -1) "$rel ladder: $($ladder[$i]) < $($ladder[$i + 1])"
         }
         foreach ($n in $newer) { Assert-True ((Invoke-CmpUnderTest 'v1.4' $n) -eq -1) "$rel downgrade blocked: v1.4 < $n" }
+        for ($i = 0; $i -lt ($h14.Count - 1); $i++) {
+            Assert-True ((Invoke-CmpUnderTest $h14[$i] $h14[$i + 1]) -eq -1) "$rel h14 ladder: $($h14[$i]) < $($h14[$i + 1])"
+        }
         Assert-True ($null -eq (Invoke-CmpUnderTest 'unknown' 'v1.3')) "$rel invalid returns null"
     }
 }
@@ -179,10 +186,16 @@ if ([System.IO.Directory]::Exists($UpdaterDir)) {
     Assert-True ([System.IO.File]::Exists($uf2) -and ((Get-FileHash -Algorithm SHA256 $uf2).Hash -eq $hr)) 'parity repo<->updater setup PSWCore.psm1'
 
     # 10. Release-readiness invariants for v1.3+ Updater & Install-Files
+    $wantVer = if ($env:RELEASE_VERSION) { $env:RELEASE_VERSION } else { 'v1.4.13' }
+    $relSh = Join-Path $RepoRoot 'v1.3-beta/release-versions.sh'
+    if ([System.IO.File]::Exists($relSh)) {
+        $relTxt = [System.IO.File]::ReadAllText($relSh)
+        if ($relTxt -match '(?m)^SPEC_RELEASE_VERSION="([^"]+)"') { $wantVer = $Matches[1] }
+    }
     $upVj  = Read-PswJsonSafe (Join-Path $UpdaterDir 'payload/version.json')
     $supVj = Read-PswJsonSafe (Join-Path $UpdaterDir 'setup/payload/version.json')
-    Assert-True ($upVj -and $upVj.version -eq 'v1.4' -and $upVj.minInstalled -eq 'v1.3') 'updater payload/version.json v1.4 minInstalled=v1.3'
-    Assert-True ($supVj -and $supVj.version -eq 'v1.4' -and $supVj.minInstalled -eq 'v1.3') 'updater setup/payload/version.json v1.4 minInstalled=v1.3'
+    Assert-True ($upVj -and $upVj.version -eq $wantVer -and $upVj.minInstalled -eq 'v1.3') "updater payload/version.json $wantVer minInstalled=v1.3"
+    Assert-True ($supVj -and $supVj.version -eq $wantVer -and $supVj.minInstalled -eq 'v1.3') "updater setup/payload/version.json $wantVer minInstalled=v1.3"
 
     # 100% drivers parity stick <-> updater
     if ([System.IO.Directory]::Exists($StickDir)) {

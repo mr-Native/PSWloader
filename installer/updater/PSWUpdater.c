@@ -98,6 +98,7 @@ static int parse_ver(const wchar_t *s, long n[4], const wchar_t **pre)
         break;
     }
     if (i == 3 && n[0] == 1 && n[1] == 3 && n[2] == 31) { n[2] = 3; n[3] = 1; } /* historical hotfix 1.3.3.1 */
+    if (i == 3 && n[0] == 1 && n[1] == 4 && n[2] >= 11 && n[2] <= 19) { long h = n[2] - 10; n[2] = 1; n[3] = h; } /* historical hotfixes 1.4.1.x */
     if (*s == L'-' && s[1]) { *pre = s + 1; return 1; }
     while (*s == L' ') s++;
     return *s == 0;
@@ -711,7 +712,8 @@ int wmain(int argc, wchar_t **argv)
      * with status.json phase=ready so the Dashboard runs the exact same native update + full-screen cover flow as a public release.
      * Exception: all pre-v1.4-PRE1 Dashboards (v1.3, v1.3.1, v1.3.2, v1.3.3, v1.3.31, v1.3.4-beta-*, v1.4-beta-*, v1.4-PRE1-rev1)
      * had older version comparison, task, or staging behavior; bypass them cleanly and run the bundled elevated PSWUpdate.ps1 directly. */
-    int old_dash = (!cur_ver[0] || ver_cmp(cur_ver, L"v1.4-PRE1") == -1);
+    int old_dash = (!cur_ver[0] || ver_cmp(cur_ver, L"v1.4-PRE1") == -1 ||
+                    (ver_cmp(cur_ver, L"v1.4.11") >= 0 && ver_cmp(cur_ver, L"v1.4.13") == -1 && ver_cmp(target_ver, L"v1.4.2") >= 0));
     if (!legacy && !quiet && !old_dash) {
         wchar_t dash[MAX_PATH], self[MAX_PATH];
         if (stage_only) {

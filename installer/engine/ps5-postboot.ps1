@@ -2,7 +2,7 @@
 # at logon +90 s and at startup +4 min). Replaces the two old tasks PS5ConfirmStart (T1) and PS5NagiStartConfirm (T2).
 #  1. Boot-loop guard of bc250kmd: UnconfirmedStarts=0 in the active StateV2 generation, once the desktop runs
 #     (explorer present) or the GPU reports Status OK. At >= 2 unconfirmed starts the KMD refuses to start (Code 43).
-#  2. A1 once per generation (only with exactly one generation): EnableGpuPresentBlit=1, EnableCddDwmInterop=0
+#  2. A1 once per generation (only with exactly one generation): EnableGpuPresentBlit=1, EnableCddDwmInterop=1
 #     in the active generation's Data, only when exactly one generation exists. Takes effect with the next driver start.
 #  3. EnableDisplayModes=0 in the active generation's Data (the release KMD runs with mode 0).
 #  4. v1.0.2: Parameters\EnableHotplugModeSet=7 and Ps5EdidDescriptor=1 (monitor change, real resolutions) - only once StateV2
@@ -222,72 +222,123 @@ namespace PswMftReg {
 } catch { L "vulkan-sync: ERROR $($_.Exception.Message)" }
 try {
   $b = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\SharedState\StateV2'
-  if (-not (Test-Path $b)) { L 'no StateV2 (bc250kmd never started yet)'; exit 0 }
   $pk = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters'   # v1.0.2
+  # v1.4.13: Scrub any non-allowlisted values from bc250kmd\Parameters BEFORE reading StateV2\Active.
+  # KMD ParametersOnlyKnownPs5Values() only allows these 13 values; any other value (such as
+  # EnableGpuPresentBlit / EnableCddDwmInterop written by v1.4.12) triggers 0xC0000182 (Code 37) on upgrades.
+  $kmdAllowedParams = @(
+    'EnableHotplugModeSet', 'CuMode', 'Ps5EdidDescriptor', 'Ps5RejectedModes',
+    'Ps5IgnoreBootEdid', 'Ps5DlgMode', 'Ps5AllowHdrEdid', 'DwmUseDxvk',
+    'EnableHardwarePointer', 'EnableComputeQueue', 'EnableSharedResidency',
+    'EnableDpAudio', 'EnableDpAudioForceStream'
+  )
+  $scrubbedParams = @()
+  if (Test-Path -LiteralPath $pk) {
+    $pkItem = Get-Item -LiteralPath $pk -ErrorAction SilentlyContinue
+    if ($pkItem) {
+      foreach ($vn in @($pkItem.GetValueNames())) {
+        if ($vn -and ($kmdAllowedParams -notcontains $vn)) {
+          Remove-ItemProperty -LiteralPath $pk -Name $vn -Force -ErrorAction SilentlyContinue
+          $scrubbedParams += $vn
+        }
+      }
+      if ($scrubbedParams.Count -gt 0) {
+        L ("param-scrub: removed forbidden bc250kmd\Parameters value(s): " + ($scrubbedParams -join ', '))
+      }
+    }
+  }
   $hotplugChanged = $false
-  foreach ($kv in @(@('EnableHotplugModeSet', 7), @('Ps5EdidDescriptor', 1))) {
-    # r4: only a missing value is set - a value a user (or a repair) wrote stays as it is
-    if ($null -eq (Get-ItemProperty $pk -Name $kv[0] -ErrorAction SilentlyContinue).($kv[0])) { New-ItemProperty $pk -Name $kv[0] -PropertyType DWord -Value $kv[1] -Force | Out-Null; $hotplugChanged = $true; L "hotplug setting $($kv[0])=$($kv[1]) set (active from the next start)" } }
-  $a = (Get-ItemProperty $b).Active; $d = "$b\Generations\$a\Data"
-  $gens = @(Get-ChildItem "$b\Generations" -ErrorAction SilentlyContinue)
+  $hasStateV2 = Test-Path -LiteralPath $b
+  $a = if ($hasStateV2) { [string](Get-ItemProperty $b -Name Active -ErrorAction SilentlyContinue).Active } else { '' }
+  $d = if ($a) { "$b\Generations\$a\Data" } else { '' }
+  $gens = if ($hasStateV2) { @(Get-ChildItem "$b\Generations" -ErrorAction SilentlyContinue) } else { @() }
   # v1.3.4-r7 (#107): match ONLY the PS5 GPU (Display class / DEV_13F* or DEV_13D*), never HDMI Audio DEV_13EA/13EB!
   $gpu = @(Get-PnpDevice -PresentOnly | Where-Object {
     ($_.Class -eq 'Display' -and $_.InstanceId -match 'VEN_1002&DEV_13[0-9A-F]{2}') -or
     ($_.InstanceId -match 'VEN_1002&DEV_13(F[0-9A-F]|D[0-9A-F])')
   })
   $desk = @(Get-Process explorer -ErrorAction SilentlyContinue).Count -gt 0
-  $old = (Get-ItemProperty $d -ErrorAction SilentlyContinue).UnconfirmedStarts
-  # v1.4-PRE1.4 (#99): keep user's 40 CU opt-in across GPU driver updates (new StateV2 generation starts without CuMode)
-  # unless the driver fell back via CuModeClosedReason or the user is in Efficiency preset.
-  try {
-    $cuP0 = Get-ItemProperty $d -ErrorAction SilentlyContinue
-    $pswK = 'HKLM:\SOFTWARE\PSWloader'
-    if ($cuP0 -and $cuP0.CuMode -eq 40) {
-      Remove-ItemProperty -Path $d -Name 'CuModeClosedReason' -ErrorAction SilentlyContinue
-      if (-not (Test-Path $pswK)) { New-Item -Path $pswK -Force | Out-Null }
-      if ((Get-ItemProperty -Path $pswK -Name 'CuUnlock' -ErrorAction SilentlyContinue).CuUnlock -ne 1) {
-        New-ItemProperty -Path $pswK -Name 'CuUnlock' -PropertyType DWord -Value 1 -Force | Out-Null
-      }
-    } elseif ($cuP0 -and $null -ne $cuP0.CuModeClosedReason) {
-      if (Test-Path $pswK) { New-ItemProperty -Path $pswK -Name 'CuUnlock' -PropertyType DWord -Value 0 -Force | Out-Null }
-    } elseif ($cuP0 -and $cuP0.CuMode -ne 40) {
-      $cuOpt = (Get-ItemProperty -Path $pswK -Name 'CuUnlock' -ErrorAction SilentlyContinue).CuUnlock
-      if ($cuOpt -eq 1) {
-        $pwrPr = ''
-        try { $pwrPr = [string](Get-Content 'C:\ProgramData\PSWloader\dashboard\power-state.json' -Raw -ErrorAction Stop | ConvertFrom-Json).powerPreset } catch { }
-        if ($pwrPr -ne 'efficiency') {
-          New-ItemProperty -Path $d -Name 'CuMode' -PropertyType DWord -Value 40 -Force | Out-Null
-          L "cumode: restored 40 CU opt-in on StateV2 generation $a (active at next start)"
-        }
-      }
+  # v1.4.13: One-shot Code 37 / missing-Active self-heal after scrubbing forbidden Parameters keys on desktop
+  $activeDataOk = [bool]($a -and $d -and (Test-Path -LiteralPath $d))
+  if ($scrubbedParams.Count -gt 0 -and $desk -and $gpu.Count -and (-not $activeDataOk -or $gpu[0].Status -ne 'OK')) {
+    $vHealSub = 'SOFTWARE\PSWloader\PendingParamHeal'
+    $healDone = $false
+    try { $rkH = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($vHealSub); if ($rkH) { $healDone = $true; $rkH.Close() } } catch { }
+    if (-not $healDone) {
+      try {
+        $bkH = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey('SOFTWARE\PSWloader')
+        if ($bkH) { $vkH = $bkH.CreateSubKey('PendingParamHeal', $true, [Microsoft.Win32.RegistryOptions]::Volatile); if ($vkH) { $vkH.Close() }; $bkH.Close() }
+        & pnputil.exe /restart-device "$($gpu[0].InstanceId)" 2>&1 | Out-Null
+        L "param-heal: restarted $($gpu[0].InstanceId) after scrubbing Parameters (exit $LASTEXITCODE)"
+        Start-Sleep -Seconds 3
+        $hasStateV2 = Test-Path -LiteralPath $b
+        $a = if ($hasStateV2) { [string](Get-ItemProperty $b -Name Active -ErrorAction SilentlyContinue).Active } else { '' }
+        $d = if ($a) { "$b\Generations\$a\Data" } else { '' }
+        $gens = if ($hasStateV2) { @(Get-ChildItem "$b\Generations" -ErrorAction SilentlyContinue) } else { @() }
+        $activeDataOk = [bool]($a -and $d -and (Test-Path -LiteralPath $d))
+        $gpu = @(Get-PnpDevice -PresentOnly | Where-Object {
+          ($_.Class -eq 'Display' -and $_.InstanceId -match 'VEN_1002&DEV_13[0-9A-F]{2}') -or
+          ($_.InstanceId -match 'VEN_1002&DEV_13(F[0-9A-F]|D[0-9A-F])')
+        })
+      } catch { L "param-heal: ERROR $($_.Exception.Message)" }
     }
-  } catch { }
-  # v1.4.12: auto-recover GPU desktop/present interop once if an unclean shutdown tripped InteropClosedReason=4 (CPU fallback / ~1% GPU in games)
-  try {
-    if ($desk -and $gpu.Count -and $gpu[0].Status -eq 'OK' -and (Test-Path -LiteralPath $d)) {
-      $ip0 = Get-ItemProperty -Path $d -ErrorAction SilentlyContinue
-      $iState = if ($ip0 -and $null -ne $ip0.InteropLastState) { [int]$ip0.InteropLastState } else { -1 }
-      $iClosed = ($ip0 -and $null -ne $ip0.InteropClosedReason)
-      $iOff = ($ip0 -and ($ip0.EnableGpuPresentBlit -eq 0 -or $ip0.EnableCddDwmInterop -eq 0))
-      if ($iClosed -or $iOff) {
-        $iRetry = if ($ip0 -and $null -ne $ip0.InteropAutoRetry) { [int]$ip0.InteropAutoRetry } else { 0 }
-        if ($iRetry -lt 1) {
-          Remove-ItemProperty -Path $d -Name 'InteropClosedReason' -ErrorAction SilentlyContinue
-          New-ItemProperty -Path $d -Name 'EnableGpuPresentBlit' -PropertyType DWord -Value 1 -Force | Out-Null
-          New-ItemProperty -Path $d -Name 'EnableCddDwmInterop' -PropertyType DWord -Value 1 -Force | Out-Null
-          New-ItemProperty -Path $d -Name 'InteropAutoRetry' -PropertyType DWord -Value 1 -Force | Out-Null
-          $pkI = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters'
-          if (Test-Path -LiteralPath $pkI) {
-            New-ItemProperty -Path $pkI -Name 'EnableGpuPresentBlit' -PropertyType DWord -Value 1 -Force | Out-Null
-            New-ItemProperty -Path $pkI -Name 'EnableCddDwmInterop' -PropertyType DWord -Value 1 -Force | Out-Null
+  }
+  if ($activeDataOk) {
+    foreach ($kv in @(@('EnableHotplugModeSet', 7), @('Ps5EdidDescriptor', 1))) {
+      # r4: only a missing value is set - a value a user (or a repair) wrote stays as it is
+      if ($null -eq (Get-ItemProperty $pk -Name $kv[0] -ErrorAction SilentlyContinue).($kv[0])) { New-ItemProperty $pk -Name $kv[0] -PropertyType DWord -Value $kv[1] -Force | Out-Null; $hotplugChanged = $true; L "hotplug setting $($kv[0])=$($kv[1]) set (active from the next start)" } }
+    $old = (Get-ItemProperty $d -ErrorAction SilentlyContinue).UnconfirmedStarts
+    # v1.4-PRE1.4 (#99): keep user's 40 CU opt-in across GPU driver updates (new StateV2 generation starts without CuMode)
+    # unless the driver fell back via CuModeClosedReason or the user is in Efficiency preset.
+    try {
+      $cuP0 = Get-ItemProperty $d -ErrorAction SilentlyContinue
+      $pswK = 'HKLM:\SOFTWARE\PSWloader'
+      if ($cuP0 -and $cuP0.CuMode -eq 40) {
+        Remove-ItemProperty -Path $d -Name 'CuModeClosedReason' -ErrorAction SilentlyContinue
+        if (-not (Test-Path $pswK)) { New-Item -Path $pswK -Force | Out-Null }
+        if ((Get-ItemProperty -Path $pswK -Name 'CuUnlock' -ErrorAction SilentlyContinue).CuUnlock -ne 1) {
+          New-ItemProperty -Path $pswK -Name 'CuUnlock' -PropertyType DWord -Value 1 -Force | Out-Null
+        }
+      } elseif ($cuP0 -and $null -ne $cuP0.CuModeClosedReason) {
+        if (Test-Path $pswK) { New-ItemProperty -Path $pswK -Name 'CuUnlock' -PropertyType DWord -Value 0 -Force | Out-Null }
+      } elseif ($cuP0 -and $cuP0.CuMode -ne 40) {
+        $cuOpt = (Get-ItemProperty -Path $pswK -Name 'CuUnlock' -ErrorAction SilentlyContinue).CuUnlock
+        if ($cuOpt -eq 1) {
+          $pwrPr = ''
+          try { $pwrPr = [string](Get-Content 'C:\ProgramData\PSWloader\dashboard\power-state.json' -Raw -ErrorAction Stop | ConvertFrom-Json).powerPreset } catch { }
+          if ($pwrPr -ne 'efficiency') {
+            New-ItemProperty -Path $d -Name 'CuMode' -PropertyType DWord -Value 40 -Force | Out-Null
+            L "cumode: restored 40 CU opt-in on StateV2 generation $a (active at next start)"
           }
-          L "interop: cleared InteropClosedReason=$($ip0.InteropClosedReason) and re-enabled GPU desktop/present interop (active at next start)"
         }
-      } elseif ($iState -ge 0 -and (($iState -band 3) -eq 3) -and $ip0.InteropAutoRetry -gt 0) {
-        Remove-ItemProperty -Path $d -Name 'InteropAutoRetry' -ErrorAction SilentlyContinue
       }
-    }
-  } catch { }
+    } catch { }
+    # v1.4.12/v1.4.13: auto-recover GPU desktop/present interop once if an unclean shutdown tripped InteropClosedReason=4
+    # or EnableCddDwmInterop/EnableGpuPresentBlit is 0 (write ONLY to StateV2\Generations\$a\Data, NEVER Parameters!).
+    try {
+      if ($desk -and $gpu.Count -and $gpu[0].Status -eq 'OK' -and (Test-Path -LiteralPath $d)) {
+        $ip0 = Get-ItemProperty -Path $d -ErrorAction SilentlyContinue
+        $iState = if ($ip0 -and $null -ne $ip0.InteropLastState) { [int]$ip0.InteropLastState } else { -1 }
+        $iClosed = ($ip0 -and $null -ne $ip0.InteropClosedReason)
+        $iOff = ($ip0 -and ($ip0.EnableGpuPresentBlit -eq 0 -or $ip0.EnableCddDwmInterop -eq 0))
+        if ($iClosed -or $iOff) {
+          $iRetry = if ($ip0 -and $null -ne $ip0.InteropAutoRetry) { [int]$ip0.InteropAutoRetry } else { 0 }
+          if ($iRetry -lt 1) {
+            Remove-ItemProperty -Path $d -Name 'InteropClosedReason' -ErrorAction SilentlyContinue
+            New-ItemProperty -Path $d -Name 'EnableGpuPresentBlit' -PropertyType DWord -Value 1 -Force | Out-Null
+            New-ItemProperty -Path $d -Name 'EnableCddDwmInterop' -PropertyType DWord -Value 1 -Force | Out-Null
+            New-ItemProperty -Path $d -Name 'InteropAutoRetry' -PropertyType DWord -Value 1 -Force | Out-Null
+            L "interop: cleared InteropClosedReason=$($ip0.InteropClosedReason) and re-enabled GPU desktop/present interop in StateV2 (active at next start)"
+          }
+        } elseif ($iState -ge 0 -and (($iState -band 3) -eq 3) -and $ip0.InteropAutoRetry -gt 0) {
+          Remove-ItemProperty -Path $d -Name 'InteropAutoRetry' -ErrorAction SilentlyContinue
+        }
+      }
+    } catch { }
+  } else {
+    $old = $null
+    L 'StateV2 Active generation missing - skipping StateV2 Data adjustments'
+  }
   # v1.4: ensure shared HKLM:\SOFTWARE\PSWloader\Controller key is writable by Users and seed kernel DualSenseLed before login
   try {
     $ckLm = 'HKLM:\SOFTWARE\PSWloader\Controller'
@@ -329,57 +380,62 @@ try {
       }
     }
   } catch { }
-  if ($gpu.Count -and $gpu[0].Status -eq 'OK') {
-    New-ItemProperty $d -Name UnconfirmedStarts -PropertyType DWord -Value 0 -Force | Out-Null
-    New-ItemProperty $d -Name BootGuardAutoRetry -PropertyType DWord -Value 0 -Force | Out-Null
-    try {
-      $srRes = [string](Get-ItemProperty "$d\StartRecord" -Name Result -ErrorAction SilentlyContinue).Result
-      $cuP = Get-ItemProperty $d -ErrorAction SilentlyContinue
-      if ($srRes -notin 'failed', 'guard' -and $cuP -and $cuP.CuMode -eq 40 -and $cuP.CuModeLastApplied -eq 40 -and $null -ne $cuP.CuModePending -and [int]$cuP.CuModePending -gt 0) {
-        $pend = [int]$cuP.CuModePending
-        Remove-ItemProperty -Path $d -Name 'CuModePending' -ErrorAction SilentlyContinue
-        New-ItemProperty -Path $d -Name 'CuModeConfirmed' -PropertyType DWord -Value $pend -Force | Out-Null
-        L "cumode: confirmed pending 40 CU request ($pend) on healthy GPU"
-      }
-    } catch { }
-  }
-  elseif ($desk -and -not $gpu.Count) {
-    New-ItemProperty $d -Name UnconfirmedStarts -PropertyType DWord -Value 0 -Force | Out-Null
-    New-ItemProperty $d -Name BootGuardAutoRetry -PropertyType DWord -Value 0 -Force | Out-Null
-  }
-  # v1.3.31 (GitHub #58) / v1.4-PRE1.4: if bc250kmd was stopped by BootLoopGuard (Code 43 after quick reboots
-  # or driver updates before boot-confirm ran), allow at most ONE persistent auto-retry ONLY once on desktop ($desk).
-  # Never clear UnconfirmedStarts / restart the GPU on the login screen ($desk=$false), and never retry repeatedly
-  # across crashes (prevents infinite crash/reboot loops while keeping Microsoft Basic Display Adapter usable).
-  if ($desk -and $gpu.Count -and $gpu[0].Status -ne 'OK') {
-    $srStep = [string](Get-ItemProperty "$d\StartRecord" -Name Step -ErrorAction SilentlyContinue).Step
-    if ($srStep -eq 'BootLoopGuard' -or $old -ge 2) {
-      $bgRetries = [int]((Get-ItemProperty $d -Name BootGuardAutoRetry -ErrorAction SilentlyContinue).BootGuardAutoRetry)
-      $vPath = 'SOFTWARE\PSWloader\VolatileBootGuardRecovery'
-      $already = $false
-      try { $rk = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($vPath); if ($rk) { $already = $true; $rk.Close() } } catch { }
-      if ($bgRetries -lt 1 -and -not $already) {
-        try {
-          $bk = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey('SOFTWARE\PSWloader')
-          if ($bk) { $vk = $bk.CreateSubKey('VolatileBootGuardRecovery', $true, [Microsoft.Win32.RegistryOptions]::Volatile); if ($vk) { $vk.Close() }; $bk.Close() }
-          New-ItemProperty $d -Name BootGuardAutoRetry -PropertyType DWord -Value ($bgRetries + 1) -Force | Out-Null
-          New-ItemProperty $d -Name UnconfirmedStarts -PropertyType DWord -Value 0 -Force | Out-Null
-          & pnputil.exe /restart-device "$($gpu[0].InstanceId)" 2>&1 | Out-Null
-          L "gpu-bootguard: cleared BootLoopGuard (unconfirmed $old->0, retry=$($bgRetries + 1), step=$srStep, desktop=$desk) and restarted $($gpu[0].InstanceId) (exit $LASTEXITCODE)"
-        } catch { L "gpu-bootguard: ERROR $($_.Exception.Message)" }
-      } else {
-        L "gpu-bootguard: keeping Basic Display Adapter (BootGuardAutoRetry=$bgRetries exhausted, step=$srStep) - run PSWloader Troubleshooting or update driver"
+  if ($activeDataOk) {
+    if ($gpu.Count -and $gpu[0].Status -eq 'OK') {
+      New-ItemProperty $d -Name UnconfirmedStarts -PropertyType DWord -Value 0 -Force | Out-Null
+      New-ItemProperty $d -Name BootGuardAutoRetry -PropertyType DWord -Value 0 -Force | Out-Null
+      try {
+        $srRes = [string](Get-ItemProperty "$d\StartRecord" -Name Result -ErrorAction SilentlyContinue).Result
+        $cuP = Get-ItemProperty $d -ErrorAction SilentlyContinue
+        if ($srRes -notin 'failed', 'guard' -and $cuP -and $cuP.CuMode -eq 40 -and $cuP.CuModeLastApplied -eq 40 -and $null -ne $cuP.CuModePending -and [int]$cuP.CuModePending -gt 0) {
+          $pend = [int]$cuP.CuModePending
+          Remove-ItemProperty -Path $d -Name 'CuModePending' -ErrorAction SilentlyContinue
+          New-ItemProperty -Path $d -Name 'CuModeConfirmed' -PropertyType DWord -Value $pend -Force | Out-Null
+          L "cumode: confirmed pending 40 CU request ($pend) on healthy GPU"
+        }
+      } catch { }
+    }
+    elseif ($desk -and -not $gpu.Count) {
+      New-ItemProperty $d -Name UnconfirmedStarts -PropertyType DWord -Value 0 -Force | Out-Null
+      New-ItemProperty $d -Name BootGuardAutoRetry -PropertyType DWord -Value 0 -Force | Out-Null
+    }
+    # v1.3.31 (GitHub #58) / v1.4-PRE1.4: if bc250kmd was stopped by BootLoopGuard (Code 43 after quick reboots
+    # or driver updates before boot-confirm ran), allow at most ONE persistent auto-retry ONLY once on desktop ($desk).
+    # Never clear UnconfirmedStarts / restart the GPU on the login screen ($desk=$false), and never retry repeatedly
+    # across crashes (prevents infinite crash/reboot loops while keeping Microsoft Basic Display Adapter usable).
+    if ($desk -and $gpu.Count -and $gpu[0].Status -ne 'OK') {
+      $srStep = [string](Get-ItemProperty "$d\StartRecord" -Name Step -ErrorAction SilentlyContinue).Step
+      if ($srStep -eq 'BootLoopGuard' -or $old -ge 2) {
+        $bgRetries = [int]((Get-ItemProperty $d -Name BootGuardAutoRetry -ErrorAction SilentlyContinue).BootGuardAutoRetry)
+        $vPath = 'SOFTWARE\PSWloader\VolatileBootGuardRecovery'
+        $already = $false
+        try { $rk = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($vPath); if ($rk) { $already = $true; $rk.Close() } } catch { }
+        if ($bgRetries -lt 1 -and -not $already) {
+          try {
+            $bk = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey('SOFTWARE\PSWloader')
+            if ($bk) { $vk = $bk.CreateSubKey('VolatileBootGuardRecovery', $true, [Microsoft.Win32.RegistryOptions]::Volatile); if ($vk) { $vk.Close() }; $bk.Close() }
+            New-ItemProperty $d -Name BootGuardAutoRetry -PropertyType DWord -Value ($bgRetries + 1) -Force | Out-Null
+            New-ItemProperty $d -Name UnconfirmedStarts -PropertyType DWord -Value 0 -Force | Out-Null
+            & pnputil.exe /restart-device "$($gpu[0].InstanceId)" 2>&1 | Out-Null
+            L "gpu-bootguard: cleared BootLoopGuard (unconfirmed $old->0, retry=$($bgRetries + 1), step=$srStep, desktop=$desk) and restarted $($gpu[0].InstanceId) (exit $LASTEXITCODE)"
+          } catch { L "gpu-bootguard: ERROR $($_.Exception.Message)" }
+        } else {
+          L "gpu-bootguard: keeping Basic Display Adapter (BootGuardAutoRetry=$bgRetries exhausted, step=$srStep) - run PSWloader Troubleshooting or update driver"
+        }
       }
     }
+    $changed = @()
+    # v1.4.13: EnableGpuPresentBlit=1 AND EnableCddDwmInterop=1 (fixed legacy v1.0.x conflict that set EnableCddDwmInterop=0).
+    if ($gens.Count -eq 1 -and $gens[0].PSChildName -eq $a) {
+      foreach ($kv in @(@('EnableGpuPresentBlit', 1), @('EnableCddDwmInterop', 1), @('EnableDisplayModes', 0))) {
+        $cur = (Get-ItemProperty $d -Name $kv[0] -ErrorAction SilentlyContinue).($kv[0])
+        if ($cur -ne $kv[1]) { New-ItemProperty $d -Name $kv[0] -PropertyType DWord -Value $kv[1] -Force | Out-Null; $changed += "$($kv[0])=$($kv[1]) (was $cur)" }
+      }
+    } else { $changed += "A1 skipped: generations=$($gens.Count) active=$a" }
+    L ('gen={0} unconfirmed {1}->{2} desktop={3} gpu={4} {5}' -f $a, $old, (Get-ItemProperty $d).UnconfirmedStarts, $desk, ($gpu | Select-Object -First 1).Status, ($changed -join '; '))
+  } else {
+    L ('gen=<missing> desktop={0} gpu={1} (skipped UnconfirmedStarts/A1)' -f $desk, ($gpu | Select-Object -First 1).Status)
   }
-  $changed = @()
-  if ($gens.Count -eq 1 -and $gens[0].PSChildName -eq $a) {
-    foreach ($kv in @(@('EnableGpuPresentBlit', 1), @('EnableCddDwmInterop', 0), @('EnableDisplayModes', 0))) {
-      $cur = (Get-ItemProperty $d -Name $kv[0] -ErrorAction SilentlyContinue).($kv[0])
-      if ($cur -ne $kv[1]) { New-ItemProperty $d -Name $kv[0] -PropertyType DWord -Value $kv[1] -Force | Out-Null; $changed += "$($kv[0])=$($kv[1]) (was $cur)" }
-    }
-  } else { $changed += "A1 skipped: generations=$($gens.Count) active=$a" }
-  L ('gen={0} unconfirmed {1}->{2} desktop={3} gpu={4} {5}' -f $a, $old, (Get-ItemProperty $d).UnconfirmedStarts, $desk, ($gpu | Select-Object -First 1).Status, ($changed -join '; '))
 
   # v1.2.2: HDMI audio phantom-endpoint recovery. After a GPU driver swap or warm restart + FLAVA3 replay,
   # HDAUDIO\VEN_1002&DEV_AA01 can report OK while its AudioEndpoint stays CM_PROB_PHANTOM (0 sound devices).
@@ -766,6 +822,18 @@ try {
   }
 } catch { }
 
+# v1.4.13: auto-heal disabled bthserv on consoles with ps5btx (e.g. debloated Windows images)
+try {
+  if (Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5btx') {
+    $bthS = Get-Service -Name 'bthserv' -ErrorAction SilentlyContinue
+    if ($bthS -and $bthS.StartType -eq 'Disabled') {
+      Set-Service -Name 'bthserv' -StartupType Automatic -ErrorAction SilentlyContinue
+      Start-Service -Name 'bthserv' -ErrorAction SilentlyContinue
+      L 'bthserv-heal: re-enabled disabled Bluetooth Support Service (bthserv -> Automatic)'
+    }
+  }
+} catch { }
+
 # v1.3.4: sync GameOS Bluetooth pairings (DualSense / headsets) handoff into Windows BTHPORT registry
 try {
   $btSync = 'C:\ps5-work\PSWBluetoothSync.ps1'
@@ -897,6 +965,24 @@ try {
       }
       & mountvol.exe S: /D 2>&1 | Out-Null
     }
+    # v1.4.13: hide any exposed EFI System Partition drive letter on OS/fixed disks (never unmount a USB installer stick)
+    $osDiskHb = try { (Get-Partition -DriveLetter $env:SystemDrive[0] -ErrorAction Stop).DiskNumber } catch { -1 }
+    foreach ($epH in @(Get-Partition -ErrorAction SilentlyContinue | Where-Object { [string]$_.GptType -eq '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' -and $_.DriveLetter })) {
+      $dlH = "$($epH.DriveLetter):"
+      $isSafeEsp = ($epH.DiskNumber -eq $osDiskHb) -or (
+        (Test-Path -LiteralPath "$dlH\EFI\Microsoft\Boot\bootmgfw.efi") -and
+        -not (Test-Path -LiteralPath "$dlH\PSW\PSWSetup.ps1") -and
+        -not (Test-Path -LiteralPath "$dlH\sources\install.wim") -and
+        -not (Test-Path -LiteralPath "$dlH\sources\install.esd")
+      )
+      if (-not $isSafeEsp) { continue }
+      try {
+        Remove-PartitionAccessPath -DiskNumber $epH.DiskNumber -PartitionNumber $epH.PartitionNumber -AccessPath "$dlH\" -ErrorAction Stop
+      } catch {
+        & mountvol.exe $dlH /D 2>&1 | Out-Null
+      }
+      L "esp-hide: removed exposed EFI System Partition drive letter $dlH"
+    }
   }
 } catch { }
 
@@ -908,7 +994,7 @@ try {
     if (Test-Path -LiteralPath $dlg) {
       $spec = Join-Path $env:TEMP 'psw-wifi-coldboot.txt'
       @(
-        'PSWloader v1.4 - Wi-Fi Cold Restart Required'
+        'PSWloader v1.4.13 - Wi-Fi Cold Restart Required'
         'Wi-Fi requires a full cold restart'
         'OK'
         ''

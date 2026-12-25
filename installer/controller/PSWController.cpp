@@ -17,6 +17,7 @@
 #include <hidpi.h>
 #include <setupapi.h>
 #include <shellapi.h>
+#include <shobjidl.h>
 #include <psapi.h>
 #include <tlhelp32.h>
 
@@ -298,6 +299,7 @@ void WriteStatusToRegistry(bool connected, uint32_t count, const wchar_t* transp
   setDw(L"GameOwnsLed", gameOwnsLed ? 1u : 0u);
   setDw(L"GameLedRgb", gameLedRgb & 0xFFFFFFu);
   setDw(L"DesktopActive", (manualEnabled && !gameMode && yieldedTo.empty()) ? 1u : 0u);
+  setDw(L"ManualDesktopPaused", (!manualEnabled && yieldedTo.empty()) ? 1u : 0u);
   setDw(L"Pid", GetCurrentProcessId());
   RegCloseKey(hk);
 }
@@ -437,24 +439,59 @@ std::wstring ToLowerW(const std::wstring& s) {
   return r;
 }
 
-std::wstring GetExeBaseName(DWORD pid) {
-  if (pid <= 4) return L"";
+void GetProcessExeInfo(DWORD pid, std::wstring& outBase, std::wstring& outFullPath) {
+  outBase.clear();
+  outFullPath.clear();
+  if (pid <= 4) return;
   HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-  if (!h) return L"";
-  wchar_t buf[MAX_PATH] = {};
-  DWORD sz = MAX_PATH;
-  std::wstring res;
-  if (QueryFullProcessImageNameW(h, 0, buf, &sz)) {
-    const wchar_t* slash = wcsrchr(buf, L'\\');
-    res = slash ? (slash + 1) : buf;
+  if (h) {
+    wchar_t buf[MAX_PATH] = {};
+    DWORD sz = MAX_PATH;
+    if (QueryFullProcessImageNameW(h, 0, buf, &sz)) {
+      outFullPath = buf;
+      const wchar_t* slash = wcsrchr(buf, L'\\');
+      outBase = slash ? (slash + 1) : buf;
+    }
+    CloseHandle(h);
+    if (!outBase.empty()) return;
   }
-  CloseHandle(h);
-  return res;
+  // Fallback for elevated/anti-cheat processes when OpenProcess fails from Medium-IL
+  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snap != INVALID_HANDLE_VALUE) {
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof(pe);
+    if (Process32FirstW(snap, &pe)) {
+      do {
+        if (pe.th32ProcessID == pid) {
+          outBase = pe.szExeFile;
+          break;
+        }
+      } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+  }
+}
+
+bool IsGameInstallPath(const std::wstring& fullPathLower) {
+  if (fullPathLower.empty()) return false;
+  static const wchar_t* const kGameDirs[] = {
+    L"\\steamapps\\common\\",
+    L"\\epic games\\",
+    L"\\gog galaxy\\games\\",
+    L"\\xboxgames\\",
+    L"\\ea games\\",
+    L"\\ubisoft game launcher\\games\\",
+    L"\\riot games\\"
+  };
+  for (const auto* d : kGameDirs) {
+    if (fullPathLower.find(d) != std::wstring::npos) return true;
+  }
+  return false;
 }
 
 bool IsDesktopNonGameApp(const std::wstring& exeLower) {
   static const wchar_t* const kNonGames[] = {
-    L"", L"explorer.exe", L"shellexperiencehost.exe", L"startmenuexperiencehost.exe",
+    L"explorer.exe", L"shellexperiencehost.exe", L"startmenuexperiencehost.exe",
     L"searchhost.exe", L"searchapp.exe", L"applicationframehost.exe", L"lockapp.exe",
     L"dwm.exe", L"taskmgr.exe", L"mmc.exe", L"systemsettings.exe", L"control.exe",
     L"powershell.exe", L"pwsh.exe", L"cmd.exe", L"windowsterminal.exe", L"conhost.exe",
@@ -536,13 +573,26 @@ public:
     outExe.clear();
     HWND fg = GetForegroundWindow();
     if (!fg) return false;
+    HWND rootFg = GetAncestor(fg, GA_ROOTOWNER);
+    if (rootFg && rootFg != fg) fg = rootFg;
 
     DWORD fgPid = 0;
     GetWindowThreadProcessId(fg, &fgPid);
     if (fgPid <= 4) return false;
 
-    std::wstring exe = GetExeBaseName(fgPid);
+    if (fgPid != lastPid_) {
+      lastPid_ = fgPid;
+      GetProcessExeInfo(fgPid, lastBase_, lastFullPath_);
+    }
+    std::wstring exe = lastBase_;
     std::wstring exeLower = ToLowerW(exe);
+    std::wstring fullLower = ToLowerW(lastFullPath_);
+    const std::wstring label = exe.empty() ? L"Game (elevated)" : exe;
+
+    // Check exclusive fullscreen DirectX/Vulkan state regardless of privilege level
+    QUERY_USER_NOTIFICATION_STATE quns = QUNS_ACCEPTS_NOTIFICATIONS;
+    bool isD3dExclusive = (SUCCEEDED(SHQueryUserNotificationState(&quns)) &&
+                           quns == QUNS_RUNNING_D3D_FULL_SCREEN);
 
     // Check fullscreen geometry of foreground window
     bool isFullscreen = false;
@@ -558,7 +608,7 @@ public:
         int wh = wr.bottom - wr.top;
         LONG_PTR style = GetWindowLongPtrW(fg, GWL_STYLE);
         bool borderlessOrPopup = ((style & WS_CAPTION) != WS_CAPTION) || ((style & WS_POPUP) != 0);
-        if (ww >= mw - 2 && wh >= mh - 2 && borderlessOrPopup) {
+        if (ww >= mw - 8 && wh >= mh - 8 && borderlessOrPopup) {
           isFullscreen = true;
         }
       }
@@ -568,19 +618,24 @@ public:
     if (exeLower == L"steamwebhelper.exe" || exeLower == L"steam.exe") {
       wchar_t title[128] = {};
       GetWindowTextW(fg, title, 128);
-      if (isFullscreen || wcsstr(title, L"Big Picture") != nullptr) {
-        outExe = exe;
+      if (isFullscreen || isD3dExclusive || wcsstr(title, L"Big Picture") != nullptr) {
+        outExe = label;
         return true;
       }
       return false;
     }
 
-    if (IsDesktopNonGameApp(exeLower)) {
+    if (!exeLower.empty() && IsDesktopNonGameApp(exeLower)) {
       return false;
     }
 
-    if (IsKnownBigPictureOrGameLauncher(exeLower)) {
-      outExe = exe;
+    if (isD3dExclusive) {
+      outExe = label;
+      return true;
+    }
+
+    if (IsKnownBigPictureOrGameLauncher(exeLower) || IsGameInstallPath(fullLower)) {
+      outExe = label;
       return true;
     }
 
@@ -589,13 +644,17 @@ public:
     if (GetClassNameW(fg, cls, 96) > 0) {
       static const wchar_t* const kGameClasses[] = {
         L"SDL_app", L"Valve001", L"UnrealWindow", L"LaunchUnrealUWindowsClient",
-        L"UnityWndClass", L"grcWindow", L"GLFW30", L"CryENGINE", L"Direct3DWindowClass",
+        L"UnityWndClass", L"grcWindow", L"GLFW30", L"LWJGL", L"RiotWindowClass",
+        L"CryENGINE", L"FoxEngine", L"EgoWindowClass", L"Source2",
+        L"Direct3DWindowClass", L"GameWindow", L"D3DWindow", L"DXWindow",
+        L"CreationEngine", L"RenderWindow", L"RenderWindowClass",
+        L"VkWindow", L"VulkanWindow",
         L"Frostbite", L"REEngine", L"Godot_Engine", L"REDengine", L"MTFramework",
         L"AnvilWindow", L"SnowdropWindow", L"idTech", L"D3D12Window"
       };
       for (const auto* gc : kGameClasses) {
         if (_wcsicmp(cls, gc) == 0) {
-          outExe = exe;
+          outExe = label;
           return true;
         }
       }
@@ -608,7 +667,7 @@ public:
       DWORD umdPid = hudShm_->umdActivePid;
       ULONGLONG umdMs = hudShm_->umdActiveMs;
       if (umdPid == fgPid && umdMs > 0 && now >= umdMs && (now - umdMs) <= 2500ULL) {
-        outExe = exe;
+        outExe = label;
         return true;
       }
     }
@@ -619,7 +678,7 @@ public:
           if (static_cast<DWORD>(etwShm_->slots[i].pid) == fgPid && etwShm_->slots[i].active) {
             LONGLONG lp = etwShm_->slots[i].lastPresentTickMs;
             if (lp > 0 && static_cast<LONGLONG>(now) - lp <= 2500LL && etwShm_->slots[i].totalPresents >= 5) {
-              outExe = exe;
+              outExe = label;
               return true;
             }
           }
@@ -629,7 +688,7 @@ public:
 
     // Fallback: any other non-desktop borderless/exclusive fullscreen window (e.g. game when Overlay is off)
     if (isFullscreen) {
-      outExe = exe;
+      outExe = label;
       return true;
     }
 
@@ -669,6 +728,9 @@ private:
   HANDLE hudMap_ = nullptr;
   const PswHudShmHeader* hudShm_ = nullptr;
   ULONGLONG lastOpenTryMs_ = 0;
+  DWORD lastPid_ = 0;
+  std::wstring lastBase_;
+  std::wstring lastFullPath_;
 };
 
 // ---------------------------------------------------------------------------
@@ -1211,6 +1273,11 @@ public:
   void InvalidateColor() { hasSentColor_ = false; }
   ULONGLONG LastColorSentMs() const { return lastSentColorMs_; }
   void MarkColorSentNow(ULONGLONG nowMs) { lastSentColorMs_ = nowMs; }
+  bool CheckToggleComboEdge(bool comboNow) {
+    bool triggered = comboNow && !prevToggleCombo_;
+    prevToggleCombo_ = comboNow;
+    return triggered;
+  }
 
   // Non-blocking overlapped HID read; returns true if a fresh input report was parsed
   bool PollInput(DualSenseState& outState, ULONGLONG nowMs) {
@@ -1309,6 +1376,7 @@ private:
   RgbColor lastSentColor_{};
   ULONGLONG lastSentColorMs_ = 0;
   bool hasSentColor_ = false;
+  bool prevToggleCombo_ = false;
   bool dead_ = false;
 };
 
@@ -1773,17 +1841,22 @@ void ControllerWorker(HANDLE stopEvent) {
       DualSenseState st{};
       if (devices[i]->PollInput(st, now) && st.valid) {
         anyInput = true;
+        bool comboEdge = devices[i]->CheckToggleComboEdge(st.ps && st.options);
         if (i == 0) {
           if (st.hasBattery) {
             lastBatPct = st.batteryPct;
             lastCharging = st.charging;
             hasValidBat = true;
           }
-          if (mapper.Process(st, now, cfg.cursorSpeed, desktopActive)) {
+          if (mapper.Process(st, now, cfg.cursorSpeed, desktopActive) || comboEdge) {
             manualDesktopOverride = !manualDesktopOverride;
             if (!manualDesktopOverride) mapper.ReleaseAll();
             flashUntilMs = now + 440ULL;
           }
+        } else if (comboEdge) {
+          manualDesktopOverride = !manualDesktopOverride;
+          if (!manualDesktopOverride) mapper.ReleaseAll();
+          flashUntilMs = now + 440ULL;
         }
       }
     }
