@@ -123,9 +123,9 @@ int main(void)
     CHECK(ver_cmp(L"v1.4-PRE3.1", L"v1.4-PRE1") == 1);
     CHECK(ver_cmp(L"v1.4", L"v1.4-PRE1") == 1);
 
-    /* Historical 1.4.1x hotfix ordering (v1.4 < v1.4.1 < v1.4.11 < v1.4.12 < v1.4.13 < v1.4.2 < v1.4.3 < v1.5) */
+    /* Historical 1.4.1x hotfix ordering (v1.4 < v1.4.1 < v1.4.11 < v1.4.12 < v1.4.13 < v1.4.14 < v1.4.2 < v1.4.3 < v1.5) */
     {
-        const wchar_t *h14[] = { L"v1.4", L"v1.4.1", L"v1.4.11", L"v1.4.12", L"v1.4.13", L"v1.4.2", L"v1.4.3", L"v1.5" };
+        const wchar_t *h14[] = { L"v1.4", L"v1.4.1", L"v1.4.11", L"v1.4.12", L"v1.4.13", L"v1.4.14", L"v1.4.2", L"v1.4.3", L"v1.5" };
         const size_t n_h14 = sizeof(h14) / sizeof(h14[0]);
         for (size_t i = 0; i + 1 < n_h14; i++) {
             CHECK(ver_cmp(h14[i], h14[i + 1]) == -1);

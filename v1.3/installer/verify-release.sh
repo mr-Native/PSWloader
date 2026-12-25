@@ -426,7 +426,7 @@ for fx in (p_root / 'tools/dashboard/PSWFix.ps1', u_root / 'payload/tools/dashbo
             sys.exit(f'MISSING {req} in {fx}')
 for sc in (p_root / 'tools/selfcheck/PSWSelfCheck.ps1', u_root / 'payload/tools/selfcheck/PSWSelfCheck.ps1'):
     t = sc.read_text(encoding='utf-8', errors='replace')
-    for req in ('kmdAllowedSc', 'benignSvcRx', 'helper partition (< 1 GB)', 'BootHistoryLast', '(?<![A-Za-z0-9_])', 'hasSummaryOrChecks', 'DEV_13E[CF]', 'SYNTHETICGAMEPADENUM', 'Secure Boot is OFF and test signing is ON', 'diag-pull.lock', '/whql:off', 'PSWloader Heartbeat', 'HotplugKept', 'r6.2.59'):
+    for req in ('kmdAllowedSc', 'benignSvcRx', 'helper partition (< 4 GB)', 'BootHistoryLast', '(?<![A-Za-z0-9_])', 'hasSummaryOrChecks', 'DEV_13E[CF]', 'SYNTHETICGAMEPADENUM', 'Secure Boot is OFF and test signing is ON', 'diag-pull.lock', '/whql:off', 'PSWloader Heartbeat', 'HotplugKept', 'r6.2.59'):
         if req not in t:
             sys.exit(f'MISSING {req} in {sc}')
 for du in (p_root / 'tools/selfcheck/PSWDiagUpload.ps1', u_root / 'payload/tools/selfcheck/PSWDiagUpload.ps1'):
@@ -472,6 +472,50 @@ for req in (b'PS5-BASEBOARD', b'Sony Interactive Entertainment', b'PSWFWREV:r6.2
 PY1413
 }
 chk "v1.4.13 fleet audit, 60s heartbeat daemon, instant remote_pull, version norm (1.4.11..1.4.19 -> 1.4.1.x), PSWController elevated games, VERDE note, USB-safe esp-hide & SMBIOS Type 2 (r6.2.59)" "v1413_ok"
+
+v1414_ok() {
+  python3 - "$S" "$P" "$E" "$U" "$R" <<'PY1414'
+import pathlib, sys
+s_root, p_root, e_root, u_root, r_root = [pathlib.Path(x) for x in sys.argv[1:6]]
+
+ctrl_src = (r_root / 'installer/controller/PSWController.cpp').read_text(encoding='utf-8', errors='replace')
+for req in ('btEnhancedMode', 'BtEnhancedMode', 'BtStandardMode', 'NtQuerySystemInformation', 'SystemProcessIdInfo', 'AllowsLedWrites', 'lastToggleMs'):
+    if req not in ctrl_src:
+        sys.exit(f'MISSING {req} in PSWController.cpp')
+for ce in (p_root / 'tools/dashboard/PSWController.exe', u_root / 'payload/tools/dashboard/PSWController.exe', u_root / 'setup/payload/tools/dashboard/PSWController.exe'):
+    cb = ce.read_bytes()
+    for s in ('BtEnhancedMode', 'BtStandardMode', 'NtQuerySystemInformation'):
+        enc = s.encode('ascii') if s == 'NtQuerySystemInformation' else s.encode('utf-16le')
+        if enc not in cb:
+            sys.exit(f'MISSING {s} in {ce}')
+for d in (p_root / 'tools/dashboard/PSWDashboard.ps1', u_root / 'payload/tools/dashboard/PSWDashboard.ps1', u_root / 'setup/payload/tools/dashboard/PSWDashboard.ps1'):
+    t = d.read_text(encoding='utf-8', errors='replace')
+    for req in ('CtrlBtEnhancedToggle', 'CtrlBtEnhancedState', 'BtEnhancedMode', 'Foreground="#D8DCE2"'):
+        if req not in t:
+            sys.exit(f'MISSING {req} in {d}')
+for su in (e_root / 'PSWSetup.ps1', u_root / 'setup/engine/PSWSetup.ps1'):
+    if '-not $FromSetupComplete' not in su.read_text(encoding='utf-8', errors='replace'):
+        sys.exit(f'MISSING FromSetupComplete guard in {su}')
+for pb in (p_root / 'scripts/ps5-postboot.ps1', u_root / 'payload/tools/ps5-postboot.ps1'):
+    if '$iLastOff' not in pb.read_text(encoding='utf-8', errors='replace'):
+        sys.exit(f'MISSING $iLastOff recovery in {pb}')
+for sc in (p_root / 'tools/selfcheck/PSWSelfCheck.ps1', u_root / 'payload/tools/selfcheck/PSWSelfCheck.ps1'):
+    t = sc.read_text(encoding='utf-8', errors='replace')
+    for req in ('KDNIC|COMPOSITEBUS', 'VEN_(104D|1022)&', 'PSWPowerButton', 'Print Spooler', 'helper partition (< 4 GB)', 'skipPreRebootAutoDiag', 'FanPreset', 'already re-enabled for the next start'):
+        if req not in t:
+            sys.exit(f'MISSING {req} in {sc}')
+for fx in (p_root / 'tools/dashboard/PSWFix.ps1', u_root / 'payload/tools/dashboard/PSWFix.ps1'):
+    t = fx.read_text(encoding='utf-8', errors='replace')
+    if t.count('KDNIC|COMPOSITEBUS') < 2 or t.count('VEN_(104D|1022)&') < 2:
+        sys.exit(f'MISSING Other devices parity in {fx}')
+for du in (p_root / 'tools/selfcheck/PSWDiagUpload.ps1', u_root / 'payload/tools/selfcheck/PSWDiagUpload.ps1'):
+    t = du.read_text(encoding='utf-8', errors='replace')
+    for req in ('getLiveDrvVer', 'sizeGB = $dc.sizeGB', 'freeGB = $dc.freeGB', 'FanPreset'):
+        if req not in t:
+            sys.exit(f'MISSING {req} in {du}')
+PY1414
+}
+chk "v1.4.14 DualSense BT standard (0x01) default + opt-in 0x31, PS+Options fix, NtQuerySystemInformation game detect, pre-reboot guard, telemetry fixes, Interop 768 recovery & fleet false-positives" "v1414_ok"
 
 echo "== PowerShell (parser, Register-Task arguments, code in comments)"
 mapfile -t PS < <(find "$S" "$U" -name '*.ps1' | sort)

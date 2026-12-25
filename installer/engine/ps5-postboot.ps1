@@ -321,14 +321,15 @@ try {
         $iState = if ($ip0 -and $null -ne $ip0.InteropLastState) { [int]$ip0.InteropLastState } else { -1 }
         $iClosed = ($ip0 -and $null -ne $ip0.InteropClosedReason)
         $iOff = ($ip0 -and ($ip0.EnableGpuPresentBlit -eq 0 -or $ip0.EnableCddDwmInterop -eq 0))
-        if ($iClosed -or $iOff) {
+        $iLastOff = ($iState -ge 0 -and (($iState -band 3) -ne 3))
+        if ($iClosed -or $iOff -or $iLastOff) {
           $iRetry = if ($ip0 -and $null -ne $ip0.InteropAutoRetry) { [int]$ip0.InteropAutoRetry } else { 0 }
           if ($iRetry -lt 1) {
             Remove-ItemProperty -Path $d -Name 'InteropClosedReason' -ErrorAction SilentlyContinue
             New-ItemProperty -Path $d -Name 'EnableGpuPresentBlit' -PropertyType DWord -Value 1 -Force | Out-Null
             New-ItemProperty -Path $d -Name 'EnableCddDwmInterop' -PropertyType DWord -Value 1 -Force | Out-Null
             New-ItemProperty -Path $d -Name 'InteropAutoRetry' -PropertyType DWord -Value 1 -Force | Out-Null
-            L "interop: cleared InteropClosedReason=$($ip0.InteropClosedReason) and re-enabled GPU desktop/present interop in StateV2 (active at next start)"
+            L "interop: cleared InteropClosedReason=$($ip0.InteropClosedReason) (lastState=$iState) and re-enabled GPU desktop/present interop in StateV2 (active at next start)"
           }
         } elseif ($iState -ge 0 -and (($iState -band 3) -eq 3) -and $ip0.InteropAutoRetry -gt 0) {
           Remove-ItemProperty -Path $d -Name 'InteropAutoRetry' -ErrorAction SilentlyContinue
@@ -994,7 +995,7 @@ try {
     if (Test-Path -LiteralPath $dlg) {
       $spec = Join-Path $env:TEMP 'psw-wifi-coldboot.txt'
       @(
-        'PSWloader v1.4.13 - Wi-Fi Cold Restart Required'
+        'PSWloader v1.4.14 - Wi-Fi Cold Restart Required'
         'Wi-Fi requires a full cold restart'
         'OK'
         ''

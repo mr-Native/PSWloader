@@ -209,7 +209,7 @@ if ($Gui -or $Preview) {
     Add-Lines @("5`tCollecting system information", "12`tCollecting PSWloader files and logs", "20`tReading devices and drivers", "30`tReading registry settings",
                 "38`tReading boot configuration, disks and network", "46`tReading firmware logs", "55`tCollecting event logs", "68`tCollecting setup logs and crash dumps",
                 "76`tReading scheduled tasks and processes", "82`tCreating the graphics report", "94`tCreating the zip file", "100`tDone")
-    $script:checks = @(@(0, 'PSWloader', 'Version v1.4.13 is installed.'), @(0, 'Firmware', 'PSWloader v1.4.13 (r6.2.59)'), @(0, 'Driver signing', 'Secure Boot + Custom Kernel Signers (PS5-CKS-2026).'),
+    $script:checks = @(@(0, 'PSWloader', 'Version v1.4.14 is installed.'), @(0, 'Firmware', 'PSWloader v1.4.14 (r6.2.59)'), @(0, 'Driver signing', 'Secure Boot + Custom Kernel Signers (PS5-CKS-2026).'),
       @(0, 'Graphics driver', 'Running, version 40.7.216.1323.'), @(2, 'Wi-Fi driver', 'The device reports a problem (code 10). Restart Windows; if it stays, attach the zip to an issue.'),
       @(0, 'Bluetooth driver', 'Running, version 0.10.15.0.'), @(1, 'Crashes', 'Windows stopped with an error once in the last 7 days (the reports are in the zip).'), @(0, 'Free space', '182.4 GB free on C:.'))
     $f.Head.Text = 'PSWloader check: 1 problem found'; $f.Sub.Text = "Support zip for an issue on GitHub:`nC:\PSWloader\selfcheck\results\PSW-selfcheck-2026-11-26_15-00-00.zip (12.4 MB)`nPersonal details (user and computer names, Wi-Fi names, MAC addresses, serial numbers) were removed from the files."
@@ -476,9 +476,9 @@ Step 'pswloader check' {
   elseif ($need -and (-not $have -or $have -lt $need)) { Chk 2 'Firmware' "PSWloader.elf is outdated ($bios). Replace it in the Payload Manager with the one from the $($vj.version) release." }
   elseif ($have -and $have -lt (& $rev 'r6.2.59')) {
     if ($script:RestartPending) { Chk 1 'Firmware' "$bios still runs - the update put r6.2.59 on the EFI partition, it starts after the restart." }
-    else { Chk 1 'Firmware' "$bios - older than in PSWloader v1.4.13 (r6.2.59). Run Troubleshoot to stage the firmware onto the EFI partition, or replace PSWloader.elf if it stays old after a restart." 'espboot' } }
+    else { Chk 1 'Firmware' "$bios - older than in PSWloader v1.4.14 (r6.2.59). Run Troubleshoot to stage the firmware onto the EFI partition, or replace PSWloader.elf if it stays old after a restart." 'espboot' } }
   elseif ($have -and $have -gt (& $rev 'r6.2.59')) {
-    Chk 0 'Firmware' "$bios (testing - newer than v1.4.13 r6.2.59)" }
+    Chk 0 'Firmware' "$bios (testing - newer than v1.4.14 r6.2.59)" }
   else { Chk 0 'Firmware' "$bios" }
   try {
     $cPart = Get-Partition -DriveLetter ($env:SystemDrive.TrimEnd(':')) -ErrorAction SilentlyContinue
@@ -719,8 +719,8 @@ Step 'pswloader check' {
       Chk 2 'Wi-Fi (IW620)' 'Wi-Fi firmware wedged after warm reboot (0x2003, no SSIDs). Shut down the PS5 completely and cold-boot via GameOS to reset the Wi-Fi chip.'
     }
   } catch { }
-  # PS5 drivers by service; expected versions for PSWloader v1.4.13 (older = note, newer = recognized as testing)
-  $relVer = 'v1.4.13'
+  # PS5 drivers by service; expected versions for PSWloader v1.4.14 (older = note, newer = recognized as testing)
+  $relVer = 'v1.4.14'
   $expect = @{ bc250kmd = '40.7.216.1324'; ps5pwr = '1.36.24.0'; ps5gbe = '1.0.15.0'; ps5wifi = '1.0.38.0'; mtkwlex = '3.6.0.1435'; mtkwecx = '26.40.3.70'; ps5btx = '0.10.15.0' }
   foreach ($d in @(@('bc250kmd', 'Graphics driver'), @('ps5pwr', 'Power and fan driver'), @('ps5gbe', 'Ethernet driver'), @('ps5wifi', 'Wi-Fi driver'), @('ps5btx', 'Bluetooth driver'))) {
     $svc = $d[0]
@@ -877,7 +877,11 @@ Step 'pswloader check' {
           }
           if ($iLastOffG) { $iParts += "InteropLastState=$($gdG.InteropLastState)" }
           $whyI = $iParts -join ', '
-          $gfxIssues.Add("GPU desktop/present interop is disabled ($whyI) - games may fall back to CPU rendering (low FPS / ~1% GPU)")
+          if (-not $iClosedG -and -not $iOffG -and $iLastOffG -and $gdG.EnableGpuPresentBlit -eq 1 -and $gdG.EnableCddDwmInterop -eq 1) {
+            $gfxIssues.Add("GPU desktop/present interop was disabled on this boot ($whyI) and is already re-enabled for the next start - restart Windows to restore full GPU acceleration")
+          } else {
+            $gfxIssues.Add("GPU desktop/present interop is disabled ($whyI) - games may fall back to CPU rendering (low FPS / ~1% GPU)")
+          }
           if ($gfxSev -lt 1) { $gfxSev = 1 }
         }
       }
@@ -1160,6 +1164,8 @@ public static class PswVkProbe {
     $_.Service -notin @('bc250kmd', 'ps5pwr', 'ps5gbe', 'ps5wifi', 'mtkwlex', 'mtkwecx', 'ps5btx') -and
     -not ($hasOtherActiveBt -and $_.ConfigManagerErrorCode -eq 22 -and $_.PNPDeviceID -like 'PS5BT\BTHX*') -and
     -not ($_.ConfigManagerErrorCode -eq 22 -and $_.Name -match $virtDispRx) -and
+    -not ($_.ConfigManagerErrorCode -eq 22 -and -not $_.Service -and $_.PNPDeviceID -match '^PCI\\VEN_(104D|1022)&') -and
+    -not ($_.ConfigManagerErrorCode -eq 22 -and $_.PNPDeviceID -match '^ROOT\\(KDNIC|COMPOSITEBUS)\\') -and
     -not ($_.PNPDeviceID -match '^PCI\\VEN_1022&DEV_13E[CF]' -and $_.ConfigManagerErrorCode -eq 12) -and
     -not ($script:RestartPending -and $_.PNPDeviceID -like 'PCI\VEN_1002&DEV_13EA*') -and
     -not ($_.PNPDeviceID -like 'SWD\SYNTHETICGAMEPADENUM\*')
@@ -1264,6 +1270,7 @@ public static class PswVkProbe {
     if (-not $tk) { Chk 2 $bt[1] "The task $($bt[0]) is missing - run Troubleshoot to restore it." "task:$($bt[0])"; continue }
     $ti = $tk | Get-ScheduledTaskInfo -ErrorAction SilentlyContinue; $res = [int64]$ti.LastTaskResult
     if ($tk.State -eq 'Running') { Chk 0 $bt[1] 'Running.' }
+    elseif ($bt[0] -eq 'PSW-PowerButton' -and (Get-Process -Name 'PSWPowerButton' -ErrorAction SilentlyContinue)) { Chk 0 $bt[1] 'Running.' }
     elseif ($tk.State -eq 'Disabled') { Chk 2 $bt[1] "The task $($bt[0]) is turned off." "task:$($bt[0])" }
     elseif ($res -eq 0x41301) {
       Start-Sleep -Seconds 2
@@ -1274,7 +1281,7 @@ public static class PswVkProbe {
     }
     elseif ($bt[2] -and $signedInMin -lt 5) { Chk 0 $bt[1] 'Starts two minutes after the sign-in.' }
     elseif ($res -eq 0) { Chk 0 $bt[1] 'Not running - it ended without an error.' }
-    elseif ($res -eq 0x41303 -and $script:RestartPending) { Chk 1 $bt[1] 'Starts after the restart.' }
+    elseif (($res -eq 0x41303 -or ($ti.LastRunTime -and $ti.LastRunTime.Year -le 2000)) -and $script:RestartPending) { Chk 0 $bt[1] 'Starts after the next restart.' }
     else { Chk 2 $bt[1] ("Not running - the task $($bt[0]) stopped with error 0x{0:X}" -f $res + $(if ($ti.LastRunTime) { " (started $($ti.LastRunTime.ToString('yyyy-MM-dd HH:mm')))" }) + '.') "task:$($bt[0])" }
   }
   # services of PSWloader that should run, and services Windows saw stopping unexpectedly in the last 24 hours
@@ -1293,7 +1300,7 @@ public static class PswVkProbe {
       if ($svcClr -gt $svcSince) { $svcSince = $svcClr }
     }
   } catch { }
-  $benignSvcRx = '(?i)^(Steam Client Service|Microsoft Office Click-to-Run|ClickToRunSvc|vgc|GamingServices|GamingServicesNet|Xbox|EpicOnlineServices|BattlEye|EasyAntiCheat|EA Background Service|EABackgroundService|Ubisoft|Razer|Corsair|iCUE|LGHUB|Logi|Armoury|Asus|MSI|NZXT|GoogleUpdater|gupdate|MicrosoftEdge|OneDrive|Adobe|Bonjour|Tailscale|ZeroTier|NordVPN|Mullvad|ProtonVPN|Cloudflare|Web Threat Defense|webthreatdef|Web\s*威胁防御|MoJie|Energy Server Service queencreek|Intel.*|Nahimic|WavesSysSvc|Realtek|DisplayLink)'
+  $benignSvcRx = '(?i)^(Steam Client Service|Microsoft Office Click-to-Run|ClickToRunSvc|vgc|Vanguard|Print Spooler|Spooler|GamingServices|GamingServicesNet|Xbox|EpicOnlineServices|BattlEye|EasyAntiCheat|EA Background Service|EABackgroundService|Ubisoft|Razer|Corsair|iCUE|LGHUB|Logi|Armoury|Asus|MSI|NZXT|GoogleUpdater|gupdate|MicrosoftEdge|OneDrive|Adobe|Bonjour|Tailscale|ZeroTier|NordVPN|Mullvad|ProtonVPN|Cloudflare|Web Threat Defense|webthreatdef|Web\s*威胁防御|MoJie|Energy Server Service queencreek|Intel.*|Nahimic|WavesSysSvc|Realtek|DisplayLink)'
   $crashedAll = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Service Control Manager'; Id = 7031, 7034; StartTime = $svcSince } -ErrorAction SilentlyContinue)
   $crashed = @($crashedAll | Where-Object { ([string]$_.Properties[0].Value) -notmatch $benignSvcRx })
   if ($crashed.Count) {
@@ -1388,8 +1395,13 @@ public static class PswVkProbe {
         $drv.Add($rec); continue
       }
       if (((Get-Date) - $dStart).TotalSeconds -gt 45) { $rec.result = 'skipped: time limit'; Chk 0 "Drive $dl" "$desc - not tested, the drive check reached its time limit."; $drv.Add($rec); continue }
-      if ($v.Size -lt 1GB -and $dl -ne 'C:') { $rec.result = 'skipped: helper partition (< 1 GB)'; Chk 0 "Drive $dl" "$desc - tiny helper/boot partition, write test skipped."; $drv.Add($rec); continue }
-      if ($v.SizeRemaining -lt 1GB) { $rec.result = 'skipped: less than 1 GB free'; Chk 1 "Drive $dl" "$desc - not tested, less than 1 GB free."; $drv.Add($rec); continue }
+      if ($v.Size -lt 4GB -and $dl -ne 'C:') { $rec.result = 'skipped: helper partition (< 4 GB)'; Chk 0 "Drive $dl" "$desc - small helper/boot partition, write test skipped."; $drv.Add($rec); continue }
+      if ($v.SizeRemaining -lt 1GB) {
+        $rec.result = 'skipped: less than 1 GB free'
+        if ($dl -ne 'C:') { Chk 0 "Drive $dl" "$desc - not tested (less than 1 GB free on secondary drive)." }
+        else { Chk 1 "Drive $dl" "$desc - not tested, less than 1 GB free." }
+        $drv.Add($rec); continue
+      }
       $isNvme = ($bus -eq 'NVMe')
       $blkMB = if ($isNvme -and $v.SizeRemaining -ge 1280MB) { 32 } else { 16 }
       $alignBytes = [int64]($blkMB * 1MB)
@@ -2183,6 +2195,13 @@ public static class PswSvcDir {
       if (-not $script:ThermalInfo.preset -and (Test-Path -LiteralPath $ppTxt)) {
         $script:ThermalInfo.preset = ([IO.File]::ReadAllText($ppTxt, [Text.Encoding]::UTF8)).Trim()
       }
+      if (-not $script:ThermalInfo.preset) {
+        $fpVal = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters' -Name FanPreset -ErrorAction SilentlyContinue).FanPreset
+        if ($null -ne $fpVal) {
+          $script:ThermalInfo.preset = @{ 0 = 'Silent'; 1 = 'Balanced'; 2 = 'Performance'; 3 = 'Custom' }[[int]$fpVal]
+          if (-not $script:ThermalInfo.preset) { $script:ThermalInfo.preset = "Preset $fpVal" }
+        }
+      }
       $tmJsonl = 'C:\ps5-work\thermal-manager.jsonl'
       if (Test-Path -LiteralPath $tmJsonl) {
         $fsT = [IO.File]::Open($tmJsonl, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
@@ -2262,7 +2281,7 @@ public static class PswSvcDir {
 Step 'security-and-game-logs' {
   $secDir = Join-Path $Work 'security'; New-Item -ItemType Directory -Force $secDir | Out-Null
   $sbLines = New-Object System.Collections.Generic.List[string]
-  $sbLines.Add("=== PSWloader v1.4.13 Security, TPM 2.0, Secure Boot & Signed Drivers ===")
+  $sbLines.Add("=== PSWloader v1.4.14 Security, TPM 2.0, Secure Boot & Signed Drivers ===")
   $sbLines.Add("Generated: $((Get-Date).ToString('s')) (UTC: $((Get-Date).ToUniversalTime().ToString('u')))")
   try {
     $cvSec = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue
@@ -2522,7 +2541,16 @@ if (-not $isTempDiag) {
   Write-Host 'Send this file with your support request.'
   Prog 100 'Done'; if ($ProgressFile) { try { Add-Content -LiteralPath $ProgressFile -Value "ZIP`t$Zip" -Encoding UTF8 } catch { } }
 }
-if ($zipEntries -ge 3 -and $hasSummaryOrChecks -and -not $NoDiagUpload -and ($OneTimeDiag -or $DiagTrigger -eq 'remote_pull' -or -not $script:RestartPending)) {
+$skipPreRebootAutoDiag = $false
+if ($script:RestartPending) {
+  $skipPreRebootAutoDiag = $true
+  try {
+    foreach ($ep in @(Get-PswEspVolumeRoots)) {
+      if (Test-Path -LiteralPath "$ep\PSWloader\installing.flag") { $skipPreRebootAutoDiag = $true; break }
+    }
+  } catch { }
+}
+if ($zipEntries -ge 3 -and $hasSummaryOrChecks -and -not $NoDiagUpload -and ($OneTimeDiag -or $DiagTrigger -eq 'remote_pull' -or -not $skipPreRebootAutoDiag)) {
   $upCandidates = @(
     (Join-Path $PSScriptRoot 'PSWDiagUpload.ps1'),
     "$env:ProgramFiles\PSWloader\PSWDiagUpload.ps1",

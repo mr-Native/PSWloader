@@ -2423,6 +2423,8 @@ function Fix-OtherDevices {
     $_.Service -notin @('bc250kmd', 'ps5pwr', 'ps5gbe', 'ps5wifi', 'mtkwlex', 'mtkwecx', 'ps5btx') -and
     -not ($hasOtherActiveBt -and $_.ConfigManagerErrorCode -eq 22 -and $_.PNPDeviceID -like 'PS5BT\BTHX*') -and
     -not ($_.ConfigManagerErrorCode -eq 22 -and $_.Name -match $virtDispRx) -and
+    -not ($_.ConfigManagerErrorCode -eq 22 -and -not $_.Service -and $_.PNPDeviceID -match '^PCI\\VEN_(104D|1022)&') -and
+    -not ($_.ConfigManagerErrorCode -eq 22 -and $_.PNPDeviceID -match '^ROOT\\(KDNIC|COMPOSITEBUS)\\') -and
     -not ($_.PNPDeviceID -match '^PCI\\VEN_1022&DEV_13E[CF]' -and $_.ConfigManagerErrorCode -eq 12) -and
     -not ($fixRestartPending -and $_.PNPDeviceID -like 'PCI\VEN_1002&DEV_13EA*') -and
     -not ($_.PNPDeviceID -like 'SWD\SYNTHETICGAMEPADENUM\*')
@@ -2445,6 +2447,8 @@ function Fix-OtherDevices {
     $_.Service -notin @('bc250kmd', 'ps5pwr', 'ps5gbe', 'ps5wifi', 'mtkwlex', 'mtkwecx', 'ps5btx') -and
     -not ($hasOtherActiveBt -and $_.ConfigManagerErrorCode -eq 22 -and $_.PNPDeviceID -like 'PS5BT\BTHX*') -and
     -not ($_.ConfigManagerErrorCode -eq 22 -and $_.Name -match $virtDispRx) -and
+    -not ($_.ConfigManagerErrorCode -eq 22 -and -not $_.Service -and $_.PNPDeviceID -match '^PCI\\VEN_(104D|1022)&') -and
+    -not ($_.ConfigManagerErrorCode -eq 22 -and $_.PNPDeviceID -match '^ROOT\\(KDNIC|COMPOSITEBUS)\\') -and
     -not ($_.PNPDeviceID -match '^PCI\\VEN_1022&DEV_13E[CF]' -and $_.ConfigManagerErrorCode -eq 12) -and
     -not ($fixRestartPending -and $_.PNPDeviceID -like 'PCI\VEN_1002&DEV_13EA*') -and
     -not ($_.PNPDeviceID -like 'SWD\SYNTHETICGAMEPADENUM\*')

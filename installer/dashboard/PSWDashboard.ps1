@@ -1474,6 +1474,17 @@ $xaml = @"
                   <TextBlock Text="When on, games can change the controller light to their own colour. When off, your colour above stays active." FontSize="11.5" Foreground="#8E8E8E" TextWrapping="Wrap" Margin="0,2,0,0"/>
                 </StackPanel>
               </DockPanel>
+              <Border Background="{DynamicResource DivBrush}" Height="1" Margin="0,14,0,12"/>
+              <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
+                  <TextBlock x:Name="CtrlBtEnhancedState" Text="Standard (0x01)" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="12" Foreground="#4EC97A" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                  <CheckBox x:Name="CtrlBtEnhancedToggle" Style="{DynamicResource Switch}" IsChecked="False" VerticalAlignment="Center"/>
+                </StackPanel>
+                <StackPanel VerticalAlignment="Center">
+                  <TextBlock Text="Bluetooth Enhanced Mode (RGB, Touchpad &amp; Battery)" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="12.5" Foreground="#F3F3F3"/>
+                  <TextBlock x:Name="CtrlBtEnhancedHint" Text="Switches Bluetooth DualSense to Sony extended mode (0x31) for RGB lightbar, touchpad &amp; battery. Keep OFF for maximum game, DirectInput &amp; joy.cpl compatibility (USB always supports all features)." FontSize="11.5" Foreground="#8E8E8E" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                </StackPanel>
+              </DockPanel>
             </StackPanel>
           </Border>
           <Border Style="{DynamicResource Card}" Padding="16,14" Margin="0,0,0,12">
@@ -1509,7 +1520,7 @@ $xaml = @"
                     <TextBlock Text="L1 / R1  -  Browser Back / Forward" FontSize="12" Foreground="#B8C0CE" Margin="0,2"/>
                     <TextBlock Text="Options / Create  -  Enter / Alt+Tab" FontSize="12" Foreground="#B8C0CE" Margin="0,2"/>
                     <TextBlock Text="PS (tap) / Mute  -  Start Menu / Audio Mute" FontSize="12" Foreground="#B8C0CE" Margin="0,2"/>
-                    <TextBlock Text="PS + Options  -  Toggle Desktop mode" FontSize="12" Foreground="#9A9A9A" Margin="0,2"/>
+                    <TextBlock Text="PS + Options  -  Toggle Desktop mode" FontSize="12" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" Foreground="#D8DCE2" Margin="0,2"/>
                   </StackPanel>
                 </UniformGrid>
               </Border>
@@ -1758,7 +1769,7 @@ $root = [Windows.Markup.XamlReader]::Parse($xaml)
 $u = @{}; foreach ($n in 'RootGrid','SideCol','SideBorder','SideDock','SideBrandStack','SideLogoMark','SideLogoPath','SideLogoAccent','SideVerPill','SideVerPillTxt','SideFooterCard','SideBtnGrid','SideSupportLbl','SideStatusStack','NavGrpSys','NavGrpHw','NavGrpPref','ContentShell','PagesHost','OverviewStatusPill','OverviewTelBar','OverviewTelCap','ToolsAppCap','ToolsDiagCap','ToolClassicDesign','LoadCard',
                       'ModalOverlay','ModalHost','LedMixIcon','LedMixRing','LedPurple','LedName','LedMix','LedMixPop','LedSphere','LedKnob','LedMixB','LedMixW','LedMixA','LedIce','LedPct','LedSlider','LedBlue','LedWhite','LedAmber','LoadOverlay','LoadBar','LoadPct','LoadStep','SideSupport','SideDiscord','PageSupport','SupportQr','SupportOpen','SupportDiscord','SideDot','SideState','SideVersion','NavOverview','NavPower','NavGraphics','NavController','NavHealth','NavTools','NavHelp','NavUpdates','PageOverview','PagePower','PageGraphics','PageController','PageHealth','PageTools','PageHelp','PageUpdates',
                       'OneTimeRowWrap','DiagSendNowBtn','OneTimeSendBtn','OneTimeProgPanel','OneTimeProgTrack','OneTimeProgBar','OneTimeProgPct','OneTimeProgText','OneTimeBanner','OneTimeBannerDot','OneTimeBannerHead','OneTimeBannerText','ManualSupportBox','ManualZipBtn','DiagIdBoxWrap','DiagNotSentHint','SupportGitHubBtn','SupportDiscordBtn',
-                      'CtrlScroll','CtrlDisconnectBtn','CtrlStatusDot','CtrlStatusText','CtrlFactDot','CtrlFactState','CtrlFactConn','CtrlFactBat','CtrlFactBolt','CtrlFactChg','CtrlBatFillCol','CtrlBatRestCol','CtrlBatBar','CtrlModeDefault','CtrlModeStatic','CtrlModeFlow','CtrlModeHint','CtrlWheel','CtrlWheelCanvas','CtrlWheelKnob','CtrlPreviewDot','CtrlHexText','CtrlSwIce','CtrlSwBlue','CtrlSwCyan','CtrlSwGreen','CtrlSwGold','CtrlSwRed','CtrlSwPurple','CtrlSwWhite','CtrlBrightPct','CtrlBrightSlider','CtrlSpeedRow','CtrlSpeedPct','CtrlSpeedSlider','CtrlSpeedHint','CtrlGameLedState','CtrlGameLedToggle','CtrlDesktopState','CtrlDesktopToggle','CtrlSensPct','CtrlSensSlider',
+                      'CtrlScroll','CtrlDisconnectBtn','CtrlStatusDot','CtrlStatusText','CtrlFactDot','CtrlFactState','CtrlFactConn','CtrlFactBat','CtrlFactBolt','CtrlFactChg','CtrlBatFillCol','CtrlBatRestCol','CtrlBatBar','CtrlModeDefault','CtrlModeStatic','CtrlModeFlow','CtrlModeHint','CtrlWheel','CtrlWheelCanvas','CtrlWheelKnob','CtrlPreviewDot','CtrlHexText','CtrlSwIce','CtrlSwBlue','CtrlSwCyan','CtrlSwGreen','CtrlSwGold','CtrlSwRed','CtrlSwPurple','CtrlSwWhite','CtrlBrightPct','CtrlBrightSlider','CtrlSpeedRow','CtrlSpeedPct','CtrlSpeedSlider','CtrlSpeedHint','CtrlGameLedState','CtrlGameLedToggle','CtrlBtEnhancedState','CtrlBtEnhancedToggle','CtrlBtEnhancedHint','CtrlDesktopState','CtrlDesktopToggle','CtrlSensPct','CtrlSensSlider',
                       'GfxScroll','GfxGpuTitle','GfxProBadge','GfxProDot','GfxProBadgeText','GfxProSub','GfxSumLine','GfxFsrDesc','GfxAdvToggle','GfxAdvArrow','GfxAdvBody','GfxViolaDiag','GfxHangLine','GfxFeatLine','PswOverlayToggle','PswOverlayStatus','GfxFps','GfxVsync','GfxAf','GfxLatency','GfxVkRoute','GfxFsr4','GfxApply','GfxReset','GfxGameStatus','GfxTdr','GfxHwPtr','GfxDwmDxvk','GfxComputeRow','GfxCompute','GfxGdiRow','GfxGdi','GfxDrvApply','GfxDrvRestart','GfxDrvStatus','GfxCacheD3d12Text','GfxCacheD3d12Clear','GfxCacheD3d11Text','GfxCacheD3d11Clear','GfxCacheMesaText','GfxCacheMesaClear','GfxCacheRefresh','GfxCacheClearAll','GfxCacheStatus',
                       'Facts','StatusBanner','StatusDot','StatusHead','StatusText','OverviewScanBtn','OverviewScanProg','OverviewScanDots','OverviewScanCount','GlobalSpanBar','GlobalSpanStack','Tiles','Specs','Disks','DiskScroll','DiskLive',
                       'FanLiveReadout','FanHint','FanProfileBar','FanProfList','FanProfAdd','FanProfRename','FanProfDelete','FanFooter','PwrEff','PwrEffDesc','PwrOc','PwrOcDesc','CuLine','CuRow','CuUnlock','CuNote','ProGpuLine','ProGpuRow','ProGpuDot','ProGpuText','PageCu','CuHead','CuIntro','CuRisk','CuFoot','CuRestart','CuCancel','VramActive','VramVal','VramSplit','VramMinus','VramPlus','VramSlider','VramDot','VramZoneText','VramFoot','VramApply','VramRestart','FanDefault','FanCustom','FanCanvas','FanApply','FanReset','PwrStatus',
@@ -5557,6 +5568,8 @@ $script:CtrlRgb = 0x32C3FF  # 0xRRGGBB
 $script:CtrlBright = 100
 $script:CtrlSpeed = 40
 $script:CtrlAllowGameLed = $false
+$script:CtrlBtEnhanced = $false
+$script:CtrlBtEnhancedWarn = $false
 $script:CtrlDesktop = $true
 $script:CtrlSens = 100
 $script:CtrlLoading = $false
@@ -5638,6 +5651,7 @@ function Save-ControllerConfig {
         Set-ItemProperty -Path $rp -Name 'DesktopControl' -Value $(if ($script:CtrlDesktop) { 1 } else { 0 }) -Type DWord -Force -ErrorAction Stop
         Set-ItemProperty -Path $rp -Name 'CursorSpeed'    -Value ([int]$script:CtrlSens) -Type DWord -Force -ErrorAction Stop
         Set-ItemProperty -Path $rp -Name 'AllowGameLed'   -Value $(if ($script:CtrlAllowGameLed) { 1 } else { 0 }) -Type DWord -Force -ErrorAction Stop
+        Set-ItemProperty -Path $rp -Name 'BtEnhancedMode' -Value $(if ($script:CtrlBtEnhanced) { 1 } else { 0 }) -Type DWord -Force -ErrorAction Stop
       } catch { }
     }
     if (Test-Path -LiteralPath $script:CtrlDsLedPath) {
@@ -5711,6 +5725,7 @@ function Load-ControllerUi {
     $vDesk   = if ($pCu -and $null -ne $pCu.DesktopControl) { $pCu.DesktopControl } elseif ($pLm -and $null -ne $pLm.DesktopControl) { $pLm.DesktopControl } else { $null }
     $vSens   = if ($pCu -and $null -ne $pCu.CursorSpeed)    { $pCu.CursorSpeed }    elseif ($pLm -and $null -ne $pLm.CursorSpeed)    { $pLm.CursorSpeed }    else { $null }
     $vAllow  = if ($pCu -and $null -ne $pCu.AllowGameLed)   { $pCu.AllowGameLed }   elseif ($pLm -and $null -ne $pLm.AllowGameLed)   { $pLm.AllowGameLed }   else { $null }
+    $vBtEnh  = if ($pCu -and $null -ne $pCu.BtEnhancedMode) { $pCu.BtEnhancedMode } elseif ($pLm -and $null -ne $pLm.BtEnhancedMode) { $pLm.BtEnhancedMode } else { $null }
     if ($null -ne $vMode)   { $script:CtrlMode    = [Math]::Max(0, [Math]::Min(2, [int]$vMode)) }
     if ($null -ne $vRgb)    { $script:CtrlRgb     = ([int]$vRgb) -band 0xFFFFFF }
     if ($null -ne $vBright) { $script:CtrlBright  = [Math]::Max(0, [Math]::Min(100, [int]$vBright)) }
@@ -5718,12 +5733,14 @@ function Load-ControllerUi {
     if ($null -ne $vDesk)   { $script:CtrlDesktop = ([int]$vDesk -ne 0) }
     if ($null -ne $vSens)   { $script:CtrlSens    = [Math]::Max(20, [Math]::Min(200, [int]$vSens)) }
     if ($null -ne $vAllow)  { $script:CtrlAllowGameLed = ([int]$vAllow -ne 0) }
+    if ($null -ne $vBtEnh)  { $script:CtrlBtEnhanced   = ([int]$vBtEnh -ne 0) }
   } catch { }
   if ($u.CtrlBrightSlider) { $u.CtrlBrightSlider.Value = $script:CtrlBright }
   if ($u.CtrlSpeedSlider)  { $u.CtrlSpeedSlider.Value  = $script:CtrlSpeed }
   if ($u.CtrlSensSlider)   { $u.CtrlSensSlider.Value   = $script:CtrlSens }
-if ($u.CtrlGameLedToggle) { $u.CtrlGameLedToggle.IsChecked = $script:CtrlAllowGameLed }
-  if ($u.CtrlDesktopToggle) { $u.CtrlDesktopToggle.IsChecked = $script:CtrlDesktop }
+  if ($u.CtrlGameLedToggle)    { $u.CtrlGameLedToggle.IsChecked = $script:CtrlAllowGameLed }
+  if ($u.CtrlBtEnhancedToggle) { $u.CtrlBtEnhancedToggle.IsChecked = $script:CtrlBtEnhanced }
+  if ($u.CtrlDesktopToggle)    { $u.CtrlDesktopToggle.IsChecked = $script:CtrlDesktop }
   $script:CtrlLoading = $false
   Update-ControllerUi
 }
@@ -5796,6 +5813,18 @@ function Update-ControllerLive {
           $u.CtrlGameLedState.Foreground = Br '#4EC97A'
         }
       }
+      if ($u.CtrlBtEnhancedState) {
+        if ($script:CtrlBtEnhanced) {
+          $u.CtrlBtEnhancedState.Text = L 'Enhanced (0x31)'
+          $u.CtrlBtEnhancedState.Foreground = Br '#66B0FF'
+        } elseif ($script:CtrlBtEnhancedWarn -and $tr -match 'Bluetooth') {
+          $u.CtrlBtEnhancedState.Text = L 'Reconnect controller once to return to standard mode'
+          $u.CtrlBtEnhancedState.Foreground = Br '#E8A33D'
+        } else {
+          $u.CtrlBtEnhancedState.Text = L 'Standard (0x01)'
+          $u.CtrlBtEnhancedState.Foreground = Br '#4EC97A'
+        }
+      }
       if ([int]$st.GameModeActive -ne 0) {
         $gm = if ($st.ActiveGameExe) { [string]$st.ActiveGameExe } else { 'Game' }
         $u.CtrlDesktopState.Text = "{0} ({1})" -f (L 'Game Mode'), $gm
@@ -5829,6 +5858,11 @@ function Update-ControllerLive {
       if ($u.CtrlGameLedState) {
         $u.CtrlGameLedState.Text = if ($script:CtrlAllowGameLed) { L 'Allowed' } else { L 'Fixed' }
         $u.CtrlGameLedState.Foreground = Br $(if ($script:CtrlAllowGameLed) { '#4EC97A' } else { '#8E8E8E' })
+      }
+      $script:CtrlBtEnhancedWarn = $false
+      if ($u.CtrlBtEnhancedState) {
+        $u.CtrlBtEnhancedState.Text = if ($script:CtrlBtEnhanced) { L 'Enhanced (0x31)' } else { L 'Standard (0x01)' }
+        $u.CtrlBtEnhancedState.Foreground = Br $(if ($script:CtrlBtEnhanced) { '#66B0FF' } else { '#4EC97A' })
       }
     }
   } catch { }
@@ -5925,6 +5959,16 @@ if ($u.CtrlGameLedToggle) {
   $u.CtrlGameLedToggle.Add_Click({
     if ($script:CtrlLoading) { return }
     $script:CtrlAllowGameLed = [bool]$u.CtrlGameLedToggle.IsChecked
+    Save-ControllerConfig
+    Update-ControllerLive
+  })
+}
+if ($u.CtrlBtEnhancedToggle) {
+  $u.CtrlBtEnhancedToggle.Add_Click({
+    if ($script:CtrlLoading) { return }
+    $wasOn = $script:CtrlBtEnhanced
+    $script:CtrlBtEnhanced = [bool]$u.CtrlBtEnhancedToggle.IsChecked
+    $script:CtrlBtEnhancedWarn = ($wasOn -and -not $script:CtrlBtEnhanced)
     Save-ControllerConfig
     Update-ControllerLive
   })

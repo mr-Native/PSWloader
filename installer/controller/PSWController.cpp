@@ -140,6 +140,7 @@ struct ControllerConfig {
   uint32_t desktopControl = 1;          // 0/1
   uint32_t cursorSpeed    = 100;        // 20..200 %
   uint32_t allowGameLed   = 0;          // 0=PSWloader overrides (default), 1=Let game control LED
+  uint32_t btEnhancedMode = 0;          // 0=Standard BT HID (0x01, max game/joy.cpl compat), 1=Sony extended (0x31, RGB/touchpad/battery)
 
   // Console LED state (HKLM\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters\Led)
   uint32_t consoleColor      = 3;       // 0=blue, 1=white, 2=amber, 3=ice (default), 4=mix
@@ -273,7 +274,8 @@ void WriteStatusToRegistry(bool connected, uint32_t count, const wchar_t* transp
                            uint32_t batteryPct, bool charging, bool gameMode,
                            const std::wstring& gameExe, uint32_t currentRgb, bool manualEnabled,
                            const std::wstring& yieldedTo, bool gameOwnsLed = false,
-                           uint32_t gameLedRgb = 0, bool batteryKnown = false) {
+                           uint32_t gameLedRgb = 0, bool batteryKnown = false,
+                           bool btStandardMode = false) {
   HKEY hk = nullptr;
   if (RegCreateKeyExW(HKEY_CURRENT_USER, REG_CTRL_STATUS, 0, nullptr,
                       REG_OPTION_VOLATILE, KEY_SET_VALUE, nullptr, &hk, nullptr) != ERROR_SUCCESS) {
@@ -300,6 +302,7 @@ void WriteStatusToRegistry(bool connected, uint32_t count, const wchar_t* transp
   setDw(L"GameLedRgb", gameLedRgb & 0xFFFFFFu);
   setDw(L"DesktopActive", (manualEnabled && !gameMode && yieldedTo.empty()) ? 1u : 0u);
   setDw(L"ManualDesktopPaused", (!manualEnabled && yieldedTo.empty()) ? 1u : 0u);
+  setDw(L"BtStandardMode", btStandardMode ? 1u : 0u);
   setDw(L"Pid", GetCurrentProcessId());
   RegCloseKey(hk);
 }
@@ -421,6 +424,8 @@ ControllerConfig LoadConfig() {
   c.cursorSpeed = std::clamp<uint32_t>(c.cursorSpeed, 20u, 200u);
   readCtrl(L"AllowGameLed", c.allowGameLed);
   c.allowGameLed = c.allowGameLed ? 1u : 0u;
+  readCtrl(L"BtEnhancedMode", c.btEnhancedMode);
+  c.btEnhancedMode = c.btEnhancedMode ? 1u : 0u;
 
   ReadRegDword(HKEY_LOCAL_MACHINE, REG_CONSOLE_LED, L"Color", c.consoleColor);
   if (c.consoleColor > 4u) c.consoleColor = 3u;
@@ -455,7 +460,46 @@ void GetProcessExeInfo(DWORD pid, std::wstring& outBase, std::wstring& outFullPa
     CloseHandle(h);
     if (!outBase.empty()) return;
   }
-  // Fallback for elevated/anti-cheat processes when OpenProcess fails from Medium-IL
+  // Primary Medium-IL fallback for elevated/Admin/anti-cheat processes:
+  // NtQuerySystemInformation(SystemProcessIdInformation = 88) returns full NT image path without OpenProcess.
+  struct PswUnicodeString {
+    USHORT Length;
+    USHORT MaximumLength;
+    PWSTR  Buffer;
+  };
+  struct PswSystemProcessIdInfo {
+    HANDLE           ProcessId;
+    PswUnicodeString ImageName;
+  };
+  using FnNtQuerySysInfo = LONG (WINAPI*)(ULONG, PVOID, ULONG, PULONG);
+  static FnNtQuerySysInfo pNtQuery = nullptr;
+  static bool ntResolved = false;
+  if (!ntResolved) {
+    ntResolved = true;
+    HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+    if (nt) {
+      pNtQuery = reinterpret_cast<FnNtQuerySysInfo>(reinterpret_cast<void*>(GetProcAddress(nt, "NtQuerySystemInformation")));
+    }
+  }
+  if (pNtQuery) {
+    wchar_t ntBuf[512] = {};
+    PswSystemProcessIdInfo info{};
+    info.ProcessId = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(pid));
+    info.ImageName.Length = 0;
+    info.ImageName.MaximumLength = sizeof(ntBuf);
+    info.ImageName.Buffer = ntBuf;
+    ULONG retLen = 0;
+    if (pNtQuery(88u, &info, sizeof(info), &retLen) == 0 && info.ImageName.Buffer && info.ImageName.Length > 0) {
+      size_t chars = info.ImageName.Length / sizeof(wchar_t);
+      if (chars < 512) {
+        outFullPath.assign(info.ImageName.Buffer, chars);
+        size_t pos = outFullPath.rfind(L'\\');
+        outBase = (pos != std::wstring::npos) ? outFullPath.substr(pos + 1) : outFullPath;
+        if (!outBase.empty()) return;
+      }
+    }
+  }
+  // Secondary fallback when NtQuerySystemInformation is unavailable
   HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
   if (snap != INVALID_HANDLE_VALUE) {
     PROCESSENTRY32W pe{};
@@ -480,8 +524,15 @@ bool IsGameInstallPath(const std::wstring& fullPathLower) {
     L"\\gog galaxy\\games\\",
     L"\\xboxgames\\",
     L"\\ea games\\",
+    L"\\origin games\\",
     L"\\ubisoft game launcher\\games\\",
-    L"\\riot games\\"
+    L"\\riot games\\",
+    L"\\battle.net\\",
+    L"\\rockstar games\\",
+    L"\\games\\",
+    L"\\lunar client\\",
+    L"\\minecraft",
+    L"\\prism launcher\\"
   };
   for (const auto* d : kGameDirs) {
     if (fullPathLower.find(d) != std::wstring::npos) return true;
@@ -591,10 +642,11 @@ public:
 
     // Check exclusive fullscreen DirectX/Vulkan state regardless of privilege level
     QUERY_USER_NOTIFICATION_STATE quns = QUNS_ACCEPTS_NOTIFICATIONS;
-    bool isD3dExclusive = (SUCCEEDED(SHQueryUserNotificationState(&quns)) &&
-                           quns == QUNS_RUNNING_D3D_FULL_SCREEN);
+    bool qunsOk = SUCCEEDED(SHQueryUserNotificationState(&quns));
+    bool isD3dExclusive = (qunsOk && quns == QUNS_RUNNING_D3D_FULL_SCREEN);
+    bool isQunsBusy = (qunsOk && quns == QUNS_BUSY);
 
-    // Check fullscreen geometry of foreground window
+    // Check fullscreen / borderless-maximized geometry of foreground window
     bool isFullscreen = false;
     RECT wr{};
     if (GetWindowRect(fg, &wr)) {
@@ -606,9 +658,12 @@ public:
         int mh = mi.rcMonitor.bottom - mi.rcMonitor.top;
         int ww = wr.right - wr.left;
         int wh = wr.bottom - wr.top;
+        int workW = mi.rcWork.right - mi.rcWork.left;
+        int workH = mi.rcWork.bottom - mi.rcWork.top;
         LONG_PTR style = GetWindowLongPtrW(fg, GWL_STYLE);
         bool borderlessOrPopup = ((style & WS_CAPTION) != WS_CAPTION) || ((style & WS_POPUP) != 0);
-        if (ww >= mw - 8 && wh >= mh - 8 && borderlessOrPopup) {
+        if (borderlessOrPopup && ((ww >= mw - 8 && wh >= mh - 8) ||
+                                  (workW > 0 && workH > 0 && ww >= (workW * 98) / 100 && wh >= (workH * 98) / 100))) {
           isFullscreen = true;
         }
       }
@@ -629,7 +684,7 @@ public:
       return false;
     }
 
-    if (isD3dExclusive) {
+    if (isD3dExclusive || (isQunsBusy && isFullscreen)) {
       outExe = label;
       return true;
     }
@@ -639,21 +694,20 @@ public:
       return true;
     }
 
-    // Check well-known game engine window classes (catches windowed games even when Overlay is off)
+    // Check well-known game engine window classes (exact + case-insensitive substring tokens)
     wchar_t cls[96] = {};
     if (GetClassNameW(fg, cls, 96) > 0) {
-      static const wchar_t* const kGameClasses[] = {
-        L"SDL_app", L"Valve001", L"UnrealWindow", L"LaunchUnrealUWindowsClient",
-        L"UnityWndClass", L"grcWindow", L"GLFW30", L"LWJGL", L"RiotWindowClass",
-        L"CryENGINE", L"FoxEngine", L"EgoWindowClass", L"Source2",
-        L"Direct3DWindowClass", L"GameWindow", L"D3DWindow", L"DXWindow",
-        L"CreationEngine", L"RenderWindow", L"RenderWindowClass",
-        L"VkWindow", L"VulkanWindow",
-        L"Frostbite", L"REEngine", L"Godot_Engine", L"REDengine", L"MTFramework",
-        L"AnvilWindow", L"SnowdropWindow", L"idTech", L"D3D12Window"
+      std::wstring clsLow = ToLowerW(cls);
+      static const wchar_t* const kGameClassTokens[] = {
+        L"sdl_app", L"valve001", L"unreal", L"unity", L"grcwindow", L"glfw", L"lwjgl",
+        L"riotwindowclass", L"cryengine", L"foxengine", L"egowindowclass", L"source2",
+        L"direct3d", L"gamewindow", L"d3dwindow", L"dxwindow", L"d3d12window",
+        L"creationengine", L"renderwindow", L"vkwindow", L"vulkan",
+        L"frostbite", L"reengine", L"godot", L"redengine", L"mtframework",
+        L"anvil", L"snowdrop", L"idtech"
       };
-      for (const auto* gc : kGameClasses) {
-        if (_wcsicmp(cls, gc) == 0) {
+      for (const auto* tok : kGameClassTokens) {
+        if (clsLow.find(tok) != std::wstring::npos) {
           outExe = label;
           return true;
         }
@@ -934,15 +988,13 @@ public:
     prev_ = DualSenseState{};
   }
 
-  // Returns true if PS+Options manual toggle combo was triggered
-  bool Process(const DualSenseState& cur, ULONGLONG nowMs, uint32_t cursorSpeedPct, bool desktopActive) {
-    // Always detect PS + Options combo even when desktop mode is manually paused
-    bool comboNow = cur.ps && cur.options;
-    bool comboPrev = prev_.ps && prev_.options;
-    if (comboNow && !comboPrev) {
+  // Returns nothing; PS+Options toggle edge is handled exclusively in ControllerWorker
+  // so toggling never double-flips or races with ReleaseAll().
+  void Process(const DualSenseState& cur, ULONGLONG nowMs, uint32_t cursorSpeedPct, bool desktopActive, bool comboHeld) {
+    if (comboHeld) {
       comboTriggered_ = true;
       prev_ = cur;
-      return true;
+      return;
     }
     if (!cur.ps && !cur.options) {
       comboTriggered_ = false;
@@ -951,7 +1003,7 @@ public:
     if (!desktopActive) {
       if (leftHeld_ || rightHeld_ || middleHeld_ || altTabHeld_) ReleaseAll();
       prev_ = cur;
-      return false;
+      return;
     }
 
     double speedScale = std::clamp(double(cursorSpeedPct) / 100.0, 0.2, 2.0);
@@ -1141,7 +1193,6 @@ public:
     }
 
     prev_ = cur;
-    return false;
   }
 
 private:
@@ -1169,14 +1220,28 @@ private:
 // ---------------------------------------------------------------------------
 class DualSenseDevice {
 public:
-  DualSenseDevice(const std::wstring& path, HANDLE h, bool isBt, USHORT inLen, USHORT outLen, USHORT featLen)
-    : path_(path), handle_(h), isBt_(isBt), inLen_(inLen), outLen_(outLen), featLen_(featLen) {
+  DualSenseDevice(const std::wstring& path, HANDLE h, bool isBt, USHORT inLen, USHORT outLen, USHORT featLen, bool btEnhanced)
+    : path_(path), handle_(h), isBt_(isBt), inLen_(inLen), outLen_(outLen), featLen_(featLen), btEnhanced_(btEnhanced) {
     readEv_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     writeEv_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (isBt_) {
+    if (isBt_ && btEnhanced_) {
       ActivateBluetoothExtendedMode();
     }
   }
+
+  void SetBtEnhanced(bool enabled) {
+    if (!isBt_) return;
+    if (enabled && !btEnhanced_) {
+      btEnhanced_ = true;
+      initStage_ = 0;
+      hasSentColor_ = false;
+      ActivateBluetoothExtendedMode();
+    } else if (!enabled && btEnhanced_) {
+      btEnhanced_ = false;
+      hasSentColor_ = false;
+    }
+  }
+  bool AllowsLedWrites() const { return !isBt_ || btEnhanced_; }
 
   ~DualSenseDevice() {
     if (readPending_) {
@@ -1295,7 +1360,7 @@ public:
         if (ok) {
           if (ParseDualSenseInput(readBuf_.data(), got, isBt_, outState)) {
             gotAny = true;
-            if (isBt_ && readBuf_[0] == 0x01u && (nowMs - lastBtFeatureRetryMs_) > 1500ULL) {
+            if (isBt_ && btEnhanced_ && readBuf_[0] == 0x01u && (nowMs - lastBtFeatureRetryMs_) > 1500ULL) {
               lastBtFeatureRetryMs_ = nowMs;
               ActivateBluetoothExtendedMode();
             }
@@ -1315,7 +1380,7 @@ public:
           readPending_ = false;
           if (ParseDualSenseInput(readBuf_.data(), got, isBt_, outState)) {
             gotAny = true;
-            if (isBt_ && readBuf_[0] == 0x01u && (nowMs - lastBtFeatureRetryMs_) > 1500ULL) {
+            if (isBt_ && btEnhanced_ && readBuf_[0] == 0x01u && (nowMs - lastBtFeatureRetryMs_) > 1500ULL) {
               lastBtFeatureRetryMs_ = nowMs;
               ActivateBluetoothExtendedMode();
             }
@@ -1377,6 +1442,7 @@ private:
   ULONGLONG lastSentColorMs_ = 0;
   bool hasSentColor_ = false;
   bool prevToggleCombo_ = false;
+  bool btEnhanced_ = false;
   bool dead_ = false;
 };
 
@@ -1618,6 +1684,7 @@ void ControllerWorker(HANDLE stopEvent) {
   ULONGLONG lastGameLedPollMs = 0;
   ULONGLONG lastStatusWriteMs = 0;
   ULONGLONG flashUntilMs = 0;
+  ULONGLONG lastToggleMs = 0;
   bool gameModeActive = false;
   bool gameOwnsLed = false;
   uint32_t baselineGameLedCount = 0;
@@ -1701,6 +1768,10 @@ void ControllerWorker(HANDLE stopEvent) {
         gameLedRgb = 0;
         for (auto& d : devices) d->InvalidateColor();
       }
+      if (nc.btEnhancedMode != cfg.btEnhancedMode) {
+        for (auto& d : devices) d->SetBtEnhanced(nc.btEnhancedMode != 0u);
+        lastStatusWriteMs = 0;
+      }
       cfg = nc;
     }
 
@@ -1724,7 +1795,7 @@ void ControllerWorker(HANDLE stopEvent) {
                                  OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
           if (h != INVALID_HANDLE_VALUE) {
             devices.push_back(std::make_unique<DualSenseDevice>(
-              f.path, h, f.isBt, f.inLen, f.outLen, f.featLen));
+              f.path, h, f.isBt, f.inLen, f.outLen, f.featLen, cfg.btEnhancedMode != 0u));
           }
         }
       }
@@ -1789,8 +1860,18 @@ void ControllerWorker(HANDLE stopEvent) {
     }
 
     // 5. Sync kernel LED policy & detect game LED writes when "Let game decide" is enabled
-    dsLed.SyncPolicy(cfg.allowGameLed, !devices.empty(), now);
-    if (cfg.allowGameLed != 0u && gameModeActive && !devices.empty() && (now - lastGameLedPollMs >= 120ULL)) {
+    //    Skip kernel LED ownership when all connected devices are BT in Standard (0x01) mode.
+    bool anyLedDevice = false;
+    for (const auto& d : devices) {
+      if (!d->IsDead() && d->AllowsLedWrites()) { anyLedDevice = true; break; }
+    }
+    if (anyLedDevice) {
+      dsLed.SyncPolicy(cfg.allowGameLed, true, now);
+    } else {
+      dsLed.ReleaseOwner();
+      if (gameOwnsLed) { gameOwnsLed = false; gameLedRgb = 0; }
+    }
+    if (anyLedDevice && cfg.allowGameLed != 0u && gameModeActive && (now - lastGameLedPollMs >= 120ULL)) {
       lastGameLedPollMs = now;
       uint32_t cnt = 0, grgb = 0;
       if (dsLed.PollGameLed(cnt, grgb, now)) {
@@ -1802,15 +1883,13 @@ void ControllerWorker(HANDLE stopEvent) {
     }
 
     // 5b. Drive Lightbar RGB (throttled to ~28 Hz in RGB Flow so BT HID stays crisp & lag-free)
-    //     When allowGameLed == 0 (default), ps5btx v0.10.13 overwrites game BT LED packets in-flight
-    //     AND USB/legacy BT periodically re-asserts during games so Static/Default never stays stuck.
-    //     When allowGameLed == 1 and a game actually wrote a custom LED colour, pause all LED writes.
+    //     NEVER send 0x05/0x31 packets to Bluetooth DualSense in Standard (0x01) compatibility mode!
     ULONGLONG ledMinInterval = (cfg.ledMode == 2u) ? 35ULL : 45ULL;
     bool ledTickDue = (now - lastLedTickMs >= ledMinInterval);
-    if (!gameOwnsLed) {
+    if (anyLedDevice && !gameOwnsLed) {
       bool anySent = false;
       for (auto& d : devices) {
-        if (d->IsDead()) continue;
+        if (d->IsDead() || !d->AllowsLedWrites()) continue;
         if (!d->ReadyForLedUpdates()) {
           dsLed.SyncTargetRgb(currentTargetRgb.toDword(), now);
           d->InitLedIfNeeded(currentTargetRgb, now);
@@ -1841,22 +1920,22 @@ void ControllerWorker(HANDLE stopEvent) {
       DualSenseState st{};
       if (devices[i]->PollInput(st, now) && st.valid) {
         anyInput = true;
-        bool comboEdge = devices[i]->CheckToggleComboEdge(st.ps && st.options);
+        bool comboHeld = st.ps && st.options;
+        bool comboEdge = devices[i]->CheckToggleComboEdge(comboHeld);
         if (i == 0) {
           if (st.hasBattery) {
             lastBatPct = st.batteryPct;
             lastCharging = st.charging;
             hasValidBat = true;
           }
-          if (mapper.Process(st, now, cfg.cursorSpeed, desktopActive) || comboEdge) {
-            manualDesktopOverride = !manualDesktopOverride;
-            if (!manualDesktopOverride) mapper.ReleaseAll();
-            flashUntilMs = now + 440ULL;
-          }
-        } else if (comboEdge) {
+          mapper.Process(st, now, cfg.cursorSpeed, desktopActive, comboHeld);
+        }
+        if (comboEdge && cfg.desktopControl != 0 && (now - lastToggleMs >= 450ULL)) {
+          lastToggleMs = now;
           manualDesktopOverride = !manualDesktopOverride;
           if (!manualDesktopOverride) mapper.ReleaseAll();
-          flashUntilMs = now + 440ULL;
+          if (anyLedDevice) flashUntilMs = now + 440ULL;
+          lastStatusWriteMs = 0;
         }
       }
     }
@@ -1866,12 +1945,13 @@ void ControllerWorker(HANDLE stopEvent) {
       lastStatusWriteMs = now;
       bool conn = !devices.empty();
       const wchar_t* tr = conn ? (devices[0]->IsBluetooth() ? L"Bluetooth" : L"USB") : L"";
+      bool btStd = conn && devices[0]->IsBluetooth() && (cfg.btEnhancedMode == 0u);
       WriteStatusToRegistry(conn, static_cast<uint32_t>(devices.size()), tr,
                             (conn && hasValidBat) ? lastBatPct : 0u, conn && hasValidBat && lastCharging,
                             gameModeActive, activeGameExe,
                             gameOwnsLed ? gameLedRgb : currentTargetRgb.toDword(),
                             (cfg.desktopControl != 0) && manualDesktopOverride, yieldedToApp,
-                            gameOwnsLed, gameLedRgb, conn && hasValidBat);
+                            gameOwnsLed, gameLedRgb, conn && hasValidBat, btStd);
     }
 
     // Sleep 6ms (~166Hz poll) when connected, 80ms when waiting for a controller (0% idle CPU!)

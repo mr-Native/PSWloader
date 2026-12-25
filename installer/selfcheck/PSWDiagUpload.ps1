@@ -859,7 +859,7 @@ function Collect-PswStaticHardwareCache {
   $edidObj = [ordered]@{
     active = $(if ($vc) { [ordered]@{ name = [string]$vc.Name; width = [int]$vc.CurrentHorizontalResolution; height = [int]$vc.CurrentVerticalResolution; refreshHz = [int]$vc.CurrentRefreshRate } } else { [ordered]@{} })
     enableHotplugModeSet = $(if ($kmdP -and $null -ne $kmdP.EnableHotplugModeSet) { [int]$kmdP.EnableHotplugModeSet } else { $null })
-    hotplugMode = $(if ($pwrP -and $null -ne $pwrP.HotplugMode) { [int]$pwrP.HotplugMode } else { $null })
+    hotplugMode = $(if ($pwrP) { if ($null -ne $pwrP.HotplugMode) { [int]$pwrP.HotplugMode } else { 4 } } else { $null })
     ps5EdidDescriptor = $(if ($kmdP -and $null -ne $kmdP.Ps5EdidDescriptor) { [int]$kmdP.Ps5EdidDescriptor } else { $null })
     monitors = @()
   }
@@ -912,16 +912,35 @@ function Collect-PswStaticHardwareCache {
   $mTxt = if ($monList.Count -gt 0) { "$($monList[0].manufacturer) $($monList[0].model)".Trim() } else { '' }
   $dispSum = ((@($actTxt, $mTxt) | Where-Object { $_ }) -join ' · ')
 
-  # Drivers summary
+  # Drivers summary (resolve live PE FileVersion from Services\<svc>\ImagePath for Salina in-place updates)
+  $getLiveDrvVer = {
+    param([string]$svcName, [string]$pnpVer)
+    try {
+      $imgRaw = [string](Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$svcName" -Name ImagePath -ErrorAction SilentlyContinue).ImagePath
+      if ($imgRaw) {
+        $liveSys = $imgRaw -replace '^\\\?\?\\', '' -replace '^\\SystemRoot', $env:SystemRoot
+        if ($liveSys -match '^System32\\') { $liveSys = Join-Path $env:SystemRoot $liveSys }
+        if (Test-Path -LiteralPath $liveSys) {
+          $fvi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($liveSys)
+          if ($fvi.FileMajorPart -gt 0 -or $fvi.FileMinorPart -gt 0 -or $fvi.FileBuildPart -gt 0) {
+            return ('{0}.{1}.{2}.{3}' -f $fvi.FileMajorPart, $fvi.FileMinorPart, $fvi.FileBuildPart, $fvi.FilePrivatePart)
+          }
+        }
+      }
+    } catch { }
+    return $pnpVer
+  }
   $drvObj = [ordered]@{}
   foreach ($svc in 'bc250kmd', 'ps5pwr', 'ps5gbe', 'ps5wifi', 'mtkwlex', 'mtkwecx', 'ps5btx', 'ps5nvmsi', 'ps5m2flt') {
     $e2 = Get-CimInstance Win32_PnPEntity -Filter "Service='$svc'" -ErrorAction SilentlyContinue | Select-Object -First 1
     $sd2 = Get-CimInstance Win32_SystemDriver -Filter "Name='$svc'" -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($e2) {
-      $ver2 = (Get-PnpDeviceProperty -InstanceId $e2.PNPDeviceID -KeyName DEVPKEY_Device_DriverVersion -ErrorAction SilentlyContinue).Data
-      $drvObj[$svc] = [ordered]@{ version = [string]$ver2; error = [int]$e2.ConfigManagerErrorCode; state = $(if ($sd2) { [string]$sd2.State } else { [string]$e2.Status }) }
+      $ver2 = [string](Get-PnpDeviceProperty -InstanceId $e2.PNPDeviceID -KeyName DEVPKEY_Device_DriverVersion -ErrorAction SilentlyContinue).Data
+      $verLive = & $getLiveDrvVer $svc $ver2
+      $drvObj[$svc] = [ordered]@{ version = $verLive; error = [int]$e2.ConfigManagerErrorCode; state = $(if ($sd2) { [string]$sd2.State } else { [string]$e2.Status }) }
     } elseif ($sd2) {
-      $drvObj[$svc] = [ordered]@{ version = ''; error = 0; state = [string]$sd2.State }
+      $verLive = & $getLiveDrvVer $svc ''
+      $drvObj[$svc] = [ordered]@{ version = $verLive; error = 0; state = [string]$sd2.State }
     }
   }
 
@@ -979,6 +998,7 @@ function Build-PswHeartbeatPayload([string]$DeviceId, $StaticCache, [int]$Interv
     foreach ($dc in @($chkJson.drives)) {
       $storageArr += [ordered]@{
         drive = [string]$dc.drive; model = [string]$dc.model; bus = [string]$dc.bus
+        sizeGB = $dc.sizeGB; freeGB = $dc.freeGB
         readMBs = $dc.readMBs; writeMBs = $dc.writeMBs; verified = [bool]$dc.verified
         result = [string]$dc.result; usbMode = $(if ([string]$dc.bus -eq 'USB') { $StaticCache.usbModeStr } else { '' })
       }
@@ -992,6 +1012,13 @@ function Build-PswHeartbeatPayload([string]$DeviceId, $StaticCache, [int]$Interv
     $ppTxt = Join-Path $DataDir 'power-profile.txt'
     if (-not $thObj.preset -and (Test-Path -LiteralPath $ppTxt)) {
       $thObj.preset = ([IO.File]::ReadAllText($ppTxt, [Text.Encoding]::UTF8)).Trim()
+    }
+    if (-not $thObj.preset) {
+      $fpVal = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters' -Name FanPreset -ErrorAction SilentlyContinue).FanPreset
+      if ($null -ne $fpVal) {
+        $thObj.preset = @{ 0 = 'Silent'; 1 = 'Balanced'; 2 = 'Performance'; 3 = 'Custom' }[[int]$fpVal]
+        if (-not $thObj.preset) { $thObj.preset = "Preset $fpVal" }
+      }
     }
     $tmJsonl = 'C:\ps5-work\thermal-manager.jsonl'
     if (Test-Path -LiteralPath $tmJsonl) {
@@ -1030,7 +1057,7 @@ function Build-PswHeartbeatPayload([string]$DeviceId, $StaticCache, [int]$Interv
     severity             = $sev
     reasons              = $reasons
     restartPending       = $(if ($chkJson) { [bool]$chkJson.restartPending } else { $false })
-    pswVersion           = $(if ($vj -and $vj.version) { [string]$vj.version } else { 'v1.4.13' })
+    pswVersion           = $(if ($vj -and $vj.version) { [string]$vj.version } else { 'v1.4.14' })
     firmware             = $StaticCache.firmware
     windows              = $StaticCache.windows
     language             = $StaticCache.language

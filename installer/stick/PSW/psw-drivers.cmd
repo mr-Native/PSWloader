@@ -34,7 +34,7 @@ rem manager API), certutil only if present.
 rem v1.2: the stick's disk number -> pswdisk ExcludeDisk, the stick stays a USB disk. v1.1: pswdisk + X:\PSWDRV.
 setlocal enabledelayedexpansion
 rem v2.5: the window shows who it is and what happens (it used to stay empty, so it was unclear whether it hung)
-set "PSWVER=v1.4.13"
+set "PSWVER=v1.4.14"
 rem v1.3 gate: refuse to start installer if running UEFI firmware is older than r6.0.0
 rem Firmware revision from BIOSVersion/SystemBiosVersion (Windows Setup itself runs without Secure Boot: Windows PE cannot use CKS)
 set "PSWSB="

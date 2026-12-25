@@ -1851,7 +1851,7 @@ $Comp.Dashboard = @{ Default = $true; Phase = 2
     if ((Test-Path -LiteralPath "$pf\PSWDiagUpload.ps1") -and $PSCmdlet.ShouldProcess("$pf\PSWDiagUpload.ps1", 'initialize diagnostics settings')) {
       try { & $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$pf\PSWDiagUpload.ps1" -InitIdOnly | Out-Null; Log '  diagnostics settings initialized' } catch { LogWarn "diagnostics init skipped: $($_.Exception.Message)" }
     }
-    if ($PSCmdlet.ShouldProcess('PSWloader Check', 'first check')) { Start-ScheduledTask -TaskName 'PSWloader Check' -ErrorAction SilentlyContinue }
+    if (-not $FromSetupComplete -and -not (Test-Path -LiteralPath 'C:\PSWSetup\Update\reboot-pending.txt') -and $PSCmdlet.ShouldProcess('PSWloader Check', 'first check')) { Start-ScheduledTask -TaskName 'PSWloader Check' -ErrorAction SilentlyContinue }
   }
 }
 $Comp.Bluetooth = @{ Default = $true; Phase = 2   # v0.6.0: ps5btx 0.7 - Salina xHCI 104D:9108 + IW620 Bluetooth as Bluetooth extensible transport (inbox BthMini)
