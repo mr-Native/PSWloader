@@ -148,7 +148,7 @@ try {
         $espPend = "$espVerDir\cks-pending"
         New-Item -ItemType Directory -Force $espVerDir | Out-Null
         Remove-Item -LiteralPath (Join-Path $espVerDir 'stage2-cks-try.flag') -Force -ErrorAction SilentlyContinue
-        Set-Content -LiteralPath (Join-Path $espVerDir 'version.txt') -Value 'v1.4.14' -Encoding ASCII -NoNewline
+        Set-Content -LiteralPath (Join-Path $espVerDir 'version.txt') -Value 'v1.4.15' -Encoding ASCII -NoNewline
         $cksLicVal = -1
         try {
           if (-not ('PswSpecNative.Slc' -as [type])) {

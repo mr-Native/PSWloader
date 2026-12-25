@@ -1191,6 +1191,29 @@ try {
     LogWarn "Could not turn off memory integrity: $_"
 }
 
+# 4d2b. v1.4.15: opt out of Windows Secure-Boot-Update runtime SetVariable writes (prevents 0x1E in OpenSSL ERR_set_mark on older ELFs + silences TPM-WMI #1801)
+try {
+    $sbKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot'
+    if (-not (Test-Path -LiteralPath $sbKey)) { New-Item -Path $sbKey -Force | Out-Null }
+    $sbChanged = $false
+    if ((Get-ItemProperty -LiteralPath $sbKey -Name AvailableUpdates -ErrorAction SilentlyContinue).AvailableUpdates -ne 0) {
+        Set-ItemProperty -LiteralPath $sbKey -Name AvailableUpdates -Value 0 -Type DWord -Force
+        $sbChanged = $true
+    }
+    if ((Get-ItemProperty -LiteralPath $sbKey -Name HighConfidenceOptOut -ErrorAction SilentlyContinue).HighConfidenceOptOut -ne 1) {
+        Set-ItemProperty -LiteralPath $sbKey -Name HighConfidenceOptOut -Value 1 -Type DWord -Force
+        $sbChanged = $true
+    }
+    try {
+        Disable-ScheduledTask -TaskPath '\Microsoft\Windows\PI\' -TaskName 'Secure-Boot-Update' -ErrorAction SilentlyContinue | Out-Null
+    } catch {
+        try { & schtasks.exe /Change /TN '\Microsoft\Windows\PI\Secure-Boot-Update' /Disable 2>$null | Out-Null } catch { }
+    }
+    if ($sbChanged) { LogOk "Disabled Windows Secure-Boot-Update runtime DB writes (AvailableUpdates=0, HighConfidenceOptOut=1)" }
+} catch {
+    LogWarn "Could not opt out of Windows Secure-Boot-Update: $_"
+}
+
 # 4d3. v1.2.2: HDMI audio MSI + MediaTek Wi-Fi PS5 Salina PCIe L0/no-ASPM settings (for existing installs)
 try {
     foreach ($hd in @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'PCI\VEN_1002&DEV_13EA*' })) {

@@ -16,7 +16,7 @@ if (-not (Get-Command L -ErrorAction SilentlyContinue)) { function L([string]$s)
 if (-not (Get-Command Translate-PswTree -ErrorAction SilentlyContinue)) { function Translate-PswTree($e) { } }
 if (-not (Get-Command Test-PswLangChosen -ErrorAction SilentlyContinue)) { function Test-PswLangChosen { $true } }
 if (-not (Get-Command Set-PswLangCode -ErrorAction SilentlyContinue)) { function Set-PswLangCode([string]$c) { } }
-$Version = 'v1.4.14'   # v1.10: fallback only - the installed version (version.json, written by the installer and the updater) wins
+$Version = 'v1.4.15'   # v1.10: fallback only - the installed version (version.json, written by the installer and the updater) wins
 try { $vjNow = Get-Content "$env:ProgramData\PSWloader\version.json" -Raw -ErrorAction Stop | ConvertFrom-Json; if ($vjNow.version) { $Version = [string]$vjNow.version } } catch { }
 $PreRelease = $Version -match '-'                   # v1.10: v1.3.1-beta and the like
 $Url = 'https://buymeacoffee.com/mrnative'

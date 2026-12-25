@@ -2,7 +2,7 @@
   "_meta": {
     "language": "简体中文",
     "code": "zh-CN",
-    "version": "v1.4.14"
+    "version": "v1.4.15"
   },
   "Overview": "概览",
   "Power & Fan": "电源与风扇",
@@ -1066,5 +1066,8 @@
   "Slow storage detected - this step can take longer, please wait.": "检测到存储速度较慢 — 此步骤可能需要更长时间，请耐心等待。",
   "This step is taking longer than usual - Cancel & Rollback is now unlocked.": "此步骤耗时超出预期 — 取消并回滚按钮已解锁。",
   "Press Esc to unlock Cancel & Rollback if needed.": "如有需要，可按 Esc 解锁取消并回滚按钮。",
-  "Optimizing system & browser GPU settings": "正在优化系统与浏览器 GPU 设置"
+  "Optimizing system & browser GPU settings": "正在优化系统与浏览器 GPU 设置",
+  "LTSC · Test Mode (no CKS)": "LTSC · 测试模式（无 CKS）",
+  "Windows LTSC runs in Test Mode without Secure Boot / CKS by design — all PS5 drivers are validly signed and active.": "Windows LTSC 默认在无安全启动 / CKS 的测试模式下运行 — 所有 PS5 驱动均已有效签名并正常工作。",
+  "Windows LTSC runs in Test Mode without CKS by design (no action needed).": "Windows LTSC 默认在无 CKS 的测试模式下运行（无需操作）。"
 }

@@ -544,6 +544,15 @@ $Comp.Boot = @{ Default = $true; Phase = 1   # v1.3 CKS: Secure Boot ON + testsi
     $dg = 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard'
     if (Set-RegValue Boot "$dg\Scenarios\HypervisorEnforcedCodeIntegrity" 'Enabled' 0 DWord) { $script:RebootNeeded = $true }
     if (Set-RegValue Boot $dg 'EnableVirtualizationBasedSecurity' 0 DWord) { $script:RebootNeeded = $true }
+    # v1.4.15: opt out of Windows Secure-Boot-Update runtime SetVariable writes (prevents 0x1E in OpenSSL ERR_set_mark on older ELFs + silences TPM-WMI #1801)
+    $sbKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot'
+    [void](Set-RegValue Boot $sbKey 'AvailableUpdates' 0 DWord)
+    [void](Set-RegValue Boot $sbKey 'HighConfidenceOptOut' 1 DWord)
+    try {
+      Disable-ScheduledTask -TaskPath '\Microsoft\Windows\PI\' -TaskName 'Secure-Boot-Update' -ErrorAction SilentlyContinue | Out-Null
+    } catch {
+      try { & schtasks.exe /Change /TN '\Microsoft\Windows\PI\Secure-Boot-Update' /Disable 2>$null | Out-Null } catch { }
+    }
     # v1.3 (#108): check Windows CustomKernelSigners license; if 0 (pre-April-2026 or Home), defer active ESP .cip so UEFI boots safely without 0xc0000428
     try {
       if (-not ('PswSetupNative.Slc' -as [type])) {

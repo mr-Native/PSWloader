@@ -1435,12 +1435,15 @@ function Fix-CksPolicy {
     }
   } catch { L "Fix-CksPolicy ESP lookup: $($_.Exception.Message)" }
 
+  $isLtsc = ($edId -match '^(IoT)?EnterpriseS') -or ($cv -and ([string]$cv.ProductName -match '\bLTS[CB]\b'))
   try {
     # 2) Windows cannot enforce CKS when CustomKernelSigners=0, Home edition, OR CustomKernelSignerLockedEnabled!=1 (upgraded/deferred pre-CKS install #113)
-    $cannotCks = ($cksLic -ne 1) -or ($edId -match '^Core') -or ($cksLock -ne 1)
+    $cannotCks = ($cksLic -ne 1) -or ($edId -match '^Core') -or ($cksLock -ne 1) -or ($isLtsc -and (-not $sbOn -and $tsOn))
     if ($cannotCks) {
       $why = if ($edId -match '^Core') {
         "Windows 11 Home ($edId, build $osBuild) does not support Custom Kernel Signers (CustomKernelSigners=$cksLic)"
+      } elseif ($isLtsc -and (-not $sbOn -and $tsOn)) {
+        "Windows LTSC ($edId build $osBuild) runs in Test Mode without CKS by design"
       } elseif ($cksLic -ne 1) {
         "Windows $edId build $osBuild reports CustomKernelSigners=$cksLic (Microsoft CKS requires the April 2026 update KB5083631 / 26100.8328+ or 26H2 26300+)"
       } else {
@@ -1844,7 +1847,7 @@ function Fix-PswMeta {
     } else {
       $biosV = [string](Get-CimInstance Win32_BIOS -ErrorAction SilentlyContinue).SMBIOSBIOSVersion
       $relGuess = if ($biosV -match 'PSWloader\s+(v[\d.\w-]+)') { $Matches[1] } else { 'v1.4' }
-      $fwGuess = if ($biosV -match '(r\d+\.\d+\.\d+)') { $Matches[1] } else { 'r6.2.59' }
+      $fwGuess = if ($biosV -match '(r\d+\.\d+\.\d+)') { $Matches[1] } else { 'r6.2.60' }
       ([ordered]@{ version = $relGuess; minFirmware = $fwGuess; amdAdrenalinVersion = '26.12.1'; updatedAt = (Get-Date).ToString('o') } | ConvertTo-Json) | Set-Content -LiteralPath "$Data\version.json" -Encoding UTF8
       $acts.Add("recreated version.json ($relGuess)")
     }
@@ -1976,6 +1979,22 @@ function Fix-BootCfg {
     $causes.Add('Windows Update driver overwrite protection was off')
     Set-NoWindowsUpdateDrivers
     $acts.Add('Windows Update driver overwrite protection enabled')
+  }
+  $sbKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot'
+  $sbAu = (Get-ItemProperty -LiteralPath $sbKey -Name AvailableUpdates -ErrorAction SilentlyContinue).AvailableUpdates
+  $sbOo = (Get-ItemProperty -LiteralPath $sbKey -Name HighConfidenceOptOut -ErrorAction SilentlyContinue).HighConfidenceOptOut
+  $sbTask = $null
+  try { $sbTask = Get-ScheduledTask -TaskPath '\Microsoft\Windows\PI\' -TaskName 'Secure-Boot-Update' -ErrorAction SilentlyContinue } catch { }
+  $sbTaskOn = ($sbTask -and [string]$sbTask.State -ne 'Disabled')
+  if ($sbAu -ne 0 -or $sbOo -ne 1 -or $sbTaskOn) {
+    $causes.Add('Windows Secure-Boot-Update runtime DB task was active')
+    if (-not (Test-Path -LiteralPath $sbKey)) { New-Item -Path $sbKey -Force | Out-Null }
+    Set-ItemProperty -LiteralPath $sbKey -Name AvailableUpdates -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
+    Set-ItemProperty -LiteralPath $sbKey -Name HighConfidenceOptOut -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
+    try { Disable-ScheduledTask -TaskPath '\Microsoft\Windows\PI\' -TaskName 'Secure-Boot-Update' -ErrorAction SilentlyContinue | Out-Null } catch {
+      try { & schtasks.exe /Change /TN '\Microsoft\Windows\PI\Secure-Boot-Update' /Disable 2>$null | Out-Null } catch { }
+    }
+    $acts.Add('opted out of Windows Secure-Boot-Update (AvailableUpdates=0, HighConfidenceOptOut=1, task disabled)')
   }
   if (-not $acts.Count) { return New-FixResult 'boot and power stability settings are already optimal' 'nothing needed' 'fixed' '' }
   New-FixResult ($causes -join '; ') ($acts -join '; ') 'fixed' ''

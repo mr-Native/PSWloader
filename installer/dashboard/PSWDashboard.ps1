@@ -1830,6 +1830,8 @@ Step 2 'Reading Windows'
 $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
 $os = Get-CimInstance Win32_OperatingSystem
 $i.Windows = ($os.Caption -replace 'Microsoft ', ''); $i.WinVer = "$($cv.DisplayVersion)"; $i.WinBuild = "$($cv.CurrentBuild).$($cv.UBR)"
+$i.EditionId = [string]$cv.EditionID
+$i.IsLtsc = ($i.EditionId -match '^(IoT)?EnterpriseS') -or ($i.Windows -match '\bLTS[CB]\b') -or ([string]$cv.ProductName -match '\bLTS[CB]\b')
 # v1.3: live UEFI Secure Boot, TPM 2.0, CKS 2026 & Test Signing status (works without Administrator rights)
 $sbOn = $false
 try { $sbOn = ((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\State' -Name UEFISecureBootEnabled -ErrorAction Stop).UEFISecureBootEnabled -eq 1) } catch {
@@ -1908,8 +1910,8 @@ $i.SecTpmDetail = if ($tpmObj -and $tpmObj.TpmReady) { "Active ($tpmSpec)" }
                   elseif ($tpmDev -and $tpmDev.ConfigManagerErrorCode -eq 0) { "Present (PS5 fTPM 2.0)" }
                   elseif ($tpmObj -and $tpmObj.TpmPresent) { "Present (not ready)" }
                   else { "Not present" }
-$i.SecCks = if ($cksOk) { "$cksName active" } elseif ($cksLicVal -eq 0 -and $tsOn) { "Compat mode (update Windows)" } elseif ($cksLicVal -eq 1 -and $cksLockVal -ne 1 -and $tsOn -and ($epPol -or ($secCache -and $secCache.EndpointSecurityEnforced))) { "Compat mode (Endpoint Policy)" } elseif ($cksLicVal -eq 1 -and $cksLockVal -ne 1 -and $tsOn) { "Compat mode (pre-CKS install)" } else { "$cksName (inactive)" }
-$i.SecCksDetail = $cksDetail
+$i.SecCks = if ($cksOk) { "$cksName active" } elseif ($i.IsLtsc -and -not $sbOn -and $tsOn) { "LTSC Test Mode (no CKS)" } elseif ($cksLicVal -eq 0 -and $tsOn) { "Compat mode (update Windows)" } elseif ($cksLicVal -eq 1 -and $cksLockVal -ne 1 -and $tsOn -and ($epPol -or ($secCache -and $secCache.EndpointSecurityEnforced))) { "Compat mode (Endpoint Policy)" } elseif ($cksLicVal -eq 1 -and $cksLockVal -ne 1 -and $tsOn) { "Compat mode (pre-CKS install)" } else { "$cksName (inactive)" }
+$i.SecCksDetail = if ($i.IsLtsc -and -not $cksOk -and -not $sbOn -and $tsOn) { 'Windows LTSC runs in Test Mode without CKS by design — all PS5 drivers work normally.' } else { $cksDetail }
 $i.SecTestSign = if ($tsOn) { "Test Mode ON" } else { "Test Mode OFF" }
 $i.CpuMaxMhz = 3500; try { $cm = [int]((Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1).MaxClockSpeed); if ($cm -gt 0) { $i.CpuMaxMhz = $cm } } catch { }
 $i.Boot = $os.LastBootUpTime
@@ -2596,7 +2598,14 @@ function Fill-Overview($i) {
   $tpmTip = if ($i.SecTpmDetail) { "TPM 2.0: $(L $i.SecTpmDetail)" } else { L $i.SecTpm }
   $cksTip = if ($i.SecCksDetail) { "CKS 2026: $($i.SecCksDetail)" } else { "CKS 2026: $($i.SecCks)" }
   $bc = New-Object System.Windows.Media.BrushConverter
-  foreach ($item in @(@('Secure Boot', $sbCol, $sbTip), @('TPM 2.0', $tpmCol, $tpmTip), @('CKS 2026', $cksCol, $cksTip))) {
+  $isLtscCompat = [bool]($i.IsLtsc -and -not $i.SecSb -and ($i.SecCks -like 'LTSC Test Mode*'))
+  if ($isLtscCompat) {
+    $ltscTip = L 'Windows LTSC runs in Test Mode without Secure Boot / CKS by design — all PS5 drivers are validly signed and active.'
+    $secItems = @(@('TPM 2.0', $tpmCol, $tpmTip), @((L 'LTSC · Test Mode (no CKS)'), '#4EC97A', $ltscTip))
+  } else {
+    $secItems = @(@('Secure Boot', $sbCol, $sbTip), @('TPM 2.0', $tpmCol, $tpmTip), @('CKS 2026', $cksCol, $cksTip))
+  }
+  foreach ($item in $secItems) {
     $dot = New-Object System.Windows.Shapes.Ellipse; $dot.Width = 7; $dot.Height = 7
     $dot.Fill = $bc.ConvertFromString($item[1]); $dot.VerticalAlignment = 'Center'; $dot.Margin = '0,1,6,0'; $dot.ToolTip = $item[2]
     $txt = T $item[0] 12.5 '#E6E6E2'; $txt.VerticalAlignment = 'Center'; $txt.Margin = '0,0,16,0'; $txt.ToolTip = $item[2]
@@ -2604,6 +2613,17 @@ function Fill-Overview($i) {
   }
   [void]$secRow.Children.Add($secDots)
   [void]$u.Specs.Children.Add($secRow)
+  if ($isLtscCompat) {
+    $ltscNoteRow = New-Object System.Windows.Controls.Grid; $ltscNoteRow.Margin = '0,-2,0,4'
+    $lc0 = New-Object System.Windows.Controls.ColumnDefinition; $lc0.Width = [System.Windows.GridLength]::new(108)
+    $lc1 = New-Object System.Windows.Controls.ColumnDefinition; $lc1.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+    [void]$ltscNoteRow.ColumnDefinitions.Add($lc0); [void]$ltscNoteRow.ColumnDefinitions.Add($lc1)
+    $ltscNote = T (L 'Windows LTSC runs in Test Mode without CKS by design (no action needed).') 11.5 '#8A8A85'
+    $ltscNote.TextWrapping = 'Wrap'
+    [System.Windows.Controls.Grid]::SetColumn($ltscNote, 1)
+    [void]$ltscNoteRow.Children.Add($ltscNote)
+    [void]$u.Specs.Children.Add($ltscNoteRow)
+  }
   Fill-Disks $i.Disks
   $u.SideVersion.Text = "PSWloader $($i.Version)`n$(LF 'Firmware {0}' @($fwRel))"
   if ($u.SideVerPillTxt -and $i.Version -and $i.Version -ne 'unknown') { $u.SideVerPillTxt.Text = $i.Version }

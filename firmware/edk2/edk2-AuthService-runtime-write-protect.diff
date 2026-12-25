@@ -1,0 +1,40 @@
+diff --git a/SecurityPkg/Library/AuthVariableLib/AuthService.c b/SecurityPkg/Library/AuthVariableLib/AuthService.c
+index 004b6d7..0a12203 100644
+--- a/SecurityPkg/Library/AuthVariableLib/AuthService.c
++++ b/SecurityPkg/Library/AuthVariableLib/AuthService.c
+@@ -702,6 +702,11 @@ ProcessVarWithPk (
+   UINT8       *Payload;
+   UINTN       PayloadSize;
+ 
++  if (mAuthVarLibContextIn->AtRuntime ()) {
++    // PSWloader: block runtime authenticated variable writes (RAM-only NVRAM + OpenSSL 3.x TLS pointers are unmapped after SetVirtualAddressMap)
++    return EFI_WRITE_PROTECTED;
++  }
++
+   if (((Attributes & EFI_VARIABLE_NON_VOLATILE) == 0) ||
+       ((Attributes & EFI_VARIABLE_TIME_BASED_AUTHENTICATED_WRITE_ACCESS) == 0))
+   {
+@@ -829,6 +834,11 @@ ProcessVarWithKek (
+   UINT8       *Payload;
+   UINTN       PayloadSize;
+ 
++  if (mAuthVarLibContextIn->AtRuntime ()) {
++    // PSWloader: block runtime authenticated variable writes (RAM-only NVRAM + OpenSSL 3.x TLS pointers are unmapped after SetVirtualAddressMap)
++    return EFI_WRITE_PROTECTED;
++  }
++
+   if (((Attributes & EFI_VARIABLE_NON_VOLATILE) == 0) ||
+       ((Attributes & EFI_VARIABLE_TIME_BASED_AUTHENTICATED_WRITE_ACCESS) == 0))
+   {
+@@ -2543,6 +2553,11 @@ VerifyTimeBasedPayloadAndUpdate (
+   AUTH_VARIABLE_INFO             OrgVariableInfo;
+   BOOLEAN                        IsDel;
+ 
++  if (mAuthVarLibContextIn->AtRuntime ()) {
++    // PSWloader: block runtime authenticated variable writes (RAM-only NVRAM + OpenSSL 3.x TLS pointers are unmapped after SetVirtualAddressMap)
++    return EFI_WRITE_PROTECTED;
++  }
++
+   ZeroMem (&OrgVariableInfo, sizeof (OrgVariableInfo));
+   FindStatus = mAuthVarLibContextIn->FindVariable (
+                                        VariableName,

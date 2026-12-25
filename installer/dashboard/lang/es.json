@@ -2,7 +2,7 @@
   "_meta": {
     "language": "Español",
     "code": "es",
-    "version": "v1.4.14"
+    "version": "v1.4.15"
   },
   "Overview": "Resumen",
   "Power & Fan": "Energía y ventilador",
@@ -1066,5 +1066,8 @@
   "Slow storage detected - this step can take longer, please wait.": "Se detectó almacenamiento lento: este paso puede tardar más, espera por favor.",
   "This step is taking longer than usual - Cancel & Rollback is now unlocked.": "Este paso está tardando más de lo habitual: Cancelar y revertir ya está disponible.",
   "Press Esc to unlock Cancel & Rollback if needed.": "Pulsa Esc para desbloquear Cancelar y revertir si es necesario.",
-  "Optimizing system & browser GPU settings": "Optimizando el sistema y la GPU del navegador"
+  "Optimizing system & browser GPU settings": "Optimizando el sistema y la GPU del navegador",
+  "LTSC · Test Mode (no CKS)": "LTSC · Modo de prueba (sin CKS)",
+  "Windows LTSC runs in Test Mode without Secure Boot / CKS by design — all PS5 drivers are validly signed and active.": "Windows LTSC funciona por diseño en modo de prueba sin Secure Boot / CKS: todos los controladores PS5 están firmados y activos.",
+  "Windows LTSC runs in Test Mode without CKS by design (no action needed).": "Windows LTSC funciona por diseño en modo de prueba sin CKS (no se requiere ninguna acción)."
 }

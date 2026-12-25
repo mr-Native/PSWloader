@@ -209,7 +209,7 @@ if ($Gui -or $Preview) {
     Add-Lines @("5`tCollecting system information", "12`tCollecting PSWloader files and logs", "20`tReading devices and drivers", "30`tReading registry settings",
                 "38`tReading boot configuration, disks and network", "46`tReading firmware logs", "55`tCollecting event logs", "68`tCollecting setup logs and crash dumps",
                 "76`tReading scheduled tasks and processes", "82`tCreating the graphics report", "94`tCreating the zip file", "100`tDone")
-    $script:checks = @(@(0, 'PSWloader', 'Version v1.4.14 is installed.'), @(0, 'Firmware', 'PSWloader v1.4.14 (r6.2.59)'), @(0, 'Driver signing', 'Secure Boot + Custom Kernel Signers (PS5-CKS-2026).'),
+    $script:checks = @(@(0, 'PSWloader', 'Version v1.4.15 is installed.'), @(0, 'Firmware', 'PSWloader v1.4.15 (r6.2.60)'), @(0, 'Driver signing', 'Secure Boot + Custom Kernel Signers (PS5-CKS-2026).'),
       @(0, 'Graphics driver', 'Running, version 40.7.216.1323.'), @(2, 'Wi-Fi driver', 'The device reports a problem (code 10). Restart Windows; if it stays, attach the zip to an issue.'),
       @(0, 'Bluetooth driver', 'Running, version 0.10.15.0.'), @(1, 'Crashes', 'Windows stopped with an error once in the last 7 days (the reports are in the zip).'), @(0, 'Free space', '182.4 GB free on C:.'))
     $f.Head.Text = 'PSWloader check: 1 problem found'; $f.Sub.Text = "Support zip for an issue on GitHub:`nC:\PSWloader\selfcheck\results\PSW-selfcheck-2026-11-26_15-00-00.zip (12.4 MB)`nPersonal details (user and computer names, Wi-Fi names, MAC addresses, serial numbers) were removed from the files."
@@ -474,11 +474,11 @@ Step 'pswloader check' {
   $need = if ($vj -and $vj.minFirmware) { & $rev ([string]$vj.minFirmware) } else { $null }; $have = & $rev $bios
   if ($bios -notlike 'PSWloader*') { Chk 2 'Firmware' "Windows was not started by PSWloader (BIOS: $bios)." }
   elseif ($need -and (-not $have -or $have -lt $need)) { Chk 2 'Firmware' "PSWloader.elf is outdated ($bios). Replace it in the Payload Manager with the one from the $($vj.version) release." }
-  elseif ($have -and $have -lt (& $rev 'r6.2.59')) {
-    if ($script:RestartPending) { Chk 1 'Firmware' "$bios still runs - the update put r6.2.59 on the EFI partition, it starts after the restart." }
-    else { Chk 1 'Firmware' "$bios - older than in PSWloader v1.4.14 (r6.2.59). Run Troubleshoot to stage the firmware onto the EFI partition, or replace PSWloader.elf if it stays old after a restart." 'espboot' } }
-  elseif ($have -and $have -gt (& $rev 'r6.2.59')) {
-    Chk 0 'Firmware' "$bios (testing - newer than v1.4.14 r6.2.59)" }
+  elseif ($have -and $have -lt (& $rev 'r6.2.60')) {
+    if ($script:RestartPending) { Chk 1 'Firmware' "$bios still runs - the update put r6.2.60 on the EFI partition, it starts after the restart." }
+    else { Chk 1 'Firmware' "$bios - older than in PSWloader v1.4.15 (r6.2.60). Run Troubleshoot to stage the firmware onto the EFI partition, or replace PSWloader.elf if it stays old after a restart." 'espboot' } }
+  elseif ($have -and $have -gt (& $rev 'r6.2.60')) {
+    Chk 0 'Firmware' "$bios (testing - newer than v1.4.15 r6.2.60)" }
   else { Chk 0 'Firmware' "$bios" }
   try {
     $cPart = Get-Partition -DriveLetter ($env:SystemDrive.TrimEnd(':')) -ErrorAction SilentlyContinue
@@ -595,6 +595,7 @@ Step 'pswloader check' {
   $sbOn = $false; try { $sbOn = [bool](Confirm-SecureBootUEFI) } catch { }
   $cvChk = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue
   $edId = if ($cvChk) { [string]$cvChk.EditionID } else { '' }
+  $isLtsc = ($edId -match '^(IoT)?EnterpriseS') -or ($cvChk -and ([string]$cvChk.ProductName -match '\bLTS[CB]\b'))
   $osBldStr = if ($cvChk) { "$($cvChk.CurrentBuild).$($cvChk.UBR)" } else { 'unknown' }
   $cksLicVal = -1; $cksLicHr = -1
   try {
@@ -634,6 +635,7 @@ Step 'pswloader check' {
   elseif ($sbOn -and $ts -notmatch 'Yes' -and $cksOk) { Chk 0 'Secure Boot & CKS' 'Secure Boot ON, Test signing OFF (CKS 2026 active).' }
   elseif ($sbOn -and $ts -notmatch 'Yes' -and $cksLicVal -eq 1 -and $cksLockVal -ne 1) { Chk 2 'Secure Boot & CKS' "Secure Boot ON, Test signing OFF, but CustomKernelSignerLockedEnabled=$cksLockVal (upgraded/deferred pre-CKS install). Run Troubleshoot to switch to safe compatibility mode and prevent 0x7B/577." 'cks' }
   elseif ($sbOn -and $ts -notmatch 'Yes') { Chk 2 'Secure Boot & CKS' "Secure Boot ON, Test signing OFF, but PS5-CKS-2026 is not authorized (CustomKernelSigners=$cksLicVal, LockedEnabled=$cksLockVal on $edId $osBldStr)." 'cks' }
+  elseif ($isLtsc -and $ts -match 'Yes') { Chk 0 'Secure Boot & CKS' "Windows LTSC ($edId $osBldStr) runs in Test Mode without CKS by design — all PS5 drivers active." }
   elseif ($ts -match 'Yes' -and ($cksLicVal -eq 0 -or ($edId -match '^Core'))) { Chk 1 'Secure Boot & CKS' "Compatibility mode (Test signing ON) because Windows $edId $osBldStr reports CustomKernelSigners=0. Update Windows to April 2026+ (26100.8328+) on Pro/Enterprise/Education for Secure Boot + CKS." }
   elseif ($ts -match 'Yes' -and $cksLicVal -eq 1 -and $cksLockVal -ne 1) { Chk 1 'Secure Boot & CKS' "Compatibility mode (Test signing ON): Windows $edId $osBldStr licenses CKS, but CustomKernelSignerLockedEnabled=$cksLockVal. Drivers run safely; for full Secure Boot + CKS without losing files, boot the PSWloader USB stick -> Tools -> Activate Secure Boot + CKS." }
   elseif ($ts -match 'Yes') { Chk 1 'Secure Boot & CKS' 'Test signing is ON (v1.3 expects Secure Boot ON + Test signing OFF).' 'cks' }
@@ -652,6 +654,7 @@ Step 'pswloader check' {
   if ($epBlocked) { Chk 2 'CKS 2026 policy' "Blocked by enforced Microsoft Windows Endpoint Security Policy ({60fd87f8}, ver $($epPol.VersionString)) on $edId $osBldStr (PS5-CKS-2026 cannot override this system policy; click Troubleshoot for safe compatibility mode)." 'cks' }
   elseif ($cksOk) { Chk 0 'CKS 2026 policy' "$($cp.FriendlyName) signed, authorized & enforced (CustomKernelSigners=1, LockedEnabled=1, VulnBlocklist=$vdb)." }
   elseif ($edId -and ($edId -match '^Core')) { Chk 2 'CKS 2026 policy' "PS5-CKS-2026 cannot be authorized on Windows 11 Home ($edId) - CustomKernelSigners=0. Use Pro/Enterprise/Education (April 2026+) or click Troubleshoot for safe boot mode." 'cks' }
+  elseif ($isLtsc -and $ts -match 'Yes') { Chk 0 'CKS 2026 policy' "Not required on Windows LTSC ($edId $osBldStr — running in Test Mode without CKS by design)." }
   elseif ($cksLicVal -eq 0 -and $ts -match 'Yes') { Chk 1 'CKS 2026 policy' "Deferred (compatibility mode): Windows $edId $osBldStr reports CustomKernelSigners=0 (needs April 2026 update KB5083631 / 26100.8328+ or 26H2 26300+)." }
   elseif ($cksLicVal -eq 1 -and $cksLockVal -ne 1 -and $ts -match 'Yes') { Chk 1 'CKS 2026 policy' "Deferred (compatibility mode): CustomKernelSigners=1, CustomKernelSignerLockedEnabled=$cksLockVal. Boot the PSWloader USB stick -> Tools -> Activate Secure Boot + CKS (keeps all files and apps), or clean install with the latest PSWloader." }
   elseif ($cksLicVal -eq 1 -and $cksLockVal -ne 1) { Chk 2 'CKS 2026 policy' "PS5-CKS-2026 cannot enforce because CustomKernelSignerLockedEnabled=$cksLockVal on this upgraded installation. Click Troubleshoot to switch to safe compatibility mode (prevents 0x7B/577)." 'cks' }
@@ -710,6 +713,7 @@ Step 'pswloader check' {
     }
     if ($localCat.Count -gt 0) { Chk 2 'Signed drivers' "$($localCat.Count) PS5/platform driver(s) use a device-local fallback catalog (not CKS-signed). Run Troubleshoot or the PSWloader Updater to replace with CKS-signed packages." 'signeddrivers' }
     elseif ($unsigned.Count -gt 0) { Chk 2 'Signed drivers' "$($unsigned.Count) PS5/platform driver(s) not trusted by Kernel Code Integrity (CKS active=$cksOk)." 'cks' }
+    elseif ($ps5Sigs.Count -gt 0 -and $isLtsc -and -not $cksOk -and ($ts -match 'Yes')) { Chk 0 'Signed drivers' "All $($ps5Sigs.Count) PS5/platform drivers carry valid PSWloader signatures (Windows LTSC Test Mode)." }
     elseif ($ps5Sigs.Count -gt 0 -and -not $cksOk -and ($ts -match 'Yes')) { Chk 1 'Signed drivers' "All $($ps5Sigs.Count) PS5/platform drivers carry valid PSWloader signatures (running in compatibility test-signing mode until Windows supports CKS)." }
     elseif ($ps5Sigs.Count -gt 0) { Chk 0 'Signed drivers' "All $($ps5Sigs.Count) PS5/platform drivers are validly signed (CKS/WHQL)." }
   } catch { }
@@ -719,8 +723,8 @@ Step 'pswloader check' {
       Chk 2 'Wi-Fi (IW620)' 'Wi-Fi firmware wedged after warm reboot (0x2003, no SSIDs). Shut down the PS5 completely and cold-boot via GameOS to reset the Wi-Fi chip.'
     }
   } catch { }
-  # PS5 drivers by service; expected versions for PSWloader v1.4.14 (older = note, newer = recognized as testing)
-  $relVer = 'v1.4.14'
+  # PS5 drivers by service; expected versions for PSWloader v1.4.15 (older = note, newer = recognized as testing)
+  $relVer = 'v1.4.15'
   $expect = @{ bc250kmd = '40.7.216.1324'; ps5pwr = '1.36.24.0'; ps5gbe = '1.0.15.0'; ps5wifi = '1.0.38.0'; mtkwlex = '3.6.0.1435'; mtkwecx = '26.40.3.70'; ps5btx = '0.10.15.0' }
   foreach ($d in @(@('bc250kmd', 'Graphics driver'), @('ps5pwr', 'Power and fan driver'), @('ps5gbe', 'Ethernet driver'), @('ps5wifi', 'Wi-Fi driver'), @('ps5btx', 'Bluetooth driver'))) {
     $svc = $d[0]
@@ -2281,7 +2285,7 @@ public static class PswSvcDir {
 Step 'security-and-game-logs' {
   $secDir = Join-Path $Work 'security'; New-Item -ItemType Directory -Force $secDir | Out-Null
   $sbLines = New-Object System.Collections.Generic.List[string]
-  $sbLines.Add("=== PSWloader v1.4.14 Security, TPM 2.0, Secure Boot & Signed Drivers ===")
+  $sbLines.Add("=== PSWloader v1.4.15 Security, TPM 2.0, Secure Boot & Signed Drivers ===")
   $sbLines.Add("Generated: $((Get-Date).ToString('s')) (UTC: $((Get-Date).ToUniversalTime().ToString('u')))")
   try {
     $cvSec = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue

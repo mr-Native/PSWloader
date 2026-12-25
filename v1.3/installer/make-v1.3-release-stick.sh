@@ -442,7 +442,7 @@ from pathlib import Path
 
 out = Path(sys.argv[1])
 rel  = os.environ.get("RELEASE_VERSION", "v1.4")
-fw   = os.environ.get("RELEASE_FWREV", "r6.2.59")
+fw   = os.environ.get("RELEASE_FWREV", "r6.2.60")
 kmd  = os.environ.get("KMD_DRIVERVER", "40.7.216.1324")
 pwr  = os.environ.get("PS5PWR_DRIVERVER", "1.36.24.0")
 gbe  = os.environ.get("PS5GBE_VER", "1.0.15.0")

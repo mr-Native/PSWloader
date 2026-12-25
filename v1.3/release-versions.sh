@@ -4,10 +4,10 @@
 # verify-release.sh, build-release.sh, and driver signing scripts.
 # Every build FAILS HARD if any version or artifact is older than or mismatched with this spec.
 
-SPEC_RELEASE_VERSION="v1.4.14"
+SPEC_RELEASE_VERSION="v1.4.15"
 SPEC_RELEASE_DATE="2026-12-25"
 SPEC_RELEASE_DATE_US="12/25/2026"
-SPEC_RELEASE_FWREV="r6.2.59"
+SPEC_RELEASE_FWREV="r6.2.60"
 SPEC_MIN_FIRMWARE="r6.0.0"
 SPEC_MIN_INSTALLED="v1.3"
 SPEC_ELF_REQUIRED="1"

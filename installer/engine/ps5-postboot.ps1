@@ -520,6 +520,27 @@ try {
     }
   } catch { L "hiber-guard: $($_.Exception.Message)" }
 
+  # v1.4.15: Opt out of Windows Secure-Boot-Update runtime DB writes (prevents 0x1E in OpenSSL ERR_set_mark on older ELFs + silences TPM-WMI #1801)
+  try {
+    $sbKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot'
+    $sbAu = (Get-ItemProperty -LiteralPath $sbKey -Name AvailableUpdates -ErrorAction SilentlyContinue).AvailableUpdates
+    $sbOo = (Get-ItemProperty -LiteralPath $sbKey -Name HighConfidenceOptOut -ErrorAction SilentlyContinue).HighConfidenceOptOut
+    $sbTask = $null
+    try { $sbTask = Get-ScheduledTask -TaskPath '\Microsoft\Windows\PI\' -TaskName 'Secure-Boot-Update' -ErrorAction SilentlyContinue } catch { }
+    $sbTaskOn = ($sbTask -and [string]$sbTask.State -ne 'Disabled')
+    if ($sbAu -ne 0 -or $sbOo -ne 1 -or $sbTaskOn) {
+      if (-not (Test-Path -LiteralPath $sbKey)) { New-Item -Path $sbKey -Force | Out-Null }
+      if ($sbAu -ne 0) { Set-ItemProperty -LiteralPath $sbKey -Name AvailableUpdates -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue }
+      if ($sbOo -ne 1) { Set-ItemProperty -LiteralPath $sbKey -Name HighConfidenceOptOut -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue }
+      if ($sbTaskOn) {
+        try { Disable-ScheduledTask -TaskPath '\Microsoft\Windows\PI\' -TaskName 'Secure-Boot-Update' -ErrorAction SilentlyContinue | Out-Null } catch {
+          try { & schtasks.exe /Change /TN '\Microsoft\Windows\PI\Secure-Boot-Update' /Disable 2>$null | Out-Null } catch { }
+        }
+      }
+      L 'secure-boot-update: opted out (AvailableUpdates=0, HighConfidenceOptOut=1, task disabled)'
+    }
+  } catch { L "secure-boot-update-guard: $($_.Exception.Message)" }
+
   # v1.4-PRE2.2: Ensure connected EDID monitors/TVs carry their real VESA EDID display name instead of "Generic PnP Monitor"
   try {
     $hwNames = 'C:\ps5-work\set-hw-names.ps1'
@@ -995,7 +1016,7 @@ try {
     if (Test-Path -LiteralPath $dlg) {
       $spec = Join-Path $env:TEMP 'psw-wifi-coldboot.txt'
       @(
-        'PSWloader v1.4.14 - Wi-Fi Cold Restart Required'
+        'PSWloader v1.4.15 - Wi-Fi Cold Restart Required'
         'Wi-Fi requires a full cold restart'
         'OK'
         ''

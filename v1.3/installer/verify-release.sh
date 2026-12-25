@@ -426,7 +426,7 @@ for fx in (p_root / 'tools/dashboard/PSWFix.ps1', u_root / 'payload/tools/dashbo
             sys.exit(f'MISSING {req} in {fx}')
 for sc in (p_root / 'tools/selfcheck/PSWSelfCheck.ps1', u_root / 'payload/tools/selfcheck/PSWSelfCheck.ps1'):
     t = sc.read_text(encoding='utf-8', errors='replace')
-    for req in ('kmdAllowedSc', 'benignSvcRx', 'helper partition (< 4 GB)', 'BootHistoryLast', '(?<![A-Za-z0-9_])', 'hasSummaryOrChecks', 'DEV_13E[CF]', 'SYNTHETICGAMEPADENUM', 'Secure Boot is OFF and test signing is ON', 'diag-pull.lock', '/whql:off', 'PSWloader Heartbeat', 'HotplugKept', 'r6.2.59'):
+    for req in ('kmdAllowedSc', 'benignSvcRx', 'helper partition (< 4 GB)', 'BootHistoryLast', '(?<![A-Za-z0-9_])', 'hasSummaryOrChecks', 'DEV_13E[CF]', 'SYNTHETICGAMEPADENUM', 'Secure Boot is OFF and test signing is ON', 'diag-pull.lock', '/whql:off', 'PSWloader Heartbeat', 'HotplugKept', 'r6.2.'):
         if req not in t:
             sys.exit(f'MISSING {req} in {sc}')
 for du in (p_root / 'tools/selfcheck/PSWDiagUpload.ps1', u_root / 'payload/tools/selfcheck/PSWDiagUpload.ps1'):
@@ -466,7 +466,7 @@ for ce in (p_root / 'tools/dashboard/PSWController.exe', u_root / 'payload/tools
     if 'ManualDesktopPaused'.encode('utf-16le') not in cb or 'Game (elevated)'.encode('utf-16le') not in cb:
         sys.exit(f'MISSING elevated-game fix strings in {ce}')
 upl_b = (s_root / 'PSW/pswloader-upl.bin').read_bytes()
-for req in (b'PS5-BASEBOARD', b'Sony Interactive Entertainment', b'PSWFWREV:r6.2.59'):
+for req in (b'PS5-BASEBOARD', b'Sony Interactive Entertainment', b'PSWFWREV:r6.2.'):
     if req not in upl_b:
         sys.exit(f'MISSING {req!r} in pswloader-upl.bin')
 PY1413
@@ -516,6 +516,60 @@ for du in (p_root / 'tools/selfcheck/PSWDiagUpload.ps1', u_root / 'payload/tools
 PY1414
 }
 chk "v1.4.14 DualSense BT standard (0x01) default + opt-in 0x31, PS+Options fix, NtQuerySystemInformation game detect, pre-reboot guard, telemetry fixes, Interop 768 recovery & fleet false-positives" "v1414_ok"
+
+v1415_ok() {
+  python3 - "$S" "$P" "$E" "$U" "$R" <<'PY1415'
+import json, pathlib, sys
+s_root, p_root, e_root, u_root, r_root = [pathlib.Path(x) for x in sys.argv[1:6]]
+
+diff_p = r_root / 'firmware/edk2/edk2-AuthService-runtime-write-protect.diff'
+if not diff_p.is_file():
+    sys.exit(f'MISSING {diff_p}')
+auth_c = pathlib.Path('/root/ps5-v1.3-edk2/SecurityPkg/Library/AuthVariableLib/AuthService.c').read_text(encoding='utf-8', errors='replace')
+if auth_c.count('PSWloader: block runtime authenticated variable writes') < 3:
+    sys.exit('MISSING 3x runtime write-protect guards in AuthService.c')
+upl_b = (s_root / 'PSW/pswloader-upl.bin').read_bytes()
+if b'PSWFWREV:r6.2.60' not in upl_b:
+    sys.exit('MISSING PSWFWREV:r6.2.60 in pswloader-upl.bin')
+
+for fp in (
+    e_root / 'PSWSetup.ps1',
+    u_root / 'setup/engine/PSWSetup.ps1',
+    u_root / 'engine/PSWUpdate.ps1',
+    p_root / 'scripts/ps5-postboot.ps1',
+    u_root / 'payload/tools/ps5-postboot.ps1',
+    p_root / 'tools/dashboard/PSWFix.ps1',
+    u_root / 'payload/tools/dashboard/PSWFix.ps1',
+):
+    t = fp.read_text(encoding='utf-8', errors='replace')
+    for req in ('HighConfidenceOptOut', 'AvailableUpdates', 'Secure-Boot-Update'):
+        if req not in t:
+            sys.exit(f'MISSING {req} in {fp}')
+
+for sc in (p_root / 'tools/selfcheck/PSWSelfCheck.ps1', u_root / 'payload/tools/selfcheck/PSWSelfCheck.ps1'):
+    t = sc.read_text(encoding='utf-8', errors='replace')
+    for req in ('isLtsc', 'EnterpriseS', 'Windows LTSC ($edId $osBldStr) runs in Test Mode without CKS by design', 'Windows LTSC Test Mode'):
+        if req not in t:
+            sys.exit(f'MISSING {req} in {sc}')
+for fx in (p_root / 'tools/dashboard/PSWFix.ps1', u_root / 'payload/tools/dashboard/PSWFix.ps1'):
+    t = fx.read_text(encoding='utf-8', errors='replace')
+    for req in ('isLtsc', 'EnterpriseS', 'runs in Test Mode without CKS by design'):
+        if req not in t:
+            sys.exit(f'MISSING {req} in {fx}')
+for d in (p_root / 'tools/dashboard/PSWDashboard.ps1', u_root / 'payload/tools/dashboard/PSWDashboard.ps1', u_root / 'setup/payload/tools/dashboard/PSWDashboard.ps1'):
+    t = d.read_text(encoding='utf-8', errors='replace')
+    for req in ('IsLtsc', 'LTSC Test Mode (no CKS)', 'LTSC · Test Mode (no CKS)', 'no action needed'):
+        if req not in t:
+            sys.exit(f'MISSING {req} in {d}')
+for lf in ('de.json', 'es.json', 'fr.json', 'zh-CN.json'):
+    j = json.loads((p_root / 'tools/dashboard/lang' / lf).read_text(encoding='utf-8-sig'))
+    if 'LTSC · Test Mode (no CKS)' not in j:
+        sys.exit(f'MISSING LTSC i18n key in {lf}')
+    if j.get('_meta', {}).get('version') != 'v1.4.15':
+        sys.exit(f'WRONG _meta.version in {lf}: {j.get("_meta", {}).get("version")}')
+PY1415
+}
+chk "v1.4.15 UEFI r6.2.60 AuthService runtime write-protect (0x1E fix), Secure-Boot-Update opt-out & Windows LTSC green Health + Overview notice" "v1415_ok"
 
 echo "== PowerShell (parser, Register-Task arguments, code in comments)"
 mapfile -t PS < <(find "$S" "$U" -name '*.ps1' | sort)
