@@ -118,7 +118,8 @@ PYINF
 TPM='drivers/ps5tpm/ps5tpm.sys,drivers/ps5tpm/ps5tpmd.exe'
 
 echo "== version spec ($VER / $FW / KMD $KV / UMD $UMDV / ps5pwr $PWRV)"
-chk "PSWloader.elf.json stamped $VER ($RELEASE_DATE) & matches PSWloader.elf sha256/size" "grep -q '\"version\": \"$VER\"' '$R/pswloader/PSWloader.elf.json' && grep -q '\"last_update\": \"$RELEASE_DATE\"' '$R/pswloader/PSWloader.elf.json' && python3 -c 'import hashlib,json,pathlib,sys; d=json.loads(pathlib.Path(sys.argv[1]).read_text()); b=pathlib.Path(sys.argv[2]).read_bytes(); sys.exit(0 if d.get(\"sha256\")==hashlib.sha256(b).hexdigest() and d.get(\"size\")==len(b) else 1)' '$R/pswloader/PSWloader.elf.json' '$ELF'"
+ELF_VER="${ELF_REQUIRED_VERSION:-$VER}"
+chk "PSWloader.elf.json stamped $ELF_VER ($RELEASE_DATE) & matches PSWloader.elf sha256/size" "grep -q '\"version\": \"$ELF_VER\"' '$R/pswloader/PSWloader.elf.json' && grep -q '\"last_update\": \"$RELEASE_DATE\"' '$R/pswloader/PSWloader.elf.json' && python3 -c 'import hashlib,json,pathlib,sys; d=json.loads(pathlib.Path(sys.argv[1]).read_text()); b=pathlib.Path(sys.argv[2]).read_bytes(); sys.exit(0 if d.get(\"sha256\")==hashlib.sha256(b).hexdigest() and d.get(\"size\")==len(b) else 1)' '$R/pswloader/PSWloader.elf.json' '$ELF'"
 chk "pswui.exe stamped PSWloader $VER" "strings -e l '$S/PSW/pswui.exe' | grep -q 'PSWloader $VER'"
 chk "Get-PswSecurityStatus.ps1 stamped PSWloader $VER" "grep -q \"PSWloader $VER\" '$P/scripts/Get-PswSecurityStatus.ps1'"
 chk "all lang/*.json stamped $VER" "python3 -c 'import json,pathlib,sys; ps=list((pathlib.Path(sys.argv[1])/\"tools/dashboard/lang\").glob(\"*.json\")); sys.exit(0 if ps and all(json.loads(p.read_text())[\"_meta\"][\"version\"]==sys.argv[2] for p in ps) else 1)' '$P' '$VER'"
@@ -139,7 +140,7 @@ sys.exit(0 if not bad else 1)
 ' '$S' '$U'"
 
 echo "== firmware / ELF"
-chk "stick UPL = $FW build with exact PSWloader $VER branding (ASCII + UTF-16LE)" "cmp -s '$S/PSW/pswloader-upl.bin' '$UPL' && grep -aq 'PSWFWREV:$FWRE' '$UPL' && grep -aq 'PSWloader $VER (' '$UPL' && ! grep -aq 'PSWloader $VER-' '$UPL' && python3 -c 'import pathlib,sys; b=pathlib.Path(sys.argv[1]).read_bytes(); v=sys.argv[2]; sys.exit(0 if (\"PSWloader \"+v).encode(\"utf-16le\") in b and (\"PSWloader \"+v+\"-\").encode(\"utf-16le\") not in b else 1)' '$UPL' '$VER'"
+chk "stick UPL = $FW build with exact PSWloader $ELF_VER branding (ASCII + UTF-16LE)" "cmp -s '$S/PSW/pswloader-upl.bin' '$UPL' && grep -aq 'PSWFWREV:$FWRE' '$UPL' && grep -aq 'PSWloader $ELF_VER (' '$UPL' && ! grep -aq 'PSWloader $ELF_VER-' '$UPL' && python3 -c 'import pathlib,sys; b=pathlib.Path(sys.argv[1]).read_bytes(); v=sys.argv[2]; sys.exit(0 if (\"PSWloader \"+v).encode(\"utf-16le\") in b and (\"PSWloader \"+v+\"-\").encode(\"utf-16le\") not in b else 1)' '$UPL' '$ELF_VER'"
 chk "stick stage 1 = PSWLDR build, no lab identity" "cmp -s '$S/PSW/pswloader-kernel.bin' '$ST1' && ! grep -aq '$OLDID' '$ST1'"
 chk "ELF embeds this exact UPL ($FW) + stage 1" "python3 -c \"import sys;e=open('$ELF','rb').read();sys.exit(0 if open('$UPL','rb').read() in e and open('$ST1','rb').read() in e and '$OLDID'.encode() not in e else 1)\""
 chk "ELF FW < 0x0800 (7.61 #36) 3 GiB VRAM safe default & 6 GiB on 8.xx+ (NO 1 GB default) + ELF/UPL $RELEASE_DATE ($RELEASE_DATE_US) stamped" "grep -q 'vram_default = (fw < 0x0800) ? (3ULL << 30) : (6ULL << 30)' '$R/pswloader/pswloader-v1.3-from-upstream-14276a7.patch' && grep -Fq \"#define PSW_RELEASE_DATE \\\"$RELEASE_DATE\\\"\" '$R/pswloader/pswloader-v1.3-from-upstream-14276a7.patch' && grep -aq 'Release $RELEASE_DATE' '$ELF' && grep -aq '$RELEASE_DATE_US' '$UPL'"
@@ -519,7 +520,7 @@ chk "v1.4.14 DualSense BT standard (0x01) default + opt-in 0x31, PS+Options fix,
 
 v1415_ok() {
   python3 - "$S" "$P" "$E" "$U" "$R" <<'PY1415'
-import json, pathlib, sys
+import json, pathlib, re, sys
 s_root, p_root, e_root, u_root, r_root = [pathlib.Path(x) for x in sys.argv[1:6]]
 
 diff_p = r_root / 'firmware/edk2/edk2-AuthService-runtime-write-protect.diff'
@@ -529,8 +530,8 @@ auth_c = pathlib.Path('/root/ps5-v1.3-edk2/SecurityPkg/Library/AuthVariableLib/A
 if auth_c.count('PSWloader: block runtime authenticated variable writes') < 3:
     sys.exit('MISSING 3x runtime write-protect guards in AuthService.c')
 upl_b = (s_root / 'PSW/pswloader-upl.bin').read_bytes()
-if b'PSWFWREV:r6.2.60' not in upl_b and b'PSWFWREV:r6.2.61' not in upl_b and b'PSWFWREV:r6.2.62' not in upl_b and b'PSWFWREV:r6.2.63' not in upl_b:
-    sys.exit('MISSING PSWFWREV:r6.2.60..r6.2.63 in pswloader-upl.bin')
+if not re.search(br'PSWFWREV:r6\.2\.6[0-9]', upl_b):
+    sys.exit('MISSING PSWFWREV:r6.2.6x in pswloader-upl.bin')
 
 for fp in (
     e_root / 'PSWSetup.ps1',
@@ -565,7 +566,7 @@ for lf in ('de.json', 'es.json', 'fr.json', 'zh-CN.json'):
     j = json.loads((p_root / 'tools/dashboard/lang' / lf).read_text(encoding='utf-8-sig'))
     if 'LTSC · Test Mode (no CKS)' not in j:
         sys.exit(f'MISSING LTSC i18n key in {lf}')
-    if j.get('_meta', {}).get('version') not in ('v1.4.15', 'v1.4.16', 'v1.4.2', 'v1.4.21'):
+    if j.get('_meta', {}).get('version') not in ('v1.4.15', 'v1.4.16', 'v1.4.2', 'v1.4.21', 'v1.4.22', 'v1.4.23'):
         sys.exit(f'WRONG _meta.version in {lf}: {j.get("_meta", {}).get("version")}')
 PY1415
 }
@@ -577,7 +578,9 @@ import hashlib, json, os, pathlib, re, subprocess, sys
 s_root, p_root, e_root, u_root, r_root = [pathlib.Path(x) for x in sys.argv[1:6]]
 
 upl_b = (s_root / 'PSW/pswloader-upl.bin').read_bytes()
-for needle in (b'PSWFWREV:r6.2.63', b'PS5-SYS-0001', b'PS5PRO-SYS-0001', b'PS5-GDDR6-0001'):
+if not re.search(br'PSWFWREV:r6\.2\.6[3-9]', upl_b):
+    sys.exit('MISSING PSWFWREV:r6.2.63+ in pswloader-upl.bin')
+for needle in (b'PS5-SYS-0001', b'PS5PRO-SYS-0001', b'PS5-GDDR6-0001'):
     if needle not in upl_b:
         sys.exit(f'MISSING {needle!r} in pswloader-upl.bin')
 
@@ -623,7 +626,7 @@ if '& bcdedit.exe' not in upd_t or '$LASTEXITCODE' not in upd_t:
 
 for lf in ('de.json', 'es.json', 'fr.json', 'zh-CN.json'):
     j = json.loads((p_root / 'tools/dashboard/lang' / lf).read_text(encoding='utf-8-sig'))
-    if j.get('_meta', {}).get('version') != 'v1.4.21':
+    if j.get('_meta', {}).get('version') not in ('v1.4.21', 'v1.4.22', 'v1.4.23'):
         sys.exit(f'WRONG _meta.version in {lf}: {j.get("_meta", {}).get("version")}')
 
 # Verify rebuilt multi-slice H.264 MFT DLL is staged, version-stamped, and CRT-free
@@ -650,7 +653,7 @@ for mft_needle in (b'D3DKMTEscape', b'BC250_MFT_DISABLE_VCN'):
     if mft_needle not in mft_b:
         sys.exit(f'MISSING {mft_needle!r} in {mft_p}')
 
-# Verify VCN 2.0.3 firmware (ps5_vcn.bin), ps5gpu.inf wiring, and bc250kmd.sys 40.7.216.1336
+# Verify VCN 2.0.3 firmware (ps5_vcn.bin), ps5gpu.inf wiring, and bc250kmd.sys 40.7.216.1337
 vcn_expect_sha = 'bbd15ab65e76178c2918e8224b6ab4ab1711f1b59d935ee131ab188a9712e596'
 for vcn_p in (p_root / 'drivers/bc250kmd/ps5_vcn.bin',):
     if not vcn_p.is_file():
@@ -661,10 +664,10 @@ for vcn_p in (p_root / 'drivers/bc250kmd/ps5_vcn.bin',):
 inf_t = (p_root / 'drivers/bc250kmd/ps5gpu.inf').read_text(encoding='utf-8', errors='replace')
 if 'ps5_vcn.bin = 1' not in inf_t or '\nps5_vcn.bin\n' not in inf_t.replace('\r\n', '\n'):
     sys.exit('ps5gpu.inf missing ps5_vcn.bin entries')
-if not re.search(r'(?m)^DriverVer.*,40\.7\.216\.1336\b', inf_t):
-    sys.exit('ps5gpu.inf DriverVer is not 40.7.216.1336')
+if not re.search(r'(?m)^DriverVer.*,40\.7\.216\.1337\b', inf_t):
+    sys.exit('ps5gpu.inf DriverVer is not 40.7.216.1337')
 kmd_b = (p_root / 'drivers/bc250kmd/bc250kmd.sys').read_bytes()
-for kmd_needle in (b'ps5_vcn.bin', b'VCN 2.0.3 ready', b'usbc child reported', b'usbc: modeset OK', b'after HDMI gate', b'usbc: link lost'):
+for kmd_needle in (b'ps5_vcn.bin', b'VCN 2.0.3 ready', b'usbc child reported', b'usbc: modeset OK', b'after HDMI gate', b'usbc: link lost', b'edid-recovered', b'LT-FAIL', b'commit dual OK', b'P\x00s\x005\x00U\x00s\x00b\x00c\x00'):
     if kmd_needle not in kmd_b:
         sys.exit(f'MISSING {kmd_needle!r} in bc250kmd.sys')
 

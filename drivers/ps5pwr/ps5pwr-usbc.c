@@ -375,6 +375,17 @@ int ps5_usbc_reconnect(const struct ps5_icc_io *io,
     return ps5_usbc_apply_policy(io, ctx);
 }
 
+static int usbc_confirm_dp_alt(const struct ps5_icc_io *io,
+                               struct ps5_usbc_policy_ctx *ctx)
+{
+    /* Guard against transient dp_alt==2 glitches so auto-probe never pins a wrong VID. */
+    int r;
+    usbc_delay(ctx, 400u);
+    r = ps5_usbc_query_state(io, ctx);
+    if (r != 0) return r;
+    return (ctx->state_valid && ctx->state.connected == 3u && ctx->state.dp_alt == 2u) ? 1 : 0;
+}
+
 static int usbc_probe_batch(const struct ps5_icc_io *io,
                             struct ps5_usbc_policy_ctx *ctx,
                             const uint16_t *vids,
@@ -393,13 +404,17 @@ static int usbc_probe_batch(const struct ps5_icc_io *io,
     ctx->extra_count = (uint8_t)count;
     r = ps5_usbc_apply_policy(io, ctx);
     if (r != 0) return r;
-    if (ctx->state_valid && ctx->state.dp_alt == 2u) return 1;
+    if (ctx->state_valid && ctx->state.connected == 3u && ctx->state.dp_alt == 2u) {
+        return usbc_confirm_dp_alt(io, ctx);
+    }
     for (poll = 0u; poll < 15u; poll++) {
         usbc_delay(ctx, 200u);
         r = ps5_usbc_query_state(io, ctx);
         if (r != 0) return r;
         if (ctx->state_valid && ctx->state.connected != 3u) return 0;
-        if (ctx->state_valid && ctx->state.dp_alt == 2u) return 1;
+        if (ctx->state_valid && ctx->state.dp_alt == 2u) {
+            return usbc_confirm_dp_alt(io, ctx);
+        }
     }
     return 0;
 }

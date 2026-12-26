@@ -29,7 +29,7 @@ MAKE_CAT="$REPO/drivers/make-cat.py"
 [ -f "$CKS_CIP" ] || { echo "MISSING $CKS_CIP" >&2; exit 1; }
 [ -f "$UPL_BIN" ] || { echo "MISSING $UPL_BIN" >&2; exit 1; }
 grep -aq "PSWFWREV:${RELEASE_FWREV}" "$UPL_BIN" || { echo "UPL GATE FAILED: $UPL_BIN does not contain PSWFWREV:${RELEASE_FWREV}" >&2; exit 1; }
-grep -aq "PSWloader ${RELEASE_VERSION}" "$UPL_BIN" || { echo "UPL GATE FAILED: $UPL_BIN does not carry branding 'PSWloader ${RELEASE_VERSION}'" >&2; exit 1; }
+grep -aq "PSWloader ${RELEASE_VERSION}" "$UPL_BIN" || grep -aq "PSWloader ${ELF_REQUIRED_VERSION}" "$UPL_BIN" || { echo "UPL GATE FAILED: $UPL_BIN does not carry branding 'PSWloader ${RELEASE_VERSION}' or '${ELF_REQUIRED_VERSION}'" >&2; exit 1; }
 
 echo "[1/6] Cloning base USB-Stick template into $OUT_DIR..."
 rm -rf "$OUT_DIR"
@@ -139,7 +139,7 @@ fi
 # v1.3 shipped the build of gpu-realmodes-1233 (0.7.216.1233: Viola report, first EDID by hotplug). v1.3.1: KMD_SYS =
 # 0.7.216.1234 (1233 + the firmware's mode matcher, gpu/ps5-modematch-0.7.216.1234.patch), DriverVer stamped from
 # KMD_DRIVERVER - PSWUpdate only replaces the GPU driver when the INF DriverVer differs from the installed one.
-KMD_SYS="${KMD_SYS:-/root/ps5-v1.4-out/bc250kmd-1334/out/bc250kmd.sys}"
+KMD_SYS="${KMD_SYS:-/root/ps5-v1.4-out/bc250kmd-1337/out/bc250kmd.sys}"
 [ -f "$KMD_SYS" ] || { echo "KMD GATE FAILED: missing KMD_SYS=$KMD_SYS (refusing silent fallback to legacy template)" >&2; exit 1; }
 psw_check_kmd_not_blacklisted "$KMD_SYS"
 # Hard gate: never ship a bc250kmd.sys built without /DBC250_PS5_DPAUDIO=1 (which pins EnableDpAudio=0 in guard.obj)
@@ -314,7 +314,7 @@ done
 for d in "$OUT_DIR/PSW/drivers/ps5cmos" "$OUT_DIR/PSW/drivers/installdrivers/ps5cmos" "$OUT_DIR/sources/\$OEM\$/\$1/PSWSetup/payload/drivers/ps5cmos"; do
   [ -d "$d" ] && cp "$REPO/drivers/ps5cmos/out/ps5cmos.sys" "$d/ps5cmos.sys"
 done
-STAGE1_BIN="${STAGE1_BIN:-/root/ps5-v1.3.3-out/stage1-ps5pro-r2/bzImage.ps5-uefi}"
+STAGE1_BIN="${STAGE1_BIN:-/root/ps5-v1.4-out/stage1-r6.2.22/bzImage.ps5-uefi}"
 [ -f "$STAGE1_BIN" ] || { echo "STAGE1 GATE FAILED: missing STAGE1_BIN=$STAGE1_BIN (refusing stale base-stick kernel)" >&2; exit 1; }
 cp "$STAGE1_BIN" "$OUT_DIR/PSW/pswloader-kernel.bin"
 if [ -f "$REPO/drivers/ps5pwr/ps5pwr.inf" ]; then   # v1.3 (29.11.2026): DriverVer must follow the staged ps5pwr.sys (1.21.0 CpbDis)
@@ -463,7 +463,7 @@ from pathlib import Path
 out = Path(sys.argv[1])
 rel  = os.environ.get("RELEASE_VERSION", "v1.4")
 fw   = os.environ.get("RELEASE_FWREV", "r6.2.61")
-kmd  = os.environ.get("KMD_DRIVERVER", "40.7.216.1336")
+kmd  = os.environ.get("KMD_DRIVERVER", "40.7.216.1337")
 pwr  = os.environ.get("PS5PWR_DRIVERVER", "1.36.24.0")
 gbe  = os.environ.get("PS5GBE_VER", "1.0.15.0")
 wifi = os.environ.get("PS5WIFI_VER", "1.0.34.0")

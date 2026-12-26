@@ -209,7 +209,7 @@ if ($Gui -or $Preview) {
     Add-Lines @("5`tCollecting system information", "12`tCollecting PSWloader files and logs", "20`tReading devices and drivers", "30`tReading registry settings",
                 "38`tReading boot configuration, disks and network", "46`tReading firmware logs", "55`tCollecting event logs", "68`tCollecting setup logs and crash dumps",
                 "76`tReading scheduled tasks and processes", "82`tCreating the graphics report", "94`tCreating the zip file", "100`tDone")
-    $script:checks = @(@(0, 'PSWloader', 'Version v1.4.22 is installed.'), @(0, 'Firmware', 'PSWloader v1.4.22 (r6.2.64)'), @(0, 'Driver signing', 'Secure Boot + Custom Kernel Signers (PS5-CKS-2026).'),
+    $script:checks = @(@(0, 'PSWloader', 'Version v1.4.23 is installed.'), @(0, 'Firmware', 'PSWloader v1.4.23 (r6.2.64)'), @(0, 'Driver signing', 'Secure Boot + Custom Kernel Signers (PS5-CKS-2026).'),
       @(0, 'Graphics driver', 'Running, version 40.7.216.1323.'), @(2, 'Wi-Fi driver', 'The device reports a problem (code 10). Restart Windows; if it stays, attach the zip to an issue.'),
       @(0, 'Bluetooth driver', 'Running, version 0.10.15.0.'), @(1, 'Crashes', 'Windows stopped with an error once in the last 7 days (log: C:\Windows\Minidump\122526-12515-01.dmp; support zip: windows\minidump\ & events\critical-drivers-and-crashes.txt).'), @(0, 'Free space', '182.4 GB free on C:.'))
     $f.Head.Text = 'PSWloader check: 1 problem found'; $f.Sub.Text = "Support zip for an issue on GitHub:`nC:\PSWloader\selfcheck\results\PSW-selfcheck-2026-11-26_15-00-00.zip (12.4 MB)`nPersonal details (user and computer names, Wi-Fi names, MAC addresses, serial numbers) were removed from the files."
@@ -476,9 +476,9 @@ Step 'pswloader check' {
   elseif ($need -and (-not $have -or $have -lt $need)) { Chk 2 'Firmware' "PSWloader.elf is outdated ($bios). Replace it in the Payload Manager with the one from the $($vj.version) release." }
   elseif ($have -and $have -lt (& $rev 'r6.2.64')) {
     if ($script:RestartPending) { Chk 1 'Firmware' "$bios still runs - the update put r6.2.64 on the EFI partition, it starts after the restart." }
-    else { Chk 1 'Firmware' "$bios - older than in PSWloader v1.4.22 (r6.2.64). Run Troubleshoot to stage the firmware onto the EFI partition, or replace PSWloader.elf if it stays old after a restart." 'espboot' } }
+    else { Chk 1 'Firmware' "$bios - older than in PSWloader v1.4.23 (r6.2.64). Run Troubleshoot to stage the firmware onto the EFI partition, or replace PSWloader.elf if it stays old after a restart." 'espboot' } }
   elseif ($have -and $have -gt (& $rev 'r6.2.64')) {
-    Chk 0 'Firmware' "$bios (testing - newer than v1.4.22 r6.2.64)" }
+    Chk 0 'Firmware' "$bios (testing - newer than v1.4.23 r6.2.64)" }
   else { Chk 0 'Firmware' "$bios" }
   try {
     $cPart = Get-Partition -DriveLetter ($env:SystemDrive.TrimEnd(':')) -ErrorAction SilentlyContinue
@@ -723,9 +723,9 @@ Step 'pswloader check' {
       Chk 2 'Wi-Fi (IW620)' 'Wi-Fi firmware wedged after warm reboot (0x2003, no SSIDs). Shut down the PS5 completely and cold-boot via GameOS to reset the Wi-Fi chip.'
     }
   } catch { }
-  # PS5 drivers by service; expected versions for PSWloader v1.4.22 (older = note, newer = recognized as testing)
-  $relVer = 'v1.4.22'
-  $expect = @{ bc250kmd = '40.7.216.1336'; ps5pwr = '1.36.30.0'; ps5gbe = '1.0.15.0'; ps5wifi = '1.0.38.0'; mtkwlex = '3.6.0.1435'; mtkwecx = '26.40.3.70'; ps5btx = '0.10.15.0' }
+  # PS5 drivers by service; expected versions for PSWloader v1.4.23 (older = note, newer = recognized as testing)
+  $relVer = 'v1.4.23'
+  $expect = @{ bc250kmd = '40.7.216.1337'; ps5pwr = '1.36.31.0'; ps5gbe = '1.0.15.0'; ps5wifi = '1.0.38.0'; mtkwlex = '3.6.0.1435'; mtkwecx = '26.40.3.70'; ps5btx = '0.10.15.0' }
   foreach ($d in @(@('bc250kmd', 'Graphics driver'), @('ps5pwr', 'Power and fan driver'), @('ps5gbe', 'Ethernet driver'), @('ps5wifi', 'Wi-Fi driver'), @('ps5btx', 'Bluetooth driver'))) {
     $svc = $d[0]
     $e = @(Get-CimInstance Win32_PnPEntity -Filter "Service='$svc'" -ErrorAction SilentlyContinue)
@@ -1033,7 +1033,15 @@ public static class PswVkProbe {
     } else { '' }
     if ($hmsVal -eq 0 -or $hmVal -eq 0) {
       $srcTxt = if ($dispSt) { " (state=$dispSt)" } else { '' }
-      Chk 1 'Display mode' "Safe display mode (display rescue$srcTxt) is active - Windows is locked to the boot resolution$resTxt and monitor resolutions are hidden. Run Troubleshoot to restore normal display mode." 'displaymode'
+      $usbcPausedTxt = if ($kmdP -and $null -ne $kmdP.Ps5UsbcDpEnable -and [int]$kmdP.Ps5UsbcDpEnable -eq 0) { ' and USB-C dual-screen output is paused' } else { '' }
+      Chk 1 'Display mode' "Safe display mode (display rescue$srcTxt) is active - Windows is locked to the boot resolution$resTxt and monitor resolutions are hidden$usbcPausedTxt. Run Troubleshoot to restore normal display mode." 'displaymode'
+    } elseif ($kmdP -and $null -ne $kmdP.Ps5UsbcDpEnable -and [int]$kmdP.Ps5UsbcDpEnable -eq 0) {
+      $usbcRescue = (Get-ItemProperty 'HKLM:\SOFTWARE\PSWloader\Display' -Name UsbcDpPausedByRescue -ErrorAction SilentlyContinue).UsbcDpPausedByRescue
+      if ($null -ne $usbcRescue -and [int]$usbcRescue -ne 0) {
+        Chk 1 'Display mode' 'USB-C dual-screen output is paused after display rescue (Ps5UsbcDpEnable=0). Run Troubleshoot to restore normal display mode.' 'displaymode'
+      } else {
+        Chk 0 'Display mode' 'Normal display mode (HDMI active; USB-C dual-screen disabled by user setting).'
+      }
     } elseif ((Test-Path "$gp\SharedState\StateV2") -and $null -eq $edidVal) {
       Chk 1 'Display mode' 'Monitor EDID mode setting (Ps5EdidDescriptor) is missing - run Troubleshoot to restore native monitor resolutions.' 'displaymode'
     } elseif ($pwrP -and [int]$pwrP.HdmiConverter -eq 3 -and [int]$pwrP.HotplugKept -eq 1) {
@@ -2244,7 +2252,7 @@ public static class PswScDisplayEnum {
     }
     $usbcObj = [ordered]@{
       enabled        = $(if ($pwrP2 -and $null -ne $pwrP2.UsbcDpEnable) { [bool]([int]$pwrP2.UsbcDpEnable -ne 0) } else { $true })
-      autoProbe      = $(if ($pwrP2 -and $null -ne $pwrP2.UsbcDpAutoProbe) { [bool]([int]$pwrP2.UsbcDpAutoProbe -ne 0) } else { $true })
+      autoProbe      = $(if ($pwrP2 -and $null -ne $pwrP2.UsbcDpAutoProbe) { [bool]([int]$pwrP2.UsbcDpAutoProbe -ne 0) } else { $false })
       learnedVid     = $(if ($pwrP2 -and $null -ne $pwrP2.UsbcDpLearnedVid -and [int]$pwrP2.UsbcDpLearnedVid -gt 0) { ('0x{0:X4}' -f [int]$pwrP2.UsbcDpLearnedVid) } else { $null })
       customDevices  = $(if ($pwrP2 -and $pwrP2.UsbcDpDevices) { [string]$pwrP2.UsbcDpDevices } else { $null })
       kmdDpEnable    = $(if ($kmdP2 -and $null -ne $kmdP2.Ps5UsbcDpEnable) { [int]$kmdP2.Ps5UsbcDpEnable } else { $null })
@@ -2493,7 +2501,7 @@ public static class PswScDisplayEnum {
 Step 'security-and-game-logs' {
   $secDir = Join-Path $Work 'security'; New-Item -ItemType Directory -Force $secDir | Out-Null
   $sbLines = New-Object System.Collections.Generic.List[string]
-  $sbLines.Add("=== PSWloader v1.4.22 Security, TPM 2.0, Secure Boot & Signed Drivers ===")
+  $sbLines.Add("=== PSWloader v1.4.23 Security, TPM 2.0, Secure Boot & Signed Drivers ===")
   $sbLines.Add("Generated: $((Get-Date).ToString('s')) (UTC: $((Get-Date).ToUniversalTime().ToString('u')))")
   try {
     $cvSec = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue

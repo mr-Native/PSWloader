@@ -1360,6 +1360,8 @@ function Fix-DisplayMode {
   $hms = (Get-ItemProperty $kmdK -Name EnableHotplugModeSet -ErrorAction SilentlyContinue).EnableHotplugModeSet
   $edid = (Get-ItemProperty $kmdK -Name Ps5EdidDescriptor -ErrorAction SilentlyContinue).Ps5EdidDescriptor
   $hm = (Get-ItemProperty $pwrK -Name HotplugMode -ErrorAction SilentlyContinue).HotplugMode
+  $usbcEn = (Get-ItemProperty $kmdK -Name Ps5UsbcDpEnable -ErrorAction SilentlyContinue).Ps5UsbcDpEnable
+  $usbcByRescue = (Get-ItemProperty 'HKLM:\SOFTWARE\PSWloader\Display' -Name UsbcDpPausedByRescue -ErrorAction SilentlyContinue).UsbcDpPausedByRescue
   $disp = Join-Path $PSScriptRoot 'PSWDisplay.ps1'
   if (Test-Path -LiteralPath $disp) {
     [void](Invoke-Tool 'powershell.exe' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $disp, '-Mode', 'Set', '-State', 'normal', '-By', 'troubleshoot') 60)
@@ -1367,16 +1369,26 @@ function Fix-DisplayMode {
     if (Test-Path $kmdK) {
       New-ItemProperty -Path $kmdK -Name EnableHotplugModeSet -PropertyType DWord -Value 7 -Force | Out-Null
       New-ItemProperty -Path $kmdK -Name Ps5EdidDescriptor -PropertyType DWord -Value 1 -Force | Out-Null
+      if ($null -ne $usbcByRescue -and [int]$usbcByRescue -ne 0) {
+        Remove-ItemProperty -Path $kmdK -Name Ps5UsbcDpEnable -Force -ErrorAction SilentlyContinue
+        Remove-ItemProperty -Path 'HKLM:\SOFTWARE\PSWloader\Display' -Name UsbcDpPausedByRescue -Force -ErrorAction SilentlyContinue
+      }
     }
     if (Test-Path $pwrK) { Remove-ItemProperty -Path $pwrK -Name HotplugMode -Force -ErrorAction SilentlyContinue }
     [void](Reset-GpuBootLoopGuard)
   }
   $cause = if ($hms -eq 0 -or $hm -eq 0) {
-    "safe display mode (display rescue) was active (EnableHotplugModeSet=$hms, HotplugMode=$hm), locking Windows to the boot resolution"
+    $usbcTxt = if ($null -ne $usbcEn -and [int]$usbcEn -eq 0) { ', Ps5UsbcDpEnable=0' } else { '' }
+    "safe display mode (display rescue) was active (EnableHotplugModeSet=$hms, HotplugMode=$hm$usbcTxt), locking Windows to the boot resolution"
   } else {
     "monitor EDID descriptor setting was missing (Ps5EdidDescriptor=$edid)"
   }
-  New-FixResult $cause 'restored normal display mode (EnableHotplugModeSet=7, Ps5EdidDescriptor=1, HotplugMode cleared)' 'restart' $NextRestart
+  $fixMsg = if ($null -ne $usbcByRescue -and [int]$usbcByRescue -ne 0) {
+    'restored normal display mode (EnableHotplugModeSet=7, Ps5EdidDescriptor=1, HotplugMode cleared, USB-C dual-screen restored)'
+  } else {
+    'restored normal display mode (EnableHotplugModeSet=7, Ps5EdidDescriptor=1, HotplugMode cleared)'
+  }
+  New-FixResult $cause $fixMsg 'restart' $NextRestart
 }
 
 function Get-CksLicenseValue {

@@ -11,8 +11,8 @@ Class       = System
 ClassGUID   = {4d36e97d-e325-11ce-bfc1-08002be10318}
 Provider    = %Mfg%
 CatalogFile = ps5pwr.cat
-; v1.4.22: align IOCTL version patch with DriverVer (1.36.30.0) & label C/E-Eiger/Denali + PS5 Pro Trinity boards cleanly
-DriverVer   = 12/26/2026,1.36.30.0
+; v1.4.23: confirm sustained dp_alt==2 during USB-C auto-probe to prevent false VID learning
+DriverVer   = 12/26/2026,1.36.31.0
 PnpLockdown = 1
 
 [Manufacturer]
