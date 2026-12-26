@@ -1,4 +1,4 @@
-name: Moderate issues and clean up labels for v1.4.14
+name: Moderate issues for v1.4.2
 
 on:
   workflow_dispatch:
@@ -12,10 +12,10 @@ permissions:
   issues: write
 
 jobs:
-  moderate-v1414:
+  moderate-v142:
     runs-on: ubuntu-latest
     steps:
-      - name: Moderate open issues and clean up labels for PSWloader v1.4.14
+      - name: Moderate open issues for PSWloader v1.4.2
         uses: actions/github-script@v7
         with:
           script: |
@@ -23,150 +23,79 @@ jobs:
             const header =
               "**Note:** This message was prepared with the assistance of an AI tool and has been manually reviewed and approved for accuracy by the project author before being sent.\n\n" +
               "We use AI-assisted tools to help process issues more efficiently, maintain a clear overview, and ensure that requests are handled in a timely and structured manner.\n\n";
-            const relUrl = "https://github.com/mr-Native/PSWloader/releases/tag/v1.4.14";
+            const relUrl = "https://github.com/mr-Native/PSWloader/releases/tag/v1.4.2";
 
             const actions = [
               {
-                num: 155,
-                marker: "VERDE HDMI bridge (`converter=3`)",
-                labels: ["bug", "waiting for feedback"],
-                state: "open",
-                text:
-                  `Thanks for the report and Diagnostics ID (\`SKZ22FKDDR5PURTC\`), @fitz1117!\n\n` +
-                  `Your logs show that this PS5 Slim chassis E uses a **VERDE HDMI bridge (\`converter=3\`)**, where Safe mode keeps \`HotplugMode\` inactive to prevent black screens — which locks Windows to the UEFI boot mode (\`2560x1440@59Hz\`).\n\n` +
-                  `Please update to **PSWloader v1.4.14** (${relUrl}), open **PSWloader Dashboard → Tools → Display**, and switch Display mode to **Test** (experimental on VERDE — enables 4K / mode switching, with automatic Safe rollback if needed). Then let us know if 4K appears on your displays.`
-              },
-              {
                 num: 154,
-                marker: "SMBIOS Type 2 (`Win32_BaseBoard`)",
+                marker: "SMBIOS Type 1 (`Win32_ComputerSystemProduct`",
                 labels: ["bug", "waiting for feedback"],
                 state: "open",
                 text:
-                  `Thanks for the report and Diagnostics ID (\`Q6QPLVVT6J4H23ZR\`), @paparounass!\n\n` +
-                  `Both issues are addressed in **PSWloader v1.4.14** (${relUrl}):\n` +
-                  `- **SMBIOS Type 2 (\`Win32_BaseBoard\`)** was added in UEFI firmware **\`r6.2.59\`** (\`PSWloader.elf\`) so \`Get-CimInstance Win32_BaseBoard\` returns valid baseboard information for Fenix A320.\n` +
-                  `- **\`InteropLastState=257\` / \`768\` graphics runtime warning:** fixed via \`v1.4.13\` (removed the legacy \`EnableCddDwmInterop=0\` revert + \`bc250kmd\\Parameters\` allowlist scrub) and \`v1.4.14\` (one-shot interop recovery).\n\n` +
-                  `Please **replace \`PSWloader.elf\` (\`r6.2.59\`) on your PS5 AND run \`pswloader-v1.4.14-Updater.zip\` in Windows**, reboot, and let us know if Fenix A320 login and the Graphics runtime check are resolved.`
+                  `Thanks for verifying \`Win32_BaseBoard\`, @paparounass!\n\n` +
+                  `**PSWloader v1.4.2 (UEFI \`r6.2.62\`)** is now live: ${relUrl}\n` +
+                  `- Adds **SMBIOS Type 1** (\`Win32_ComputerSystemProduct\`: manufacturer, product name, version, serial \`PS5-SYS-0001\`/\`PS5PRO-SYS-0001\`, UUID, SKU, family — also populating \`Win32_BIOS.SerialNumber\`)\n` +
+                  `- Populates **SMBIOS Type 17** (\`Win32_PhysicalMemory.SerialNumber\`: \`PS5-GDDR6-0001\`)\n` +
+                  `- *(Note: the all-zeros \`Win32_DiskDrive.SerialNumber\` comes from the RTL9210B USB enclosure bridge itself.)*\n\n` +
+                  `Please replace **\`PSWloader.elf\` (\`r6.2.62\`)** on your PS5 **and** run \`pswloader-v1.4.2-Updater.zip\` in Windows, reboot, and let us know if Fenix A320 login succeeds now.`
               },
               {
-                num: 153,
-                marker: null,
-                labels: ["question", "waiting for feedback"],
+                num: 155,
+                marker: "PS5 Slim display modes (VERDE)** toggle directly under **Dashboard > Tools**",
+                labels: ["bug", "waiting for feedback"],
                 state: "open",
-                text: null
+                text:
+                  `**PSWloader v1.4.2 (UEFI \`r6.2.62\`)** is now live: ${relUrl}\n\n` +
+                  `It adds the missing **PS5 Slim display modes (VERDE)** toggle directly under **Dashboard > Tools** — including a 15-second confirm-or-revert dialog, a 75-second boot watchdog, and automatic next-boot revert if a mode fails to display.\n\n` +
+                  `Please replace **\`PSWloader.elf\` (\`r6.2.62\`)** on your PS5 **and** run \`pswloader-v1.4.2-Updater.zip\` in Windows, reboot, enable the toggle under **Dashboard > Tools**, and let us know how 4K modes behave on your displays.`
               },
               {
-                num: 144,
-                marker: null,
-                labels: ["question", "waiting for feedback"],
+                num: 132,
+                marker: "Fixed invisible 4K@120 Hz hardware mouse pointer",
+                labels: ["bug", "waiting for feedback"],
                 state: "open",
-                text: null
+                text:
+                  `Great to hear 4K@120 Hz is working smoothly now on your PS5 Pro, @robloxOBCTBCBC!\n\n` +
+                  `**PSWloader v1.4.2 (UEFI \`r6.2.62\`, \`bc250kmd 40.7.216.1326\`)** is now live: ${relUrl}\n` +
+                  `- **Fixed invisible 4K@120 Hz hardware mouse pointer:** \`Bc250OptcReadTiming\` previously capped \`pixelKhz\` at \`1080 MHz\`, disabling the hardware cursor prepare path at \`1188 MHz\` (\`4K@100/120 Hz\` FRL). This is now fixed in \`bc250kmd 40.7.216.1326\`.\n` +
+                  `- **Regarding the \`4K@120 → 4K@60\` revert:** Your latest Diagnostics snapshot (\`PHZY3ZF27CAQVJS9\`, \`20:01 UTC\`) only captured \`1440p120 → 4K120 → 4K100 → 4K120\` switches (all succeeded). Please update **\`PSWloader.elf\` (\`r6.2.62\`)** and run \`pswloader-v1.4.2-Updater.zip\`, reboot, and test both the 4K@120 Hz cursor and switching back to \`4K@60 Hz\`. If the tiled screen still occurs on revert, please share a fresh Diagnostics ID captured *right after* that attempt so we can trace the exact register transition.`
               },
               {
                 num: 150,
-                marker: "MN3ZTU942NFUKTN6` and `bc250kmd 40.7.216.1324",
-                labels: ["bug", "need to be checked"],
-                state: "open",
-                text:
-                  `Thanks for testing \`v1.4.11\` and sending fresh logs (\`MN3ZTU942NFUKTN6\`), @cargeaux!\n\n` +
-                  `We verified that \`bc250kmd 40.7.216.1324\` is active on your system (\`MN3ZTU942NFUKTN6\` and \`bc250kmd 40.7.216.1324\` confirmed). We're keeping this issue open under \`need to be checked\` to investigate the \`1440p -> 1080p\` cold-boot modeset on your LG TV further.`
-              },
-              {
-                num: 143,
-                marker: "PSWloader v1.4.14** (`r6.2.59`",
+                marker: "MN3ZTU942NFUKTN6` is now reporting all checks **green**",
                 labels: ["bug", "waiting for feedback"],
                 state: "open",
-                resetWaitingLabel: true,
                 text:
-                  `**PSWloader v1.4.14** (\`r6.2.59\`: ${relUrl}) is now available.\n\n` +
-                  `How did testing go with the \`MEMATTR\`, \`OsIndications\`, and \`bootx64.efi\` fixes, @abrocoma? Please share an update if anything is still open.`
-              },
-              {
-                num: 110,
-                marker: "closing this issue as completed so it remains searchable",
-                labels: ["documentation"],
-                state: "closed",
-                state_reason: "completed",
-                text:
-                  `Thanks again for sharing this working Dell D6000 dual-monitor setup, @registro6503!\n\n` +
-                  `Since it is documented and you noted it can be closed, we're closing this issue as completed so it remains searchable under \`documentation\`.`
+                  `Quick check-in, @cargeaux — Diagnostics ID \`MN3ZTU942NFUKTN6\` is now reporting all checks **green** at \`1920x1080@60Hz\` (\`GSM LG TV SSCR2\`) on \`v1.4.15\` (and **PSWloader v1.4.2** is now live as well: ${relUrl}).\n\n` +
+                  `Could you confirm whether the cold-boot 1080p black screen is resolved so we can close this issue?`
               }
             ];
 
             for (const a of actions) {
-              if (a.text) {
-                const { data: comments } = await github.rest.issues.listComments({
+              const { data: comments } = await github.rest.issues.listComments({
+                owner,
+                repo,
+                issue_number: a.num,
+                per_page: 100,
+              });
+              const alreadyPosted = comments.some(c => (c.body || '').includes(a.marker));
+              if (!alreadyPosted) {
+                await github.rest.issues.createComment({
                   owner,
                   repo,
                   issue_number: a.num,
-                  per_page: 100,
+                  body: header + a.text,
                 });
-                const alreadyPosted = comments.some(c => (c.body || '').includes(a.marker));
-                if (!alreadyPosted) {
-                  await github.rest.issues.createComment({
-                    owner,
-                    repo,
-                    issue_number: a.num,
-                    body: header + a.text,
-                  });
-                  console.log('#' + a.num + ': commented');
-                } else {
-                  console.log('#' + a.num + ': comment already posted');
-                }
+                console.log('#' + a.num + ': commented');
+              } else {
+                console.log('#' + a.num + ': comment already posted');
               }
-              if (a.resetWaitingLabel) {
-                try {
-                  await github.rest.issues.removeLabel({
-                    owner,
-                    repo,
-                    issue_number: a.num,
-                    name: 'waiting for feedback',
-                  });
-                } catch (e) {
-                  if (e.status !== 404) throw e;
-                }
-              }
-              const upd = {
+              await github.rest.issues.update({
                 owner,
                 repo,
                 issue_number: a.num,
                 labels: a.labels,
                 state: a.state,
-              };
-              if (a.state_reason) upd.state_reason = a.state_reason;
-              await github.rest.issues.update(upd);
-              console.log('#' + a.num + ': updated labels=[' + a.labels.join(', ') + '] state=' + a.state);
-            }
-
-            // Clean up unused boilerplate labels
-            for (const name of ['accessibility', 'good first issue', 'help wanted']) {
-              try {
-                await github.rest.issues.deleteLabel({ owner, repo, name });
-                console.log('Deleted unused label: ' + name);
-              } catch (e) {
-                if (e.status === 404) {
-                  console.log('Label already absent: ' + name);
-                } else {
-                  throw e;
-                }
-              }
-            }
-
-            // Update descriptions and colors on active workflow labels (preserve exact names)
-            const labelUpdates = [
-              { name: 'waiting for feedback', color: '0e4196', description: 'Waiting for reporter feedback or fresh logs (auto-reminds after 48h)' },
-              { name: 'need to be checked', color: 'fbca04', description: 'New user reply or confirmed issue waiting for maintainer investigation' },
-              { name: 'todo', color: '319e67', description: 'Planned task or follow-up item' },
-              { name: 'will be fixed in the next Release', color: 'd6e313', description: 'Fix implemented and scheduled for the next PSWloader release' }
-            ];
-            for (const l of labelUpdates) {
-              await github.rest.issues.updateLabel({
-                owner,
-                repo,
-                name: l.name,
-                new_name: l.name,
-                color: l.color,
-                description: l.description,
               });
-              console.log('Updated label: ' + l.name);
+              console.log('#' + a.num + ': updated labels=[' + a.labels.join(', ') + '] state=' + a.state);
             }
