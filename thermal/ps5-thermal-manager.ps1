@@ -811,7 +811,19 @@ while ($true) {
       } else { W ([ordered]@{ event = 'fan_status_unsupported'; error = $fs.fan_status_error; driver = $Driver }); $fanPoll = $false }
     } catch { W ([ordered]@{ event = 'fan_status_error'; error = $_.Exception.Message }); $fanErr++; if ($fanErr -ge 5) { $fanPoll = $false } }
   }
-  if (((Get-Date) - $lastSample).TotalSeconds -ge 60) { W ([ordered]@{ event = 'sample'; tctl_c = $t; tctl_raw_c = $raw; gpu_mhz = $gpuSet; cpu_max = $cpu; oc_mhz = $(if ($ocGpu) { $ocCur } else { $null }) }); $lastSample = Get-Date }
+  if (((Get-Date) - $lastSample).TotalSeconds -ge 60) {
+    $brCeil = $null; $brIdx = $null; $brUpd = $null
+    try {
+      $bp = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters' -Name CpuBridgeCeiling, CpuBridgeMinIdx, CpuCorePstateUpdates -ErrorAction SilentlyContinue
+      if ($bp) {
+        if ($null -ne $bp.CpuBridgeCeiling) { $brCeil = [int]$bp.CpuBridgeCeiling }
+        if ($null -ne $bp.CpuBridgeMinIdx) { $brIdx = [int]$bp.CpuBridgeMinIdx }
+        if ($null -ne $bp.CpuCorePstateUpdates) { $brUpd = [int]$bp.CpuCorePstateUpdates }
+      }
+    } catch { }
+    W ([ordered]@{ event = 'sample'; tctl_c = $t; tctl_raw_c = $raw; gpu_mhz = $gpuSet; cpu_max = $cpu; cpu_bridge_mhz = $brCeil; cpu_min_pstate = $brIdx; cpu_pstate_updates = $brUpd; oc_mhz = $(if ($ocGpu) { $ocCur } else { $null }) })
+    $lastSample = Get-Date
+  }
   if (-not $DriverFanCurve -and ((Get-Date) - $lastFan).TotalSeconds -ge ($(if ($fanOk) { 600 } else { 30 }))) { $fanOk = Set-Fan; $lastFan = Get-Date }
   $g = Get-KmdGfx   # v1.10.0: every poll (2 s) for the load decisions, logged every GfxMeasuredSeconds
   if ($g -and $GfxMeasuredSeconds -gt 0 -and ((Get-Date) - $lastGfxMeas).TotalSeconds -ge $GfxMeasuredSeconds) {   # v1.6.5

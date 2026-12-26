@@ -925,6 +925,15 @@ function Collect-PswStaticHardwareCache {
           if ($fvi.FileMajorPart -gt 0 -or $fvi.FileMinorPart -gt 0 -or $fvi.FileBuildPart -gt 0) {
             return ('{0}.{1}.{2}.{3}' -f $fvi.FileMajorPart, $fvi.FileMinorPart, $fvi.FileBuildPart, $fvi.FilePrivatePart)
           }
+          $liveDir = Split-Path -Parent $liveSys
+          $liveInf = Join-Path $liveDir ($svcName + '.inf')
+          if (-not (Test-Path -LiteralPath $liveInf)) {
+            $liveInf = (Get-ChildItem -LiteralPath $liveDir -Filter '*.inf' -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+          }
+          if ($liveInf -and (Test-Path -LiteralPath $liveInf)) {
+            $dv = Select-String -LiteralPath $liveInf -Pattern '^\s*DriverVer\s*=\s*[^,]+,\s*([0-9.]+)' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($dv -and $dv.Matches.Count -gt 0) { return [string]$dv.Matches[0].Groups[1].Value }
+          }
         }
       }
     } catch { }

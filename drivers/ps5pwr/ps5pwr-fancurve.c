@@ -18,8 +18,14 @@ typedef char ps5_fc_size_check[sizeof(autoservo_param_sancarlo) == PS5_FC_SERVO_
 #define BOARD_A_DENALI_2       0x3002010104030500ull
 #define BOARD_B_EIGER_DENALI_1 0x3002020101000400ull
 #define BOARD_B_EIGER_DENALI_2 0x3002020101000500ull
+#define BOARD_C_EIGER_DENALI_1 0x3002030101000400ull
+#define BOARD_C_EIGER_DENALI_2 0x3002030101000500ull
 #define BOARD_D_EIGER_DENALI_1 0x3002040101000400ull
 #define BOARD_D_EIGER_DENALI_2 0x3002040101000500ull
+#define BOARD_E_EIGER_DENALI_1 0x3002050101000400ull
+#define BOARD_E_EIGER_DENALI_2 0x3002050101000500ull
+#define BOARD_PRO_TRINITY_1    0x6002010101000400ull
+#define BOARD_PRO_TRINITY_2    0x6002010101000500ull
 
 /* v1.36.20: whisper-quiet GameOS-like fan curve below 84 C ("Default") with stronger 88..96 C thermal ceiling
  * to hold 2219 MHz sustained without throttling (baseline hit 94.5-99.7 C / 2083 MHz at 38%@91 C).
@@ -73,12 +79,27 @@ const uint8_t *ps5_fc_board_table(uint64_t board_id_raw, uint16_t gddr6_id, cons
         else if (v == GDDR6_MICRON && r == 0) { n = "B-Eiger/Denali Micron 120s"; p = autoservo_param_b_eiger_denali_hynix_1x_micron_120s; }
         else if (v == GDDR6_MICRON && r == 1) { n = "B-Eiger/Denali Micron 130s"; p = autoservo_param_b_eiger_denali_hynix_1y_micron_130s; }
         else n = "B-Eiger/Denali unknown memory";
+    } else if (b == BOARD_C_EIGER_DENALI_1 || b == BOARD_C_EIGER_DENALI_2) {
+        if (v == GDDR6_SAMSUNG) n = "C-Eiger/Denali Samsung";
+        else if (v == GDDR6_HYNIX) n = "C-Eiger/Denali Hynix";
+        else if (v == GDDR6_MICRON) n = "C-Eiger/Denali Micron";
+        else n = "C-Eiger/Denali";
     } else if (b == BOARD_D_EIGER_DENALI_1 || b == BOARD_D_EIGER_DENALI_2) {
         if (v == GDDR6_SAMSUNG && r == 9) { n = "D-Eiger/Denali Samsung D1z"; p = autoservo_param_d_eiger_denali_samsung_d1z; }
         else if (v == GDDR6_HYNIX && r == 1) { n = "D-Eiger/Denali Hynix 1y"; p = autoservo_param_d_eiger_denali_hynix_1y; }
         else if (v == GDDR6_MICRON && r == 1) { n = "D-Eiger/Denali Micron 130s"; p = autoservo_param_d_eiger_denali_micron_130s_y31j; }
         else if (v == GDDR6_MICRON && r == 2) { n = "D-Eiger/Denali Micron Y31J"; p = autoservo_param_d_eiger_denali_micron_130s_y31j; }
         else n = "D-Eiger/Denali unknown memory";
+    } else if (b == BOARD_E_EIGER_DENALI_1 || b == BOARD_E_EIGER_DENALI_2) {
+        if (v == GDDR6_SAMSUNG) n = "E-Eiger/Denali Samsung";
+        else if (v == GDDR6_HYNIX) n = "E-Eiger/Denali Hynix";
+        else if (v == GDDR6_MICRON) n = "E-Eiger/Denali Micron";
+        else n = "E-Eiger/Denali";
+    } else if (b == BOARD_PRO_TRINITY_1 || b == BOARD_PRO_TRINITY_2) {
+        if (v == GDDR6_SAMSUNG) n = "PS5 Pro Trinity Samsung";
+        else if (v == GDDR6_HYNIX) n = "PS5 Pro Trinity Hynix";
+        else if (v == GDDR6_MICRON) n = "PS5 Pro Trinity Micron";
+        else n = "PS5 Pro Trinity";
     }
     if (name) *name = n;
     return p;

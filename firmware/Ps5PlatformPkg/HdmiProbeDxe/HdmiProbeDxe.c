@@ -915,30 +915,40 @@ EFI_STATUS EFIAPI Ps5HdmiProbeEntry(EFI_HANDLE ImageHandle,EFI_SYSTEM_TABLE *Sys
   if(Result==0) LedResult=ps5_icc_query_events(&Io,PS5_LED_SERVICE,PS5_LED_TYPE,LedRecord,sizeof(LedRecord),NULL,0,NULL,ps5_edid_notification,&mEdid);
   int UsbcResult=-1;
   unsigned UsbcTableCount=0;
-  if(Result==0) {
-    /* r6.2.63: install volatile RAM-only USB-C DP partner allowlist (8->6->4->3 step-down) + VBUS + SoC working +
-     * PDCON NORMAL mode (5) BEFORE UEFI/Windows USB disk enumeration so front USB-C supports both boot SSDs and
-     * DP Alt-Mode monitors without a mid-boot link drop (0x7B). */
-    static const unsigned UsbcCaps[4]={8u,6u,4u,3u};
-    UINT8 UsbcTbl[PS5_USBC_MAX_TABLE_BYTES];
-    UINT8 UsbcRep[64];
-    unsigned UsbcGot=0;
-    for(unsigned Ci=0;Ci<4u;Ci++) {
-      unsigned TryExtra=UsbcCaps[Ci]-PS5_USBC_SONY_DEVICES;
-      unsigned TotalOut=0;
-      unsigned Bytes=ps5_usbc_build_supported_devices(UsbcTbl,(unsigned)sizeof(UsbcTbl),
-                                                      g_ps5_usbc_generic_defaults,TryExtra,&TotalOut,NULL);
-      if(Bytes==0u) continue;
-      UsbcGot=0;
-      int Tr=ps5_icc_query_events(&Io,PS5_USBC_SERVICE,PS5_USBC_SET_SUPPORTED_DEVS,UsbcTbl,Bytes,UsbcRep,sizeof(UsbcRep),&UsbcGot,ps5_edid_notification,&mEdid);
-      if(Tr==0 && UsbcGot>=2u && (UsbcRep[0]|UsbcRep[1])==0) { UsbcTableCount=TotalOut; break; }
-      if(Tr!=0) break;
+  BOOLEAN UsbcEarlyOn=TRUE;
+  {
+    EFI_GUID UsbcCfgGuid={0x5efc5ae0,0xb753,0x4f7a,{0xa6,0x62,0xe3,0x4d,0x15,0xa6,0xd8,0xe5}};
+    UINT8 UsbcEarlyVal=1; UINTN UsbcEarlySz=sizeof(UsbcEarlyVal);
+    if(!EFI_ERROR(gRT->GetVariable(L"PswUsbcEarly",&UsbcCfgGuid,NULL,&UsbcEarlySz,&UsbcEarlyVal)) && UsbcEarlySz==1 && UsbcEarlyVal==0) {
+      UsbcEarlyOn=FALSE;
     }
-    if(UsbcTableCount>=3u) {
-      CONST UINT8 Vbus[2]={(UINT8)PS5_DEV_ID_VBUS,1u};
-      CONST UINT8 Working[2]={(UINT8)PS5_USBC_PORT,0u};
-      (void)ps5_icc_query_events(&Io,PS5_DEV_SERVICE,PS5_DEV_CMD_SET_POWER,Vbus,sizeof(Vbus),NULL,0,NULL,ps5_edid_notification,&mEdid);
-      (void)ps5_icc_query_events(&Io,PS5_USBC_SERVICE,PS5_USBC_NOTIFY_SOC_WORKING,Working,sizeof(Working),NULL,0,NULL,ps5_edid_notification,&mEdid);
+  }
+  if(Result==0) {
+    /* r6.2.63/r6.2.64: install volatile RAM-only USB-C DP partner allowlist (8->6->4->3 step-down) + VBUS + SoC working +
+     * PDCON NORMAL mode (5) BEFORE UEFI/Windows USB disk enumeration (escape hatch: UEFI var PswUsbcEarly=0). */
+    int LastTr=0;
+    if(UsbcEarlyOn) {
+      static const unsigned UsbcCaps[4]={8u,6u,4u,3u};
+      UINT8 UsbcTbl[PS5_USBC_MAX_TABLE_BYTES];
+      UINT8 UsbcRep[64];
+      unsigned UsbcGot=0;
+      for(unsigned Ci=0;Ci<4u;Ci++) {
+        unsigned TryExtra=UsbcCaps[Ci]-PS5_USBC_SONY_DEVICES;
+        unsigned TotalOut=0;
+        unsigned Bytes=ps5_usbc_build_supported_devices(UsbcTbl,(unsigned)sizeof(UsbcTbl),
+                                                        g_ps5_usbc_generic_defaults,TryExtra,&TotalOut,NULL);
+        if(Bytes==0u) continue;
+        UsbcGot=0;
+        LastTr=ps5_icc_query_events(&Io,PS5_USBC_SERVICE,PS5_USBC_SET_SUPPORTED_DEVS,UsbcTbl,Bytes,UsbcRep,sizeof(UsbcRep),&UsbcGot,ps5_edid_notification,&mEdid);
+        if(LastTr==0 && UsbcGot>=2u && (UsbcRep[0]|UsbcRep[1])==0) { UsbcTableCount=TotalOut; break; }
+        if(LastTr!=0) break;
+      }
+      if(UsbcTableCount>=3u && LastTr==0) {
+        CONST UINT8 Vbus[2]={(UINT8)PS5_DEV_ID_VBUS,1u};
+        CONST UINT8 Working[2]={(UINT8)PS5_USBC_PORT,0u};
+        (void)ps5_icc_query_events(&Io,PS5_DEV_SERVICE,PS5_DEV_CMD_SET_POWER,Vbus,sizeof(Vbus),NULL,0,NULL,ps5_edid_notification,&mEdid);
+        (void)ps5_icc_query_events(&Io,PS5_USBC_SERVICE,PS5_USBC_NOTIFY_SOC_WORKING,Working,sizeof(Working),NULL,0,NULL,ps5_edid_notification,&mEdid);
+      }
     }
     CONST UINT8 Usbc[2]={(UINT8)PS5_USBC_PORT,(UINT8)PS5_USBC_MODE_NORMAL};
     UsbcResult=ps5_icc_query_events(&Io,PS5_USBC_SERVICE,PS5_USBC_SET_PDCON_OP_MODE,Usbc,sizeof(Usbc),NULL,0,NULL,ps5_edid_notification,&mEdid);
@@ -984,7 +994,7 @@ EFI_STATUS EFIAPI Ps5HdmiProbeEntry(EFI_HANDLE ImageHandle,EFI_SYSTEM_TABLE *Sys
   DEBUG((DEBUG_ERROR,"PS5 HDMI probe entry: poll-errors=%u icc-tolerated=%u icc-dropped=%u (EDID request deferred to the first BDS video stage)\n",
     EntryPollErrors,ps5_icc_tolerated.count,ps5_icc_dropped.count));
 #endif
-  DEBUG((DEBUG_ERROR,"PS5 USB-C: early init tbl=%u mode=5 result=%d\n",UsbcTableCount,UsbcResult));
+  DEBUG((DEBUG_ERROR,"PS5 USB-C: early init on=%u tbl=%u mode=5 result=%d\n",(unsigned)UsbcEarlyOn,UsbcTableCount,UsbcResult));
   DEBUG((DEBUG_ERROR,"PS5 LED: colour %u brightness %u%% mix %06x (PswLed, service 9 type 0x20) result=%d\n",LedColor,LedPct,LedMix,LedResult));
   if(Result==0) DEBUG((DEBUG_ERROR,"PS5 HDMI probe: converter=%u TMDS polarity=%u swap=%u DP polarity=%u swap=%u raw-prefix=%02x/%02x/%02x\n",
     Config.converter,Config.tmds_polarity,Config.tmds_swap,Config.dp_polarity,Config.dp_swap,

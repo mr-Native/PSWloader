@@ -142,6 +142,9 @@ int main(void)
     CHECK(same(ps5_fc_board_table(le_of_be(0x3002020101aa04bbull), 0x81, &n), autoservo_param_b_eiger_denali_samsung_d1x));
     CHECK(ps5_fc_board_table(le_of_be(0x3002020101000400ull), 0x91, &n) == NULL && !strcmp(n, "B-Eiger/Denali Samsung D1z"));
     CHECK(same(ps5_fc_board_table(le_of_be(0x3002040101000500ull), 0x2f, &n), autoservo_param_d_eiger_denali_micron_130s_y31j));
+    CHECK(ps5_fc_board_table(0x0105030101030230ull, 0xab81, &n) == NULL && !strcmp(n, "C-Eiger/Denali Samsung"));
+    CHECK(ps5_fc_board_table(0x0105030101050230ull, 0xab91, &n) == NULL && !strcmp(n, "E-Eiger/Denali Samsung"));
+    CHECK(ps5_fc_board_table(0x0105010101010260ull, 0x0491, &n) == NULL && !strcmp(n, "PS5 Pro Trinity Samsung"));
     CHECK(ps5_fc_board_table(le_of_be(0x3002010104010400ull), 0x05, &n) == NULL);
     CHECK(ps5_fc_board_table(0, 0, &n) == NULL && !strcmp(n, "unknown board"));
 
