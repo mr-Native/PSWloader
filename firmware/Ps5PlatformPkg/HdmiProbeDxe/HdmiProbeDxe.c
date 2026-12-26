@@ -895,6 +895,14 @@ EFI_STATUS EFIAPI Ps5HdmiProbeEntry(EFI_HANDLE ImageHandle,EFI_SYSTEM_TABLE *Sys
   if(EFI_ERROR(gRT->GetVariable(PS5_LED_VAR_NAME,&LedGuid,NULL,&LedSize,LedVar)) || !ps5_led_var_parse(LedVar,(unsigned)LedSize,&LedColor,&LedPct,&LedMix)) {
     LedColor=PS5_LED_DEFAULT_COLOR;LedPct=PS5_LED_DEFAULT_BRIGHTNESS;LedMix=PS5_LED_DEFAULT_MIX; }
   UINT8 LedRecord[PS5_LED_BYTES];(void)ps5_led_build_cfg(LedRecord,LedColor,LedPct,LedMix);
+  BOOLEAN UsbcEarlyOn=TRUE;
+  {
+    EFI_GUID UsbcCfgGuid={0x5efc5ae0,0xb753,0x4f7a,{0xa6,0x62,0xe3,0x4d,0x15,0xa6,0xd8,0xe5}};
+    UINT8 UsbcEarlyVal=1; UINTN UsbcEarlySz=sizeof(UsbcEarlyVal);
+    if(!EFI_ERROR(gRT->GetVariable(L"PswUsbcEarly",&UsbcCfgGuid,NULL,&UsbcEarlySz,&UsbcEarlyVal)) && UsbcEarlySz==1 && UsbcEarlyVal==0) {
+      UsbcEarlyOn=FALSE;
+    }
+  }
   // One synchronous BSP transaction; suppress event/interrupt reentry. No
   // callbacks survive this function. Native interrupt ownership is unverified.
   EFI_TPL OldTpl=gBS->RaiseTPL(TPL_HIGH_LEVEL);
@@ -915,14 +923,6 @@ EFI_STATUS EFIAPI Ps5HdmiProbeEntry(EFI_HANDLE ImageHandle,EFI_SYSTEM_TABLE *Sys
   if(Result==0) LedResult=ps5_icc_query_events(&Io,PS5_LED_SERVICE,PS5_LED_TYPE,LedRecord,sizeof(LedRecord),NULL,0,NULL,ps5_edid_notification,&mEdid);
   int UsbcResult=-1;
   unsigned UsbcTableCount=0;
-  BOOLEAN UsbcEarlyOn=TRUE;
-  {
-    EFI_GUID UsbcCfgGuid={0x5efc5ae0,0xb753,0x4f7a,{0xa6,0x62,0xe3,0x4d,0x15,0xa6,0xd8,0xe5}};
-    UINT8 UsbcEarlyVal=1; UINTN UsbcEarlySz=sizeof(UsbcEarlyVal);
-    if(!EFI_ERROR(gRT->GetVariable(L"PswUsbcEarly",&UsbcCfgGuid,NULL,&UsbcEarlySz,&UsbcEarlyVal)) && UsbcEarlySz==1 && UsbcEarlyVal==0) {
-      UsbcEarlyOn=FALSE;
-    }
-  }
   if(Result==0) {
     /* r6.2.63/r6.2.64: install volatile RAM-only USB-C DP partner allowlist (8->6->4->3 step-down) + VBUS + SoC working +
      * PDCON NORMAL mode (5) BEFORE UEFI/Windows USB disk enumeration (escape hatch: UEFI var PswUsbcEarly=0). */
