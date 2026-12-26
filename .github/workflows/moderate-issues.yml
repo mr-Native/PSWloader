@@ -1,4 +1,4 @@
-name: Moderate issues for v1.4.2
+name: Moderate issues for v1.4.21
 
 on:
   workflow_dispatch:
@@ -12,10 +12,10 @@ permissions:
   issues: write
 
 jobs:
-  moderate-v142:
+  moderate-v1421:
     runs-on: ubuntu-latest
     steps:
-      - name: Moderate open issues for PSWloader v1.4.2
+      - name: Moderate open issues for PSWloader v1.4.21
         uses: actions/github-script@v7
         with:
           script: |
@@ -23,51 +23,61 @@ jobs:
             const header =
               "**Note:** This message was prepared with the assistance of an AI tool and has been manually reviewed and approved for accuracy by the project author before being sent.\n\n" +
               "We use AI-assisted tools to help process issues more efficiently, maintain a clear overview, and ensure that requests are handled in a timely and structured manner.\n\n";
-            const relUrl = "https://github.com/mr-Native/PSWloader/releases/tag/v1.4.2";
+            const relUrl = "https://github.com/mr-Native/PSWloader/releases/tag/v1.4.21";
 
             const actions = [
               {
-                num: 154,
-                marker: "SMBIOS Type 1 (`Win32_ComputerSystemProduct`",
+                num: 158,
+                marker: "thermal zone 1 into mode `5`",
                 labels: ["bug", "waiting for feedback"],
                 state: "open",
                 text:
-                  `Thanks for verifying \`Win32_BaseBoard\`, @paparounass!\n\n` +
-                  `**PSWloader v1.4.2 (UEFI \`r6.2.62\`)** is now live: ${relUrl}\n` +
-                  `- Adds **SMBIOS Type 1** (\`Win32_ComputerSystemProduct\`: manufacturer, product name, version, serial \`PS5-SYS-0001\`/\`PS5PRO-SYS-0001\`, UUID, SKU, family — also populating \`Win32_BIOS.SerialNumber\`)\n` +
-                  `- Populates **SMBIOS Type 17** (\`Win32_PhysicalMemory.SerialNumber\`: \`PS5-GDDR6-0001\`)\n` +
-                  `- *(Note: the all-zeros \`Win32_DiskDrive.SerialNumber\` comes from the RTL9210B USB enclosure bridge itself.)*\n\n` +
-                  `Please replace **\`PSWloader.elf\` (\`r6.2.62\`)** on your PS5 **and** run \`pswloader-v1.4.2-Updater.zip\` in Windows, reboot, and let us know if Fenix A320 login succeeds now.`
+                  `**PSWloader v1.4.21 (UEFI \`r6.2.63\`, \`ps5pwr 1.36.29.0\`)** is now live: ${relUrl}\n\n` +
+                  `The \`v1.4.2\` regression happened because EMC puts thermal zone 1 into mode \`5\` once front USB-C VBUS/SoC-working is active, which previously caused \`fc_start()\` to abort (\`FanCurveState=2\`) and leave fans stuck at ~13%.\n\n` +
+                  `- Both UEFI \`r6.2.63\` and \`ps5pwr 1.36.29.0\` now accept EMC mode \`5\` on thermal zone 1 while still guarding against conflicting override modes.\n` +
+                  `- Health Check now explicitly verifies **Fan control** status.\n\n` +
+                  `Please update both **\`PSWloader.elf\` (\`r6.2.63\`)** and run \`pswloader-v1.4.21-Updater.zip\`, reboot, and confirm if your custom fan curve works properly now.`
+              },
+              {
+                num: 157,
+                marker: "test Performance / Efficiency mode switching again",
+                labels: ["bug", "waiting for feedback"],
+                state: "open",
+                text:
+                  `Thank you for the screenshots! **PSWloader v1.4.21 (UEFI \`r6.2.63\`, \`ps5pwr 1.36.29.0\`)** is now live: ${relUrl}\n\n` +
+                  `Please update both **\`PSWloader.elf\` (\`r6.2.63\`)** and run \`pswloader-v1.4.21-Updater.zip\`, reboot, and test Performance / Efficiency mode switching again. If clocks still look capped, please reply with a fresh **Diagnostics ID** so we can inspect the live CPU bridge telemetry.`
               },
               {
                 num: 155,
-                marker: "PS5 Slim display modes (VERDE)** toggle directly under **Dashboard > Tools**",
+                marker: "kernel-level VERDE test-mode boot watchdog",
                 labels: ["bug", "waiting for feedback"],
                 state: "open",
                 text:
-                  `**PSWloader v1.4.2 (UEFI \`r6.2.62\`)** is now live: ${relUrl}\n\n` +
-                  `It adds the missing **PS5 Slim display modes (VERDE)** toggle directly under **Dashboard > Tools** — including a 15-second confirm-or-revert dialog, a 75-second boot watchdog, and automatic next-boot revert if a mode fails to display.\n\n` +
-                  `Please replace **\`PSWloader.elf\` (\`r6.2.62\`)** on your PS5 **and** run \`pswloader-v1.4.2-Updater.zip\` in Windows, reboot, enable the toggle under **Dashboard > Tools**, and let us know how 4K modes behave on your displays.`
+                  `Thanks for testing the VERDE toggle! **PSWloader v1.4.21 (UEFI \`r6.2.63\`, \`ps5pwr 1.36.29.0\`)** is now live: ${relUrl}\n\n` +
+                  `It adds a **kernel-level VERDE test-mode boot watchdog** inside \`ps5pwr\` (\`hp_arm()\`) that automatically reverts unconfirmed VERDE display modes on boot 2 to prevent black-screen loops, alongside the 15-second confirm-or-revert dialog.\n\n` +
+                  `Please update both **\`PSWloader.elf\` (\`r6.2.63\`)** and run \`pswloader-v1.4.21-Updater.zip\`, reboot, and let us know if rollback safety and display modes behave cleanly on your Slim.`
+              },
+              {
+                num: 154,
+                marker: "Ps5UsbcBootInit",
+                labels: ["bug", "waiting for feedback"],
+                state: "open",
+                text:
+                  `Thanks for the detailed report, @paparounass! **PSWloader v1.4.21 (UEFI \`r6.2.63\`, \`ps5pwr 1.36.29.0\`)** is now live: ${relUrl}\n\n` +
+                  `- Front USB-C PD allowlist initialization has been moved into early UEFI (\`Ps5UsbcBootInit\`, before USB disk enumeration) so front USB-C boot SSDs no longer hit mid-boot link resets (\`0x7B\`) and coexist safely with USB-C Display Out.\n` +
+                  `- \`UsbcDpAutoProbe\` now defaults to \`0\` (opt-in).\n` +
+                  `- \`journal.json\` / Updater recovery and CKS auto-heal have been hardened.\n\n` +
+                  `Please replace **\`PSWloader.elf\` (\`r6.2.63\`)** on your PS5 and run \`pswloader-v1.4.21-Updater.zip\`, then share a fresh **Diagnostics ID** if anything still needs attention.`
               },
               {
                 num: 132,
-                marker: "Fixed invisible 4K@120 Hz hardware mouse pointer",
+                marker: "4K120 -> 4K60` fallback hardening",
                 labels: ["bug", "waiting for feedback"],
                 state: "open",
                 text:
-                  `Great to hear 4K@120 Hz is working smoothly now on your PS5 Pro, @robloxOBCTBCBC!\n\n` +
-                  `**PSWloader v1.4.2 (UEFI \`r6.2.62\`, \`bc250kmd 40.7.216.1326\`)** is now live: ${relUrl}\n` +
-                  `- **Fixed invisible 4K@120 Hz hardware mouse pointer:** \`Bc250OptcReadTiming\` previously capped \`pixelKhz\` at \`1080 MHz\`, disabling the hardware cursor prepare path at \`1188 MHz\` (\`4K@100/120 Hz\` FRL). This is now fixed in \`bc250kmd 40.7.216.1326\`.\n` +
-                  `- **Regarding the \`4K@120 → 4K@60\` revert:** Your latest Diagnostics snapshot (\`PHZY3ZF27CAQVJS9\`, \`20:01 UTC\`) only captured \`1440p120 → 4K120 → 4K100 → 4K120\` switches (all succeeded). Please update **\`PSWloader.elf\` (\`r6.2.62\`)** and run \`pswloader-v1.4.2-Updater.zip\`, reboot, and test both the 4K@120 Hz cursor and switching back to \`4K@60 Hz\`. If the tiled screen still occurs on revert, please share a fresh Diagnostics ID captured *right after* that attempt so we can trace the exact register transition.`
-              },
-              {
-                num: 150,
-                marker: "MN3ZTU942NFUKTN6` is now reporting all checks **green**",
-                labels: ["bug", "waiting for feedback"],
-                state: "open",
-                text:
-                  `Quick check-in, @cargeaux — Diagnostics ID \`MN3ZTU942NFUKTN6\` is now reporting all checks **green** at \`1920x1080@60Hz\` (\`GSM LG TV SSCR2\`) on \`v1.4.15\` (and **PSWloader v1.4.2** is now live as well: ${relUrl}).\n\n` +
-                  `Could you confirm whether the cold-boot 1080p black screen is resolved so we can close this issue?`
+                  `Thanks for the fresh Diagnostics ID, @robloxOBCTBCBC! **PSWloader v1.4.21 (UEFI \`r6.2.63\`, \`bc250kmd 40.7.216.1336\`, \`ps5pwr 1.36.29.0\`)** is now live: ${relUrl}\n\n` +
+                  `This release includes the PS5 Pro \`4K120 -> 4K60\` fallback hardening, updated CKS / Secure Boot auto-heal, and dual-display / hotplug stability fixes.\n\n` +
+                  `Please update both **\`PSWloader.elf\` (\`r6.2.63\`)** and run \`pswloader-v1.4.21-Updater.zip\`, test 4K60 / 4K120 switching again, and reply with a fresh **Diagnostics ID** if you hit any remaining issue.`
               }
             ];
 
