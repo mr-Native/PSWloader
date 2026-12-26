@@ -57,6 +57,7 @@ EFI_BOOT_SERVICES *gBS=&Bs;
 EFI_SYSTEM_TABLE *gST=NULL;
 static EFI_STATUS EFIAPI MockGetVariable(CHAR16*N,EFI_GUID*G,UINT32*A,UINTN*S,VOID*D){(void)N;(void)G;(void)A;(void)S;(void)D;return EFI_NOT_FOUND;}   /* r6.1: no PswLed -> default light */
 static int UsbcCalls,UsbcBad,UsbcFailFirstMode,UsbcModeTries,UsbcTableOk,UsbcVarWrites,UsbcVarTbl,UsbcVarMode;
+static int UsbcModeSeqLen,UsbcModeSeq[8],UsbcMockWarmMode;
 static EFI_STATUS EFIAPI MockSetVariable(CHAR16*N,EFI_GUID*G,UINT32 A,UINTN S,VOID*D){
  (void)G;(void)A;
  if(N && N[0]=='P' && S>=2 && D){const UINT8*b=D;UsbcVarWrites++;UsbcVarTbl=b[0];UsbcVarMode=b[1];}
@@ -99,11 +100,17 @@ int ps5_icc_query_events(const struct ps5_icc_io*io,uint8_t service,uint16_t typ
   return 0;
  }
  if(service==0x05 && type==0x00)return 0;
+ if(service==0x12 && type==0x11){
+  if(out && cap>=3){out[0]=0;out[1]=0;out[2]=(UINT8)UsbcMockWarmMode;}
+  if(ob)*ob=3;
+  return 0;
+ }
  if(service==0x12 && type==0x15)return 0;
  if(service==0x12){
   UsbcCalls++;
   UsbcModeTries++;
-  if(type!=0x10||bytes!=2||payload[0]!=0||payload[1]!=5||Irq||Tpl!=TPL_HIGH_LEVEL)UsbcBad++;
+  if(UsbcModeSeqLen<8)UsbcModeSeq[UsbcModeSeqLen++]=payload[1];
+  if(type!=0x10||bytes!=2||payload[0]!=0||(payload[1]!=4&&payload[1]!=5)||Irq||Tpl!=TPL_HIGH_LEVEL)UsbcBad++;
   if(UsbcFailFirstMode>0){UsbcFailFirstMode--;return -2;}
   return 0;
  }
@@ -111,12 +118,22 @@ int ps5_icc_query_events(const struct ps5_icc_io*io,uint8_t service,uint16_t typ
 int Run(int Device,int Mapping,int Result,int InitialIrq);
 int RunUsbcRetry(int FailCount){
  UsbcTableOk=1;UsbcFailFirstMode=FailCount;UsbcModeTries=0;UsbcVarWrites=0;UsbcVarTbl=0;UsbcVarMode=0;UsbcCalls=0;UsbcBad=0;
+ UsbcModeSeqLen=0;UsbcMockWarmMode=4;
  mUsbcBootTbl=0;mUsbcVarWritten=FALSE;
  int ok=Run(1,0,0,1);
  UsbcTableOk=0;UsbcFailFirstMode=0;
  return ok;
 }
-int UsbcValue(int N){switch(N){case 0:return UsbcCalls;case 1:return UsbcBad;case 2:return UsbcModeTries;case 3:return UsbcVarWrites;case 4:return UsbcVarTbl;case 5:return UsbcVarMode;default:return -1;}}
+int RunUsbcWarm(int InitialMode, int FailCount){
+ UsbcTableOk=1;UsbcFailFirstMode=FailCount;UsbcModeTries=0;UsbcVarWrites=0;UsbcVarTbl=0;UsbcVarMode=0;UsbcCalls=0;UsbcBad=0;
+ UsbcModeSeqLen=0;UsbcMockWarmMode=InitialMode;
+ mUsbcBootTbl=0;mUsbcVarWritten=FALSE;
+ int ok=Run(1,0,0,1);
+ UsbcTableOk=0;UsbcFailFirstMode=0;
+ return ok;
+}
+int UsbcModeSeqAt(int I){return (I>=0 && I<UsbcModeSeqLen)?UsbcModeSeq[I]:-1;}
+int UsbcValue(int N){switch(N){case 0:return UsbcCalls;case 1:return UsbcBad;case 2:return UsbcModeTries;case 3:return UsbcVarWrites;case 4:return UsbcVarTbl;case 5:return UsbcVarMode;case 6:return UsbcModeSeqLen;default:return -1;}}
 int ps5_hdmi_read_config_events(const struct ps5_icc_io *Io,struct ps5_hdmi_config *Out,ps5_icc_notification C,void *Context){
  Queries++;if(Irq||Tpl!=TPL_HIGH_LEVEL||C!=ps5_edid_notification||Context!=&mEdid)WrongContext++;
  *Out=(struct ps5_hdmi_config){0};Out->converter=2;return Reply;
@@ -146,6 +163,9 @@ int Value(int N){switch(N){case 0:return Queries;case 1:return Polls;case 2:retu
         prepared=work/'prepared.so'
         subprocess.run(['gcc','-shared','-fPIC','-fshort-wchar','-DPS5_EDK2','-DPS5_NO_WARM_MARKER','-DPS5_NO_PROGRESS_CELL','-DPS5_HDMI_PREPARE','-DMDEPKG_NDEBUG','-I'+str(HERE),'-I'+str(EDK/'MdePkg/Include'),'-I'+str(EDK/'MdePkg/Include/X64'),str(work/'mock.c'),'-o',str(prepared)],check=True)
         cls.prepared=C.CDLL(str(prepared))
+        warm=work/'warm.so'
+        subprocess.run(['gcc','-shared','-fPIC','-fshort-wchar','-DPS5_EDK2','-DPS5_TEST_FORCE_WARM','-DPS5_NO_PROGRESS_CELL','-DMDEPKG_NDEBUG','-I'+str(HERE),'-I'+str(EDK/'MdePkg/Include'),'-I'+str(EDK/'MdePkg/Include/X64'),str(work/'mock.c'),'-o',str(warm)],check=True)
+        cls.warm=C.CDLL(str(warm))
     @classmethod
     def tearDownClass(cls):cls.work.cleanup()
     def test_guards_do_not_query_or_poll(self):
@@ -179,6 +199,22 @@ int Value(int N){switch(N){case 0:return Queries;case 1:return Polls;case 2:retu
         self.assertEqual(self.lib.UsbcValue(3), 1)
         self.assertEqual(self.lib.UsbcValue(4), 8)
         self.assertEqual(self.lib.UsbcValue(5), 5)
+        self.assertEqual(self.lib.UsbcValue(6), 2)
+        self.assertEqual([self.lib.UsbcModeSeqAt(0), self.lib.UsbcModeSeqAt(1)], [5, 5])
+
+    def test_usbc_warm_entry_cycles_mode4_to_5(self):
+        """r6.2.66: warm re-entry with PDCON already in mode 5 cycles 4->5 (never 3=DETECT_ONLY)."""
+        self.assertTrue(self.warm.RunUsbcWarm(5, 0))
+        self.assertEqual(self.warm.UsbcValue(1), 0)
+        self.assertEqual(self.warm.UsbcValue(6), 2)
+        self.assertEqual([self.warm.UsbcModeSeqAt(0), self.warm.UsbcModeSeqAt(1)], [4, 5])
+        self.assertEqual(self.warm.UsbcValue(3), 1)
+        self.assertEqual(self.warm.UsbcValue(4), 8)
+        self.assertEqual(self.warm.UsbcValue(5), 5)
+        # If PDCON is already in mode 4, skip redundant mode-4 write and go straight to 5.
+        self.assertTrue(self.warm.RunUsbcWarm(4, 0))
+        self.assertEqual(self.warm.UsbcValue(6), 1)
+        self.assertEqual(self.warm.UsbcModeSeqAt(0), 5)
 
     def test_preparation_explicit_only_and_context_restored(self):
         for irq in (0,1):
