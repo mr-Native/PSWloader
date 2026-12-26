@@ -1059,7 +1059,7 @@ try {
     if (Test-Path -LiteralPath $dlg) {
       $spec = Join-Path $env:TEMP 'psw-wifi-coldboot.txt'
       @(
-        'PSWloader v1.4.23 - Wi-Fi Cold Restart Required'
+        'PSWloader v1.4.3 - Wi-Fi Cold Restart Required'
         'Wi-Fi requires a full cold restart'
         'OK'
         ''

@@ -99,6 +99,7 @@ static int parse_ver(const wchar_t *s, long n[4], const wchar_t **pre)
     }
     if (i == 3 && n[0] == 1 && n[1] == 3 && n[2] == 31) { n[2] = 3; n[3] = 1; } /* historical hotfix 1.3.3.1 */
     if (i == 3 && n[0] == 1 && n[1] == 4 && n[2] >= 11 && n[2] <= 19) { long h = n[2] - 10; n[2] = 1; n[3] = h; } /* historical hotfixes 1.4.1.x */
+    if (i == 3 && n[0] == 1 && n[1] == 4 && n[2] >= 21 && n[2] <= 29) { long h = n[2] - 20; n[2] = 2; n[3] = h; } /* hotfixes 1.4.2.x (so v1.4.3 > v1.4.23) */
     if (*s == L'-' && s[1]) { *pre = s + 1; return 1; }
     while (*s == L' ') s++;
     return *s == 0;
