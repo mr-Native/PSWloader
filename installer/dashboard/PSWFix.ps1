@@ -1489,17 +1489,33 @@ function Fix-CksPolicy {
       $actDir = Join-Path $drvRoot 'EFI\Microsoft\Boot\CiPolicies\Active'
       $actCip = Join-Path $actDir $cipName
       $pendCip = Join-Path $drvRoot "PSWloader\cks-pending\$cipName"
-      $srcCip = @($pendCip, 'C:\PSWSetup\payload\cks\' + $cipName) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-      Remove-Item -LiteralPath (Join-Path $drvRoot 'PSWloader\cks-deferred.txt'), $pendCip -Force -ErrorAction SilentlyContinue
-      if (-not (Test-Path -LiteralPath $actCip) -and $srcCip) {
-        [void][IO.Directory]::CreateDirectory($actDir)
-        Get-ChildItem -LiteralPath $actDir -Filter '._*.cip' -Force -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-        Copy-Item -LiteralPath $srcCip -Destination $actCip -Force
-        [void](Invoke-Tool 'bcdedit.exe' @('/deletevalue', '{current}', 'testsigning') 30)
-        return New-FixResult "Windows supports and locked CKS (CustomKernelSigners=1, LockedEnabled=1 on $edId $osBuild) but PS5-CKS-2026 policy was not in ESP CiPolicies\Active" 'restored PS5-CKS-2026 policy to ESP and cleared BCD testsigning' 'restart' $NextRestart
+      $defTxt = Join-Path $drvRoot 'PSWloader\cks-deferred.txt'
+      $srcCip = @(
+        $pendCip,
+        (Join-Path "$env:ProgramFiles\PSWloader\cks" $cipName),
+        ('C:\PSWSetup\payload\cks\' + $cipName),
+        (Join-Path "$env:SystemRoot\System32\CodeIntegrity\CiPolicies\Active" $cipName)
+      ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+      if (-not (Test-Path -LiteralPath $actCip)) {
+        if ($srcCip) {
+          [void][IO.Directory]::CreateDirectory($actDir)
+          Get-ChildItem -LiteralPath $actDir -Filter '._*.cip' -Force -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+          # v1.4.21: Copy & verify BEFORE removing $pendCip (fixes use-after-delete loop where $pendCip was deleted before Copy-Item!).
+          Copy-Item -LiteralPath $srcCip -Destination $actCip -Force -ErrorAction Stop
+          if ((Test-Path -LiteralPath $actCip) -and (Get-Item -LiteralPath $actCip -ErrorAction SilentlyContinue).Length -gt 0) {
+            Remove-Item -LiteralPath $defTxt, $pendCip -Force -ErrorAction SilentlyContinue
+            [void](Invoke-Tool 'bcdedit.exe' @('/deletevalue', '{current}', 'testsigning') 30)
+            [void](Invoke-Tool 'bcdedit.exe' @('/deletevalue', '{default}', 'testsigning') 30)
+            return New-FixResult "Windows supports and locked CKS (CustomKernelSigners=1, LockedEnabled=1 on $edId $osBuild) but PS5-CKS-2026 policy was not in ESP CiPolicies\Active" 'restored PS5-CKS-2026 policy to ESP and cleared BCD testsigning' 'restart' $NextRestart
+          }
+          return New-FixResult "PS5-CKS-2026 policy copy to ESP failed verification ($srcCip -> $actCip)" 'ESP copy verification failed' 'failed' $NextZip
+        }
+        return New-FixResult "PS5-CKS-2026 policy is missing from ESP and no local backup copy was found" 'run the PSWloader Updater to restore the signed CKS policy onto the ESP' 'manual' 'Run the PSWloader Updater (v1.4.21+) to restore the signed PS5-CKS-2026 policy and re-enable Secure Boot + CKS.'
       }
+      Remove-Item -LiteralPath $defTxt, $pendCip -Force -ErrorAction SilentlyContinue
       if ((Test-Path -LiteralPath $actCip) -and -not $sbOn -and $tsOn) {
         [void](Invoke-Tool 'bcdedit.exe' @('/deletevalue', '{current}', 'testsigning') 30)
+        [void](Invoke-Tool 'bcdedit.exe' @('/deletevalue', '{default}', 'testsigning') 30)
         return New-FixResult "Windows supports and locked CKS (CustomKernelSigners=1, LockedEnabled=1 on $edId $osBuild) and PS5-CKS-2026 is on ESP, but test signing was active with Secure Boot OFF" 'cleared BCD testsigning so Secure Boot + CKS can activate on next start' 'restart' $NextRestart
       }
     }

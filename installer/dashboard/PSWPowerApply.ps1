@@ -568,11 +568,48 @@ if ($req.powerPreset -in 'efficiency', 'standard', 'oc') {
     if ($null -ne $fanApplied -and (Test-Path $pwrKey)) {
       New-ItemProperty -Path $pwrKey -Name 'FanPreset' -PropertyType DWord -Value $fanApplied -Force | Out-Null
     }
-    # Apply GPU clock ceiling immediately so the change is felt live without waiting for reboot
+    # Apply GPU + CPU bridge ceilings immediately so the change is felt live without waiting for reboot (#157)
+    $pro = $false; try { $pro = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.PNPDeviceID -match 'DEV_13D[AC]' }).Count -gt 0 } catch { }   # same test as the ThermalManager
+    $clk = if ($p -eq 'efficiency') { 1600 } elseif ($pro) { 2350 } else { 2230 }
+    $cpuBridgeMax = if ($p -eq 'efficiency') { 2400 } else { 3500 }
+    if (Test-Path $pwrKey) {
+      try {
+        New-ItemProperty -Path $pwrKey -Name 'BridgeCpuMaxMhz' -PropertyType DWord -Value $cpuBridgeMax -Force | Out-Null
+        New-ItemProperty -Path $pwrKey -Name 'BridgeGpuMaxMhz' -PropertyType DWord -Value $clk -Force | Out-Null
+        New-ItemProperty -Path $pwrKey -Name 'CpuBridgePause'  -PropertyType DWord -Value 0 -Force | Out-Null
+      } catch { }
+    }
+    if ($p -in 'standard', 'oc') {
+      # Clear stale efficiency/throttled CPU plan caps and Windows 'Best power efficiency' overlay (which would re-clamp CPU to 2400 MHz)
+      try {
+        $pswSoftKey = 'HKLM:\SOFTWARE\PSWloader'
+        if (-not (Test-Path $pswSoftKey)) { New-Item -Path $pswSoftKey -Force | Out-Null }
+        Set-ItemProperty -LiteralPath $pswSoftKey -Name UserCpuMaxPercent -Value 100 -Type DWord -ErrorAction SilentlyContinue
+        Set-ItemProperty -LiteralPath $pswSoftKey -Name PlanCpuWritten -Value 100 -Type DWord -ErrorAction SilentlyContinue
+        foreach ($ac in '/setacvalueindex', '/setdcvalueindex') {
+          & powercfg.exe $ac scheme_current sub_processor PROCTHROTTLEMAX 100 2>$null | Out-Null
+          & powercfg.exe $ac scheme_current sub_processor PERFBOOSTMODE 4 2>$null | Out-Null
+        }
+        & powercfg.exe /setactive scheme_current 2>$null | Out-Null
+      } catch { }
+      try {
+        if (-not ('PswOverlayReset' -as [type])) {
+          Add-Type -ErrorAction Stop -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public static class PswOverlayReset {
+  [DllImport("powrprof.dll")] public static extern uint PowerGetEffectiveOverlayScheme(out Guid g);
+  [DllImport("powrprof.dll")] public static extern uint PowerSetActiveOverlayScheme(Guid g);
+}
+'@
+        }
+        $ov = [Guid]::Empty
+        if ([PswOverlayReset]::PowerGetEffectiveOverlayScheme([ref]$ov) -eq 0 -and $ov -eq [Guid]'961cc777-2547-4f9d-8174-7d86181b8a7a') {
+          [void][PswOverlayReset]::PowerSetActiveOverlayScheme([Guid]::Empty)
+        }
+      } catch { }
+    }
     $drv = @('C:\BC250\drivers\ps5pwr\v1.10\ps5pwr.ps1', 'C:\ProgramData\PSWloader\tools\ps5pwr\ps5pwr.ps1') | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
     if ($drv) {
-      $pro = $false; try { $pro = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.PNPDeviceID -match 'DEV_13D[AC]' }).Count -gt 0 } catch { }   # same test as the ThermalManager
-      $clk = if ($p -eq 'efficiency') { 1800 } elseif ($pro) { 2350 } else { 2230 }
       try { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $drv -SetGfxClk $clk | Out-Null } catch { }
     }
     # Restart ThermalManager task so its TargetC / MaxMhz / GuardC adopt the new preset live

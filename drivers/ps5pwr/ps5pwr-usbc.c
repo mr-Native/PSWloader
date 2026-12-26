@@ -258,11 +258,11 @@ int ps5_usbc_apply_policy(const struct ps5_icc_io *io,
         ctx->policy_ok = 0u;
         return 0;
     }
-    ctx->policy_ok = 0u;
 
     if (!ctx->saved_mode_valid) {
         r = ps5_usbc_query_mode(io, ctx, &cur);
         if (r != 0) {
+            ctx->policy_ok = 0u;
             ctx->last_error = r;
             return r;
         }
@@ -270,8 +270,11 @@ int ps5_usbc_apply_policy(const struct ps5_icc_io *io,
         ctx->saved_mode_valid = 1u;
     }
 
+    /* Follow upstream PS5 Linux (3c4b1b22) 5-step sequence: NEVER send DETECT_ONLY (3),
+     * which knocks PDCON into mode=1 and active adapters (e.g. 0x0b05) into a vconn=1 reset loop. */
     r = usbc_install_allowlist(io, ctx);
     if (r != 0) {
+        ctx->policy_ok = 0u;
         ctx->last_error = r;
         return r;
     }
@@ -279,11 +282,13 @@ int ps5_usbc_apply_policy(const struct ps5_icc_io *io,
     /* VBUS enable (device 2) + SoC working notification + 200 ms settle (matches 9bad84f9). */
     r = usbc_checked_query(io, ctx, PS5_DEV_SERVICE, PS5_DEV_CMD_SET_POWER, vbus, 2u, 0, 0u);
     if (r != 0) {
+        ctx->policy_ok = 0u;
         ctx->last_error = r;
         return r;
     }
     r = usbc_checked_query(io, ctx, PS5_USBC_SERVICE, PS5_USBC_NOTIFY_SOC_WORKING, working, 2u, 0, 0u);
     if (r != 0) {
+        ctx->policy_ok = 0u;
         ctx->last_error = r;
         return r;
     }
@@ -291,6 +296,7 @@ int ps5_usbc_apply_policy(const struct ps5_icc_io *io,
 
     r = usbc_set_mode_and_wait(io, ctx, PS5_USBC_MODE_NORMAL);
     if (r != 0) {
+        ctx->policy_ok = 0u;
         ctx->last_error = r;
         return r;
     }
@@ -301,30 +307,72 @@ int ps5_usbc_apply_policy(const struct ps5_icc_io *io,
     return 0;
 }
 
+static void usbc_fill_adopted_vids(struct ps5_usbc_policy_ctx *ctx, unsigned total_count)
+{
+    unsigned i;
+    if (total_count > PS5_USBC_MAX_DEVICES) total_count = PS5_USBC_MAX_DEVICES;
+    ctx->table_count = (uint8_t)total_count;
+    for (i = 0u; i < PS5_USBC_MAX_DEVICES; i++) ctx->active_vids[i] = 0u;
+    for (i = 0u; i < PS5_USBC_SONY_DEVICES && i < total_count; i++)
+        ctx->active_vids[i] = g_ps5_usbc_sony_defaults[i].vid;
+    for (i = PS5_USBC_SONY_DEVICES; i < total_count; i++) {
+        unsigned idx = i - PS5_USBC_SONY_DEVICES;
+        if (idx < ctx->extra_count) ctx->active_vids[i] = ctx->extra[idx].vid;
+        else if (idx < PS5_USBC_MAX_EXTRA_DEVICES) ctx->active_vids[i] = g_ps5_usbc_generic_defaults[idx].vid;
+    }
+}
+
+int ps5_usbc_boot_init(const struct ps5_icc_io *io,
+                       struct ps5_usbc_policy_ctx *ctx,
+                       unsigned uefi_table_count,
+                       int has_custom_list,
+                       int defer_if_occupied)
+{
+    int r;
+    if (!io || !ctx) return -1;
+    if (!ctx->enabled) {
+        ctx->policy_ok = 0u;
+        return 0;
+    }
+
+    r = ps5_usbc_query_state(io, ctx);
+    if (r != 0) return r;
+    if (!ctx->saved_mode_valid) {
+        ctx->saved_mode = ctx->pdcon_mode;
+        ctx->saved_mode_valid = 1u;
+    }
+
+    /* Path A: UEFI r6.2.63+ already programmed allowlist + NORMAL mode before USB enumeration,
+     * OR a DP Alt-Mode monitor is already active -> adopt read-only with ZERO port writes. */
+    if ((uefi_table_count >= 3u && ctx->pdcon_mode == PS5_USBC_MODE_NORMAL && !has_custom_list) ||
+        (ctx->state_valid && ctx->state.connected == 3u && ctx->state.dp_alt == 2u &&
+         ctx->pdcon_mode == PS5_USBC_MODE_NORMAL)) {
+        unsigned tc = uefi_table_count >= 3u ? uefi_table_count : (PS5_USBC_SONY_DEVICES + ctx->extra_count);
+        usbc_fill_adopted_vids(ctx, tc);
+        ctx->policy_ok = 1u;
+        ctx->last_error = 0;
+        return 1;
+    }
+
+    /* Path B: Front USB-C port is already occupied at boot (e.g. USB-C boot SSD on older UEFI) ->
+     * never reset/re-program PDCON mid-boot so we can never trigger 0x7B INACCESSIBLE_BOOT_DEVICE. */
+    if (defer_if_occupied && ctx->state_valid && ctx->state.connected == 3u) {
+        ctx->policy_ok = (ctx->pdcon_mode == PS5_USBC_MODE_NORMAL) ? 1u : 0u;
+        ctx->last_error = 0;
+        return 2;
+    }
+
+    /* Path C: Port is empty (connected != 3) or explicitly safe to program -> apply full policy. */
+    return ps5_usbc_apply_policy(io, ctx);
+}
+
 int ps5_usbc_reconnect(const struct ps5_icc_io *io,
                        struct ps5_usbc_policy_ctx *ctx)
 {
-    uint8_t working[2] = { (uint8_t)PS5_USBC_PORT, 0u };
-    int r;
-    if (!io || !ctx) return -1;
-    if (!ctx->enabled) return 0;
-
-    /* NEVER power off PS5_DEV_ID_VBUS (2): shares VBUS with USB boot SSDs -> 0x7B BSOD. */
-    (void)usbc_set_mode_and_wait(io, ctx, PS5_USBC_MODE_DETECT_ONLY);
-    usbc_delay(ctx, 1000u);
-    (void)usbc_checked_query(io, ctx, PS5_USBC_SERVICE, PS5_USBC_NOTIFY_SOC_WORKING, working, 2u, 0, 0u);
-    usbc_delay(ctx, 200u);
-    r = usbc_set_mode_and_wait(io, ctx, PS5_USBC_MODE_NORMAL);
-    if (r != 0) {
-        usbc_delay(ctx, 500u);
-        r = usbc_set_mode_and_wait(io, ctx, PS5_USBC_MODE_NORMAL);
-    }
-    if (r != 0) {
-        ctx->last_error = r;
-        return r;
-    }
-    ctx->seq++;
-    return ps5_usbc_query_state(io, ctx);
+    /* NEVER power off PS5_DEV_ID_VBUS (2) (USB boot SSD 0x7B BSOD) and NEVER send
+     * DETECT_ONLY (3) (knocks PDCON into mode=1 and active adapters into vconn=1 loop).
+     * Delegate cleanly to the proven 5-step allowlist + VBUS=1 + SOC_WORKING + NORMAL sequence. */
+    return ps5_usbc_apply_policy(io, ctx);
 }
 
 static int usbc_probe_batch(const struct ps5_icc_io *io,

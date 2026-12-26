@@ -209,7 +209,7 @@ if ($Gui -or $Preview) {
     Add-Lines @("5`tCollecting system information", "12`tCollecting PSWloader files and logs", "20`tReading devices and drivers", "30`tReading registry settings",
                 "38`tReading boot configuration, disks and network", "46`tReading firmware logs", "55`tCollecting event logs", "68`tCollecting setup logs and crash dumps",
                 "76`tReading scheduled tasks and processes", "82`tCreating the graphics report", "94`tCreating the zip file", "100`tDone")
-    $script:checks = @(@(0, 'PSWloader', 'Version v1.4.2 is installed.'), @(0, 'Firmware', 'PSWloader v1.4.2 (r6.2.62)'), @(0, 'Driver signing', 'Secure Boot + Custom Kernel Signers (PS5-CKS-2026).'),
+    $script:checks = @(@(0, 'PSWloader', 'Version v1.4.21 is installed.'), @(0, 'Firmware', 'PSWloader v1.4.21 (r6.2.63)'), @(0, 'Driver signing', 'Secure Boot + Custom Kernel Signers (PS5-CKS-2026).'),
       @(0, 'Graphics driver', 'Running, version 40.7.216.1323.'), @(2, 'Wi-Fi driver', 'The device reports a problem (code 10). Restart Windows; if it stays, attach the zip to an issue.'),
       @(0, 'Bluetooth driver', 'Running, version 0.10.15.0.'), @(1, 'Crashes', 'Windows stopped with an error once in the last 7 days (log: C:\Windows\Minidump\122526-12515-01.dmp; support zip: windows\minidump\ & events\critical-drivers-and-crashes.txt).'), @(0, 'Free space', '182.4 GB free on C:.'))
     $f.Head.Text = 'PSWloader check: 1 problem found'; $f.Sub.Text = "Support zip for an issue on GitHub:`nC:\PSWloader\selfcheck\results\PSW-selfcheck-2026-11-26_15-00-00.zip (12.4 MB)`nPersonal details (user and computer names, Wi-Fi names, MAC addresses, serial numbers) were removed from the files."
@@ -474,11 +474,11 @@ Step 'pswloader check' {
   $need = if ($vj -and $vj.minFirmware) { & $rev ([string]$vj.minFirmware) } else { $null }; $have = & $rev $bios
   if ($bios -notlike 'PSWloader*') { Chk 2 'Firmware' "Windows was not started by PSWloader (BIOS: $bios)." }
   elseif ($need -and (-not $have -or $have -lt $need)) { Chk 2 'Firmware' "PSWloader.elf is outdated ($bios). Replace it in the Payload Manager with the one from the $($vj.version) release." }
-  elseif ($have -and $have -lt (& $rev 'r6.2.62')) {
-    if ($script:RestartPending) { Chk 1 'Firmware' "$bios still runs - the update put r6.2.62 on the EFI partition, it starts after the restart." }
-    else { Chk 1 'Firmware' "$bios - older than in PSWloader v1.4.2 (r6.2.62). Run Troubleshoot to stage the firmware onto the EFI partition, or replace PSWloader.elf if it stays old after a restart." 'espboot' } }
-  elseif ($have -and $have -gt (& $rev 'r6.2.62')) {
-    Chk 0 'Firmware' "$bios (testing - newer than v1.4.2 r6.2.62)" }
+  elseif ($have -and $have -lt (& $rev 'r6.2.63')) {
+    if ($script:RestartPending) { Chk 1 'Firmware' "$bios still runs - the update put r6.2.63 on the EFI partition, it starts after the restart." }
+    else { Chk 1 'Firmware' "$bios - older than in PSWloader v1.4.21 (r6.2.63). Run Troubleshoot to stage the firmware onto the EFI partition, or replace PSWloader.elf if it stays old after a restart." 'espboot' } }
+  elseif ($have -and $have -gt (& $rev 'r6.2.63')) {
+    Chk 0 'Firmware' "$bios (testing - newer than v1.4.21 r6.2.63)" }
   else { Chk 0 'Firmware' "$bios" }
   try {
     $cPart = Get-Partition -DriveLetter ($env:SystemDrive.TrimEnd(':')) -ErrorAction SilentlyContinue
@@ -723,9 +723,9 @@ Step 'pswloader check' {
       Chk 2 'Wi-Fi (IW620)' 'Wi-Fi firmware wedged after warm reboot (0x2003, no SSIDs). Shut down the PS5 completely and cold-boot via GameOS to reset the Wi-Fi chip.'
     }
   } catch { }
-  # PS5 drivers by service; expected versions for PSWloader v1.4.2 (older = note, newer = recognized as testing)
-  $relVer = 'v1.4.2'
-  $expect = @{ bc250kmd = '40.7.216.1326'; ps5pwr = '1.36.25.0'; ps5gbe = '1.0.15.0'; ps5wifi = '1.0.38.0'; mtkwlex = '3.6.0.1435'; mtkwecx = '26.40.3.70'; ps5btx = '0.10.15.0' }
+  # PS5 drivers by service; expected versions for PSWloader v1.4.21 (older = note, newer = recognized as testing)
+  $relVer = 'v1.4.21'
+  $expect = @{ bc250kmd = '40.7.216.1336'; ps5pwr = '1.36.29.0'; ps5gbe = '1.0.15.0'; ps5wifi = '1.0.38.0'; mtkwlex = '3.6.0.1435'; mtkwecx = '26.40.3.70'; ps5btx = '0.10.15.0' }
   foreach ($d in @(@('bc250kmd', 'Graphics driver'), @('ps5pwr', 'Power and fan driver'), @('ps5gbe', 'Ethernet driver'), @('ps5wifi', 'Wi-Fi driver'), @('ps5btx', 'Bluetooth driver'))) {
     $svc = $d[0]
     $e = @(Get-CimInstance Win32_PnPEntity -Filter "Service='$svc'" -ErrorAction SilentlyContinue)
@@ -780,6 +780,23 @@ Step 'pswloader check' {
       Chk 0 $d[1] "Running, version $ver (testing - newer than $relVer expected $($expect[$svc]))." }
     else { Chk 0 $d[1] "Running$(if ($ver) { ", version $ver" })." }
   }
+  # v1.4.21: Verify ps5pwr active fan curve state so a failed fan curve (FanCurveState=2) can never silently pass as GREEN!
+  try {
+    $fpk = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters' -ErrorAction SilentlyContinue
+    if ($fpk) {
+      $fcEn = if ($null -ne $fpk.FanCurve) { [int]$fpk.FanCurve } else { 1 }
+      $fcSt = if ($null -ne $fpk.FanCurveState) { [int]$fpk.FanCurveState } else { -1 }
+      $fcPr = if ($null -ne $fpk.FanPreset) { [int]$fpk.FanPreset } else { 0 }
+      if ($fcEn -eq 0) {
+        Chk 0 'Fan control' 'Firmware auto fan mode (FanCurve=0).'
+      } elseif ($fcSt -eq 2) {
+        Chk 2 'Fan control' 'PS5 fan curve failed to start (FanCurveState=2) — console is running on fallback firmware auto fan. Update PSWloader or restart.' 'device:ps5pwr'
+      } elseif ($fcSt -eq 1) {
+        $prName = if ($fcPr -eq 3) { 'Custom' } else { 'Default' }
+        Chk 0 'Fan control' "PSWloader fan curve active ($prName)."
+      }
+    }
+  } catch { }
   # v1.8 (problems inside a driver that looks installed): a GPU driver that is installed but not used,
   # a GPU driver without its state, Wi-Fi that runs but finds no networks
   $vc = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.PNPDeviceID -match 'VEN_1002&DEV_13' })
@@ -1708,6 +1725,24 @@ Step 'pswloader logs' {
   Get-ChildItem 'C:\ps5-work' -Filter *.log -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -lt 20MB } |
     ForEach-Object { Copy-IfThere $_.FullName (Join-Path $d 'ps5-work') }
   try {
+    $tmJsonlSrc = 'C:\ps5-work\thermal-manager.jsonl'
+    if (Test-Path -LiteralPath $tmJsonlSrc) {
+      $tmDstDir = Join-Path $d 'ps5-work'
+      New-Item -ItemType Directory -Force -Path $tmDstDir | Out-Null
+      $fsTm = [IO.File]::Open($tmJsonlSrc, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+      try {
+        $maxTm = 524288L
+        $seekTm = [Math]::Max(0L, $fsTm.Length - $maxTm)
+        [void]$fsTm.Seek($seekTm, [IO.SeekOrigin]::Begin)
+        $bufTm = New-Object byte[] ([int]($fsTm.Length - $seekTm))
+        $readTm = $fsTm.Read($bufTm, 0, $bufTm.Length)
+        $txtTm = [Text.Encoding]::UTF8.GetString($bufTm, 0, $readTm)
+        if ($seekTm -gt 0L) { $nlTm = $txtTm.IndexOf("`n"); if ($nlTm -ge 0) { $txtTm = $txtTm.Substring($nlTm + 1) } }
+        [IO.File]::WriteAllText((Join-Path $tmDstDir 'thermal-manager.jsonl'), $txtTm, [Text.Encoding]::UTF8)
+      } finally { $fsTm.Close() }
+    }
+  } catch { }
+  try {
     foreach ($dr in (Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) {
       $pl = Join-Path $dr.Root 'PSWLOGS'
       if (Test-Path -LiteralPath $pl) {
@@ -2163,7 +2198,13 @@ public static class PswScDisplayEnum {
         string gdi = (DisplayConfigGetDeviceInfo(ref sn) == 0 && sn.viewGdiDeviceName != null) ? sn.viewGdiDeviceName : "";
         var tn = new TGT_NAME(); tn.header.type = GET_TARGET_NAME; tn.header.size = (uint)Marshal.SizeOf(typeof(TGT_NAME)); tn.header.adapterId = p.targetInfo.adapterId; tn.header.id = p.targetInfo.id;
         string nmMon = ""; uint tech = p.targetInfo.outputTechnology;
-        if (DisplayConfigGetDeviceInfo(ref tn) == 0) { nmMon = (tn.monitorFriendlyDeviceName ?? "").Trim(); if (tn.outputTechnology != 0) tech = tn.outputTechnology; }
+        if (DisplayConfigGetDeviceInfo(ref tn) == 0) {
+          var rawMon = tn.monitorFriendlyDeviceName ?? "";
+          var sbMon = new System.Text.StringBuilder(rawMon.Length);
+          for (int ci = 0; ci < rawMon.Length; ci++) { if (rawMon[ci] >= 0x20 && rawMon[ci] != 0x7F) sbMon.Append(rawMon[ci]); }
+          nmMon = sbMon.ToString().Trim();
+          if (tn.outputTechnology != 0) tech = tn.outputTechnology;
+        }
         int w = 0, h = 0, hz = 0; bool pri = false;
         if (gdi.Length > 0) {
           var dm = new DEVMODEW(); dm.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODEW));
@@ -2266,7 +2307,7 @@ public static class PswScDisplayEnum {
             for ($si = 5; $si -le 17; $si++) { $eb[$off + $si] = 0x20 }
           } elseif ($pclk -eq 0 -and $eb[$off + 3] -eq 0xFC -and -not $model) {
             $mBytes = $eb[($off + 5)..($off + 17)]
-            $model = ([Text.Encoding]::ASCII.GetString($mBytes) -split "`n")[0].Trim()
+            $model = (([Text.Encoding]::ASCII.GetString($mBytes) -split "`n")[0] -replace '[\x00-\x1F\x7F]', '').Trim()
           }
         }
         # Recompute base block checksum (byte 127) after scrubbing
@@ -2452,7 +2493,7 @@ public static class PswScDisplayEnum {
 Step 'security-and-game-logs' {
   $secDir = Join-Path $Work 'security'; New-Item -ItemType Directory -Force $secDir | Out-Null
   $sbLines = New-Object System.Collections.Generic.List[string]
-  $sbLines.Add("=== PSWloader v1.4.2 Security, TPM 2.0, Secure Boot & Signed Drivers ===")
+  $sbLines.Add("=== PSWloader v1.4.21 Security, TPM 2.0, Secure Boot & Signed Drivers ===")
   $sbLines.Add("Generated: $((Get-Date).ToString('s')) (UTC: $((Get-Date).ToUniversalTime().ToString('u')))")
   try {
     $cvSec = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue

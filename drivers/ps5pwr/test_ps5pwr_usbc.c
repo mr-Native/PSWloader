@@ -219,12 +219,14 @@ static void test_wire_format_and_apply(void)
     assert(ctx.state_valid == 1u && ctx.state.connected == 1 && ctx.state.dp_alt == 1 && ctx.state.hpd == 1);
     assert(ctx.active_vids[0] == 0x054cu && ctx.active_vids[2] == 0x05e3u && ctx.active_vids[7] == 0x0451u);
 
-    /* Reconnect cycle 3 -> 1s -> notify -> 5 (never power off VBUS) */
+    /* Reconnect delegates to proven 5-step allowlist + VBUS=1 + SOC_WORKING + NORMAL (5);
+     * NEVER sends DETECT_ONLY (3) and NEVER powers off VBUS (2). */
     g_emc.mode_hist_len = 0;
+    g_emc.table_calls = 0;
     assert(ps5_usbc_reconnect(&io, &ctx) == 0);
-    assert(g_emc.vbus_on == 1u);
-    assert(g_emc.mode_hist_len == 2u && g_emc.mode_history[0] == 3u && g_emc.mode_history[1] == 5u);
-    assert(ctx.pdcon_mode == 5u);
+    assert(g_emc.vbus_on == 1u && g_emc.table_calls == 1u);
+    assert(g_emc.mode_hist_len == 1u && g_emc.mode_history[0] == 5u);
+    assert(ctx.pdcon_mode == 5u && ctx.policy_ok == 1u);
 
     /* Restore */
     assert(ps5_usbc_restore_mode(&io, &ctx) == 0);
@@ -302,12 +304,94 @@ static void test_auto_probe(void)
     g_match_vid = 0u;
 }
 
+static void test_boot_init_non_destructive(void)
+{
+    struct ps5_icc_io io = { NULL, m_read, m_write, m_ticks, m_relax, 10000 };
+    struct ps5_usbc_policy_ctx ctx;
+
+    /* Case 1: UEFI r6.2.63+ already set allowlist (tbl=8) + NORMAL (mode=5) with front USB-C SSD connected -> ZERO writes! */
+    memset(&g_emc, 0, sizeof(g_emc));
+    memset(&ctx, 0, sizeof(ctx));
+    wr16(g_emc.mbox + 0x7f4, 1u);
+    g_emc.cur_mode = 5u;
+    g_emc.max_table_slots = 8u;
+    g_emc.conn_state[0] = 3u; g_emc.conn_state[1] = 1u; g_emc.conn_state[6] = 1u; g_emc.conn_state[8] = 1u;
+    ctx.enabled = 1u;
+    ctx.delay_ms = m_delay;
+    ctx.extra_count = (uint8_t)ps5_usbc_parse_device_list(NULL, ctx.extra, PS5_USBC_MAX_EXTRA_DEVICES);
+    assert(ps5_usbc_boot_init(&io, &ctx, 8u, 0, 0) == 1);
+    assert(ctx.policy_ok == 1u && ctx.table_count == 8u && ctx.pdcon_mode == 5u);
+    assert(g_emc.table_calls == 0u && g_emc.mode_hist_len == 0u && g_emc.vbus_on == 0u && g_emc.working_notified == 0u);
+
+    /* Case 2: Older UEFI (uefi_tbl=0) + occupied front USB-C SSD + defer_if_occupied=1 -> deferred with ZERO writes! */
+    memset(&g_emc, 0, sizeof(g_emc));
+    memset(&ctx, 0, sizeof(ctx));
+    wr16(g_emc.mbox + 0x7f4, 1u);
+    g_emc.cur_mode = 5u;
+    g_emc.max_table_slots = 8u;
+    g_emc.conn_state[0] = 3u; g_emc.conn_state[1] = 1u; g_emc.conn_state[6] = 1u; g_emc.conn_state[8] = 1u;
+    ctx.enabled = 1u;
+    ctx.delay_ms = m_delay;
+    assert(ps5_usbc_boot_init(&io, &ctx, 0u, 0, 1) == 2);
+    assert(g_emc.table_calls == 0u && g_emc.mode_hist_len == 0u);
+
+    /* Case 3: Older UEFI (uefi_tbl=0) + empty port (connected=1) -> safely applies full allowlist + mode 5! */
+    memset(&g_emc, 0, sizeof(g_emc));
+    memset(&ctx, 0, sizeof(ctx));
+    wr16(g_emc.mbox + 0x7f4, 1u);
+    g_emc.cur_mode = 4u;
+    g_emc.max_table_slots = 8u;
+    g_emc.conn_state[0] = 1u; g_emc.conn_state[6] = 1u; g_emc.conn_state[8] = 1u;
+    ctx.enabled = 1u;
+    ctx.delay_ms = m_delay;
+    assert(ps5_usbc_boot_init(&io, &ctx, 0u, 0, 1) == 0);
+    assert(ctx.policy_ok == 1u && ctx.table_count == 8u && ctx.pdcon_mode == 5u);
+    assert(g_emc.table_calls == 1u && g_emc.mode_hist_len == 1u && g_emc.mode_history[0] == 5u);
+
+    /* Case 4: DP Alt-Mode already active (connected=3, dp_alt=2, mode=5) even on older UEFI -> adopt with ZERO writes! */
+    memset(&g_emc, 0, sizeof(g_emc));
+    memset(&ctx, 0, sizeof(ctx));
+    wr16(g_emc.mbox + 0x7f4, 1u);
+    g_emc.cur_mode = 5u;
+    g_emc.conn_state[0] = 3u; g_emc.conn_state[6] = 2u; g_emc.conn_state[8] = 2u;
+    ctx.enabled = 1u;
+    ctx.delay_ms = m_delay;
+    ctx.extra_count = (uint8_t)ps5_usbc_parse_device_list(NULL, ctx.extra, PS5_USBC_MAX_EXTRA_DEVICES);
+    assert(ps5_usbc_boot_init(&io, &ctx, 0u, 0, 1) == 1);
+    assert(ctx.policy_ok == 1u && g_emc.table_calls == 0u && g_emc.mode_hist_len == 0u);
+}
+
+static void test_apply_policy_no_detect_only_on_connected_non_alt(void)
+{
+    struct ps5_icc_io io = { NULL, m_read, m_write, m_ticks, m_relax, 10000 };
+    struct ps5_usbc_policy_ctx ctx;
+    memset(&g_emc, 0, sizeof(g_emc));
+    memset(&ctx, 0, sizeof(ctx));
+    wr16(g_emc.mbox + 0x7f4, 1u);
+    g_emc.cur_mode = 5u;
+    g_emc.max_table_slots = 8u;
+    g_emc.conn_state[0] = 3u; g_emc.conn_state[6] = 1u; g_emc.conn_state[8] = 1u;
+    ctx.enabled = 1u;
+    ctx.pdcon_mode = 5u;
+    ctx.state_valid = 1u;
+    ctx.state.connected = 3u;
+    ctx.state.dp_alt = 1u;
+    ctx.delay_ms = m_delay;
+    assert(ps5_usbc_apply_policy(&io, &ctx) == 0);
+    assert(g_emc.vbus_on == 1u);
+    /* Must NEVER emit DETECT_ONLY (3); only NORMAL (5). */
+    assert(g_emc.mode_hist_len == 1u && g_emc.mode_history[0] == 5u);
+    assert(g_emc.table_calls == 1u && ctx.pdcon_mode == 5u && ctx.policy_ok == 1u);
+}
+
 int main(void)
 {
     test_parser();
     test_wire_format_and_apply();
     test_stepdown_fallback();
     test_auto_probe();
+    test_boot_init_non_destructive();
+    test_apply_policy_no_detect_only_on_connected_non_alt();
     printf("ps5pwr-usbc host tests: ALL PASSED\n");
     return 0;
 }

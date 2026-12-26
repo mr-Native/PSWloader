@@ -11,8 +11,8 @@ Class       = System
 ClassGUID   = {4d36e97d-e325-11ce-bfc1-08002be10318}
 Provider    = %Mfg%
 CatalogFile = ps5pwr.cat
-; v1.4.2: front USB-C DisplayPort Alt-Mode policy (ICC 0x12/0x19 RAM allowlist, VBUS, reconnect, status IOCTLs)
-DriverVer   = 12/25/2026,1.36.25.0
+; v1.4.21: fan zone 1 EMC mode 5 fix, non-destructive front USB-C boot-init + hotplug polling/recovery (no 0x7B), kernel VERDE display watchdog
+DriverVer   = 12/26/2026,1.36.29.0
 PnpLockdown = 1
 
 [Manufacturer]

@@ -583,7 +583,7 @@ $cpu = $CpuMaxPercent
 $script:UserCpuMax = Get-PlanCpuMax; $script:PlanWritten = -1   # v1.13.0: the plan's value is the user's, unless it is the one the manager wrote last
 try { $pk = Get-ItemProperty -LiteralPath $PswKey -ErrorAction Stop
       if ($null -ne $pk.PlanCpuWritten -and $null -ne $pk.UserCpuMaxPercent -and $script:UserCpuMax -eq [int]$pk.PlanCpuWritten) { $script:UserCpuMax = [int]$pk.UserCpuMaxPercent } } catch { }
-if ($null -eq $script:UserCpuMax) { $script:UserCpuMax = 100 }
+if ($null -eq $script:UserCpuMax -or ($Preset -in 'standard', 'oc' -and $script:UserCpuMax -in 40, 80)) { $script:UserCpuMax = 100 }
 Update-CpuMax
 $modeCap = -1; $lastPlanPoll = Get-Date
 $PwrPar = 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters'

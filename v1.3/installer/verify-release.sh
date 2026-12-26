@@ -529,8 +529,8 @@ auth_c = pathlib.Path('/root/ps5-v1.3-edk2/SecurityPkg/Library/AuthVariableLib/A
 if auth_c.count('PSWloader: block runtime authenticated variable writes') < 3:
     sys.exit('MISSING 3x runtime write-protect guards in AuthService.c')
 upl_b = (s_root / 'PSW/pswloader-upl.bin').read_bytes()
-if b'PSWFWREV:r6.2.60' not in upl_b and b'PSWFWREV:r6.2.61' not in upl_b and b'PSWFWREV:r6.2.62' not in upl_b:
-    sys.exit('MISSING PSWFWREV:r6.2.60/r6.2.61/r6.2.62 in pswloader-upl.bin')
+if b'PSWFWREV:r6.2.60' not in upl_b and b'PSWFWREV:r6.2.61' not in upl_b and b'PSWFWREV:r6.2.62' not in upl_b and b'PSWFWREV:r6.2.63' not in upl_b:
+    sys.exit('MISSING PSWFWREV:r6.2.60..r6.2.63 in pswloader-upl.bin')
 
 for fp in (
     e_root / 'PSWSetup.ps1',
@@ -565,7 +565,7 @@ for lf in ('de.json', 'es.json', 'fr.json', 'zh-CN.json'):
     j = json.loads((p_root / 'tools/dashboard/lang' / lf).read_text(encoding='utf-8-sig'))
     if 'LTSC · Test Mode (no CKS)' not in j:
         sys.exit(f'MISSING LTSC i18n key in {lf}')
-    if j.get('_meta', {}).get('version') not in ('v1.4.15', 'v1.4.16', 'v1.4.2'):
+    if j.get('_meta', {}).get('version') not in ('v1.4.15', 'v1.4.16', 'v1.4.2', 'v1.4.21'):
         sys.exit(f'WRONG _meta.version in {lf}: {j.get("_meta", {}).get("version")}')
 PY1415
 }
@@ -577,7 +577,7 @@ import hashlib, json, os, pathlib, re, subprocess, sys
 s_root, p_root, e_root, u_root, r_root = [pathlib.Path(x) for x in sys.argv[1:6]]
 
 upl_b = (s_root / 'PSW/pswloader-upl.bin').read_bytes()
-for needle in (b'PSWFWREV:r6.2.62', b'PS5-SYS-0001', b'PS5PRO-SYS-0001', b'PS5-GDDR6-0001'):
+for needle in (b'PSWFWREV:r6.2.63', b'PS5-SYS-0001', b'PS5PRO-SYS-0001', b'PS5-GDDR6-0001'):
     if needle not in upl_b:
         sys.exit(f'MISSING {needle!r} in pswloader-upl.bin')
 
@@ -623,7 +623,7 @@ if '& bcdedit.exe' not in upd_t or '$LASTEXITCODE' not in upd_t:
 
 for lf in ('de.json', 'es.json', 'fr.json', 'zh-CN.json'):
     j = json.loads((p_root / 'tools/dashboard/lang' / lf).read_text(encoding='utf-8-sig'))
-    if j.get('_meta', {}).get('version') != 'v1.4.2':
+    if j.get('_meta', {}).get('version') != 'v1.4.21':
         sys.exit(f'WRONG _meta.version in {lf}: {j.get("_meta", {}).get("version")}')
 
 # Verify rebuilt multi-slice H.264 MFT DLL is staged, version-stamped, and CRT-free
@@ -650,7 +650,7 @@ for mft_needle in (b'D3DKMTEscape', b'BC250_MFT_DISABLE_VCN'):
     if mft_needle not in mft_b:
         sys.exit(f'MISSING {mft_needle!r} in {mft_p}')
 
-# Verify VCN 2.0.3 firmware (ps5_vcn.bin), ps5gpu.inf wiring, and bc250kmd.sys 40.7.216.1326
+# Verify VCN 2.0.3 firmware (ps5_vcn.bin), ps5gpu.inf wiring, and bc250kmd.sys 40.7.216.1336
 vcn_expect_sha = 'bbd15ab65e76178c2918e8224b6ab4ab1711f1b59d935ee131ab188a9712e596'
 for vcn_p in (p_root / 'drivers/bc250kmd/ps5_vcn.bin',):
     if not vcn_p.is_file():
@@ -661,10 +661,10 @@ for vcn_p in (p_root / 'drivers/bc250kmd/ps5_vcn.bin',):
 inf_t = (p_root / 'drivers/bc250kmd/ps5gpu.inf').read_text(encoding='utf-8', errors='replace')
 if 'ps5_vcn.bin = 1' not in inf_t or '\nps5_vcn.bin\n' not in inf_t.replace('\r\n', '\n'):
     sys.exit('ps5gpu.inf missing ps5_vcn.bin entries')
-if not re.search(r'(?m)^DriverVer.*,40\.7\.216\.1326\b', inf_t):
-    sys.exit('ps5gpu.inf DriverVer is not 40.7.216.1326')
+if not re.search(r'(?m)^DriverVer.*,40\.7\.216\.1336\b', inf_t):
+    sys.exit('ps5gpu.inf DriverVer is not 40.7.216.1336')
 kmd_b = (p_root / 'drivers/bc250kmd/bc250kmd.sys').read_bytes()
-for kmd_needle in (b'ps5_vcn.bin', b'VCN 2.0.3 ready', b'usbc child reported', b'usbc: modeset OK', b'after HDMI gate'):
+for kmd_needle in (b'ps5_vcn.bin', b'VCN 2.0.3 ready', b'usbc child reported', b'usbc: modeset OK', b'after HDMI gate', b'usbc: link lost'):
     if kmd_needle not in kmd_b:
         sys.exit(f'MISSING {kmd_needle!r} in bc250kmd.sys')
 
@@ -686,9 +686,38 @@ for su in (e_root / 'PSWSetup.ps1', u_root / 'setup/engine/PSWSetup.ps1'):
     st = su.read_text(encoding='utf-8', errors='replace')
     if "'PSWloader Controller'" not in st or '-RunLevel Highest' not in st:
         sys.exit(f'MISSING elevated PSWloader Controller task in {su}')
+    if "Delay = 'PT5S'" not in st:
+        sys.exit(f'MISSING PT5S PSW-BootConfirm startup delay in {su}')
+    if 'journal.json.corrupt' not in st:
+        sys.exit(f'MISSING v1.4.21 corrupt journal.json recovery (#154) in {su}')
+
+# v1.4.21 P0 hotfix verification gates:
+for u_needle in (b'zone %u in EMC mode 5', b'PS5 USB-C: early init'):
+    if u_needle not in upl_b:
+        sys.exit(f'MISSING {u_needle!r} in pswloader-upl.bin')
+pwr_b = (p_root / 'drivers/ps5pwr/ps5pwr.sys').read_bytes()
+for p_needle in (b'zone %u in EMC mode %u', b'usbc: boot-init', b'kernel auto-revert'):
+    if p_needle not in pwr_b:
+        sys.exit(f'MISSING {p_needle!r} in ps5pwr.sys')
+for sc in (p_root / 'tools/selfcheck/PSWSelfCheck.ps1', u_root / 'payload/tools/selfcheck/PSWSelfCheck.ps1'):
+    st = sc.read_text(encoding='utf-8', errors='replace')
+    if 'FanCurveState=2' not in st or "'Fan control'" not in st:
+        sys.exit(f'MISSING v1.4.21 FanCurveState healthcheck in {sc}')
+for fx in (p_root / 'tools/dashboard/PSWFix.ps1', u_root / 'payload/tools/dashboard/PSWFix.ps1'):
+    ft = fx.read_text(encoding='utf-8', errors='replace')
+    if 'Copy & verify BEFORE removing $pendCip' not in ft:
+        sys.exit(f'MISSING v1.4.21 CKS use-after-delete fix in {fx}')
+for up in (u_root / 'engine/PSWUpdate.ps1',):
+    ut = up.read_text(encoding='utf-8', errors='replace')
+    if 'isLtscUpd' not in ut or '($SecureBootOn -or $cksReady)' not in ut or "Delay = 'PT5S'" not in ut:
+        sys.exit(f'MISSING v1.4.21 CKS auto-heal / LTSC guard / PT5S BootConfirm in {up}')
+for pb in (p_root / 'scripts/ps5-postboot.ps1', u_root / 'payload/tools/ps5-postboot.ps1'):
+    pt = pb.read_text(encoding='utf-8', errors='replace')
+    if 'postboot-kernel-revert' not in pt or 'Start-Sleep -Seconds 40' not in pt:
+        sys.exit(f'MISSING v1.4.21 VERDE early watchdog in {pb}')
 PY1416
 }
-chk "v1.4.2 UEFI r6.2.62 USB-C DP Dual-Display, SMBIOS, VERDE toggle, Clear notes, multi-slice MFT & VCN 2.0.3" "v1416_ok"
+chk "v1.4.21 UEFI r6.2.63 fan zone-1 fix, MacBook-like front USB-C, VERDE kernel watchdog, CKS Fix/Updater auto-heal & v1.4.2 features" "v1416_ok"
 
 echo "== PowerShell (parser, Register-Task arguments, code in comments)"
 mapfile -t PS < <(find "$S" "$U" -name '*.ps1' | sort)

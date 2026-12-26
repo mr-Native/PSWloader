@@ -51,6 +51,21 @@ int ps5_usbc_query_state(const struct ps5_icc_io *io,
 int ps5_usbc_apply_policy(const struct ps5_icc_io *io,
                           struct ps5_usbc_policy_ctx *ctx);
 
+/* Non-destructive boot-time USB-C policy initialization (v1.36.26):
+ * Always queries PDCON mode + connection state read-only first.
+ *  - If UEFI (r6.2.63+) already installed the allowlist (uefi_table_count >= 3) and PDCON is in NORMAL (5)
+ *    with no custom user list, adopts the live state with ZERO mutating ICC writes (returns 1).
+ *  - If DP Alt-Mode is already active (connected==3 && dp_alt==2 && mode==5), adopts without writes (returns 1).
+ *  - If an unknown/storage USB-C device is already plugged in at boot (connected==3) and defer_if_occupied!=0
+ *    (e.g. older UEFI without early init where a front USB-C boot SSD could suffer a 0x7B link reset),
+ *    leaves the port untouched and returns 2.
+ *  - Otherwise (port empty or safe to program), calls ps5_usbc_apply_policy() and returns 0 on success (<0 on error). */
+int ps5_usbc_boot_init(const struct ps5_icc_io *io,
+                       struct ps5_usbc_policy_ctx *ctx,
+                       unsigned uefi_table_count,
+                       int has_custom_list,
+                       int defer_if_occupied);
+
 /* Safe software reconnect cycle: DETECT_ONLY (3) -> 1000 ms -> NORMAL (5) -> poll -> state query. */
 int ps5_usbc_reconnect(const struct ps5_icc_io *io,
                        struct ps5_usbc_policy_ctx *ctx);

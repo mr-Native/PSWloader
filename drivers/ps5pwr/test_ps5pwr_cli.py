@@ -199,8 +199,8 @@ class CliIoctlPath(unittest.TestCase):
     def test_driver_uses_shared_table_and_version_constants(self):
         self.assertIn('ps5_smu_oc_decode(in->op, in->mhz, &arg, &queue)', DRV)
         self.assertIn('#define PS5PWR_VER_MINOR 36u', DRV)
-        self.assertIn('#define PS5PWR_VER_PATCH 25u', DRV)
-        self.assertIn('DriverVer   = 12/25/2026,1.36.25.0', (HERE / 'ps5pwr.inf').read_text())
+        self.assertIn('#define PS5PWR_VER_PATCH 28u', DRV)
+        self.assertIn('DriverVer   = 12/26/2026,1.36.29.0', (HERE / 'ps5pwr.inf').read_text())
         # v1.17.0: PS5 Linux fan curve in the driver (caps 0x2000), switched by Parameters\FanCurve
         self.assertIn('0x2000u | 0x4000u | 0x8000u | 0x10000u | 0x20000u | 0x40000u | 0x80000u)', DRV)
         self.assertIn('#define PS5PWR_CAPS (0x40000000u | 0x20000000u | 0x10000000u | 0x8000000u | 0x4000000u | 0x2000000u | 0x1000000u | 0x800000u | 0x400000u | 0x200000u | 0x100000u |', DRV)   # v1.36.25+: USB-C DP policy & status

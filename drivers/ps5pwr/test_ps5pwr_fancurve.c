@@ -145,6 +145,22 @@ int main(void)
     CHECK(ps5_fc_board_table(le_of_be(0x3002010104010400ull), 0x05, &n) == NULL);
     CHECK(ps5_fc_board_table(0, 0, &n) == NULL && !strcmp(n, "unknown board"));
 
+    /* zone mode check (v1.36.26: EMC auxiliary zones 1..3 enter mode 5 when USB-C VBUS/PDCON is active) */
+    CHECK(ps5_fc_zone_mode_ok(0, PS5_FC_MODE_AUTO) == 1);
+    CHECK(ps5_fc_zone_mode_ok(0, PS5_FC_MODE_EMC_USBC) == 0);
+    CHECK(ps5_fc_zone_mode_ok(0, PS5_FC_MODE_MANUAL) == 0);
+    CHECK(ps5_fc_zone_mode_ok(1, PS5_FC_MODE_AUTO) == 1);
+    CHECK(ps5_fc_zone_mode_ok(1, PS5_FC_MODE_EMC_USBC) == 1);
+    CHECK(ps5_fc_zone_mode_ok(1, PS5_FC_MODE_MAXIMUM) == 0);
+    CHECK(ps5_fc_zone_mode_ok(1, PS5_FC_MODE_MINIMUM) == 0);
+    CHECK(ps5_fc_zone_mode_ok(1, PS5_FC_MODE_MANUAL) == 0);
+    CHECK(ps5_fc_zone_mode_ok(2, PS5_FC_MODE_AUTO) == 1);
+    CHECK(ps5_fc_zone_mode_ok(2, PS5_FC_MODE_EMC_USBC) == 1);
+    CHECK(ps5_fc_zone_mode_ok(2, PS5_FC_MODE_MANUAL) == 0);
+    CHECK(ps5_fc_zone_mode_ok(3, PS5_FC_MODE_AUTO) == 1);
+    CHECK(ps5_fc_zone_mode_ok(3, PS5_FC_MODE_EMC_USBC) == 1);
+    CHECK(ps5_fc_zone_mode_ok(3, PS5_FC_MODE_MAXIMUM) == 0);
+
     /* backup table (#94 / v1.4-PRE1: default 80 C / 10%, dynamic ex 50..85 C / 10..60 %) */
     uint8_t b[PS5_FC_SERVO_SIZE];
     CHECK(!ps5_fc_quiet_left(autoservo_param_a_eiger_samsung));

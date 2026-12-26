@@ -110,9 +110,19 @@ function Set-DisplayState([string]$To, [string]$Who) {
   if ($To -eq 'test' -and $Confirm) {
     New-ItemProperty -Path $OwnKey -Name 'VerdeConfirmPending' -PropertyType DWord -Value 1 -Force | Out-Null
     New-ItemProperty -Path $OwnKey -Name 'VerdeConfirmBoots' -PropertyType DWord -Value 0 -Force | Out-Null
+    if (Test-Path -LiteralPath $PwrKey) {
+      Set-RegDword $PwrKey 'VerdeConfirmPending' 1
+      Set-RegDword $PwrKey 'VerdeConfirmBoots' 0
+      Remove-ItemProperty -Path $PwrKey -Name 'VerdeAutoReverted' -ErrorAction SilentlyContinue
+    }
   } elseif ($To -in 'normal', 'keep', 'basic') {
     Remove-ItemProperty -Path $OwnKey -Name 'VerdeConfirmPending' -ErrorAction SilentlyContinue
     Remove-ItemProperty -Path $OwnKey -Name 'VerdeConfirmBoots' -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $PwrKey) {
+      Remove-ItemProperty -Path $PwrKey -Name 'VerdeConfirmPending' -ErrorAction SilentlyContinue
+      Remove-ItemProperty -Path $PwrKey -Name 'VerdeConfirmBoots' -ErrorAction SilentlyContinue
+      Remove-ItemProperty -Path $PwrKey -Name 'VerdeAutoReverted' -ErrorAction SilentlyContinue
+    }
   }
   New-ItemProperty -Path $OwnKey -Name 'State' -PropertyType String -Value $To -Force | Out-Null
   New-ItemProperty -Path $OwnKey -Name 'ChangedAt' -PropertyType String -Value (Get-Date).ToString('o') -Force | Out-Null
@@ -171,6 +181,11 @@ if ($Mode -eq 'Confirm') {
   if (Test-Path -LiteralPath $OwnKey) {
     Remove-ItemProperty -Path $OwnKey -Name 'VerdeConfirmPending' -ErrorAction SilentlyContinue
     Remove-ItemProperty -Path $OwnKey -Name 'VerdeConfirmBoots' -ErrorAction SilentlyContinue
+  }
+  if (Test-Path -LiteralPath $PwrKey) {
+    Remove-ItemProperty -Path $PwrKey -Name 'VerdeConfirmPending' -ErrorAction SilentlyContinue
+    Remove-ItemProperty -Path $PwrKey -Name 'VerdeConfirmBoots' -ErrorAction SilentlyContinue
+    Remove-ItemProperty -Path $PwrKey -Name 'VerdeAutoReverted' -ErrorAction SilentlyContinue
   }
   Write-RescueLog "verde: confirmed by $By -> keeping test display mode"
   Get-DisplayState | ConvertTo-Json; exit 0

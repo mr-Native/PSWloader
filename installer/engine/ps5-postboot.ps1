@@ -1,4 +1,4 @@
-# ps5-postboot.ps1 v1.0.4 (v1.0.4: the hotplug settings are written only when missing - a value a user set stays; v1.0.3: USB hubs and input devices are never switched off to save power; v1.0.2: the hotplug settings of GPU driver 1228+ once the state exists; v1.0.1: every PS5 GPU id, not only 13FC/13FE) - installed by PS5 Windows Setup as task "PS5-BootConfirm" (SYSTEM,
+﻿# ps5-postboot.ps1 v1.0.4 (v1.0.4: the hotplug settings are written only when missing - a value a user set stays; v1.0.3: USB hubs and input devices are never switched off to save power; v1.0.2: the hotplug settings of GPU driver 1228+ once the state exists; v1.0.1: every PS5 GPU id, not only 13FC/13FE) - installed by PS5 Windows Setup as task "PS5-BootConfirm" (SYSTEM,
 # at logon +90 s and at startup +4 min). Replaces the two old tasks PS5ConfirmStart (T1) and PS5NagiStartConfirm (T2).
 #  1. Boot-loop guard of bc250kmd: UnconfirmedStarts=0 in the active StateV2 generation, once the desktop runs
 #     (explorer present) or the GPU reports Status OK. At >= 2 unconfirmed starts the KMD refuses to start (Code 43).
@@ -19,6 +19,47 @@
 $ErrorActionPreference = 'Stop'
 $log = 'C:\ps5-work\ps5-postboot.log'; New-Item -ItemType Directory -Force C:\ps5-work | Out-Null
 function L($m) { Add-Content $log ('{0:o} {1}' -f (Get-Date), $m) }
+# v1.4.21 (GitHub #155): PS5 Slim VERDE display-mode confirm-or-fallback watchdog — MUST run FIRST before any slow ESP/USB/GPU checks!
+try {
+  $vdKey = 'HKLM:\SOFTWARE\PSWloader\Display'
+  $pwrVdKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters'
+  $vdP = Get-ItemProperty -LiteralPath $vdKey -ErrorAction SilentlyContinue
+  $pwrVdP = Get-ItemProperty -LiteralPath $pwrVdKey -ErrorAction SilentlyContinue
+  $kernRev = ($pwrVdP -and [int]$pwrVdP.VerdeAutoReverted -eq 1)
+  $vdPending = ($vdP -and [int]$vdP.VerdeConfirmPending -eq 1) -or ($pwrVdP -and [int]$pwrVdP.VerdeConfirmPending -eq 1)
+  $dispTool = @("$env:ProgramFiles\PSWloader\PSWDisplay.ps1", 'C:\PSWloader\dashboard\PSWDisplay.ps1') | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+  if ($kernRev -and $dispTool) {
+    L 'verde-confirm: ps5pwr kernel watchdog already auto-reverted unconfirmed test boot -> finalizing normal display mode and restarting'
+    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $dispTool -Mode Revert -By 'postboot-kernel-revert' 2>&1 | Out-Null
+    exit 0
+  } elseif ($vdPending -and $dispTool) {
+    $vdBoots = [Math]::Max($(if ($vdP) { [int]$vdP.VerdeConfirmBoots } else { 0 }), $(if ($pwrVdP) { [int]$pwrVdP.VerdeConfirmBoots } else { 0 }))
+    $vwPath = 'SOFTWARE\PSWloader\VolatileVerdeWatchdog'
+    $vwExists = $false
+    try { $rkVw = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($vwPath); if ($rkVw) { $vwExists = $true; $rkVw.Close() } } catch { }
+    if (-not $vwExists) {
+      $vdBoots = $vdBoots + 1
+      if (-not (Test-Path -LiteralPath $vdKey)) { New-Item -Path $vdKey -Force | Out-Null }
+      Set-ItemProperty -LiteralPath $vdKey -Name 'VerdeConfirmBoots' -Value $vdBoots -Type DWord -Force -ErrorAction SilentlyContinue
+      if (Test-Path -LiteralPath $pwrVdKey) {
+        Set-ItemProperty -LiteralPath $pwrVdKey -Name 'VerdeConfirmBoots' -Value $vdBoots -Type DWord -Force -ErrorAction SilentlyContinue
+      }
+      if ($vdBoots -ge 2) {
+        L "verde-confirm: previous test boot ($vdBoots) ended without confirmation -> auto-reverting to safe display mode"
+        & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $dispTool -Mode Revert -By 'postboot-unconfirmed-boot' 2>&1 | Out-Null
+        exit 0
+      } else {
+        try {
+          $bkVw = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey('SOFTWARE\PSWloader')
+          if ($bkVw) { $vkVw = $bkVw.CreateSubKey('VolatileVerdeWatchdog', $true, [Microsoft.Win32.RegistryOptions]::Volatile); if ($vkVw) { $vkVw.Close() }; $bkVw.Close() }
+        } catch { }
+        $wdCmd = "Start-Sleep -Seconds 40; `$p = (Get-ItemProperty -LiteralPath '$vdKey' -Name VerdeConfirmPending -ErrorAction SilentlyContinue).VerdeConfirmPending; if ([int]`$p -eq 1) { & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '$dispTool' -Mode Revert -By 'postboot-timeout' }"
+        Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-Command', $wdCmd) -WindowStyle Hidden | Out-Null
+        L 'verde-confirm: armed 40 s safety-net auto-fallback watchdog (boot 1)'
+      }
+    }
+  }
+} catch { L "verde-confirm: $($_.Exception.Message)" }
 # v1.4-PRE1.4 (#140): clear stale Stage-2 flags on ESP immediately on normal desktop boot BEFORE any slow PnP/CIM work
 # (so a stale installing.flag from WinPE can never survive a 1-CPU boot timeout).
 try {
@@ -541,35 +582,7 @@ try {
     }
   } catch { L "secure-boot-update-guard: $($_.Exception.Message)" }
 
-  # v1.4.16 (Option B / GitHub #155): PS5 Slim VERDE display-mode confirm-or-fallback watchdog
-  try {
-    $vdKey = 'HKLM:\SOFTWARE\PSWloader\Display'
-    $vdP = Get-ItemProperty -LiteralPath $vdKey -ErrorAction SilentlyContinue
-    if ($vdP -and [int]$vdP.VerdeConfirmPending -eq 1) {
-      $vdBoots = [int]$vdP.VerdeConfirmBoots + 1
-      Set-ItemProperty -LiteralPath $vdKey -Name 'VerdeConfirmBoots' -Value $vdBoots -Type DWord -Force -ErrorAction SilentlyContinue
-      $dispTool = @("$env:ProgramFiles\PSWloader\PSWDisplay.ps1", 'C:\PSWloader\dashboard\PSWDisplay.ps1') | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-      if ($dispTool) {
-        if ($vdBoots -ge 2) {
-          L "verde-confirm: previous test boot ($vdBoots) ended without confirmation -> auto-reverting to safe display mode"
-          & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $dispTool -Mode Revert -By 'postboot-unconfirmed-boot' 2>&1 | Out-Null
-        } else {
-          $vwPath = 'SOFTWARE\PSWloader\VolatileVerdeWatchdog'
-          $vwExists = $false
-          try { $rkVw = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($vwPath); if ($rkVw) { $vwExists = $true; $rkVw.Close() } } catch { }
-          if (-not $vwExists) {
-            try {
-              $bkVw = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey('SOFTWARE\PSWloader')
-              if ($bkVw) { $vkVw = $bkVw.CreateSubKey('VolatileVerdeWatchdog', $true, [Microsoft.Win32.RegistryOptions]::Volatile); if ($vkVw) { $vkVw.Close() }; $bkVw.Close() }
-            } catch { }
-            $wdCmd = "Start-Sleep -Seconds 75; `$p = (Get-ItemProperty -LiteralPath '$vdKey' -Name VerdeConfirmPending -ErrorAction SilentlyContinue).VerdeConfirmPending; if ([int]`$p -eq 1) { & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '$dispTool' -Mode Revert -By 'postboot-timeout' }"
-            Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-Command', $wdCmd) -WindowStyle Hidden | Out-Null
-            L 'verde-confirm: armed 75 s safety-net auto-fallback watchdog (boot 1)'
-          }
-        }
-      }
-    }
-  } catch { L "verde-confirm: $($_.Exception.Message)" }
+  # v1.4.21: VERDE display-mode confirm-or-fallback watchdog moved to top of ps5-postboot.ps1 (before slow ESP/USB/GPU checks).
 
   # v1.4-PRE2.2: Ensure connected EDID monitors/TVs carry their real VESA EDID display name instead of "Generic PnP Monitor"
   try {
@@ -1046,7 +1059,7 @@ try {
     if (Test-Path -LiteralPath $dlg) {
       $spec = Join-Path $env:TEMP 'psw-wifi-coldboot.txt'
       @(
-        'PSWloader v1.4.2 - Wi-Fi Cold Restart Required'
+        'PSWloader v1.4.21 - Wi-Fi Cold Restart Required'
         'Wi-Fi requires a full cold restart'
         'OK'
         ''

@@ -1081,6 +1081,7 @@ STATIC VOID Ps5ProbeOffNow (VOID) { *(volatile UINT64 *)(UINTN)0x111806040ULL = 
         shutil.copy2(HERE/'ps5-fan-quiet.h',package/'HdmiProbeDxe/ps5-fan-quiet.h')   # r5.26.2: quiet servo table from power-on
         shutil.copy2(HERE/'ps5-progress.h',package/'HdmiProbeDxe/ps5-progress.h')   # r5.27.2: progress cell
         shutil.copy2(HERE/'ps5-led.h',package/'HdmiProbeDxe/ps5-led.h')   # r6.1: console light from the PswLed variable at the first ICC contact
+        shutil.copy2(HERE/'ps5-usbc.h',package/'HdmiProbeDxe/ps5-usbc.h')   # r6.2.63: early front USB-C allowlist + NORMAL mode before USB enumeration
         shutil.copy2(HERE/'flava3-mode.h',package/'HdmiProbeDxe/flava3-mode.h')
         if args.hdmi_prepare:
             driver=package/'HdmiProbeDxe/HdmiProbeDxe.c'

@@ -20,10 +20,10 @@
   <text x="800" y="204" text-anchor="middle" font-family="Inter Display, Inter, 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="78" font-weight="800" letter-spacing="-2.2" fill="#F2F2F0">Native Windows 11 on <tspan fill="#3A86E0">PS5</tspan></text>
   <text x="800" y="262" text-anchor="middle" font-family="Inter, 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="27" font-weight="400" fill="#9DA7B3">Bare-metal UEFI boot for PS5, Slim &amp; Pro - Secure Boot &amp; TPM 2.0 on, no VM.</text>
 
-  <!-- Bottom rule & centered flat capability pills (total width 1138 px, 231 px margins each side) -->
+  <!-- Bottom rule & centered flat capability pills (total width 1294 px, 153 px margins each side) -->
   <line x1="88" y1="316" x2="1512" y2="316" stroke="#21262D" stroke-width="1"/>
 
-  <g transform="translate(231, 344)" font-family="Inter, 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="18" font-weight="500" fill="#C9D1D9">
+  <g transform="translate(153, 344)" font-family="Inter, 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="18" font-weight="500" fill="#C9D1D9">
     <rect x="0" y="0" width="218" height="42" rx="8" fill="#161B22" stroke="#30363D"/>
     <text x="109" y="27" text-anchor="middle">DirectX 12 Ultimate</text>
 
@@ -33,10 +33,13 @@
     <rect x="468" y="0" width="222" height="42" rx="8" fill="#161B22" stroke="#30363D"/>
     <text x="579" y="27" text-anchor="middle">HDMI 2.1 · 4K@120Hz</text>
 
-    <rect x="706" y="0" width="160" height="42" rx="8" fill="#161B22" stroke="#30363D"/>
-    <text x="786" y="27" text-anchor="middle">DualSense BT</text>
+    <rect x="706" y="0" width="140" height="42" rx="8" fill="#161B22" stroke="#30363D"/>
+    <text x="776" y="27" text-anchor="middle">Dualscreen</text>
 
-    <rect x="882" y="0" width="256" height="42" rx="8" fill="#161B22" stroke="#30363D"/>
-    <text x="1010" y="27" text-anchor="middle">Management Dashboard</text>
+    <rect x="862" y="0" width="160" height="42" rx="8" fill="#161B22" stroke="#30363D"/>
+    <text x="942" y="27" text-anchor="middle">DualSense BT</text>
+
+    <rect x="1038" y="0" width="256" height="42" rx="8" fill="#161B22" stroke="#30363D"/>
+    <text x="1166" y="27" text-anchor="middle">Management Dashboard</text>
   </g>
 </svg>

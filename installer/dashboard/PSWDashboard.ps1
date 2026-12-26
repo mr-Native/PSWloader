@@ -162,7 +162,10 @@ public static class PswDisplayEnum {
         string monName = "";
         uint tech = p.targetInfo.outputTechnology;
         if (DisplayConfigGetDeviceInfo(ref tn) == 0) {
-          monName = (tn.monitorFriendlyDeviceName ?? "").Trim();
+          var rawMon = tn.monitorFriendlyDeviceName ?? "";
+          var sbMon = new System.Text.StringBuilder(rawMon.Length);
+          for (int ci = 0; ci < rawMon.Length; ci++) { if (rawMon[ci] >= 0x20 && rawMon[ci] != 0x7F) sbMon.Append(rawMon[ci]); }
+          monName = sbMon.ToString().Trim();
           if (tn.outputTechnology != 0) tech = tn.outputTechnology;
         }
 
@@ -362,7 +365,10 @@ public static class PswDisplayEnum {
         string monName = "";
         uint tech = p.targetInfo.outputTechnology;
         if (DisplayConfigGetDeviceInfo(ref tn) == 0) {
-          monName = (tn.monitorFriendlyDeviceName ?? "").Trim();
+          var rawMon = tn.monitorFriendlyDeviceName ?? "";
+          var sbMon = new System.Text.StringBuilder(rawMon.Length);
+          for (int ci = 0; ci < rawMon.Length; ci++) { if (rawMon[ci] >= 0x20 && rawMon[ci] != 0x7F) sbMon.Append(rawMon[ci]); }
+          monName = sbMon.ToString().Trim();
           if (tn.outputTechnology != 0) tech = tn.outputTechnology;
         }
 
@@ -2295,7 +2301,7 @@ if (@($i.Displays).Count -gt 0) {
 } else {
   $i.Display = if ($vc.CurrentHorizontalResolution) { "$($vc.CurrentHorizontalResolution) x $($vc.CurrentVerticalResolution), $($vc.CurrentRefreshRate) Hz" } else { 'no display' }
   $mon = Get-CimInstance -Namespace root\wmi WmiMonitorID -ErrorAction SilentlyContinue | Select-Object -First 1
-  $i.Monitor = if ($mon -and $mon.UserFriendlyName) { -join ($mon.UserFriendlyName | Where-Object { $_ } | ForEach-Object { [char]$_ }) } else { '' }
+  $i.Monitor = if ($mon -and $mon.UserFriendlyName) { ((-join ($mon.UserFriendlyName | Where-Object { $_ -ge 32 -and $_ -ne 127 } | ForEach-Object { [char]$_ })).Trim()) } else { '' }
   $i.Displays = @([pscustomobject]@{
     Index = 0; Name = $i.Monitor; Width = [int]$vc.CurrentHorizontalResolution; Height = [int]$vc.CurrentVerticalResolution
     RefreshHz = [int]$vc.CurrentRefreshRate; Connector = 'HDMI'; Primary = $true; DeviceName = ''
@@ -2350,7 +2356,7 @@ if (@($d.Displays).Count -gt 0) {
   $d.Monitor = [string]$p0.Name
 } else {
   $mon = Get-CimInstance -Namespace root\wmi WmiMonitorID -ErrorAction SilentlyContinue | Select-Object -First 1
-  $d.Monitor = if ($mon -and $mon.UserFriendlyName) { -join ($mon.UserFriendlyName | Where-Object { $_ } | ForEach-Object { [char]$_ }) } else { '' }
+  $d.Monitor = if ($mon -and $mon.UserFriendlyName) { ((-join ($mon.UserFriendlyName | Where-Object { $_ -ge 32 -and $_ -ne 127 } | ForEach-Object { [char]$_ })).Trim()) } else { '' }
 }
 $na = @(Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.MediaConnectState -eq 1 -and -not $_.Virtual })
 $d.Net = if ($na.Count) { ($na | ForEach-Object { $sp = [double]$_.Speed; "$(switch ([int]$_.NdisPhysicalMedium) { 9 { 'Wi-Fi' } 14 { 'Ethernet' } 10 { 'Bluetooth' } default { $_.Name } }) $(if ($sp -ge 1e9) { '{0:0.#} Gbps' -f ($sp / 1e9) } else { '{0:0} Mbps' -f ($sp / 1e6) })" }) -join ', ' } else { 'not connected' }
@@ -4390,6 +4396,7 @@ function Compare-PswVersion([string]$A, [string]$B) {   # -1 / 0 / 1, $null when
         $n = @($Matches[1].Split('.') | ForEach-Object { [int]$_ }); while ($n.Count -lt 3) { $n += 0 }
         if ($n.Count -eq 3 -and $n[0] -eq 1 -and $n[1] -eq 3 -and $n[2] -eq 31) { $n = @(1, 3, 3, 1) }   # historical hotfix 1.3.3.1
         if ($n.Count -eq 3 -and $n[0] -eq 1 -and $n[1] -eq 4 -and $n[2] -ge 11 -and $n[2] -le 19) { $n = @(1, 4, 1, ($n[2] - 10)) }   # historical hotfixes 1.4.1.x
+        if ($n.Count -eq 3 -and $n[0] -eq 1 -and $n[1] -eq 4 -and $n[2] -ge 21 -and $n[2] -le 29) { $n = @(1, 4, 2, ($n[2] - 20)) }   # hotfixes 1.4.2.x (so v1.4.3 > v1.4.21)
         , @($n, $Matches[2]) }
     for ($i = 0; $i -lt [Math]::Max($p[0][0].Count, $p[1][0].Count); $i++) {
         $x = if ($i -lt $p[0][0].Count) { $p[0][0][$i] } else { 0 }; $y = if ($i -lt $p[1][0].Count) { $p[1][0][$i] } else { 0 }
@@ -5311,7 +5318,7 @@ function Show-ElfOutdatedModal([switch]$ForcePreview) {
     if (-not $needRev) { return }
     if (-not (Test-ElfUpdateNeeded $needRev ([bool]($vj -and $vj.payloadChanged)))) { return }
   } else {
-    if (-not $needRev) { $needRev = 'r6.2.62' }
+    if (-not $needRev) { $needRev = 'r6.2.63' }
   }
   $bi = Get-PswBootInfo
   $curRev = if ($bi.rev) { $bi.rev } elseif ($script:Info -and $script:Info.Firmware -match '(r\d+\.\d+\.\d+)') { $Matches[1] } else { (L 'unknown') }
@@ -7439,7 +7446,7 @@ function Get-DisplayHint {
     if ($null -eq $p.HotplugLastEdidSame -or [int]$p.HotplugLastEdidSame -ne 0) { return $null }
     $e = [byte[]]$p.HotplugLastEdid; if (-not $e -or $e.Length -lt 128 -or ($e[54] -bor $e[55]) -eq 0) { return $null }
     $wN = [int]$e[56] -bor (([int]$e[58] -band 0xF0) -shl 4); $hN = [int]$e[59] -bor (([int]$e[61] -band 0xF0) -shl 4)
-    $name = ''; foreach ($o in 72, 90, 108) { if ($e[$o] -eq 0 -and $e[$o + 1] -eq 0 -and $e[$o + 3] -eq 0xFC) { $name = (-join ($e[($o + 5)..($o + 17)] | ForEach-Object { [char]$_ })).Trim() } }
+    $name = ''; foreach ($o in 72, 90, 108) { if ($e[$o] -eq 0 -and $e[$o + 1] -eq 0 -and $e[$o + 3] -eq 0xFC) { $name = (((-join ($e[($o + 5)..($o + 17)] | ForEach-Object { [char]$_ })) -split "`n")[0] -replace '[\x00-\x1F\x7F]', '').Trim() } }
     $vc = Get-CimInstance Win32_VideoController -ErrorAction Stop | Where-Object { $_.CurrentHorizontalResolution } | Select-Object -First 1
     if (-not $vc -or ([int]$vc.CurrentHorizontalResolution -eq $wN -and [int]$vc.CurrentVerticalResolution -eq $hN)) { return $null }
     [pscustomobject]@{ Id = (($e[8..17] | ForEach-Object { $_.ToString('x2') }) -join ''); W = $wN; H = $hN; Name = $name

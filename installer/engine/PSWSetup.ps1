@@ -210,9 +210,24 @@ function Write-SystemReport {   # read-only facts that help to reproduce problem
          Log "  loader: $(if ($fw) { $fw } else { 'unknown (no boot log on the system partition)' }); settings: $cfg" } 'loader'
   Log "  setup folder: $Root; payload present: $(Test-Path $Payload)"
   Log '---- end of system report ----' }
-function Get-Journal { if (Test-Path $JournalFile) { @(Get-Content $JournalFile -Raw | ConvertFrom-Json) } else { @() } }
+function Get-Journal {
+  if (-not (Test-Path -LiteralPath $JournalFile)) { return @() }
+  try {
+    $raw = Get-Content -LiteralPath $JournalFile -Raw -Encoding UTF8 -ErrorAction Stop
+    if ([string]::IsNullOrWhiteSpace($raw)) { return @() }
+    return @($raw | ConvertFrom-Json -ErrorAction Stop)
+  } catch {
+    # v1.4.21 (#154): Recover cleanly from a truncated/corrupt journal.json (e.g. after BSOD/power-loss) instead of throwing "Invalid JSON primitive" in every component!
+    try { Move-Item -LiteralPath $JournalFile -Destination "$JournalFile.corrupt" -Force -ErrorAction SilentlyContinue } catch { }
+    LogWarn "journal.json was corrupted ($($_.Exception.Message)) - archived to journal.json.corrupt and reset cleanly"
+    return @()
+  }
+}
 function Add-Journal($entry) { $entry.v = $SetupVersion; $entry.at = (Get-Date).ToString('s')
-  $j = @(Get-Journal) + [pscustomobject]$entry; ConvertTo-Json -InputObject $j -Depth 6 | Set-Content -LiteralPath $JournalFile -Encoding UTF8 -WhatIf:$false }
+  $j = @(Get-Journal) + [pscustomobject]$entry
+  $tmpJ = "$JournalFile.$PID.tmp"
+  ConvertTo-Json -InputObject $j -Depth 6 | Set-Content -LiteralPath $tmpJ -Encoding UTF8 -WhatIf:$false
+  Move-Item -LiteralPath $tmpJ -Destination $JournalFile -Force -WhatIf:$false }
 function Get-RegValue([string]$Key, [string]$Name) {
   try { $p = Get-ItemProperty -LiteralPath $Key -Name $Name -ErrorAction Stop; return , $p.$Name } catch { return $null } }
 function Get-RegKind([string]$Key, [string]$Name) { try { (Get-Item -LiteralPath $Key).GetValueKind($Name).ToString() } catch { $null } }
@@ -562,11 +577,21 @@ $Comp.Boot = @{ Default = $true; Phase = 1   # v1.3 CKS: Secure Boot ON + testsi
       $cksHr = [PswSetupNative.Slc]::SLGetWindowsInformationDWORD('CodeIntegrity-AllowConfigurablePolicy-CustomKernelSigners', [ref]$cksV)
       $cksLic = if ($cksHr -eq 0) { [int]$cksV } else { 0 }
       $cvS = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue
+      $cvS = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue
       $edS = if ($cvS) { [string]$cvS.EditionID } else { '' }
+      $isLtscS = ($edS -match '^(IoT)?EnterpriseS') -or ($cvS -and ([string]$cvS.ProductName -match '\bLTS[CB]\b'))
       $bldS = if ($cvS) { "$($cvS.CurrentBuild).$($cvS.UBR)" } else { 'unknown' }
+      try {
+        $cipBkSrc = 'C:\PSWSetup\payload\cks\{C8424424-16CB-4E5F-A0D9-4B7DDF387BFE}.cip'
+        if (Test-Path -LiteralPath $cipBkSrc) {
+          $pfCksDir = "$env:ProgramFiles\PSWloader\cks"
+          [void][IO.Directory]::CreateDirectory($pfCksDir)
+          Copy-Item -LiteralPath $cipBkSrc -Destination (Join-Path $pfCksDir '{C8424424-16CB-4E5F-A0D9-4B7DDF387BFE}.cip') -Force
+        }
+      } catch { }
       $cksLockS = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Protected' -Name CustomKernelSignerLockedEnabled -ErrorAction SilentlyContinue).CustomKernelSignerLockedEnabled
       if ($null -eq $cksLockS) { $cksLockS = -1 } else { $cksLockS = [int]$cksLockS }
-      if ($cksLic -ne 1 -or ($edS -match '^Core') -or ($cksLockS -ne 1)) {
+      if ($cksLic -ne 1 -or ($edS -match '^Core') -or ($cksLockS -ne 1) -or $isLtscS) {
         $whyCks = if ($edS -match '^Core' -or $cksLic -ne 1) {
           "Windows $edS build $bldS reports CustomKernelSigners=$cksLic (requires Win 11 Pro/Ent/Edu April 2026+ KB5083631 / 26100.8328+)"
         } else {
@@ -1470,7 +1495,7 @@ $Comp.Tasks = @{ Default = $true; Phase = 2   # one boot-confirm task instead of
       Register-Task Tasks 'PSW-BluetoothSync' (New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\ps5-work\PSWBluetoothSync.ps1') $tBt `
         (New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries)
     }
-    $t1 = New-ScheduledTaskTrigger -AtLogOn; $t1.Delay = 'PT20S'; $t2 = New-ScheduledTaskTrigger -AtStartup; $t2.Delay = 'PT30S'
+    $t1 = New-ScheduledTaskTrigger -AtLogOn; $t1.Delay = 'PT20S'; $t2 = New-ScheduledTaskTrigger -AtStartup; $t2.Delay = 'PT5S'
     Remove-LegacyTask 'PS5-BootConfirm'
     Register-Task Tasks 'PSW-BootConfirm' (New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\ps5-work\ps5-postboot.ps1') @($t1, $t2) `
       (New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries)

@@ -451,6 +451,7 @@ function Compare-PswVersion([string]$A, [string]$B) {   # -1 / 0 / 1, $null when
         $n = @($Matches[1].Split('.') | ForEach-Object { [int]$_ }); while ($n.Count -lt 3) { $n += 0 }
         if ($n.Count -eq 3 -and $n[0] -eq 1 -and $n[1] -eq 3 -and $n[2] -eq 31) { $n = @(1, 3, 3, 1) }   # historical hotfix 1.3.3.1
         if ($n.Count -eq 3 -and $n[0] -eq 1 -and $n[1] -eq 4 -and $n[2] -ge 11 -and $n[2] -le 19) { $n = @(1, 4, 1, ($n[2] - 10)) }   # historical hotfixes 1.4.1.x
+        if ($n.Count -eq 3 -and $n[0] -eq 1 -and $n[1] -eq 4 -and $n[2] -ge 21 -and $n[2] -le 29) { $n = @(1, 4, 2, ($n[2] - 20)) }   # hotfixes 1.4.2.x (so v1.4.3 > v1.4.21)
         , @($n, $Matches[2]) }
     for ($i = 0; $i -lt [Math]::Max($p[0][0].Count, $p[1][0].Count); $i++) {
         $x = if ($i -lt $p[0][0].Count) { $p[0][0][$i] } else { 0 }; $y = if ($i -lt $p[1][0].Count) { $p[1][0][$i] } else { 0 }
@@ -1071,10 +1072,19 @@ try {
 } catch { }
 $cksLockUpd = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Protected' -Name CustomKernelSignerLockedEnabled -ErrorAction SilentlyContinue).CustomKernelSignerLockedEnabled
 if ($null -eq $cksLockUpd) { $cksLockUpd = -1 } else { $cksLockUpd = [int]$cksLockUpd }
-$edUpd = [string](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name EditionID -ErrorAction SilentlyContinue).EditionID
-$cksReady = ($cksLicUpd -eq 1) -and ($cksLockUpd -eq 1) -and ($edUpd -notmatch '^Core')
+$cvUpd = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue
+$edUpd = if ($cvUpd) { [string]$cvUpd.EditionID } else { '' }
+$isLtscUpd = ($edUpd -match '^(IoT)?EnterpriseS') -or ($cvUpd -and ([string]$cvUpd.ProductName -match '\bLTS[CB]\b'))
+$cksReady = ($cksLicUpd -eq 1) -and ($cksLockUpd -eq 1) -and ($edUpd -notmatch '^Core') -and (-not $isLtscUpd)
 $cipName = '{C8424424-16CB-4E5F-A0D9-4B7DDF387BFE}.cip'
 $cipSrc = Join-Path $PayloadDir "cks\$cipName"
+if (Test-Path -LiteralPath $cipSrc) {
+    try {
+        $pfCksDir = "$env:ProgramFiles\PSWloader\cks"
+        [void][IO.Directory]::CreateDirectory($pfCksDir)
+        Copy-Item -LiteralPath $cipSrc -Destination (Join-Path $pfCksDir $cipName) -Force
+    } catch { }
+}
 try {
     $cksEsps = @(Mount-PswEsps)
     try {
@@ -1126,14 +1136,18 @@ if ($cksReady) {
 # v1.3.2+: with Secure Boot on, Windows refuses test signing edits; when recovering a #113 broken CKS state,
 #          moving .cip out above lets UEFI automatically switch to compatibility mode + test signing at the next restart.
 if ($SecureBootOn -and $cksReady) { LogInfo "Secure Boot is on: the drivers run CKS-signed, test signing is not needed" }
+elseif (-not $SecureBootOn -and $cksReady) { LogInfo "CKS 2026 policy synced onto ESP (CustomKernelSigners=1, LockedEnabled=1): clearing test signing so Secure Boot + CKS activate on restart" }
 elseif ($SecureBootOn -and -not $cksReady) { LogInfo "Secure Boot is on during CKS recovery - UEFI switches to safe compatibility mode + test signing on restart" }
 foreach ($target in @('{current}', '{default}')) {
+    if ($cksReady -and -not $SecureBootOn) {
+        & "$env:SystemRoot\System32\bcdedit.exe" /deletevalue $target testsigning 2>&1 | Out-Null
+    }
     foreach ($pair in @(
         @('testsigning', 'on'),
         @('disabledynamictick', 'yes'),
         @('bootstatuspolicy', 'IgnoreAllFailures')
     )) {
-        if ($SecureBootOn -and $pair[0] -eq 'testsigning') { continue }
+        if (($SecureBootOn -or $cksReady) -and $pair[0] -eq 'testsigning') { continue }
         & "$env:SystemRoot\System32\bcdedit.exe" /set $target $pair[0] $pair[1] 2>&1 | Out-Null
         $bcExit = $LASTEXITCODE
         if ($bcExit -ne 0) {
@@ -1852,7 +1866,7 @@ if (Test-Path $PbSrc) {
         }
         try {
             $t1 = New-ScheduledTaskTrigger -AtLogOn; $t1.Delay = 'PT20S'
-            $t2 = New-ScheduledTaskTrigger -AtStartup; $t2.Delay = 'PT30S'
+            $t2 = New-ScheduledTaskTrigger -AtStartup; $t2.Delay = 'PT5S'
             $ba = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\ps5-work\ps5-postboot.ps1'
             $bp = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
             $bs = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries

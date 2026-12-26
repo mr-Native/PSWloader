@@ -13,8 +13,18 @@
 #define PS5_FC_EMERGENCY_HOLD_STEPS 4   /* v1.34.0: 2 s sustained >= 96 C before emergency slam */
 #define PS5_FC_SERVICE      0x0a        /* ICC fan service */
 #define PS5_FC_TEMP_SERVICE 0x0b        /* ICC temperature service */
-enum { PS5_FC_MODE_AUTO = 1, PS5_FC_MODE_MAXIMUM = 2, PS5_FC_MODE_MINIMUM = 3, PS5_FC_MODE_MANUAL = 4 };
+enum { PS5_FC_MODE_AUTO = 1, PS5_FC_MODE_MAXIMUM = 2, PS5_FC_MODE_MINIMUM = 3, PS5_FC_MODE_MANUAL = 4, PS5_FC_MODE_EMC_USBC = 5 };
 enum { PS5_FC_PRESET_DEFAULT = 0, PS5_FC_PRESET_EFFICIENCY = 0, PS5_FC_PRESET_STANDARD = 1, PS5_FC_PRESET_OC = 2, PS5_FC_PRESET_CUSTOM = 3 };
+
+/* Non-MainSoC zone mode compatibility check:
+ * Zone 0 (MainSoC) must be AUTO (1); auxiliary zones 1..3 additionally enter EMC mode 5 once front USB-C
+ * VBUS/PDCON is active (v1.36.26: do not abort MainSoC fan curve when auxiliary zones report EMC mode 5). */
+static inline int ps5_fc_zone_mode_ok(unsigned zone, unsigned mode)
+{
+    if (mode == PS5_FC_MODE_AUTO) return 1;
+    if (zone >= 1u && zone < 4u && mode == PS5_FC_MODE_EMC_USBC) return 1;
+    return 0;
+}
 #define PS5_FC_CUSTOM_BYTES 16          /* 8x temp_C (uint8) + 8x duty_pct (uint8) */
 
 struct ps5_fc_curve { int temp[PS5_FC_POINTS]; unsigned pwm[PS5_FC_POINTS]; int stop_temp; };

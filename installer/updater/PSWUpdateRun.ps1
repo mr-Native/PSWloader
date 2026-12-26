@@ -54,7 +54,7 @@ function Set-Status([string]$Phase, [string]$Text, [int]$Percent = -1, [hashtabl
 function Compare-PswVersion([string]$A, [string]$B) {
   $re = '^\s*[vV]?(\d+(?:\.\d+)*)(?:-(\S+))?\s*$'
   if ($A -notmatch $re -or $B -notmatch $re) { return $null }
-  $p = foreach ($v in $A, $B) { [void]($v -match $re); $n = @($Matches[1].Split('.') | ForEach-Object { [int]$_ }); while ($n.Count -lt 3) { $n += 0 }; if ($n.Count -eq 3 -and $n[0] -eq 1 -and $n[1] -eq 3 -and $n[2] -eq 31) { $n = @(1, 3, 3, 1) }; if ($n.Count -eq 3 -and $n[0] -eq 1 -and $n[1] -eq 4 -and $n[2] -ge 11 -and $n[2] -le 19) { $n = @(1, 4, 1, ($n[2] - 10)) }; , @($n, $Matches[2]) }
+  $p = foreach ($v in $A, $B) { [void]($v -match $re); $n = @($Matches[1].Split('.') | ForEach-Object { [int]$_ }); while ($n.Count -lt 3) { $n += 0 }; if ($n.Count -eq 3 -and $n[0] -eq 1 -and $n[1] -eq 3 -and $n[2] -eq 31) { $n = @(1, 3, 3, 1) }; if ($n.Count -eq 3 -and $n[0] -eq 1 -and $n[1] -eq 4 -and $n[2] -ge 11 -and $n[2] -le 19) { $n = @(1, 4, 1, ($n[2] - 10)) }; if ($n.Count -eq 3 -and $n[0] -eq 1 -and $n[1] -eq 4 -and $n[2] -ge 21 -and $n[2] -le 29) { $n = @(1, 4, 2, ($n[2] - 20)) }; , @($n, $Matches[2]) }
   for ($i = 0; $i -lt [Math]::Max($p[0][0].Count, $p[1][0].Count); $i++) {
     $x = if ($i -lt $p[0][0].Count) { $p[0][0][$i] } else { 0 }; $y = if ($i -lt $p[1][0].Count) { $p[1][0][$i] } else { 0 }
     if ($x -ne $y) { return [Math]::Sign($x - $y) } }
