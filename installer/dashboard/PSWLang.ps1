@@ -274,6 +274,9 @@ function L([string]$Text) {
   if ($Text -match '^The service is not running \(state (.+), exit code (.+)\)\.$' -and $script:PswLangMap.ContainsKey('The service is not running (state {0}, exit code {1}).')) {
     return ($script:PswLangMap['The service is not running (state {0}, exit code {1}).'] -f $Matches[1], $Matches[2])
   }
+  if ($Text -match '^Windows services stopped unexpectedly in the last 24 hours: (.+) \(Event Log: System ID 7031/7034; support zip: events\\System-errors\.txt & games\\game-anticheat-logs\.txt\)\.$' -and $script:PswLangMap.ContainsKey('Windows services stopped unexpectedly in the last 24 hours: {0} (Event Log: System ID 7031/7034; support zip: events\System-errors.txt & games\game-anticheat-logs.txt).')) {
+    return ($script:PswLangMap['Windows services stopped unexpectedly in the last 24 hours: {0} (Event Log: System ID 7031/7034; support zip: events\System-errors.txt & games\game-anticheat-logs.txt).'] -f $Matches[1])
+  }
   if ($Text -match '^Windows services stopped unexpectedly in the last 24 hours: (.+)\. The support zip has the details\.$' -and $script:PswLangMap.ContainsKey('Windows services stopped unexpectedly in the last 24 hours: {0}. The support zip has the details.')) {
     return ($script:PswLangMap['Windows services stopped unexpectedly in the last 24 hours: {0}. The support zip has the details.'] -f $Matches[1])
   }
@@ -283,8 +286,17 @@ function L([string]$Text) {
   if ($Text -match '^(.+) GB free on C: - getting low\.$' -and $script:PswLangMap.ContainsKey('{0} GB free on C: - getting low.')) {
     return ($script:PswLangMap['{0} GB free on C: - getting low.'] -f $Matches[1])
   }
+  if ($Text -match '^Windows stopped with an error once in the last 7 days \(log: (.+); support zip: windows\\minidump\\ & events\\critical-drivers-and-crashes\.txt\)\.$' -and $script:PswLangMap.ContainsKey('Windows stopped with an error once in the last 7 days (log: {0}; support zip: windows\minidump\ & events\critical-drivers-and-crashes.txt).')) {
+    return ($script:PswLangMap['Windows stopped with an error once in the last 7 days (log: {0}; support zip: windows\minidump\ & events\critical-drivers-and-crashes.txt).'] -f $Matches[1])
+  }
+  if ($Text -match '^Windows stopped with an error (\d+) times in the last 7 days \(latest: (.+); support zip: windows\\minidump\\ & events\\critical-drivers-and-crashes\.txt\)\.$' -and $script:PswLangMap.ContainsKey('Windows stopped with an error {0} times in the last 7 days (latest: {1}; support zip: windows\minidump\ & events\critical-drivers-and-crashes.txt).')) {
+    return ($script:PswLangMap['Windows stopped with an error {0} times in the last 7 days (latest: {1}; support zip: windows\minidump\ & events\critical-drivers-and-crashes.txt).'] -f $Matches[1], $Matches[2])
+  }
   if ($Text -match '^Windows stopped with an error (\d+) times in the last 7 days \(the reports are in the zip\)\.$' -and $script:PswLangMap.ContainsKey('Windows stopped with an error {0} times in the last 7 days (the reports are in the zip).')) {
     return ($script:PswLangMap['Windows stopped with an error {0} times in the last 7 days (the reports are in the zip).'] -f $Matches[1])
+  }
+  if ($Text -match '^(\d+) recent start\(s\) followed a crash or an unexpected shutdown \(Event Log: System ID 41/1001/6008; support zip: dev\\boot-history\.txt & events\\boots-and-shutdowns\.txt\)\.$' -and $script:PswLangMap.ContainsKey('{0} recent start(s) followed a crash or an unexpected shutdown (Event Log: System ID 41/1001/6008; support zip: dev\boot-history.txt & events\boots-and-shutdowns.txt).')) {
+    return ($script:PswLangMap['{0} recent start(s) followed a crash or an unexpected shutdown (Event Log: System ID 41/1001/6008; support zip: dev\boot-history.txt & events\boots-and-shutdowns.txt).'] -f $Matches[1])
   }
   if ($Text -match '^(\d+) of the last (\d+) starts followed a crash or an unexpected shutdown \(details in the zip\)\.$' -and $script:PswLangMap.ContainsKey('{0} of the last {1} starts followed a crash or an unexpected shutdown (details in the zip).')) {
     return ($script:PswLangMap['{0} of the last {1} starts followed a crash or an unexpected shutdown (details in the zip).'] -f $Matches[1], $Matches[2])

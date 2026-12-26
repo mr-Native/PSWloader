@@ -264,6 +264,7 @@
 #include "smu-mbox.h"
 #include "../../firmware/button-keys.h"
 #include "ps5pwr-fancurve.h"
+#include "ps5pwr-usbc.h"
 
 #define PS5PWR_TAG 'rwp5'
 #define DOORBELL_OFF 0x108000u
@@ -316,11 +317,27 @@ typedef struct { ULONG size, major, minor, patch, caps; } PS5PWR_VERSION_OUT;
 #include "../common/ps5-salina-spcie.h"
 #define PS5PWR_VER_MAJOR 1u
 #define PS5PWR_VER_MINOR 36u
-#define PS5PWR_VER_PATCH 24u
-#define PS5PWR_CAPS (0x20000000u | 0x10000000u | 0x8000000u | 0x4000000u | 0x2000000u | 0x1000000u | 0x800000u | 0x400000u | 0x200000u | 0x100000u | 0x08u | 0x10u | 0x20u | 0x40u | 0x80u | 0x100u | 0x200u | 0x400u | 0x800u | 0x1000u | 0x2000u | 0x4000u | 0x8000u | 0x10000u | 0x20000u | 0x40000u | 0x80000u)   /* v1.36.21: 0x20000000 HP_AUDIO_REFRESH */   /* v1.36.0: 0x1000000 per-core MP1 CPU P-states 0x0B/0x0C, 0x2000000 read-only PS5 hardware RTC, 0x4000000 VERDE HDR EDID strip, 0x8000000 PS5 hardware buzzer IOCTL, 0x10000000 VERDE hotplug storm guard */   /* v1.35.0: 0x800000 FLAVA3 native FRL 4K100/120 + high-refresh TMDS */   /* v1.27.0: 0x80000 GPU_FW (Viola WGPs / SMU block) */   /* v1.24.0: 0x40000 own LED mix (Led\Mix) */   /* v1.23.0: 0x20000 LED colour + brightness */   /* v1.22.0: 0x10000 CPU clock bridge */   /* v1.21.0: 0x8000 CpbDis cleared at start */   /* v1.18.0: 0x4000 hotplug FLAVA3+VERDE, on by default */   /* v1.17.0: 0x2000 PS5 Linux fan curve in the driver */   /* v1.16.0: 0x1000 warm restart left to the firmware */   /* v1.15.0: 0x400 op 21 boost window ceiling, 0x800 BAPM op 3 GFX CAC scale */   /* v1.14.0: 0x200 OC ops 7..20 */   /* v1.13: 0x100 hotplug pick + program */
+#define PS5PWR_VER_PATCH 25u
+#define PS5PWR_CAPS (0x40000000u | 0x20000000u | 0x10000000u | 0x8000000u | 0x4000000u | 0x2000000u | 0x1000000u | 0x800000u | 0x400000u | 0x200000u | 0x100000u | 0x08u | 0x10u | 0x20u | 0x40u | 0x80u | 0x100u | 0x200u | 0x400u | 0x800u | 0x1000u | 0x2000u | 0x4000u | 0x8000u | 0x10000u | 0x20000u | 0x40000u | 0x80000u)   /* v1.36.25: 0x40000000 USB-C DP policy & status */   /* v1.36.21: 0x20000000 HP_AUDIO_REFRESH */   /* v1.36.0: 0x1000000 per-core MP1 CPU P-states 0x0B/0x0C, 0x2000000 read-only PS5 hardware RTC, 0x4000000 VERDE HDR EDID strip, 0x8000000 PS5 hardware buzzer IOCTL, 0x10000000 VERDE hotplug storm guard */   /* v1.35.0: 0x800000 FLAVA3 native FRL 4K100/120 + high-refresh TMDS */   /* v1.27.0: 0x80000 GPU_FW (Viola WGPs / SMU block) */   /* v1.24.0: 0x40000 own LED mix (Led\Mix) */   /* v1.23.0: 0x20000 LED colour + brightness */   /* v1.22.0: 0x10000 CPU clock bridge */   /* v1.21.0: 0x8000 CpbDis cleared at start */   /* v1.18.0: 0x4000 hotplug FLAVA3+VERDE, on by default */   /* v1.17.0: 0x2000 PS5 Linux fan curve in the driver */   /* v1.16.0: 0x1000 warm restart left to the firmware */   /* v1.15.0: 0x400 op 21 boost window ceiling, 0x800 BAPM op 3 GFX CAC scale */   /* v1.14.0: 0x200 OC ops 7..20 */   /* v1.13: 0x100 hotplug pick + program */
 #define IOCTL_PS5PWR_RTC_READ     CTL_CODE(0x8002, 0x913, METHOD_BUFFERED, FILE_READ_ACCESS)  /* v1.36.0: read-only PS5 hardware RTC = 0x8002644c */
 #define IOCTL_PS5PWR_CORE_PSTATE  CTL_CODE(0x8002, 0x914, METHOD_BUFFERED, FILE_READ_ACCESS)  /* v1.36.0: live per-core MP1 P-state query = 0x80026450 */
 #define IOCTL_PS5PWR_BUZZER       CTL_CODE(0x8002, 0x915, METHOD_BUFFERED, FILE_WRITE_ACCESS) /* v1.36.0: PS5 hardware buzzer (ICC 0x09/0x00) = 0x8002a454 */
+#define IOCTL_PS5PWR_USBC_STATUS  CTL_CODE(0x8002, 0x916, METHOD_BUFFERED, FILE_READ_ACCESS)  /* v1.36.25: USB-C DP policy & connection state = 0x80026458 */
+#define IOCTL_PS5PWR_USBC_CONTROL CTL_CODE(0x8002, 0x917, METHOD_BUFFERED, FILE_WRITE_ACCESS) /* v1.36.25: op 1=apply, 2=reconnect, 3=refresh = 0x8002a45c */
+typedef struct {
+    ULONG size, version;
+    UCHAR enabled, policy_ok, table_count, pdcon_mode;
+    UCHAR saved_mode, state_valid, reserved[2];
+    ULONG seq, notify_count;
+    LONG last_error;
+    UCHAR state[9];
+    UCHAR pad[3];
+    USHORT active_vids[8];
+} PS5PWR_USBC_STATUS;
+typedef struct { ULONG size, op; } PS5PWR_USBC_CONTROL_IN;
+typedef struct { ULONG size, op; LONG result; PS5PWR_USBC_STATUS status; } PS5PWR_USBC_CONTROL_OUT;
+C_ASSERT(sizeof(PS5PWR_USBC_STATUS) == 56);
+C_ASSERT(sizeof(PS5PWR_USBC_CONTROL_IN) == 8);
 typedef struct { ULONG size, valid, raw_counter, status; LONGLONG correction, utc_epoch; } PS5PWR_RTC_OUT;
 typedef struct { ULONG size, active, hw_supported, mask_sent, updates; ULONG queried[8]; LONG results[8]; } PS5PWR_CORE_PSTATE_OUT;
 typedef struct { ULONG level; } PS5PWR_BUZZER_IN;                                              /* 0 silent, 1 short, 2 error, 3 long (ps5-linux buzzer.c) */
@@ -439,6 +456,18 @@ typedef struct _EXT {
     /* v1.36.23: full Salina BAR2/BAR4 physical bases for early hardware-idempotent spcie_init() */
     PHYSICAL_ADDRESS bar2_pa, bar4_pa;
     ULONG spcie_state;
+    /* v1.36.25: front USB-C DisplayPort Alt-Mode policy & notification state */
+    struct ps5_usbc_policy_ctx usbc;
+    volatile LONG usbc_inited;
+    volatile LONG usbc_notify_pending;
+    volatile LONG usbc_notify_count;
+    ULONG usbc_auto_probe;
+    ULONG usbc_custom_list;
+    ULONG usbc_probed_attach;
+    ULONG usbc_learned_vid;
+    ULONGLONG usbc_probe_after_ms;
+    ULONGLONG usbc_disc_since_ms;
+    PKEVENT usbc_event; HANDLE usbc_handle; /* \BaseNamedObjects\Ps5PwrUsbcEvent */
 } EXT, *PEXT;
 static PDEVICE_OBJECT g_ctl;                     /* \\.\Ps5Pwr */
 static PEXT g_fdo_ext;                           /* the (single) started 9107 FDO */
@@ -1511,6 +1540,12 @@ static void btn_note(void *c, uint8_t svc, uint16_t type, const uint8_t *p, unsi
 {
     PEXT e = c;
     UNREFERENCED_PARAMETER(p); UNREFERENCED_PARAMETER(n);
+    if (svc == PS5_USBC_SERVICE) {
+        /* Never issue blocking ICC queries from the notification callback; defer to hp_thread. */
+        InterlockedIncrement(&e->usbc_notify_count);
+        InterlockedExchange(&e->usbc_notify_pending, 1);
+        return;
+    }
     if (svc != PS5_BUTTON_SERVICE) return;
     e->btn_notes++;
     if (!e->btn_on) return;
@@ -2001,6 +2036,203 @@ static void fc_service(PEXT e)                               /* hotplug thread, 
     { ULONG v = (ULONG)e->fc_phase; reg_set(L"FanCurveState", REG_DWORD, &v, sizeof(v)); }
 }
 
+static void usbc_delay_ms(void *ctx, unsigned ms)
+{
+    LARGE_INTEGER d;
+    UNREFERENCED_PARAMETER(ctx);
+    d.QuadPart = -10LL * 1000 * (LONGLONG)ms;
+    KeDelayExecutionThread(KernelMode, FALSE, &d);
+}
+static NTSTATUS usbc_event_create(PEXT e)
+{
+    ULONG acl_buf[64]; PACL acl = (PACL)acl_buf; SECURITY_DESCRIPTOR sd; OBJECT_ATTRIBUTES oa; HANDLE h; NTSTATUS st;
+    UNICODE_STRING name = RTL_CONSTANT_STRING(L"\\BaseNamedObjects\\Ps5PwrUsbcEvent");
+    if (e->usbc_event) return STATUS_SUCCESS;
+    if (!NT_SUCCESS(st = RtlCreateAcl(acl, sizeof(acl_buf), ACL_REVISION)) ||
+        !NT_SUCCESS(st = RtlAddAccessAllowedAce(acl, ACL_REVISION, EVENT_ALL_ACCESS, SeExports->SeLocalSystemSid)) ||
+        !NT_SUCCESS(st = RtlAddAccessAllowedAce(acl, ACL_REVISION, EVENT_ALL_ACCESS, SeExports->SeAliasAdminsSid)) ||
+        !NT_SUCCESS(st = RtlCreateSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION)) ||
+        !NT_SUCCESS(st = RtlSetDaclSecurityDescriptor(&sd, TRUE, acl, FALSE))) return st;
+    InitializeObjectAttributes(&oa, &name, OBJ_KERNEL_HANDLE | OBJ_OPENIF, NULL, &sd);
+    if (!NT_SUCCESS(st = ZwCreateEvent(&h, EVENT_ALL_ACCESS, &oa, SynchronizationEvent, FALSE))) return st;
+    if (!NT_SUCCESS(st = ObReferenceObjectByHandle(h, EVENT_ALL_ACCESS, *ExEventObjectType, KernelMode, (PVOID *)&e->usbc_event, NULL))) {
+        ZwClose(h); e->usbc_event = NULL; return st;
+    }
+    e->usbc_handle = h;
+    return STATUS_SUCCESS;
+}
+static void usbc_event_close(PEXT e)
+{
+    if (e->usbc_event) { ObDereferenceObject(e->usbc_event); e->usbc_event = NULL; }
+    if (e->usbc_handle) { ZwClose(e->usbc_handle); e->usbc_handle = NULL; }
+}
+static void usbc_load_config(PEXT e)
+{
+    char ascii[256];
+    ULONG en = reg_dword(L"UsbcDpEnable", 1u);
+    ULONG auto_probe = reg_dword(L"UsbcDpAutoProbe", 1u);
+    ULONG learned = reg_dword(L"UsbcDpLearnedVid", 0u);
+    OBJECT_ATTRIBUTES oa; HANDLE h; UNICODE_STRING v; ULONG len = 0;
+    UCHAR buf[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + 512];
+    PKEY_VALUE_PARTIAL_INFORMATION p = (PKEY_VALUE_PARTIAL_INFORMATION)buf;
+    unsigned i = 0;
+    ascii[0] = 0;
+    if (g_params.Length) {
+        InitializeObjectAttributes(&oa, &g_params, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
+        if (NT_SUCCESS(ZwOpenKey(&h, KEY_READ, &oa))) {
+            RtlInitUnicodeString(&v, L"UsbcDpDevices");
+            if (NT_SUCCESS(ZwQueryValueKey(h, &v, KeyValuePartialInformation, p, sizeof(buf), &len)) &&
+                (p->Type == REG_SZ || p->Type == REG_EXPAND_SZ) && p->DataLength >= sizeof(WCHAR)) {
+                const WCHAR *ws = (const WCHAR *)p->Data;
+                ULONG chars = p->DataLength / sizeof(WCHAR);
+                for (ULONG k = 0; k < chars && ws[k] != 0 && i + 1 < sizeof(ascii); k++) {
+                    ascii[i++] = (ws[k] < 128) ? (char)ws[k] : '?';
+                }
+                ascii[i] = 0;
+            }
+            ZwClose(h);
+        }
+    }
+    e->usbc.enabled = en ? 1u : 0u;
+    e->usbc_auto_probe = auto_probe ? 1u : 0u;
+    e->usbc_custom_list = (ascii[0] != 0) ? 1u : 0u;
+    e->usbc_learned_vid = (learned > 0u && learned <= 0xffffu) ? learned : 0u;
+    e->usbc.delay_ms = usbc_delay_ms;
+    e->usbc.delay_ctx = e;
+    e->usbc.note_cb = ps5_hp_note;
+    e->usbc.note_ctx = &e->hp;
+    e->usbc.extra_count = (uint8_t)ps5_usbc_parse_device_list(ascii, e->usbc.extra, PS5_USBC_MAX_EXTRA_DEVICES);
+    if (!e->usbc_custom_list && e->usbc_learned_vid != 0u) {
+        uint16_t lv = (uint16_t)e->usbc_learned_vid;
+        int present = 0;
+        for (unsigned k = 0; k < e->usbc.extra_count; k++) {
+            if (e->usbc.extra[k].vid == lv) { present = 1; break; }
+        }
+        if (!present) {
+            unsigned keep = (e->usbc.extra_count < PS5_USBC_MAX_EXTRA_DEVICES)
+                            ? e->usbc.extra_count : (PS5_USBC_MAX_EXTRA_DEVICES - 1u);
+            for (unsigned k = keep; k > 0u; k--) e->usbc.extra[k] = e->usbc.extra[k - 1u];
+            e->usbc.extra[0].vid = lv;
+            e->usbc.extra[0].pid_min = 0x0000u;
+            e->usbc.extra[0].pid_max = 0xffffu;
+            e->usbc.extra[0].flags = 0u;
+            e->usbc.extra_count = (uint8_t)(keep + 1u);
+        }
+    }
+}
+static void usbc_fill_status(PEXT e, PS5PWR_USBC_STATUS *o)
+{
+    unsigned i;
+    RtlZeroMemory(o, sizeof(*o));
+    o->size = sizeof(*o);
+    o->version = 1u;
+    o->enabled = e->usbc.enabled;
+    o->policy_ok = e->usbc.policy_ok;
+    o->table_count = e->usbc.table_count;
+    o->pdcon_mode = e->usbc.pdcon_mode;
+    o->saved_mode = e->usbc.saved_mode;
+    o->state_valid = e->usbc.state_valid;
+    o->seq = e->usbc.seq;
+    o->notify_count = (ULONG)InterlockedCompareExchange(&e->usbc_notify_count, 0, 0);
+    o->last_error = e->usbc.last_error;
+    o->state[0] = e->usbc.state.connected;
+    o->state[1] = e->usbc.state.device_type;
+    o->state[2] = e->usbc.state.vconn;
+    o->state[3] = e->usbc.state.power;
+    o->state[4] = e->usbc.state.mux;
+    o->state[5] = e->usbc.state.orientation;
+    o->state[6] = e->usbc.state.dp_alt;
+    o->state[7] = e->usbc.state.pin_assignment;
+    o->state[8] = e->usbc.state.hpd;
+    for (i = 0; i < PS5_USBC_MAX_DEVICES; i++) o->active_vids[i] = e->usbc.active_vids[i];
+}
+static int usbc_run_op(PEXT e, ULONG op)
+{
+    struct ps5_icc_io io;
+    int r = -1;
+    uint32_t old_seq;
+    if (!e || !e->mbox || e->hp_stop || e->btn_sx || e->s5_quiet) return -1;
+    if (op == 1u) {
+        usbc_load_config(e);
+    }
+    icc_acquire(e);
+    if (e->mbox && !e->hp_stop && !e->btn_sx && !e->s5_quiet) {
+        icc_io(e, &io, 4000);
+        io.relax = icc_relax_yield;
+        old_seq = e->usbc.seq;
+        if (op == 1u) r = ps5_usbc_apply_policy(&io, &e->usbc);
+        else if (op == 2u) r = ps5_usbc_reconnect(&io, &e->usbc);
+        else r = ps5_usbc_query_state(&io, &e->usbc);
+        if (e->usbc.seq != old_seq && NT_SUCCESS(usbc_event_create(e)))
+            KeSetEvent(e->usbc_event, IO_NO_INCREMENT, FALSE);
+    }
+    icc_release(e);
+    if (op == 1u) {
+        e->usbc_probe_after_ms = now_ms() + 6000ULL;
+        ps5_hp_log(e, "usbc: policy r=%d ok=%u tbl=%u mode=%u alt=%u hpd=%u",
+                   r, e->usbc.policy_ok, e->usbc.table_count, e->usbc.pdcon_mode,
+                   e->usbc.state.dp_alt, e->usbc.state.hpd);
+    } else if (op == 2u) {
+        e->usbc_probe_after_ms = now_ms() + 6000ULL;
+        ps5_hp_log(e, "usbc: reconnect r=%d mode=%u alt=%u hpd=%u",
+                   r, e->usbc.pdcon_mode, e->usbc.state.dp_alt, e->usbc.state.hpd);
+    }
+    return r;
+}
+static void usbc_tick(PEXT e)
+{
+    if (e->hp_stop || e->btn_sx || e->s5_quiet || !e->mbox) return;
+    if (!InterlockedExchange(&e->usbc_inited, 1)) {
+        usbc_load_config(e);
+        if (e->usbc.enabled) (void)usbc_run_op(e, 1u);
+        return;
+    }
+    if (InterlockedExchange(&e->usbc_notify_pending, 0) && e->usbc.enabled) {
+        (void)usbc_run_op(e, 3u);
+    }
+    if (e->usbc.enabled && e->usbc.state_valid) {
+        if (e->usbc.state.connected != 3u) {
+            if (!e->usbc_disc_since_ms) e->usbc_disc_since_ms = now_ms();
+            if (now_ms() - e->usbc_disc_since_ms >= 4000ULL)
+                e->usbc_probed_attach = 0u;
+            e->usbc_probe_after_ms = now_ms() + 6000ULL;
+        } else {
+            e->usbc_disc_since_ms = 0;
+            if (e->usbc.state.dp_alt == 1u && e->usbc_auto_probe && !e->usbc_custom_list &&
+                !e->usbc_probed_attach && now_ms() >= e->usbc_probe_after_ms) {
+                /* Re-query state right before probing so a cable that already finished
+                 * entering DP Alt-Mode (dp_alt==2) is never disturbed. */
+                (void)usbc_run_op(e, 3u);
+                if (e->usbc.state_valid && e->usbc.state.connected == 3u && e->usbc.state.dp_alt == 1u) {
+                    uint16_t found = 0u;
+                    int pr = 0;
+                    e->usbc_probed_attach = 1u;
+                    icc_acquire(e);
+                    if (e->mbox && !e->hp_stop && !e->btn_sx && !e->s5_quiet) {
+                        struct ps5_icc_io io;
+                        icc_io(e, &io, 4000);
+                        io.relax = icc_relax_yield;
+                        pr = ps5_usbc_auto_probe(&io, &e->usbc, g_ps5_usbc_probe_vids, PS5_USBC_PROBE_VID_COUNT, &found);
+                        if (pr > 0 && NT_SUCCESS(usbc_event_create(e)))
+                            KeSetEvent(e->usbc_event, IO_NO_INCREMENT, FALSE);
+                    }
+                    icc_release(e);
+                    e->usbc_probe_after_ms = now_ms() + 15000ULL;
+                    if (pr > 0 && found != 0u) {
+                        ULONG lv = (ULONG)found;
+                        e->usbc_learned_vid = lv;
+                        reg_set(L"UsbcDpLearnedVid", REG_DWORD, &lv, sizeof(lv));
+                        ps5_hp_log(e, "usbc: auto-probe learned vid=0x%04x alt=%u hpd=%u",
+                                   found, e->usbc.state.dp_alt, e->usbc.state.hpd);
+                    } else {
+                        ps5_hp_log(e, "usbc: auto-probe no dp-alt match (r=%d)", pr);
+                    }
+                }
+            }
+        }
+    }
+}
+
 static VOID hp_thread(PVOID ctx)
 {
     PEXT e = ctx; ULONG tick = 0, tries = 0; ULONGLONG retry_at = 0;
@@ -2032,6 +2264,7 @@ static VOID hp_thread(PVOID ctx)
             retry_at = now_ms() + HP_ARM_RETRY_MS;
         }
         if (e->hp_state == HP_ARMED) hp_tick(e);
+        if (!e->btn_sx && !e->s5_quiet) usbc_tick(e);    /* v1.36.25: front USB-C DP policy & notify refresh */
         if (e->btn_on) btn_tick(e);                      /* v1.10 */
         if (tick & 1) fc_service(e);                     /* v1.17: fan curve every 500 ms */
         if (!e->btn_sx) br_tick(second);                 /* v1.22.0: CPU clock bridge every 250 ms (not while leaving S0) */
@@ -2255,6 +2488,7 @@ static NTSTATUS dispatch_pnp(PDEVICE_OBJECT d, PIRP irp)
         if (e->fc_bug_reg) { KeDeregisterBugCheckCallback(&e->fc_bug); e->fc_bug_reg = 0; }   /* v1.17 */
         btn_event_close(e);
         pick_event_close(e);   /* v1.13 */
+        usbc_event_close(e);   /* v1.36.25 */
         if (g_fdo_ext == e) g_fdo_ext = NULL;
         irp->IoStatus.Status = STATUS_SUCCESS;
         IoSkipCurrentIrpStackLocation(irp);
@@ -2724,6 +2958,36 @@ static NTSTATUS dispatch_ctl(PDEVICE_OBJECT d, PIRP irp)
             for (uint8_t c = 0; c < PS5_CPU_CORES; c++) o->results[c] = -7;
         }
         ExReleaseFastMutex(&g_smn_lock);
+        return complete(irp, STATUS_SUCCESS, sizeof(*o));
+    }
+    if (code == IOCTL_PS5PWR_USBC_STATUS) {   /* v1.36.25: USB-C DP policy & connection state */
+        if (!e || !e->started) return complete(irp, STATUS_DEVICE_NOT_READY, 0);
+        if (s->Parameters.DeviceIoControl.OutputBufferLength < sizeof(PS5PWR_USBC_STATUS))
+            return complete(irp, STATUS_BUFFER_TOO_SMALL, 0);
+        if (!e->hp_stop && !e->btn_sx && !e->s5_quiet && e->mbox && e->usbc.enabled && e->usbc.policy_ok) {
+            (void)usbc_run_op(e, 3u);
+        }
+        PS5PWR_USBC_STATUS *o = irp->AssociatedIrp.SystemBuffer;
+        usbc_fill_status(e, o);
+        return complete(irp, STATUS_SUCCESS, sizeof(*o));
+    }
+    if (code == IOCTL_PS5PWR_USBC_CONTROL) {  /* v1.36.25: op 1=apply, 2=reconnect, 3=refresh */
+        if (!e || !e->started) return complete(irp, STATUS_DEVICE_NOT_READY, 0);
+        if (s->Parameters.DeviceIoControl.InputBufferLength < sizeof(PS5PWR_USBC_CONTROL_IN) ||
+            s->Parameters.DeviceIoControl.OutputBufferLength < sizeof(PS5PWR_USBC_CONTROL_OUT))
+            return complete(irp, STATUS_BUFFER_TOO_SMALL, 0);
+        if (KeGetCurrentIrql() != PASSIVE_LEVEL) return complete(irp, STATUS_INVALID_DEVICE_STATE, 0);
+        ULONG op = ((const PS5PWR_USBC_CONTROL_IN *)irp->AssociatedIrp.SystemBuffer)->op;
+        if (op < 1u || op > 3u) return complete(irp, STATUS_INVALID_PARAMETER, 0);
+        if (e->hp_stop || e->btn_sx || e->s5_quiet || !e->mbox) return complete(irp, STATUS_DEVICE_NOT_READY, 0);
+        InterlockedExchange(&e->usbc_inited, 1);
+        int r = usbc_run_op(e, op);
+        PS5PWR_USBC_CONTROL_OUT *o = irp->AssociatedIrp.SystemBuffer;
+        RtlZeroMemory(o, sizeof(*o));
+        o->size = sizeof(*o);
+        o->op = op;
+        o->result = r;
+        usbc_fill_status(e, &o->status);
         return complete(irp, STATUS_SUCCESS, sizeof(*o));
     }
     if (code == IOCTL_PS5PWR_BUZZER) {   /* v1.36.0 (ps5-linux drivers/ps5/buzzer.c): ICC indicator 0x09/0x00 */

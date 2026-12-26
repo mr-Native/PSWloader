@@ -541,6 +541,36 @@ try {
     }
   } catch { L "secure-boot-update-guard: $($_.Exception.Message)" }
 
+  # v1.4.16 (Option B / GitHub #155): PS5 Slim VERDE display-mode confirm-or-fallback watchdog
+  try {
+    $vdKey = 'HKLM:\SOFTWARE\PSWloader\Display'
+    $vdP = Get-ItemProperty -LiteralPath $vdKey -ErrorAction SilentlyContinue
+    if ($vdP -and [int]$vdP.VerdeConfirmPending -eq 1) {
+      $vdBoots = [int]$vdP.VerdeConfirmBoots + 1
+      Set-ItemProperty -LiteralPath $vdKey -Name 'VerdeConfirmBoots' -Value $vdBoots -Type DWord -Force -ErrorAction SilentlyContinue
+      $dispTool = @("$env:ProgramFiles\PSWloader\PSWDisplay.ps1", 'C:\PSWloader\dashboard\PSWDisplay.ps1') | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+      if ($dispTool) {
+        if ($vdBoots -ge 2) {
+          L "verde-confirm: previous test boot ($vdBoots) ended without confirmation -> auto-reverting to safe display mode"
+          & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $dispTool -Mode Revert -By 'postboot-unconfirmed-boot' 2>&1 | Out-Null
+        } else {
+          $vwPath = 'SOFTWARE\PSWloader\VolatileVerdeWatchdog'
+          $vwExists = $false
+          try { $rkVw = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($vwPath); if ($rkVw) { $vwExists = $true; $rkVw.Close() } } catch { }
+          if (-not $vwExists) {
+            try {
+              $bkVw = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey('SOFTWARE\PSWloader')
+              if ($bkVw) { $vkVw = $bkVw.CreateSubKey('VolatileVerdeWatchdog', $true, [Microsoft.Win32.RegistryOptions]::Volatile); if ($vkVw) { $vkVw.Close() }; $bkVw.Close() }
+            } catch { }
+            $wdCmd = "Start-Sleep -Seconds 75; `$p = (Get-ItemProperty -LiteralPath '$vdKey' -Name VerdeConfirmPending -ErrorAction SilentlyContinue).VerdeConfirmPending; if ([int]`$p -eq 1) { & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '$dispTool' -Mode Revert -By 'postboot-timeout' }"
+            Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-Command', $wdCmd) -WindowStyle Hidden | Out-Null
+            L 'verde-confirm: armed 75 s safety-net auto-fallback watchdog (boot 1)'
+          }
+        }
+      }
+    }
+  } catch { L "verde-confirm: $($_.Exception.Message)" }
+
   # v1.4-PRE2.2: Ensure connected EDID monitors/TVs carry their real VESA EDID display name instead of "Generic PnP Monitor"
   try {
     $hwNames = 'C:\ps5-work\set-hw-names.ps1'
@@ -1016,7 +1046,7 @@ try {
     if (Test-Path -LiteralPath $dlg) {
       $spec = Join-Path $env:TEMP 'psw-wifi-coldboot.txt'
       @(
-        'PSWloader v1.4.15 - Wi-Fi Cold Restart Required'
+        'PSWloader v1.4.2 - Wi-Fi Cold Restart Required'
         'Wi-Fi requires a full cold restart'
         'OK'
         ''

@@ -88,6 +88,34 @@ STATIC VOID Ps5CpuNameSmbios (VOID)
     Status = Smbios->Add (Smbios, NULL, &H, (EFI_SMBIOS_TABLE_HEADER *)Buf);
     DEBUG ((DEBUG_ERROR, "PS5 name: SMBIOS type 0 add %r (handle %x)\n", Status, H));
   }
+  { /* r6.2.61: Type 1 - System Information (populates Win32_ComputerSystemProduct & Win32_BIOS.SerialNumber, GitHub #154) */
+    ZeroMem (Buf, sizeof (Buf));
+    SMBIOS_TABLE_TYPE1 *T1 = (SMBIOS_TABLE_TYPE1 *)Buf;
+    BOOLEAN IsPro = Ps5IsViolaCpu ();
+    GUID SysUuid = { 0x50533550, 0x574C, 0x4452, { 0x80, 0x05, 0x53, 0x4F, 0x4E, 0x59, 0x50, IsPro ? 0x50 : 0x35 } };
+    T1->Hdr.Type = EFI_SMBIOS_TYPE_SYSTEM_INFORMATION;
+    T1->Hdr.Length = sizeof (SMBIOS_TABLE_TYPE1);
+    T1->Hdr.Handle = SMBIOS_HANDLE_PI_RESERVED;
+    T1->Manufacturer = 1;
+    T1->ProductName = 2;
+    T1->Version = 3;
+    T1->SerialNumber = 4;
+    CopyMem (&T1->Uuid, &SysUuid, sizeof (GUID));
+    T1->WakeUpType = SystemWakeupTypePowerSwitch;
+    T1->SKUNumber = 5;
+    T1->Family = 6;
+    UINT8 *P1 = Buf + T1->Hdr.Length;
+    Ps5AddSmbiosString (&P1, "Sony Interactive Entertainment");
+    Ps5AddSmbiosString (&P1, IsPro ? "PlayStation 5 Pro" : "PlayStation 5");
+    Ps5AddSmbiosString (&P1, IsPro ? "Trinity (PS5 Pro)" : "Oberon (PS5)");
+    Ps5AddSmbiosString (&P1, IsPro ? "PS5PRO-SYS-0001" : "PS5-SYS-0001");
+    Ps5AddSmbiosString (&P1, IsPro ? "PS5-PRO" : "PS5-STD");
+    Ps5AddSmbiosString (&P1, "PlayStation 5");
+    *P1++ = 0;
+    H = SMBIOS_HANDLE_PI_RESERVED;
+    Status = Smbios->Add (Smbios, NULL, &H, (EFI_SMBIOS_TABLE_HEADER *)Buf);
+    DEBUG ((DEBUG_ERROR, "PS5 name: SMBIOS type 1 add %r (handle %x)\n", Status, H));
+  }
   { /* r6.2.59: Type 2 - Baseboard Information (fixes empty Win32_BaseBoard in WMI/CIM, GitHub #154) */
     ZeroMem (Buf, sizeof (Buf));
     SMBIOS_TABLE_TYPE2 *T2 = (SMBIOS_TABLE_TYPE2 *)Buf;
@@ -166,9 +194,9 @@ STATIC VOID Ps5CpuNameSmbios (VOID)
   T17->MemoryArrayHandle = H16; T17->MemoryErrorInformationHandle = 0xFFFE; T17->TotalWidth = 256; T17->DataWidth = 256;
   T17->Size = 0x7FFF; T17->ExtendedSize = 16384;               /* MiB */
   T17->FormFactor = MemoryFormFactorChip; T17->DeviceLocator = 1; T17->BankLocator = 2; T17->MemoryType = MemoryTypeOther;
-  T17->Manufacturer = 3; T17->PartNumber = 4; T17->Speed = 14000; T17->ConfiguredMemoryClockSpeed = 14000;
+  T17->Manufacturer = 3; T17->PartNumber = 4; T17->SerialNumber = 5; T17->AssetTag = 6; T17->Speed = 14000; T17->ConfiguredMemoryClockSpeed = 14000;
   P = Buf + T17->Hdr.Length;
-  Ps5AddSmbiosString (&P, "PS5 GDDR6 (unified)"); Ps5AddSmbiosString (&P, "SoC"); Ps5AddSmbiosString (&P, "AMD (PS5)"); Ps5AddSmbiosString (&P, "GDDR6 16 GB, 256-bit"); *P++ = 0;
+  Ps5AddSmbiosString (&P, "PS5 GDDR6 (unified)"); Ps5AddSmbiosString (&P, "SoC"); Ps5AddSmbiosString (&P, "AMD (PS5)"); Ps5AddSmbiosString (&P, "GDDR6 16 GB, 256-bit"); Ps5AddSmbiosString (&P, "PS5-GDDR6-0001"); Ps5AddSmbiosString (&P, "PS5-MEM"); *P++ = 0;
   EFI_SMBIOS_HANDLE H17 = SMBIOS_HANDLE_PI_RESERVED;
   Status = Smbios->Add (Smbios, NULL, &H17, (EFI_SMBIOS_TABLE_HEADER *)Buf);
   DEBUG ((DEBUG_ERROR, "PS5 name: SMBIOS type 17 add %r (handle %x)\n", Status, H17));

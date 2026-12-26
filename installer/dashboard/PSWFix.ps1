@@ -1111,6 +1111,7 @@ function Fix-Crashes($c) {
   if ($left -gt 0) {
     return New-FixResult $cause "could not clear all crash dumps ($left remaining)" 'failed' $NextZip
   }
+  try { Set-Content -LiteralPath (Join-Path $Data 'crashes-cleared-at.txt') -Value ((Get-Date).ToUniversalTime().ToString('o')) -Encoding UTF8 -ErrorAction Stop } catch { }
   $mitTxt = if ($mitigations.Count) { "; applied preventive hardening (" + ($mitigations -join ', ') + ")" } else { '' }
   if ($cleared -eq 0) {
     return New-FixResult 'no recent crash dumps remain' ("nothing needed$mitTxt") 'fixed'
@@ -1123,6 +1124,16 @@ function Fix-ServiceCrashes($c) {
   try {
     Set-Content -LiteralPath $clrFile -Value ((Get-Date).ToUniversalTime().ToString('o')) -Encoding UTF8 -ErrorAction Stop
     return New-FixResult ([string]$c.detail) 'cleared the unexpected service stop history for the health check' 'fixed'
+  } catch {
+    return New-FixResult ([string]$c.detail) "could not save the clear timestamp ($($_.Exception.Message))" 'failed' $NextZip
+  }
+}
+
+function Fix-StartHistory($c) {
+  $clrFile = Join-Path $Data 'starthistory-cleared-at.txt'
+  try {
+    Set-Content -LiteralPath $clrFile -Value ((Get-Date).ToUniversalTime().ToString('o')) -Encoding UTF8 -ErrorAction Stop
+    return New-FixResult ([string]$c.detail) 'cleared the start history baseline for the health check' 'fixed' ''
   } catch {
     return New-FixResult ([string]$c.detail) "could not save the clear timestamp ($($_.Exception.Message))" 'failed' $NextZip
   }
@@ -1880,9 +1891,22 @@ function Fix-PswMeta {
     Set-ItemProperty -Path $runKey -Name 'PSWloader Dashboard' -Value "`"$env:SystemRoot\System32\conhost.exe`" --headless `"$ps`" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$pf\PSWDashboard.ps1`" -Autostart" -Type String
     $acts.Add('restored Dashboard autostart')
   }
-  if (-not [string](Get-ItemProperty $runKey -Name 'PSWloader Controller' -ErrorAction SilentlyContinue).'PSWloader Controller' -and (Test-Path -LiteralPath "$pf\PSWController.exe")) {
-    Set-ItemProperty -Path $runKey -Name 'PSWloader Controller' -Value "`"$pf\PSWController.exe`"" -Type String
-    $acts.Add('restored Controller autostart')
+  if (Test-Path -LiteralPath "$pf\PSWController.exe") {
+    $ctrlTask = Get-ScheduledTask -TaskName 'PSWloader Controller' -ErrorAction SilentlyContinue
+    if (-not $ctrlTask) {
+      $ctrlTrg = New-ScheduledTaskTrigger -AtLogOn; $ctrlTrg.Delay = 'PT3S'
+      $ctrlAct = New-ScheduledTaskAction -Execute "$pf\PSWController.exe"
+      $ctrlPrn = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Highest
+      $ctrlSet = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+      Register-ScheduledTask -TaskName 'PSWloader Controller' -Action $ctrlAct -Trigger $ctrlTrg -Principal $ctrlPrn -Settings $ctrlSet -Force -ErrorAction SilentlyContinue | Out-Null
+      try {
+        $svc = New-Object -ComObject Schedule.Service; $svc.Connect()
+        $ct = $svc.GetFolder('\').GetTask('PSWloader Controller'); $csd = $ct.GetSecurityDescriptor(4)
+        if ($csd -notmatch '\(A;;[^;]*;;;AU\)') { $ct.SetSecurityDescriptor($csd + '(A;;GRGX;;;AU)', 0) }
+      } catch { }
+      $acts.Add('restored PSWloader Controller elevated task')
+    }
+    Remove-ItemProperty -Path $runKey -Name 'PSWloader Controller' -ErrorAction SilentlyContinue
   }
   try {
     $verStr = [string]((Get-Content -LiteralPath "$Data\version.json" -Raw | ConvertFrom-Json).version)
@@ -2372,33 +2396,52 @@ function Fix-Bluetooth {
     $acts.Add('ran GameOS Bluetooth pairing sync')
   }
 
-  # 4. Ensure PSWController.exe + Run autostart + live interactive launch if a user is signed in
+  # 4. Ensure PSWController.exe + elevated Scheduled Task + live interactive launch if a user is signed in
   $ctrlExe = "$pf\PSWController.exe"
   if (-not (Test-Path -LiteralPath $ctrlExe)) {
     $causes.Add('PSWController.exe was missing')
     if (Restore-PayloadFile 'tools/dashboard/PSWController.exe' $ctrlExe) { $acts.Add('restored PSWController.exe') }
   }
   $runKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
-  if ((Test-Path -LiteralPath $ctrlExe) -and -not [string](Get-ItemProperty $runKey -Name 'PSWloader Controller' -ErrorAction SilentlyContinue).'PSWloader Controller') {
+  $ctrlTask = Get-ScheduledTask -TaskName 'PSWloader Controller' -ErrorAction SilentlyContinue
+  if ((Test-Path -LiteralPath $ctrlExe) -and -not $ctrlTask) {
     $causes.Add('PSWController autostart entry was missing')
-    Set-ItemProperty -Path $runKey -Name 'PSWloader Controller' -Value "`"$ctrlExe`"" -Type String
-    $acts.Add('restored PSWController autostart')
+    $ctrlDisabled = $false
+    foreach ($saKey in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run')) {
+      try {
+        $saBytes = (Get-ItemProperty -LiteralPath $saKey -Name 'PSWloader Controller' -ErrorAction SilentlyContinue).'PSWloader Controller'
+        if ($saBytes -is [byte[]] -and $saBytes.Length -gt 0 -and (($saBytes[0] -band 1) -eq 1)) { $ctrlDisabled = $true }
+      } catch { }
+    }
+    $ctrlTrg = New-ScheduledTaskTrigger -AtLogOn; $ctrlTrg.Delay = 'PT3S'
+    $ctrlAct = New-ScheduledTaskAction -Execute $ctrlExe
+    $ctrlPrn = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Highest
+    $ctrlSet = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    Register-ScheduledTask -TaskName 'PSWloader Controller' -Action $ctrlAct -Trigger $ctrlTrg -Principal $ctrlPrn -Settings $ctrlSet -Force -ErrorAction SilentlyContinue | Out-Null
+    try {
+      $svc = New-Object -ComObject Schedule.Service; $svc.Connect()
+      $ct = $svc.GetFolder('\').GetTask('PSWloader Controller'); $csd = $ct.GetSecurityDescriptor(4)
+      if ($csd -notmatch '\(A;;[^;]*;;;AU\)') { $ct.SetSecurityDescriptor($csd + '(A;;GRGX;;;AU)', 0) }
+    } catch { }
+    if ($ctrlDisabled) { Disable-ScheduledTask -TaskName 'PSWloader Controller' -ErrorAction SilentlyContinue | Out-Null }
+    Remove-ItemProperty -Path $runKey -Name 'PSWloader Controller' -ErrorAction SilentlyContinue
+    $ctrlTask = Get-ScheduledTask -TaskName 'PSWloader Controller' -ErrorAction SilentlyContinue
+    $acts.Add('restored PSWloader Controller elevated task')
+  } elseif (Test-Path -LiteralPath $ctrlExe) {
+    Remove-ItemProperty -Path $runKey -Name 'PSWloader Controller' -ErrorAction SilentlyContinue
   }
   $exList = @(Get-Process explorer -ErrorAction SilentlyContinue)
   $extMapper = @(Get-Process DS4Windows, DualSenseX, DSX, reWASD -ErrorAction SilentlyContinue).Count -gt 0
-  if ((Test-Path -LiteralPath $ctrlExe) -and $exList.Count -gt 0 -and -not $extMapper -and -not (Get-Process PSWController -ErrorAction SilentlyContinue)) {
+  $ctrlTaskDisabled = [bool]($ctrlTask -and $ctrlTask.State -eq 'Disabled')
+  if ((Test-Path -LiteralPath $ctrlExe) -and $exList.Count -gt 0 -and -not $extMapper -and -not $ctrlTaskDisabled -and -not (Get-Process PSWController -ErrorAction SilentlyContinue)) {
     $causes.Add('PSWController daemon was not running in the user session')
-    $tmpTask = 'PSWloader-StartController-Temp'
     try {
-      Register-ScheduledTask -TaskName $tmpTask -Action (New-ScheduledTaskAction -Execute $ctrlExe) `
-        -Principal (New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Limited) `
-        -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries) -Force -ErrorAction Stop | Out-Null
-      Start-ScheduledTask -TaskName $tmpTask -ErrorAction SilentlyContinue
-      Start-Sleep -Seconds 2
-      if (Get-Process PSWController -ErrorAction SilentlyContinue) { $acts.Add('started PSWController in active user session') }
-    } catch { } finally {
-      Unregister-ScheduledTask -TaskName $tmpTask -Confirm:$false -ErrorAction SilentlyContinue
-    }
+      if ($ctrlTask) {
+        Start-ScheduledTask -TaskName 'PSWloader Controller' -ErrorAction Stop
+        Start-Sleep -Seconds 2
+        if (Get-Process PSWController -ErrorAction SilentlyContinue) { $acts.Add('started PSWController in active user session') }
+      }
+    } catch { }
   }
 
   if (-not $acts.Count) { return New-FixResult 'Bluetooth service, controller daemon and pairing sync are active' 'nothing needed' 'fixed' '' }
@@ -2444,6 +2487,7 @@ function Fix-OtherDevices {
     -not ($_.ConfigManagerErrorCode -eq 22 -and $_.Name -match $virtDispRx) -and
     -not ($_.ConfigManagerErrorCode -eq 22 -and -not $_.Service -and $_.PNPDeviceID -match '^PCI\\VEN_(104D|1022)&') -and
     -not ($_.ConfigManagerErrorCode -eq 22 -and $_.PNPDeviceID -match '^ROOT\\(KDNIC|COMPOSITEBUS)\\') -and
+    -not ($_.ConfigManagerErrorCode -eq 22 -and $_.PNPDeviceID -like 'SWD\MMDEVAPI\*') -and
     -not ($_.PNPDeviceID -match '^PCI\\VEN_1022&DEV_13E[CF]' -and $_.ConfigManagerErrorCode -eq 12) -and
     -not ($fixRestartPending -and $_.PNPDeviceID -like 'PCI\VEN_1002&DEV_13EA*') -and
     -not ($_.PNPDeviceID -like 'SWD\SYNTHETICGAMEPADENUM\*')
@@ -2468,6 +2512,7 @@ function Fix-OtherDevices {
     -not ($_.ConfigManagerErrorCode -eq 22 -and $_.Name -match $virtDispRx) -and
     -not ($_.ConfigManagerErrorCode -eq 22 -and -not $_.Service -and $_.PNPDeviceID -match '^PCI\\VEN_(104D|1022)&') -and
     -not ($_.ConfigManagerErrorCode -eq 22 -and $_.PNPDeviceID -match '^ROOT\\(KDNIC|COMPOSITEBUS)\\') -and
+    -not ($_.ConfigManagerErrorCode -eq 22 -and $_.PNPDeviceID -like 'SWD\MMDEVAPI\*') -and
     -not ($_.PNPDeviceID -match '^PCI\\VEN_1022&DEV_13E[CF]' -and $_.ConfigManagerErrorCode -eq 12) -and
     -not ($fixRestartPending -and $_.PNPDeviceID -like 'PCI\VEN_1002&DEV_13EA*') -and
     -not ($_.PNPDeviceID -like 'SWD\SYNTHETICGAMEPADENUM\*')
@@ -2510,6 +2555,7 @@ function Invoke-Fix($c) {
     'hardware' { return Fix-Hardware }
     'cpuclamp' { return Fix-CpuClamp }
     'crashes' { return Fix-Crashes $c }
+    'starthistory' { return Fix-StartHistory $c }
     'servicecrashes' { return Fix-ServiceCrashes $c }
     'bootpart' { return Fix-BootPart }
     'cks' { return Fix-CksPolicy }

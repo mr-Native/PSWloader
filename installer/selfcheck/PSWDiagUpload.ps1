@@ -1057,7 +1057,7 @@ function Build-PswHeartbeatPayload([string]$DeviceId, $StaticCache, [int]$Interv
     severity             = $sev
     reasons              = $reasons
     restartPending       = $(if ($chkJson) { [bool]$chkJson.restartPending } else { $false })
-    pswVersion           = $(if ($vj -and $vj.version) { [string]$vj.version } else { 'v1.4.15' })
+    pswVersion           = $(if ($vj -and $vj.version) { [string]$vj.version } else { 'v1.4.2' })
     firmware             = $StaticCache.firmware
     windows              = $StaticCache.windows
     language             = $StaticCache.language
@@ -1126,7 +1126,7 @@ function Invoke-PswHeartbeatOnce($IdInfo, $HbObj) {
     $req = [System.Net.HttpWebRequest]::Create("$EdgeBase/submit")
     $req.Method = 'POST'
     $req.ContentType = 'application/octet-stream'
-    $req.UserAgent = 'PSWloader-Diagnostics/1.4.15'
+    $req.UserAgent = 'PSWloader-Diagnostics/1.4.16'
     $req.Timeout = 20000
     $req.ReadWriteTimeout = 20000
     $req.Headers['X-PSW-Proto'] = 'PSWDIAG1'
@@ -1425,7 +1425,7 @@ try {
     $req = [System.Net.HttpWebRequest]::Create("$EdgeBase/submit")
     $req.Method = 'POST'
     $req.ContentType = 'application/octet-stream'
-    $req.UserAgent = 'PSWloader-Diagnostics/1.4.15'
+    $req.UserAgent = 'PSWloader-Diagnostics/1.4.16'
     $req.Timeout = 90000
     $req.ReadWriteTimeout = 90000
     $req.Headers['X-PSW-Proto'] = 'PSWDIAG1'

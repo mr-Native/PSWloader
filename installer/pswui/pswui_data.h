@@ -824,7 +824,7 @@ static void load_preview_samples(void)
     wcscpy(gSys.model, L"PlayStation 5 Pro");
     wcscpy(gSys.cpu, L"AMD Zen 2 (PS5 Pro Custom CPU)");
     wcscpy(gSys.gpu, L"PCI\\VEN_1002&DEV_13DA (Viola)");
-    wcscpy(gSys.bios, L"PSWloader r6.2.60");
+    wcscpy(gSys.bios, L"PSWloader r6.2.61");
     wcscpy(gSys.win_build, L"26100");
     gSys.ram_tot = 10240; gSys.ram_free = 8640; gSys.testsigning = 1; gSys.secureboot = 0;
     wcscpy(gSys.xhci, L"13DE(1 MSI), 13DD(1 MSI)"); gSys.xhci_1msi = 1;

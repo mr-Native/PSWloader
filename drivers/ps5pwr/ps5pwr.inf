@@ -11,8 +11,8 @@ Class       = System
 ClassGUID   = {4d36e97d-e325-11ce-bfc1-08002be10318}
 Provider    = %Mfg%
 CatalogFile = ps5pwr.cat
-; v1.4.11: VERDE audio refresh, deferred +600 ms post-SCDC-lock audio refresh, FLAVA3 HDCP abort (event 04) unmute
-DriverVer   = 12/24/2026,1.36.24.0
+; v1.4.2: front USB-C DisplayPort Alt-Mode policy (ICC 0x12/0x19 RAM allowlist, VBUS, reconnect, status IOCTLs)
+DriverVer   = 12/25/2026,1.36.25.0
 PnpLockdown = 1
 
 [Manufacturer]

@@ -20,10 +20,10 @@
 #                                automatic through psw-display.ps1.
 # Log: C:\ps5-work\display-rescue.log
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-param([ValidateSet('Status', 'Set', 'Rescue')][string]$Mode = 'Status',
+param([ValidateSet('Status', 'Set', 'Rescue', 'Confirm', 'Revert')][string]$Mode = 'Status',
       [ValidateSet('normal', 'keep', 'basic', 'test')][string]$State = 'normal',
       [ValidateSet('', 'keep')][string]$PreApplied = '',
-      [switch]$Restart, [switch]$ResetResolution, [string]$By = 'manual')
+      [switch]$Restart, [switch]$ResetResolution, [switch]$Confirm, [string]$By = 'manual')
 $ErrorActionPreference = 'Stop'
 $KmdKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters'
 $PwrKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters'
@@ -107,6 +107,13 @@ function Set-DisplayState([string]$To, [string]$Who) {
     'test'   { Set-RegDword $KmdKey 'EnableHotplugModeSet' 15; Set-RegDword $PwrKey 'HotplugMode' 4; Reset-GpuBootLoopGuard; Set-GpuEnabled $true }
   }
   if (-not (Test-Path -LiteralPath $OwnKey)) { New-Item -Path $OwnKey -Force | Out-Null }
+  if ($To -eq 'test' -and $Confirm) {
+    New-ItemProperty -Path $OwnKey -Name 'VerdeConfirmPending' -PropertyType DWord -Value 1 -Force | Out-Null
+    New-ItemProperty -Path $OwnKey -Name 'VerdeConfirmBoots' -PropertyType DWord -Value 0 -Force | Out-Null
+  } elseif ($To -in 'normal', 'keep', 'basic') {
+    Remove-ItemProperty -Path $OwnKey -Name 'VerdeConfirmPending' -ErrorAction SilentlyContinue
+    Remove-ItemProperty -Path $OwnKey -Name 'VerdeConfirmBoots' -ErrorAction SilentlyContinue
+  }
   New-ItemProperty -Path $OwnKey -Name 'State' -PropertyType String -Value $To -Force | Out-Null
   New-ItemProperty -Path $OwnKey -Name 'ChangedAt' -PropertyType String -Value (Get-Date).ToString('o') -Force | Out-Null
   New-ItemProperty -Path $OwnKey -Name 'By' -PropertyType String -Value $Who -Force | Out-Null
@@ -159,6 +166,21 @@ if ($Mode -eq 'Set') {
   Confirm-HealthyGpuCuMode
   if ($Restart) { Restart-Console "display: $State" }
   Get-DisplayState | ConvertTo-Json; exit 0
+}
+if ($Mode -eq 'Confirm') {
+  if (Test-Path -LiteralPath $OwnKey) {
+    Remove-ItemProperty -Path $OwnKey -Name 'VerdeConfirmPending' -ErrorAction SilentlyContinue
+    Remove-ItemProperty -Path $OwnKey -Name 'VerdeConfirmBoots' -ErrorAction SilentlyContinue
+  }
+  Write-RescueLog "verde: confirmed by $By -> keeping test display mode"
+  Get-DisplayState | ConvertTo-Json; exit 0
+}
+if ($Mode -eq 'Revert') {
+  Set-DisplayState 'normal' $(if ($By) { $By } else { 'verde-auto-fallback' })
+  Reset-FirmwareResolution
+  Confirm-HealthyGpuCuMode
+  Restart-Console 'VERDE display auto-fallback (unconfirmed)'
+  exit 0
 }
 # Rescue: one step down the ladder per 3x press, and a restart. A second press within 60 s of the first is ignored.
 # When ps5-powerbutton.exe v1.3 already wrote 'keep' atomically in C (-PreApplied keep), finish GPU enable + BootLoopGuard

@@ -4,15 +4,15 @@
 # verify-release.sh, build-release.sh, and driver signing scripts.
 # Every build FAILS HARD if any version or artifact is older than or mismatched with this spec.
 
-SPEC_RELEASE_VERSION="v1.4.15"
+SPEC_RELEASE_VERSION="v1.4.2"
 SPEC_RELEASE_DATE="2026-12-25"
 SPEC_RELEASE_DATE_US="12/25/2026"
-SPEC_RELEASE_FWREV="r6.2.60"
+SPEC_RELEASE_FWREV="r6.2.62"
 SPEC_MIN_FIRMWARE="r6.0.0"
 SPEC_MIN_INSTALLED="v1.3"
 SPEC_ELF_REQUIRED="1"
-SPEC_ELF_REQUIRED_REV="r6.2.58"
-SPEC_ELF_REQUIRED_VERSION="v1.4"
+SPEC_ELF_REQUIRED_REV="r6.2.62"
+SPEC_ELF_REQUIRED_VERSION="v1.4.2"
 
 # Required driver & user-mode versions (builds FAIL if older or mismatched)
 # v1.4-beta-r7: fixes 7 live-PS5-Pro-verified root causes over r6:
@@ -29,14 +29,14 @@ SPEC_ELF_REQUIRED_VERSION="v1.4"
 #  10) Unified 80 C GameOS-quiet EMC backup table across UEFI (r6.2.44), ps5pwr (1.36.12.0), and hard-freeze failsafe, plus simplified Default/Custom fan curve in ps5pwr & Dashboard
 #  11) bc250kmd 40.7.216.1307: combine patches 0007 (CLK4_CLK2_CURRENT_CNT==0 display timing fallback) + 0008 + 0009 into one binary for PS5 Pro Viola
 #  12) ps5pwr 1.36.13.0: defer PS5 Pro CPU bridge SMU calls until IOCTL_PS5PWR_GPU_FW reports viola_fw=1, wake unprimed RESP==0 via GET_VERSION (ps5_smu_wake_if_zero), and run s5_quiesce in IRP_MJ_SHUTDOWN before RLC stop (fixes warm-reentry ViolaWgpResult=-2 / CpuBridgeError=-7)
-SPEC_KMD_DRIVERVER="40.7.216.1324"
+SPEC_KMD_DRIVERVER="40.7.216.1326"
 SPEC_UMD_VERSION="40.7.216.122"
 SPEC_NAGI_UPSTREAM_REPO="D-Ogi/amdgpu-wddm"
 SPEC_NAGI_UPSTREAM_TAG="v0.7.216.122-tester.39v10"
 SPEC_NAGI_UPSTREAM_COMMIT="e5210d3a93f61b0c64e2f0c20817f640b3ab3b44"
 SPEC_NAGI_PATCHES_DIR="/root/nagi-ps5-patches"
 SPEC_NAGI_UPSTREAM_CACHE="${SPEC_NAGI_UPSTREAM_CACHE:-/root/ps5-v1.4-out/upstream-39v10}"
-SPEC_PS5PWR_DRIVERVER="1.36.24.0"
+SPEC_PS5PWR_DRIVERVER="1.36.25.0"
 SPEC_PS5NVMSI_VER="0.9.8.0"
 SPEC_PS5M2FLT_VER="1.2.6.0"
 SPEC_PS5WIFI_VER="1.0.38.0"

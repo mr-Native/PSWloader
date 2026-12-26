@@ -209,9 +209,9 @@ if ($Gui -or $Preview) {
     Add-Lines @("5`tCollecting system information", "12`tCollecting PSWloader files and logs", "20`tReading devices and drivers", "30`tReading registry settings",
                 "38`tReading boot configuration, disks and network", "46`tReading firmware logs", "55`tCollecting event logs", "68`tCollecting setup logs and crash dumps",
                 "76`tReading scheduled tasks and processes", "82`tCreating the graphics report", "94`tCreating the zip file", "100`tDone")
-    $script:checks = @(@(0, 'PSWloader', 'Version v1.4.15 is installed.'), @(0, 'Firmware', 'PSWloader v1.4.15 (r6.2.60)'), @(0, 'Driver signing', 'Secure Boot + Custom Kernel Signers (PS5-CKS-2026).'),
+    $script:checks = @(@(0, 'PSWloader', 'Version v1.4.2 is installed.'), @(0, 'Firmware', 'PSWloader v1.4.2 (r6.2.62)'), @(0, 'Driver signing', 'Secure Boot + Custom Kernel Signers (PS5-CKS-2026).'),
       @(0, 'Graphics driver', 'Running, version 40.7.216.1323.'), @(2, 'Wi-Fi driver', 'The device reports a problem (code 10). Restart Windows; if it stays, attach the zip to an issue.'),
-      @(0, 'Bluetooth driver', 'Running, version 0.10.15.0.'), @(1, 'Crashes', 'Windows stopped with an error once in the last 7 days (the reports are in the zip).'), @(0, 'Free space', '182.4 GB free on C:.'))
+      @(0, 'Bluetooth driver', 'Running, version 0.10.15.0.'), @(1, 'Crashes', 'Windows stopped with an error once in the last 7 days (log: C:\Windows\Minidump\122526-12515-01.dmp; support zip: windows\minidump\ & events\critical-drivers-and-crashes.txt).'), @(0, 'Free space', '182.4 GB free on C:.'))
     $f.Head.Text = 'PSWloader check: 1 problem found'; $f.Sub.Text = "Support zip for an issue on GitHub:`nC:\PSWloader\selfcheck\results\PSW-selfcheck-2026-11-26_15-00-00.zip (12.4 MB)`nPersonal details (user and computer names, Wi-Fi names, MAC addresses, serial numbers) were removed from the files."
     Show-Checks; $f.Folder.IsEnabled = $true; $f.Issue.IsEnabled = $true
     $root.Measure([System.Windows.Size]::new([double]::PositiveInfinity, [double]::PositiveInfinity)); $root.Arrange([System.Windows.Rect]::new($root.DesiredSize)); $root.UpdateLayout(); Set-Pct 100; $root.UpdateLayout()
@@ -474,11 +474,11 @@ Step 'pswloader check' {
   $need = if ($vj -and $vj.minFirmware) { & $rev ([string]$vj.minFirmware) } else { $null }; $have = & $rev $bios
   if ($bios -notlike 'PSWloader*') { Chk 2 'Firmware' "Windows was not started by PSWloader (BIOS: $bios)." }
   elseif ($need -and (-not $have -or $have -lt $need)) { Chk 2 'Firmware' "PSWloader.elf is outdated ($bios). Replace it in the Payload Manager with the one from the $($vj.version) release." }
-  elseif ($have -and $have -lt (& $rev 'r6.2.60')) {
-    if ($script:RestartPending) { Chk 1 'Firmware' "$bios still runs - the update put r6.2.60 on the EFI partition, it starts after the restart." }
-    else { Chk 1 'Firmware' "$bios - older than in PSWloader v1.4.15 (r6.2.60). Run Troubleshoot to stage the firmware onto the EFI partition, or replace PSWloader.elf if it stays old after a restart." 'espboot' } }
-  elseif ($have -and $have -gt (& $rev 'r6.2.60')) {
-    Chk 0 'Firmware' "$bios (testing - newer than v1.4.15 r6.2.60)" }
+  elseif ($have -and $have -lt (& $rev 'r6.2.62')) {
+    if ($script:RestartPending) { Chk 1 'Firmware' "$bios still runs - the update put r6.2.62 on the EFI partition, it starts after the restart." }
+    else { Chk 1 'Firmware' "$bios - older than in PSWloader v1.4.2 (r6.2.62). Run Troubleshoot to stage the firmware onto the EFI partition, or replace PSWloader.elf if it stays old after a restart." 'espboot' } }
+  elseif ($have -and $have -gt (& $rev 'r6.2.62')) {
+    Chk 0 'Firmware' "$bios (testing - newer than v1.4.2 r6.2.62)" }
   else { Chk 0 'Firmware' "$bios" }
   try {
     $cPart = Get-Partition -DriveLetter ($env:SystemDrive.TrimEnd(':')) -ErrorAction SilentlyContinue
@@ -723,9 +723,9 @@ Step 'pswloader check' {
       Chk 2 'Wi-Fi (IW620)' 'Wi-Fi firmware wedged after warm reboot (0x2003, no SSIDs). Shut down the PS5 completely and cold-boot via GameOS to reset the Wi-Fi chip.'
     }
   } catch { }
-  # PS5 drivers by service; expected versions for PSWloader v1.4.15 (older = note, newer = recognized as testing)
-  $relVer = 'v1.4.15'
-  $expect = @{ bc250kmd = '40.7.216.1324'; ps5pwr = '1.36.24.0'; ps5gbe = '1.0.15.0'; ps5wifi = '1.0.38.0'; mtkwlex = '3.6.0.1435'; mtkwecx = '26.40.3.70'; ps5btx = '0.10.15.0' }
+  # PS5 drivers by service; expected versions for PSWloader v1.4.2 (older = note, newer = recognized as testing)
+  $relVer = 'v1.4.2'
+  $expect = @{ bc250kmd = '40.7.216.1326'; ps5pwr = '1.36.25.0'; ps5gbe = '1.0.15.0'; ps5wifi = '1.0.38.0'; mtkwlex = '3.6.0.1435'; mtkwecx = '26.40.3.70'; ps5btx = '0.10.15.0' }
   foreach ($d in @(@('bc250kmd', 'Graphics driver'), @('ps5pwr', 'Power and fan driver'), @('ps5gbe', 'Ethernet driver'), @('ps5wifi', 'Wi-Fi driver'), @('ps5btx', 'Bluetooth driver'))) {
     $svc = $d[0]
     $e = @(Get-CimInstance Win32_PnPEntity -Filter "Service='$svc'" -ErrorAction SilentlyContinue)
@@ -1020,7 +1020,9 @@ public static class PswVkProbe {
     } elseif ((Test-Path "$gp\SharedState\StateV2") -and $null -eq $edidVal) {
       Chk 1 'Display mode' 'Monitor EDID mode setting (Ps5EdidDescriptor) is missing - run Troubleshoot to restore native monitor resolutions.' 'displaymode'
     } elseif ($pwrP -and [int]$pwrP.HdmiConverter -eq 3 -and [int]$pwrP.HotplugKept -eq 1) {
-      Chk 0 'Display mode' "Safe boot resolution kept on PS5 Slim VERDE HDMI chip$resTxt - Windows resolution switching is off by default. Switch Display mode to Test in Dashboard > Tools to unlock 4K / monitor modes (3x power button rescues if needed)."
+      Chk 0 'Display mode' "Safe boot resolution kept on PS5 Slim VERDE HDMI chip$resTxt - Windows resolution switching is off by default. Enable PS5 Slim display modes (VERDE) in Dashboard > Tools to unlock up to 4K@60Hz TMDS (15 s auto-fallback and 3x power button rescue)."
+    } elseif ($pwrP -and [int]$pwrP.HdmiConverter -eq 3 -and [int]$pwrP.HotplugKept -eq 0 -and $hmsVal -and ($hmsVal -band 8) -and $hmVal -eq 4) {
+      Chk 0 'Display mode' "PS5 Slim VERDE display mode active$resTxt (monitor resolutions enabled, up to 4K@60Hz TMDS)."
     } else {
       Chk 0 'Display mode' 'Normal display mode (monitor resolutions enabled).'
     }
@@ -1170,6 +1172,7 @@ public static class PswVkProbe {
     -not ($_.ConfigManagerErrorCode -eq 22 -and $_.Name -match $virtDispRx) -and
     -not ($_.ConfigManagerErrorCode -eq 22 -and -not $_.Service -and $_.PNPDeviceID -match '^PCI\\VEN_(104D|1022)&') -and
     -not ($_.ConfigManagerErrorCode -eq 22 -and $_.PNPDeviceID -match '^ROOT\\(KDNIC|COMPOSITEBUS)\\') -and
+    -not ($_.ConfigManagerErrorCode -eq 22 -and $_.PNPDeviceID -like 'SWD\MMDEVAPI\*') -and
     -not ($_.PNPDeviceID -match '^PCI\\VEN_1022&DEV_13E[CF]' -and $_.ConfigManagerErrorCode -eq 12) -and
     -not ($script:RestartPending -and $_.PNPDeviceID -like 'PCI\VEN_1002&DEV_13EA*') -and
     -not ($_.PNPDeviceID -like 'SWD\SYNTHETICGAMEPADENUM\*')
@@ -1195,18 +1198,19 @@ public static class PswVkProbe {
       }
     }
     $ctrlExe = "$env:ProgramFiles\PSWloader\PSWController.exe"
+    $ctrlTask = Get-ScheduledTask -TaskName 'PSWloader Controller' -ErrorAction SilentlyContinue
     $ctrlRun = [string](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'PSWloader Controller' -ErrorAction SilentlyContinue).'PSWloader Controller'
     if (-not (Test-Path -LiteralPath $ctrlExe)) {
       $btIssues.Add('PSWController.exe is missing')
       if ($btSev -lt 1) { $btSev = 1 }
-    } elseif (-not $ctrlRun) {
+    } elseif (-not $ctrlTask -and -not $ctrlRun) {
       $btIssues.Add('PSWController autostart entry is missing')
       if ($btSev -lt 1) { $btSev = 1 }
     } else {
       $exCheck = @(Get-Process explorer -ErrorAction SilentlyContinue | Sort-Object StartTime | Select-Object -First 1)
       $exMin = if ($exCheck.Count) { ((Get-Date) - $exCheck[0].StartTime).TotalMinutes } else { 0 }
       $extMapper = @(Get-Process DS4Windows, DualSenseX, DSX, reWASD -ErrorAction SilentlyContinue).Count -gt 0
-      $ctrlStartupDisabled = $false
+      $ctrlStartupDisabled = [bool]($ctrlTask -and $ctrlTask.State -eq 'Disabled')
       foreach ($saKey in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run')) {
         try {
           $saBytes = (Get-ItemProperty -LiteralPath $saKey -Name 'PSWloader Controller' -ErrorAction SilentlyContinue).'PSWloader Controller'
@@ -1309,7 +1313,7 @@ public static class PswVkProbe {
   $crashed = @($crashedAll | Where-Object { ([string]$_.Properties[0].Value) -notmatch $benignSvcRx })
   if ($crashed.Count) {
     $names = @($crashed | ForEach-Object { [string]$_.Properties[0].Value } | Group-Object | Sort-Object Count -Descending | Select-Object -First 3 | ForEach-Object { "$($_.Name) ($($_.Count)x)" })
-    Chk 1 'Services' "Windows services stopped unexpectedly in the last 24 hours: $($names -join ', '). The support zip has the details." 'servicecrashes' }
+    Chk 1 'Services' "Windows services stopped unexpectedly in the last 24 hours: $($names -join ', ') (Event Log: System ID 7031/7034; support zip: events\System-errors.txt & games\game-anticheat-logs.txt)." 'servicecrashes' }
   else { Chk 0 'Services' 'No service stopped unexpectedly in the last 24 hours.' }
   $c = Get-PSDrive C -ErrorAction SilentlyContinue; $gb = if ($c) { [math]::Round($c.Free / 1GB, 1) } else { 0 }
   if ($gb -lt 3) { Chk 2 'Free space' "Only $gb GB free on C:. Windows needs more room to run and update." 'freespace' } elseif ($gb -lt 10) { Chk 1 'Free space' "$gb GB free on C: - getting low." 'freespace' } else { Chk 0 'Free space' "$gb GB free on C:." }
@@ -1337,8 +1341,23 @@ public static class PswVkProbe {
       Chk 2 'Virtual memory' 'Windows pagefile is turned off - games can crash when RAM and shared VRAM fill up. Run Troubleshoot to enable.' 'pagefile'
     }
   } catch { }
-  $dumps = @(Get-ChildItem "$env:SystemRoot\Minidump" -Filter *.dmp -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt (Get-Date).AddDays(-7) })
-  if ($dumps.Count) { Chk 1 'Crashes' "Windows stopped with an error $(if ($dumps.Count -eq 1) { 'once' } else { "$($dumps.Count) times" }) in the last 7 days (the reports are in the zip)." 'crashes' } else { Chk 0 'Crashes' 'No crash in the last 7 days.' }
+  $crashSince = (Get-Date).AddDays(-7)
+  try {
+    $crClrFile = "$env:ProgramData\PSWloader\crashes-cleared-at.txt"
+    if (Test-Path -LiteralPath $crClrFile) {
+      $crClr = [datetime]::Parse((Get-Content -LiteralPath $crClrFile -Raw).Trim(), [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime()
+      if ($crClr -gt $crashSince) { $crashSince = $crClr }
+    }
+  } catch { }
+  $dumps = @(Get-ChildItem "$env:SystemRoot\Minidump" -Filter *.dmp -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $crashSince } | Sort-Object LastWriteTime -Descending)
+  if ($dumps.Count) {
+    $latestDmp = $dumps[0].Name
+    if ($dumps.Count -eq 1) {
+      Chk 1 'Crashes' "Windows stopped with an error once in the last 7 days (log: C:\Windows\Minidump\$latestDmp; support zip: windows\minidump\ & events\critical-drivers-and-crashes.txt)." 'crashes'
+    } else {
+      Chk 1 'Crashes' "Windows stopped with an error $($dumps.Count) times in the last 7 days (latest: C:\Windows\Minidump\$latestDmp; support zip: windows\minidump\ & events\critical-drivers-and-crashes.txt)." 'crashes'
+    }
+  } else { Chk 0 'Crashes' 'No crash in the last 7 days.' }
   $up = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' })
   if ($up.Count) { Chk 0 'Network' "Connected ($(($up | ForEach-Object { switch ([int]$_.NdisPhysicalMedium) { 9 { 'Wi-Fi' } 14 { 'Ethernet' } 10 { 'Bluetooth' } default { $_.Name } } }) -join ', '))." } else { Chk 1 'Network' 'No network connection.' 'network' }
   # v1.10: read/write check of every drive with a letter (internal, USB, sticks) - up to 512 MiB written and read
@@ -1522,14 +1541,21 @@ public static class PswVkProbe {
     if ($vj -and $vj.updatedAt) {
       try { $updCutoffBh = ([datetime]::Parse([string]$vj.updatedAt, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)).ToUniversalTime() } catch { }
     }
+    $shClrCutoff = $null
+    try {
+      $shClrFile = "$env:ProgramData\PSWloader\starthistory-cleared-at.txt"
+      if (Test-Path -LiteralPath $shClrFile) {
+        $shClrCutoff = ([datetime]::Parse((Get-Content -LiteralPath $shClrFile -Raw).Trim(), [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)).ToUniversalTime()
+      }
+    } catch { }
     $ageCutoffBh = (Get-Date).ToUniversalTime().AddDays(-7)
     $recentBadBh = @($script:BootHistoryLast | Where-Object {
-      $_.Before -ne 'normal' -and $_.Start.ToUniversalTime() -ge $ageCutoffBh -and (-not $updCutoffBh -or $_.Start.ToUniversalTime() -ge $updCutoffBh.AddMinutes(-2))
+      $_.Before -ne 'normal' -and $_.Start.ToUniversalTime() -ge $ageCutoffBh -and (-not $updCutoffBh -or $_.Start.ToUniversalTime() -ge $updCutoffBh.AddMinutes(-2)) -and (-not $shClrCutoff -or $_.Start.ToUniversalTime() -gt $shClrCutoff)
     })
     $last3Bh = @($script:BootHistoryLast | Select-Object -Last 3)
     $last3CleanBh = ($last3Bh.Count -ge 3 -and @($last3Bh | Where-Object { $_.Before -ne 'normal' }).Count -eq 0)
     if ($recentBadBh.Count -ge 2 -and -not $last3CleanBh) {
-      Chk 1 'Start history' "$($recentBadBh.Count) recent start(s) followed a crash or an unexpected shutdown (details in the zip)."
+      Chk 1 'Start history' "$($recentBadBh.Count) recent start(s) followed a crash or an unexpected shutdown (Event Log: System ID 41/1001/6008; support zip: dev\boot-history.txt & events\boots-and-shutdowns.txt)." 'starthistory'
     } elseif ($script:BootHistoryLast.Count) {
       $allBadCnt = @($script:BootHistoryLast | Where-Object { $_.Before -ne 'normal' }).Count
       Chk 0 'Start history' "$($script:BootHistoryLast.Count - $allBadCnt) of the last $($script:BootHistoryLast.Count) starts after a normal shutdown."
@@ -2062,7 +2088,7 @@ public static class PswSvcDir {
       '{0,-22} {1}:{2} sub={3} cls={4,-6} svc={5,-10} msi={6,-2} err={7,-2} {8}' -f $_.location, $_.vendorId, $_.deviceId, $_.subsys, $_.pciClass, $_.service, $(if ($null -ne $_.msiLimit) { $_.msiLimit } else { '-' }), $_.errorCode, $_.name
     }) | Set-Content (Join-Path $d 'pcie-topology.txt') -Encoding UTF8
 
-    # 2. Active display mode & EDID (serial number bytes 12-15 & 0xFF descriptor zeroed before saving!)
+    # 2. Active display mode(s), USB-C DP status & EDID (serial number bytes 12-15 & 0xFF descriptor zeroed before saving!)
     $kmdP2 = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters' -ErrorAction SilentlyContinue
     $pwrP2 = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters' -ErrorAction SilentlyContinue
     $vc2 = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.PNPDeviceID -match 'VEN_1002' }) | Select-Object -First 1
@@ -2075,6 +2101,130 @@ public static class PswSvcDir {
         refreshHz = [int]$vc2.CurrentRefreshRate
       }
     }
+    $activeDispList = New-Object System.Collections.Generic.List[object]
+    try {
+      if (-not ('PswScDisplayEnum' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+public class PswScDisp {
+  public string Name { get; set; }
+  public int Width { get; set; }
+  public int Height { get; set; }
+  public int RefreshHz { get; set; }
+  public string Connector { get; set; }
+  public bool Primary { get; set; }
+  public string GdiName { get; set; }
+}
+public static class PswScDisplayEnum {
+  const uint QDC_ONLY_ACTIVE_PATHS = 2;
+  const int ENUM_CURRENT_SETTINGS = -1;
+  const int GET_SOURCE_NAME = 1;
+  const int GET_TARGET_NAME = 2;
+  [StructLayout(LayoutKind.Sequential)] struct LUID { public uint LowPart; public int HighPart; }
+  [StructLayout(LayoutKind.Sequential)] struct RATIONAL { public uint Numerator; public uint Denominator; }
+  [StructLayout(LayoutKind.Sequential)] struct PATH_SRC { public LUID adapterId; public uint id; public uint modeInfoIdx; public uint statusFlags; }
+  [StructLayout(LayoutKind.Sequential)] struct PATH_TGT { public LUID adapterId; public uint id; public uint modeInfoIdx; public uint outputTechnology; public uint rotation; public uint scaling; public RATIONAL refreshRate; public uint scanLineOrdering; public int targetAvailable; public uint statusFlags; }
+  [StructLayout(LayoutKind.Sequential)] struct PATH_INFO { public PATH_SRC sourceInfo; public PATH_TGT targetInfo; public uint flags; }
+  [StructLayout(LayoutKind.Sequential)] struct MODE_INFO { public uint infoType; public uint id; public LUID adapterId; [MarshalAs(UnmanagedType.ByValArray, SizeConst = 48)] public byte[] data; }
+  [StructLayout(LayoutKind.Sequential)] struct HDR { public int type; public uint size; public LUID adapterId; public uint id; }
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct SRC_NAME { public HDR header; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string viewGdiDeviceName; }
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct TGT_NAME { public HDR header; public uint flags; public uint outputTechnology; public ushort edidMfg; public ushort edidProd; public uint connectorInstance; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string monitorFriendlyDeviceName; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string monitorDevicePath; }
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct DEVMODEW {
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+    public ushort dmSpecVersion, dmDriverVersion, dmSize, dmDriverExtra;
+    public uint dmFields;
+    public int dmPositionX, dmPositionY;
+    public uint dmDisplayOrientation, dmDisplayFixedOutput;
+    public short dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+    public ushort dmLogPixels;
+    public uint dmBitsPerPel, dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency;
+    public uint dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2, dmPanningWidth, dmPanningHeight;
+  }
+  [DllImport("user32.dll")] static extern int GetDisplayConfigBufferSizes(uint flags, out uint np, out uint nm);
+  [DllImport("user32.dll")] static extern int QueryDisplayConfig(uint flags, ref uint np, [Out] PATH_INFO[] paths, ref uint nm, [Out] MODE_INFO[] modes, IntPtr tid);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int DisplayConfigGetDeviceInfo(ref SRC_NAME pkt);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int DisplayConfigGetDeviceInfo(ref TGT_NAME pkt);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplaySettingsEx(string dev, int modeNum, ref DEVMODEW dm, uint flags);
+  static string Conn(uint t) { return (t == 5 || t == 15) ? "HDMI" : (t == 10 || t == 11) ? "DisplayPort" : (t == 4) ? "DVI" : (t == 0) ? "VGA" : "Display"; }
+  public static PswScDisp[] Get() {
+    var list = new List<PswScDisp>();
+    try {
+      uint np = 0, nm = 0;
+      if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out np, out nm) != 0 || np == 0) return list.ToArray();
+      var paths = new PATH_INFO[np]; var modes = new MODE_INFO[nm];
+      if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref np, paths, ref nm, modes, IntPtr.Zero) != 0) return list.ToArray();
+      var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+      for (int i = 0; i < np; i++) {
+        var p = paths[i];
+        var sn = new SRC_NAME(); sn.header.type = GET_SOURCE_NAME; sn.header.size = (uint)Marshal.SizeOf(typeof(SRC_NAME)); sn.header.adapterId = p.sourceInfo.adapterId; sn.header.id = p.sourceInfo.id;
+        string gdi = (DisplayConfigGetDeviceInfo(ref sn) == 0 && sn.viewGdiDeviceName != null) ? sn.viewGdiDeviceName : "";
+        var tn = new TGT_NAME(); tn.header.type = GET_TARGET_NAME; tn.header.size = (uint)Marshal.SizeOf(typeof(TGT_NAME)); tn.header.adapterId = p.targetInfo.adapterId; tn.header.id = p.targetInfo.id;
+        string nmMon = ""; uint tech = p.targetInfo.outputTechnology;
+        if (DisplayConfigGetDeviceInfo(ref tn) == 0) { nmMon = (tn.monitorFriendlyDeviceName ?? "").Trim(); if (tn.outputTechnology != 0) tech = tn.outputTechnology; }
+        int w = 0, h = 0, hz = 0; bool pri = false;
+        if (gdi.Length > 0) {
+          var dm = new DEVMODEW(); dm.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODEW));
+          if (EnumDisplaySettingsEx(gdi, ENUM_CURRENT_SETTINGS, ref dm, 0)) { w = (int)dm.dmPelsWidth; h = (int)dm.dmPelsHeight; hz = (int)dm.dmDisplayFrequency; pri = (dm.dmPositionX == 0 && dm.dmPositionY == 0); }
+        }
+        if (hz <= 0 && p.targetInfo.refreshRate.Denominator > 0) hz = (int)Math.Round((double)p.targetInfo.refreshRate.Numerator / p.targetInfo.refreshRate.Denominator);
+        if (!seen.Add(gdi + "|" + nmMon + "|" + p.targetInfo.id)) continue;
+        list.Add(new PswScDisp { Name = nmMon.Length > 0 ? nmMon : gdi, Width = w, Height = h, RefreshHz = hz, Connector = Conn(tech), Primary = pri, GdiName = gdi });
+      }
+      list.Sort((a, b) => b.Primary.CompareTo(a.Primary));
+    } catch { }
+    return list.ToArray();
+  }
+}
+'@ -ErrorAction SilentlyContinue
+      }
+      foreach ($ad in @([PswScDisplayEnum]::Get())) {
+        $activeDispList.Add([ordered]@{
+          name      = [string]$ad.Name
+          width     = [int]$ad.Width
+          height    = [int]$ad.Height
+          refreshHz = [int]$ad.RefreshHz
+          connector = [string]$ad.Connector
+          primary   = [bool]$ad.Primary
+          gdiName   = [string]$ad.GdiName
+        })
+      }
+    } catch { }
+    if ($activeDispList.Count -gt 0) {
+      $script:EdidInfo.activeDisplays = @($activeDispList.ToArray())
+      $script:EdidInfo.active = [ordered]@{
+        name      = [string]$activeDispList[0].name
+        width     = [int]$activeDispList[0].width
+        height    = [int]$activeDispList[0].height
+        refreshHz = [int]$activeDispList[0].refreshHz
+      }
+    }
+    $usbcObj = [ordered]@{
+      enabled        = $(if ($pwrP2 -and $null -ne $pwrP2.UsbcDpEnable) { [bool]([int]$pwrP2.UsbcDpEnable -ne 0) } else { $true })
+      autoProbe      = $(if ($pwrP2 -and $null -ne $pwrP2.UsbcDpAutoProbe) { [bool]([int]$pwrP2.UsbcDpAutoProbe -ne 0) } else { $true })
+      learnedVid     = $(if ($pwrP2 -and $null -ne $pwrP2.UsbcDpLearnedVid -and [int]$pwrP2.UsbcDpLearnedVid -gt 0) { ('0x{0:X4}' -f [int]$pwrP2.UsbcDpLearnedVid) } else { $null })
+      customDevices  = $(if ($pwrP2 -and $pwrP2.UsbcDpDevices) { [string]$pwrP2.UsbcDpDevices } else { $null })
+      kmdDpEnable    = $(if ($kmdP2 -and $null -ne $kmdP2.Ps5UsbcDpEnable) { [int]$kmdP2.Ps5UsbcDpEnable } else { $null })
+    }
+    try {
+      $pwrPs = @("$env:ProgramFiles\PSWloader\ps5pwr.ps1", "C:\PSWSetup\payload\drivers\ps5pwr\ps5pwr.ps1") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+      if ($pwrPs) {
+        $usRaw = (& $pwrPs -UsbcStatus 2>$null | Out-String).Trim()
+        if ($usRaw -match '^\{') {
+          $usJson = $usRaw | ConvertFrom-Json
+          $usbcObj.policyOk = [bool]($usJson.policy_ok -eq 1)
+          $usbcObj.tableCount = [int]$usJson.table_count
+          $usbcObj.pdconMode = [int]$usJson.pdcon_mode
+          $usbcObj.stateHex = [string]$usJson.state_hex
+          if ($null -ne $usJson.dp_alt) { $usbcObj.dpAlt = [int]$usJson.dp_alt }
+          if ($null -ne $usJson.hpd) { $usbcObj.hpd = [int]$usJson.hpd }
+          if ($usJson.active_vids) { $usbcObj.activeVids = @($usJson.active_vids) }
+        }
+      }
+    } catch { }
+    $script:EdidInfo.usbcDp = $usbcObj
     if ($kmdP2 -and $null -ne $kmdP2.EnableHotplugModeSet) { $script:EdidInfo.enableHotplugModeSet = [int]$kmdP2.EnableHotplugModeSet }
     if ($pwrP2 -and $null -ne $pwrP2.HotplugMode) { $script:EdidInfo.hotplugMode = [int]$pwrP2.HotplugMode }
     if ($kmdP2 -and $null -ne $kmdP2.Ps5EdidDescriptor) { $script:EdidInfo.ps5EdidDescriptor = [int]$kmdP2.Ps5EdidDescriptor }
@@ -2140,12 +2290,29 @@ public static class PswSvcDir {
       }
     }
     $script:EdidInfo.monitors = @($monList.ToArray())
-    $actTxt = if ($script:EdidInfo.active.width) { "$($script:EdidInfo.active.width)x$($script:EdidInfo.active.height)@$($script:EdidInfo.active.refreshHz)Hz" } else { '' }
-    $mTxt = if ($monList.Count -gt 0) { "$($monList[0].manufacturer) $($monList[0].model)".Trim() } else { '' }
-    $script:DisplaySummary = ((@($actTxt, $mTxt) | Where-Object { $_ }) -join ' · ')
+    if ($activeDispList.Count -gt 1) {
+      $sumParts = @($activeDispList | ForEach-Object {
+        $r = if ($_.width -gt 0 -and $_.height -gt 0) { "$($_.width)x$($_.height)@$($_.refreshHz)Hz" } else { '' }
+        ((@($r, $_.name) | Where-Object { $_ }) -join ' ')
+      })
+      $script:DisplaySummary = ($sumParts -join ' + ')
+    } else {
+      $actTxt = if ($script:EdidInfo.active.width) { "$($script:EdidInfo.active.width)x$($script:EdidInfo.active.height)@$($script:EdidInfo.active.refreshHz)Hz" } else { '' }
+      $mTxt = if ($monList.Count -gt 0) { "$($monList[0].manufacturer) $($monList[0].model)".Trim() } else { '' }
+      $script:DisplaySummary = ((@($actTxt, $mTxt) | Where-Object { $_ }) -join ' · ')
+    }
     ($script:EdidInfo | ConvertTo-Json -Depth 5) | Set-Content (Join-Path $d 'edid.json') -Encoding UTF8
     $edLines = New-Object System.Collections.Generic.List[string]
-    $edLines.Add("Active: $actTxt ($($script:EdidInfo.active.name))")
+    if ($activeDispList.Count -gt 0) {
+      foreach ($ad in $activeDispList) {
+        $edLines.Add("Active: $($ad.width)x$($ad.height)@$($ad.refreshHz)Hz ($($ad.name), $($ad.connector), primary=$($ad.primary))")
+      }
+    } else {
+      $edLines.Add("Active: $actTxt ($($script:EdidInfo.active.name))")
+    }
+    if ($usbcObj) {
+      $edLines.Add("USB-C DP: enabled=$($usbcObj.enabled) policyOk=$($usbcObj.policyOk) mode=$($usbcObj.pdconMode) dpAlt=$($usbcObj.dpAlt) hpd=$($usbcObj.hpd) learnedVid=$($usbcObj.learnedVid) state=$($usbcObj.stateHex)")
+    }
     $edLines.Add("EnableHotplugModeSet=$($script:EdidInfo.enableHotplugModeSet) HotplugMode=$($script:EdidInfo.hotplugMode) Ps5EdidDescriptor=$($script:EdidInfo.ps5EdidDescriptor)")
     foreach ($mm in $monList) {
       $edLines.Add("Monitor: $($mm.manufacturer) $($mm.model) prod=$($mm.productCode) native=$($mm.nativeMode) edid=$($mm.edidVersion) diag=$($mm.diagInch)in bytes=$($mm.rawBytes) (serial scrubbed)")
@@ -2285,7 +2452,7 @@ public static class PswSvcDir {
 Step 'security-and-game-logs' {
   $secDir = Join-Path $Work 'security'; New-Item -ItemType Directory -Force $secDir | Out-Null
   $sbLines = New-Object System.Collections.Generic.List[string]
-  $sbLines.Add("=== PSWloader v1.4.15 Security, TPM 2.0, Secure Boot & Signed Drivers ===")
+  $sbLines.Add("=== PSWloader v1.4.2 Security, TPM 2.0, Secure Boot & Signed Drivers ===")
   $sbLines.Add("Generated: $((Get-Date).ToString('s')) (UTC: $((Get-Date).ToUniversalTime().ToString('u')))")
   try {
     $cvSec = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue
@@ -2301,6 +2468,18 @@ Step 'security-and-game-logs' {
   } catch { $sbLines.Add("CustomKernelSigners (ProductPolicy): ERROR ($($_.Exception.Message))") }
   try { $sbLines.Add("Confirm-SecureBootUEFI: $(Confirm-SecureBootUEFI)") } catch { $sbLines.Add("Confirm-SecureBootUEFI: ERROR ($($_.Exception.Message))") }
   try { $sbLines.Add("Get-SecureBootPolicy: $((Get-SecureBootPolicy | Out-String).Trim())") } catch { }
+  $sbLines.Add("`n--- USB-C DisplayPort (Dual Display) ---")
+  try {
+    $upPwr = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters' -Name UsbcDpEnable, UsbcDpDevices -ErrorAction SilentlyContinue
+    $upKmd = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters' -Name Ps5UsbcDpEnable -ErrorAction SilentlyContinue
+    $sbLines.Add("Registry: ps5pwr.UsbcDpEnable=$($upPwr.UsbcDpEnable) kmd.Ps5UsbcDpEnable=$($upKmd.Ps5UsbcDpEnable) devices=$($upPwr.UsbcDpDevices)")
+    $pwrScript = Join-Path $PSScriptRoot '..\drivers\ps5pwr\ps5pwr.ps1'
+    if (-not (Test-Path -LiteralPath $pwrScript)) { $pwrScript = "$env:ProgramData\PSWloader\ps5pwr.ps1" }
+    if (Test-Path -LiteralPath $pwrScript) {
+      $usbcJson = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $pwrScript -UsbcStatus 2>$null
+      if ($usbcJson) { $sbLines.Add("ps5pwr -UsbcStatus: $(($usbcJson -join ' ').Trim())") }
+    }
+  } catch { $sbLines.Add("USB-C DP telemetry unavailable") }
   $sbLines.Add("`n--- BCD {current} ---")
   try { $sbLines.Add(((bcdedit.exe /enum '{current}' 2>&1) -join "`n")) } catch { }
   $sbLines.Add("`n--- TPM 2.0 (Get-Tpm / Win32_Tpm / Services / PnP) ---")

@@ -1706,7 +1706,7 @@ $DashFiles = @(@('PSWDashboard.ps1', 'tools/dashboard/PSWDashboard.ps1'), @('PSW
                @('PSWUpdateRun.ps1', 'tools/dashboard/PSWUpdateRun.ps1'), @('PSWUpdateScreen.ps1', 'tools/dashboard/PSWUpdateScreen.ps1'),
                @('lang\de.json', 'tools/dashboard/lang/de.json'), @('lang\es.json', 'tools/dashboard/lang/es.json'),
                @('lang\fr.json', 'tools/dashboard/lang/fr.json'), @('lang\zh-CN.json', 'tools/dashboard/lang/zh-CN.json'))   # PSWloader v1.3.3: updates + display rescue + i18n + FPS overlay in the Dashboard
-$DashTasks = 'PSWloader Check', 'PSWloader Support Zip', 'PSWloader Boot Manager', 'PSWloader Fix', 'PSWloader Power', 'PSWloader Update', 'PSWloader Overlay Collector', 'PSWloader Diagnostics', 'PSWloader Heartbeat'
+$DashTasks = 'PSWloader Check', 'PSWloader Support Zip', 'PSWloader Boot Manager', 'PSWloader Fix', 'PSWloader Power', 'PSWloader Update', 'PSWloader Overlay Collector', 'PSWloader Diagnostics', 'PSWloader Heartbeat', 'PSWloader Controller'
 $DashLinks = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\PSWloader Dashboard.lnk", "$env:PUBLIC\Desktop\PSWloader Dashboard.lnk"
 $DashRun = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'   # v0.6.4: Dashboard at every sign-in
 $DashOld = 'PSWloader Support', 'PSWloader UEFI Boot Manager', 'PSWloader Display' | ForEach-Object { "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\$_.lnk" }
@@ -1718,7 +1718,8 @@ $Comp.Dashboard = @{ Default = $true; Phase = 2
     $r.WindowHelper = Test-Path -LiteralPath "$pf\PswDwm.dll"
     $r.NoOldEntries = -not (@($DashOld | Where-Object { Test-Path -LiteralPath $_ }).Count)
     $r.Autostart = [string](Get-RegValue $DashRun 'PSWloader Dashboard') -match '-Autostart'
-    $r.ControllerAutostart = [string](Get-RegValue $DashRun 'PSWloader Controller') -match 'PSWController\.exe'
+    $r.ControllerAutostart = [bool](Get-ScheduledTask -TaskName 'PSWloader Controller' -ErrorAction SilentlyContinue)
+    $r.NoLegacyControllerRun = -not [bool](Get-RegValue $DashRun 'PSWloader Controller')
     $r.ControllerSharedKey = Test-Path -LiteralPath 'HKLM:\SOFTWARE\PSWloader\Controller'
     $chkT = Get-ScheduledTask -TaskName 'PSWloader Check' -ErrorAction SilentlyContinue
     $r.CheckFastStart = [bool]($chkT -and (@($chkT.Triggers | Where-Object { $_.CimClass.CimClassName -eq 'MSFT_TaskBootTrigger' -and $_.Delay -eq 'PT10S' }).Count -gt 0))
@@ -1836,7 +1837,28 @@ $Comp.Dashboard = @{ Default = $true; Phase = 2
     # DashboardAutostart = 0, switch under Tools) and waits until the first-sign-in welcome window is closed
     [void](Set-RegValue Dashboard $DashRun 'PSWloader Dashboard' "`"$env:SystemRoot\System32\conhost.exe`" --headless `"$ps`" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$pf\PSWDashboard.ps1`" -Autostart" 'String')
     if (Test-Path -LiteralPath "$pf\PSWController.exe") {
-      [void](Set-RegValue Dashboard $DashRun 'PSWloader Controller' "`"$pf\PSWController.exe`"" 'String')
+      if ($PSCmdlet.ShouldProcess('PSWloader Controller', 'register elevated interactive logon task')) {
+        $ctrlDisabled = $false
+        foreach ($saKey in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run')) {
+          try {
+            $saBytes = (Get-ItemProperty -LiteralPath $saKey -Name 'PSWloader Controller' -ErrorAction SilentlyContinue).'PSWloader Controller'
+            if ($saBytes -is [byte[]] -and $saBytes.Length -gt 0 -and (($saBytes[0] -band 1) -eq 1)) { $ctrlDisabled = $true }
+          } catch { }
+        }
+        $ctrlExisted = $null -ne (Get-ScheduledTask -TaskName 'PSWloader Controller' -ErrorAction SilentlyContinue)
+        if ($ctrlExisted -and (Get-ScheduledTask -TaskName 'PSWloader Controller' -ErrorAction SilentlyContinue).State -eq 'Disabled') { $ctrlDisabled = $true }
+        $ctrlTrg = New-ScheduledTaskTrigger -AtLogOn; $ctrlTrg.Delay = 'PT3S'
+        $ctrlAct = New-ScheduledTaskAction -Execute "$pf\PSWController.exe"
+        $ctrlPrn = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Highest
+        $ctrlSet = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+        Register-ScheduledTask -TaskName 'PSWloader Controller' -Action $ctrlAct -Trigger $ctrlTrg -Principal $ctrlPrn -Settings $ctrlSet -Force | Out-Null
+        $ct = $svc.GetFolder('\').GetTask('PSWloader Controller'); $csd = $ct.GetSecurityDescriptor(4)
+        if ($csd -notmatch '\(A;;[^;]*;;;AU\)') { $ct.SetSecurityDescriptor($csd + '(A;;GRGX;;;AU)', 0) }
+        if ($ctrlDisabled) { Disable-ScheduledTask -TaskName 'PSWloader Controller' -ErrorAction SilentlyContinue | Out-Null }
+        if (-not $ctrlExisted) { Add-Journal ([ordered]@{ c = 'Dashboard'; t = 'task'; name = 'PSWloader Controller' }) }
+        Remove-ItemProperty -Path $DashRun -Name 'PSWloader Controller' -ErrorAction SilentlyContinue
+        Log "  task PSWloader Controller (RunLevel=Highest, AtLogOn PT3S)"
+      }
     }
     if ($PSCmdlet.ShouldProcess('HKLM:\SOFTWARE\PSWloader\Controller', 'grant Builtin\Users read/write ACL for shared controller settings')) {
       try {

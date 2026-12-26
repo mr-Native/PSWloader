@@ -737,10 +737,17 @@ static void test_program_timing(void)
                 saw_frl_start = 1;
         }
         CHECK(saw_frl_start == 1);
-        /* 4K@100Hz FRL also passes end-to-end */
-        mock_reset(); hp_setup(PS5_HP_REPLAY_BOOT, 0);
+        /* 4K@100Hz FRL also passes end-to-end; v1.4.16 (#132): direct FRL->FRL switch runs SCDC 0x31=0x00 cleanup first */
+        static const uint8_t scdc_frl_clr_sw[6] = { 0x7a, 0x80, 0xa8, 0x31, 0x00, 0x80 };
+        unsigned subs_before_k100 = M.submits;
         M.regs[0x7c00] = 0x00; M.regs[0x7019] = 0x40; M.regs[0x705f] = 0x00;
         CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &k100, 0, 0, st, res, &n) == 0 && HP.frl_active == 1);
+        int saw_frl_clr_sw = 0;
+        for (unsigned i = subs_before_k100; i < M.submits && i < 64; i++) {
+            for (unsigned j = 0; j + sizeof scdc_frl_clr_sw <= M.sub_len[i]; j++)
+                if (!memcmp(M.sub[i] + j, scdc_frl_clr_sw, sizeof scdc_frl_clr_sw)) saw_frl_clr_sw = 1;
+        }
+        CHECK(saw_frl_clr_sw == 1);
         /* Switching back from FRL to TMDS 4K@60Hz runs FRL cleanup and clears frl_active */
         CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &k60, 0, 0, st, res, &n) == 0 && HP.frl_active == 0);
     }

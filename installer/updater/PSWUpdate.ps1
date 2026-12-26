@@ -1134,11 +1134,10 @@ foreach ($target in @('{current}', '{default}')) {
         @('bootstatuspolicy', 'IgnoreAllFailures')
     )) {
         if ($SecureBootOn -and $pair[0] -eq 'testsigning') { continue }
-        $bp = Start-Process -FilePath "$env:SystemRoot\System32\bcdedit.exe" `
-            -ArgumentList "/set $target $($pair[0]) $($pair[1])" `
-            -NoNewWindow -Wait -PassThru
-        if ($bp.ExitCode -ne 0) {
-            LogWarn "bcdedit /set $target $($pair[0]) $($pair[1]) returned $($bp.ExitCode)"
+        & "$env:SystemRoot\System32\bcdedit.exe" /set $target $pair[0] $pair[1] 2>&1 | Out-Null
+        $bcExit = $LASTEXITCODE
+        if ($bcExit -ne 0) {
+            LogWarn "bcdedit /set $target $($pair[0]) $($pair[1]) returned $bcExit"
         }
     }
 }
@@ -2015,19 +2014,24 @@ if (Test-Path $SetupEngine) {
         }
         try {
             $ctrlExe = "$env:ProgramFiles\PSWloader\PSWController.exe"
-            $isSys = ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -eq 'S-1-5-18')
             $hasDesk = @(Get-Process explorer -ErrorAction SilentlyContinue).Count -gt 0
             $extMapper = @(Get-Process DS4Windows, DualSenseX, DSX, reWASD -ErrorAction SilentlyContinue).Count -gt 0
-            $ctrlStartupDisabled = $false
+            $ctrlTask = Get-ScheduledTask -TaskName 'PSWloader Controller' -ErrorAction SilentlyContinue
+            $ctrlDisabled = [bool]($ctrlTask -and $ctrlTask.State -eq 'Disabled')
             foreach ($saKey in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run')) {
                 try {
                     $saBytes = (Get-ItemProperty -LiteralPath $saKey -Name 'PSWloader Controller' -ErrorAction SilentlyContinue).'PSWloader Controller'
-                    if ($saBytes -is [byte[]] -and $saBytes.Length -gt 0 -and (($saBytes[0] -band 1) -eq 1)) { $ctrlStartupDisabled = $true }
+                    if ($saBytes -is [byte[]] -and $saBytes.Length -gt 0 -and (($saBytes[0] -band 1) -eq 1)) { $ctrlDisabled = $true }
                 } catch { }
             }
-            if (-not $isSys -and $hasDesk -and -not $extMapper -and -not $ctrlStartupDisabled -and (Test-Path -LiteralPath $ctrlExe) -and -not (Get-Process PSWController -ErrorAction SilentlyContinue)) {
-                Start-Process -FilePath $ctrlExe -WindowStyle Hidden | Out-Null
-                LogOk 'Started PSWController daemon in the current session'
+            if ($hasDesk -and -not $extMapper -and -not $ctrlDisabled -and (Test-Path -LiteralPath $ctrlExe) -and -not (Get-Process PSWController -ErrorAction SilentlyContinue)) {
+                if ($ctrlTask) {
+                    Start-ScheduledTask -TaskName 'PSWloader Controller' -ErrorAction Stop
+                    LogOk 'Started PSWController daemon in the current session'
+                } elseif ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne 'S-1-5-18') {
+                    Start-Process -FilePath $ctrlExe -WindowStyle Hidden | Out-Null
+                    LogOk 'Started PSWController daemon in the current session'
+                }
             }
         } catch { LogWarn "PSWController restart skipped: $_" }
         try {

@@ -529,8 +529,8 @@ auth_c = pathlib.Path('/root/ps5-v1.3-edk2/SecurityPkg/Library/AuthVariableLib/A
 if auth_c.count('PSWloader: block runtime authenticated variable writes') < 3:
     sys.exit('MISSING 3x runtime write-protect guards in AuthService.c')
 upl_b = (s_root / 'PSW/pswloader-upl.bin').read_bytes()
-if b'PSWFWREV:r6.2.60' not in upl_b:
-    sys.exit('MISSING PSWFWREV:r6.2.60 in pswloader-upl.bin')
+if b'PSWFWREV:r6.2.60' not in upl_b and b'PSWFWREV:r6.2.61' not in upl_b and b'PSWFWREV:r6.2.62' not in upl_b:
+    sys.exit('MISSING PSWFWREV:r6.2.60/r6.2.61/r6.2.62 in pswloader-upl.bin')
 
 for fp in (
     e_root / 'PSWSetup.ps1',
@@ -565,11 +565,130 @@ for lf in ('de.json', 'es.json', 'fr.json', 'zh-CN.json'):
     j = json.loads((p_root / 'tools/dashboard/lang' / lf).read_text(encoding='utf-8-sig'))
     if 'LTSC · Test Mode (no CKS)' not in j:
         sys.exit(f'MISSING LTSC i18n key in {lf}')
-    if j.get('_meta', {}).get('version') != 'v1.4.15':
+    if j.get('_meta', {}).get('version') not in ('v1.4.15', 'v1.4.16', 'v1.4.2'):
         sys.exit(f'WRONG _meta.version in {lf}: {j.get("_meta", {}).get("version")}')
 PY1415
 }
 chk "v1.4.15 UEFI r6.2.60 AuthService runtime write-protect (0x1E fix), Secure-Boot-Update opt-out & Windows LTSC green Health + Overview notice" "v1415_ok"
+
+v1416_ok() {
+  python3 - "$S" "$P" "$E" "$U" "$R" <<'PY1416'
+import hashlib, json, os, pathlib, re, subprocess, sys
+s_root, p_root, e_root, u_root, r_root = [pathlib.Path(x) for x in sys.argv[1:6]]
+
+upl_b = (s_root / 'PSW/pswloader-upl.bin').read_bytes()
+for needle in (b'PSWFWREV:r6.2.62', b'PS5-SYS-0001', b'PS5PRO-SYS-0001', b'PS5-GDDR6-0001'):
+    if needle not in upl_b:
+        sys.exit(f'MISSING {needle!r} in pswloader-upl.bin')
+
+for d in (p_root / 'tools/dashboard/PSWDashboard.ps1', u_root / 'payload/tools/dashboard/PSWDashboard.ps1', u_root / 'setup/payload/tools/dashboard/PSWDashboard.ps1'):
+    t = d.read_text(encoding='utf-8', errors='replace')
+    for req in ('ClearNotesBtn', 'Show-VerdeConfirmModal', 'PS5 Slim display modes (VERDE)'):
+        if req not in t:
+            sys.exit(f'MISSING {req} in {d}')
+
+for pa in (p_root / 'tools/dashboard/PSWPowerApply.ps1', u_root / 'payload/tools/dashboard/PSWPowerApply.ps1'):
+    t = pa.read_text(encoding='utf-8', errors='replace')
+    for req in ('clearNoteOnly', 'displayConfirm', 'displayConfirmOk', 'displayConfirmRevert'):
+        if req not in t:
+            sys.exit(f'MISSING {req} in {pa}')
+
+for sc in (p_root / 'tools/selfcheck/PSWSelfCheck.ps1', u_root / 'payload/tools/selfcheck/PSWSelfCheck.ps1'):
+    t = sc.read_text(encoding='utf-8', errors='replace')
+    for req in ('crashes-cleared-at.txt', 'starthistory-cleared-at.txt', 'SWD\\MMDEVAPI', 'PS5 Slim display modes (VERDE) in Dashboard > Tools'):
+        if req not in t:
+            sys.exit(f'MISSING {req} in {sc}')
+
+for fx in (p_root / 'tools/dashboard/PSWFix.ps1', u_root / 'payload/tools/dashboard/PSWFix.ps1'):
+    t = fx.read_text(encoding='utf-8', errors='replace')
+    for req in ('crashes-cleared-at.txt', 'Fix-StartHistory', 'SWD\\MMDEVAPI'):
+        if req not in t:
+            sys.exit(f'MISSING {req} in {fx}')
+
+for dp in (p_root / 'tools/dashboard/PSWDisplay.ps1', u_root / 'payload/tools/dashboard/PSWDisplay.ps1'):
+    t = dp.read_text(encoding='utf-8', errors='replace')
+    for req in ('VerdeConfirmPending', 'VerdeConfirmBoots'):
+        if req not in t:
+            sys.exit(f'MISSING {req} in {dp}')
+
+for pb in (p_root / 'scripts/ps5-postboot.ps1', u_root / 'payload/tools/ps5-postboot.ps1'):
+    t = pb.read_text(encoding='utf-8', errors='replace')
+    for req in ('VolatileVerdeWatchdog', 'VerdeConfirmPending'):
+        if req not in t:
+            sys.exit(f'MISSING {req} in {pb}')
+
+upd_t = (u_root / 'engine/PSWUpdate.ps1').read_text(encoding='utf-8', errors='replace')
+if '& bcdedit.exe' not in upd_t or '$LASTEXITCODE' not in upd_t:
+    sys.exit('MISSING direct bcdedit.exe exit-code handling in PSWUpdate.ps1')
+
+for lf in ('de.json', 'es.json', 'fr.json', 'zh-CN.json'):
+    j = json.loads((p_root / 'tools/dashboard/lang' / lf).read_text(encoding='utf-8-sig'))
+    if j.get('_meta', {}).get('version') != 'v1.4.2':
+        sys.exit(f'WRONG _meta.version in {lf}: {j.get("_meta", {}).get("version")}')
+
+# Verify rebuilt multi-slice H.264 MFT DLL is staged, version-stamped, and CRT-free
+mft_rel = 'drivers/bc250kmd/mft/amdgpu_wddm_mft_h264.dll'
+mft_p = p_root / mft_rel
+if not mft_p.is_file():
+    sys.exit(f'MISSING {mft_p}')
+mft_b = mft_p.read_bytes()
+if '40.7.216.122'.encode('utf-16le') not in mft_b:
+    sys.exit(f'BAD VERSION in {mft_p}')
+out = subprocess.check_output(['/opt/llvm-23.1.4/bin/llvm-readobj', '--coff-imports', str(mft_p)], text=True, stderr=subprocess.DEVNULL)
+imps = re.findall(r'Name:\s*(\S+)', out)
+bad_imps = [i for i in imps if re.search(r'(vcruntime|msvcp|msvcr|api-ms-win-crt|zlib|libgcc|libstdc)', i, re.I)]
+if bad_imps:
+    sys.exit(f'BANNED IMPORTS in {mft_p}: {bad_imps}')
+umd_dir = os.environ.get('UMD_DIR', '/root/ps5-v1.4-out/nagi-umd-40.7.216.122-psw12')
+src_mft = pathlib.Path(umd_dir) / 'mft/amdgpu_wddm_mft_h264.dll'
+# Signed DLL grows by the Authenticode PKCS#7 certificate table (~2.4 KB)
+if src_mft.is_file() and not (src_mft.stat().st_size <= mft_p.stat().st_size <= src_mft.stat().st_size + 16384):
+    sys.exit(f'MFT size mismatch: stick={mft_p.stat().st_size} vs umd={src_mft.stat().st_size}')
+if src_mft.stat().st_size < 504000:
+    sys.exit(f'MFT looks like unpatched stock DLL ({src_mft.stat().st_size} B)')
+for mft_needle in (b'D3DKMTEscape', b'BC250_MFT_DISABLE_VCN'):
+    if mft_needle not in mft_b:
+        sys.exit(f'MISSING {mft_needle!r} in {mft_p}')
+
+# Verify VCN 2.0.3 firmware (ps5_vcn.bin), ps5gpu.inf wiring, and bc250kmd.sys 40.7.216.1326
+vcn_expect_sha = 'bbd15ab65e76178c2918e8224b6ab4ab1711f1b59d935ee131ab188a9712e596'
+for vcn_p in (p_root / 'drivers/bc250kmd/ps5_vcn.bin',):
+    if not vcn_p.is_file():
+        sys.exit(f'MISSING {vcn_p}')
+    got_sha = hashlib.sha256(vcn_p.read_bytes()).hexdigest()
+    if got_sha != vcn_expect_sha:
+        sys.exit(f'BAD SHA256 for {vcn_p}: {got_sha}')
+inf_t = (p_root / 'drivers/bc250kmd/ps5gpu.inf').read_text(encoding='utf-8', errors='replace')
+if 'ps5_vcn.bin = 1' not in inf_t or '\nps5_vcn.bin\n' not in inf_t.replace('\r\n', '\n'):
+    sys.exit('ps5gpu.inf missing ps5_vcn.bin entries')
+if not re.search(r'(?m)^DriverVer.*,40\.7\.216\.1326\b', inf_t):
+    sys.exit('ps5gpu.inf DriverVer is not 40.7.216.1326')
+kmd_b = (p_root / 'drivers/bc250kmd/bc250kmd.sys').read_bytes()
+for kmd_needle in (b'ps5_vcn.bin', b'VCN 2.0.3 ready', b'usbc child reported', b'usbc: modeset OK', b'after HDMI gate'):
+    if kmd_needle not in kmd_b:
+        sys.exit(f'MISSING {kmd_needle!r} in bc250kmd.sys')
+
+ctrl_src = (r_root / 'installer/controller/PSWController.cpp').read_text(encoding='utf-8', errors='replace')
+for needle in ('st.mute     = false;', 'MuteButton', 'controller-whitelist.txt', 'S:(ML;;NW;;;ME)'):
+    if needle not in ctrl_src:
+        sys.exit(f'MISSING {needle!r} in PSWController.cpp')
+for ce in (p_root / 'tools/dashboard/PSWController.exe', u_root / 'payload/tools/dashboard/PSWController.exe', u_root / 'setup/payload/tools/dashboard/PSWController.exe'):
+    cb = ce.read_bytes()
+    for s in ('MuteButton', 'controller-whitelist.txt', 'S:(ML;;NW;;;ME)'):
+        if s.encode('utf-16le') not in cb:
+            sys.exit(f'MISSING {s!r} in {ce}')
+for d in (p_root / 'tools/dashboard/PSWDashboard.ps1', u_root / 'payload/tools/dashboard/PSWDashboard.ps1', u_root / 'setup/payload/tools/dashboard/PSWDashboard.ps1'):
+    dt = d.read_text(encoding='utf-8', errors='replace')
+    for req in ('CtrlMuteToggle', 'CtrlWhitelistBtn', 'MuteButton', 'controller-whitelist.txt'):
+        if req not in dt:
+            sys.exit(f'MISSING {req!r} in {d}')
+for su in (e_root / 'PSWSetup.ps1', u_root / 'setup/engine/PSWSetup.ps1'):
+    st = su.read_text(encoding='utf-8', errors='replace')
+    if "'PSWloader Controller'" not in st or '-RunLevel Highest' not in st:
+        sys.exit(f'MISSING elevated PSWloader Controller task in {su}')
+PY1416
+}
+chk "v1.4.2 UEFI r6.2.62 USB-C DP Dual-Display, SMBIOS, VERDE toggle, Clear notes, multi-slice MFT & VCN 2.0.3" "v1416_ok"
 
 echo "== PowerShell (parser, Register-Task arguments, code in comments)"
 mapfile -t PS < <(find "$S" "$U" -name '*.ps1' | sort)

@@ -16,6 +16,57 @@ if ([bool]$req.shutdownOnly) {
   Start-Process -FilePath "$env:SystemRoot\System32\shutdown.exe" -ArgumentList '/s /t 0' -WindowStyle Hidden
   exit 0
 }
+# 0a. Selective clearing of transient historical Health notes (strictly allowlisted: never live-state notes or problems!)
+if ([bool]$req.clearNoteOnly -and $req.clearNote) {
+  $target = [string]$req.clearNote
+  if ($target -notin @('crashes', 'starthistory', 'servicecrashes', 'all')) { exit 0 }
+  $dataDir = 'C:\ProgramData\PSWloader'
+  New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+  $nowUtc = (Get-Date).ToUniversalTime().ToString('o')
+  $clearedNames = @{}
+  if ($target -in @('crashes', 'all')) {
+    $arch = Join-Path $dataDir 'logs\minidump-archive'
+    try { New-Item -ItemType Directory -Force -Path $arch | Out-Null } catch { }
+    foreach ($dmp in @(Get-ChildItem "$env:SystemRoot\Minidump" -Filter *.dmp -ErrorAction SilentlyContinue)) {
+      try { Move-Item -LiteralPath $dmp.FullName -Destination (Join-Path $arch $dmp.Name) -Force -ErrorAction Stop }
+      catch { try { Remove-Item -LiteralPath $dmp.FullName -Force -ErrorAction Stop } catch { } }
+    }
+    Set-Content -LiteralPath (Join-Path $dataDir 'crashes-cleared-at.txt') -Value $nowUtc -Encoding UTF8 -Force
+    $clearedNames['Crashes'] = 'No crash in the last 7 days.'
+  }
+  if ($target -in @('starthistory', 'all')) {
+    Set-Content -LiteralPath (Join-Path $dataDir 'starthistory-cleared-at.txt') -Value $nowUtc -Encoding UTF8 -Force
+    $clearedNames['Start history'] = 'Start history cleared.'
+  }
+  if ($target -in @('servicecrashes', 'all')) {
+    Set-Content -LiteralPath (Join-Path $dataDir 'services-cleared-at.txt') -Value $nowUtc -Encoding UTF8 -Force
+    $clearedNames['Services'] = 'No service stopped unexpectedly in the last 24 hours.'
+  }
+  $checksPath = Join-Path $dataDir 'dashboard\checks.json'
+  if (Test-Path -LiteralPath $checksPath) {
+    try {
+      $cj = Get-Content -LiteralPath $checksPath -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
+      if ($cj -and $cj.checks) {
+        $changed = $false
+        foreach ($ck in @($cj.checks)) {
+          $cn = [string]$ck.name
+          if ([int]$ck.state -eq 1 -and $clearedNames.ContainsKey($cn)) {
+            $ck.state = 0
+            $ck.detail = $clearedNames[$cn]
+            $ck.fix = ''
+            $changed = $true
+          }
+        }
+        if ($changed) {
+          $tmpCj = "$checksPath.$PID.tmp"
+          Set-Content -LiteralPath $tmpCj -Value ($cj | ConvertTo-Json -Depth 5) -Encoding UTF8 -ErrorAction Stop
+          Move-Item -LiteralPath $tmpCj -Destination $checksPath -Force -ErrorAction Stop
+        }
+      }
+    } catch { }
+  }
+  exit 0
+}
 $pwrKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters'
 $stateOut = 'C:\ProgramData\PSWloader\dashboard\power-state.json'
 
@@ -343,12 +394,23 @@ if ($null -ne $req.gfxSettings -or $null -ne $req.driverTuning -or $req.PSObject
   if ($req.gfxOnly) { exit $(if ($ok) { 0 } else { 1 }) }
 }
 
-# 0c. Display mode (v1.7, PSWloader v1.3.2 r5): normal | keep | basic | test through PSWDisplay.ps1
+# 0c. Display mode (v1.7, PSWloader v1.3.2 r5): normal | keep | basic | test | confirm | revert through PSWDisplay.ps1
+if ([bool]$req.displayConfirmOk) {
+  $disp = Join-Path $PSScriptRoot 'PSWDisplay.ps1'
+  if (Test-Path -LiteralPath $disp) { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $disp -Mode Confirm -By 'dashboard' | Out-Null }
+  if ($req.displayOnly) { exit 0 }
+}
+if ([bool]$req.displayConfirmRevert) {
+  $disp = Join-Path $PSScriptRoot 'PSWDisplay.ps1'
+  if (Test-Path -LiteralPath $disp) { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $disp -Mode Revert -By 'dashboard' | Out-Null }
+  if ($req.displayOnly) { exit 0 }
+}
 if ($null -ne $req.displayState -and [string]$req.displayState -in 'normal', 'keep', 'basic', 'test') {
   Confirm-HealthyGpuCuMode
   $disp = Join-Path $PSScriptRoot 'PSWDisplay.ps1'
   if (Test-Path -LiteralPath $disp) {
     $dArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $disp, '-Mode', 'Set', '-State', [string]$req.displayState, '-By', 'dashboard')
+    if ([bool]$req.displayConfirm) { $dArgs += '-Confirm' }
     if ([bool]$req.displayResetRes) { $dArgs += '-ResetResolution' }
     if ([bool]$req.displayRestart) { $dArgs += '-Restart' }
     & powershell.exe @dArgs | Out-Null

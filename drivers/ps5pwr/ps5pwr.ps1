@@ -23,7 +23,8 @@ param([switch]$Status, [switch]$Off, [switch]$Reboot, [switch]$OffAfterUnmount, 
       [switch]$Button, [ValidateRange(0,1)][int]$SetPowerButton = -1, [switch]$BapmInit, [switch]$WcCpu,
       [switch]$GfxVid, [switch]$SmuFeatures, [int]$ForceGfxFreq = -1, [int]$ForceGfxVid = -1, [switch]$Unforce,
       [switch]$CpuVoltage, [int]$CoreFreq = -1, [int]$SetCpuBoostMax = -1, [int]$CpuVidScale = 1, [int[]]$SetTempLimits, [switch]$CpuOcReset, [int[]]$BoostWindow, [int]$BapmGfxPct = 0,
-      [switch]$Rtc, [switch]$CorePstates, [ValidateRange(-1,3)][int]$Beep = -1)
+      [switch]$Rtc, [switch]$CorePstates, [ValidateRange(-1,3)][int]$Beep = -1,
+      [switch]$UsbcStatus, [switch]$UsbcReconnect, [switch]$UsbcApply, [string]$UsbcDevices = '')
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @"
 using System; using System.Runtime.InteropServices;
@@ -50,6 +51,8 @@ public static class Ps5Pwr {
   public const uint RTC_READ = 0x8002644c;    // v1.36: CTL_CODE(0x8002, 0x913, METHOD_BUFFERED, FILE_READ_ACCESS)
   public const uint CORE_PSTATE = 0x80026450; // v1.36: CTL_CODE(0x8002, 0x914, METHOD_BUFFERED, FILE_READ_ACCESS)
   public const uint BUZZER = 0x8002a454;      // v1.36: CTL_CODE(0x8002, 0x915, METHOD_BUFFERED, FILE_WRITE_ACCESS)
+  public const uint USBC_STATUS = 0x80026458; // v1.36.25: CTL_CODE(0x8002, 0x916, METHOD_BUFFERED, FILE_READ_ACCESS)
+  public const uint USBC_CTRL = 0x8002a45c;   // v1.36.25: CTL_CODE(0x8002, 0x917, METHOD_BUFFERED, FILE_WRITE_ACCESS)
   public static byte[] Call(uint code, byte[] input, int outLen) {
     IntPtr h = CreateFileW("\\\\.\\Ps5Pwr", 0xC0000000, 0, IntPtr.Zero, 3, 0, IntPtr.Zero);
     if (h == new IntPtr(-1)) throw new Exception("open failed " + Marshal.GetLastWin32Error());
@@ -98,7 +101,8 @@ function Get-Ps5PwrVersion {   # v1.12.1
               boost = [bool]($c -band 0x08); bapm = [bool]($c -band 0x40); hold_and_above_stock = [bool]($c -band 0x80)
               cpu_core_pstates = [bool]($c -band 0x1000000); hw_rtc = [bool]($c -band 0x2000000)
               verde_hdr_strip = [bool]($c -band 0x4000000); buzzer = [bool]($c -band 0x8000000)
-              verde_hotplug_guard = [bool]($c -band 0x10000000) }
+              verde_hotplug_guard = [bool]($c -band 0x10000000)
+              usbc_dp = [bool]($c -band 0x40000000) }
 }
 if ($Version) { Get-Ps5PwrVersion | ConvertTo-Json; return }
 if ($Rtc) {   # v1.36: read-only PS5 hardware RTC (Salina BAR4+0x8000 + Ps5RtcCorrection)
@@ -123,6 +127,51 @@ if ($Beep -ge 0) {   # v1.36 (ps5-linux buzzer.c): 0 silent, 1 short, 2 error, 3
   if (-not $v.buzzer) { throw "loaded ps5pwr $($v.loaded) has no buzzer IOCTL (needs 1.36.0+)" }
   $o = [Ps5Pwr]::Call([Ps5Pwr]::BUZZER, [BitConverter]::GetBytes([uint32]$Beep), 4)
   [ordered]@{ level = $Beep; status = [BitConverter]::ToInt32($o, 0); at = (Get-Date).ToString('o') } | ConvertTo-Json; return
+}
+function ConvertFrom-Ps5UsbcStatus([byte[]]$o, [int]$off = 0) {
+  $vids = for ($i = 0; $i -lt 8; $i++) {
+    $v = [BitConverter]::ToUInt16($o, $off + 40 + 2 * $i)
+    if ($v -ne 0) { ('0x{0:x4}' -f $v) }
+  }
+  $stBytes = ($o[($off + 28)..($off + 36)] | ForEach-Object { '{0:x2}' -f $_ }) -join ' '
+  [ordered]@{
+    version = [BitConverter]::ToUInt32($o, $off + 4)
+    enabled = ($o[$off + 8] -ne 0)
+    policy_ok = ($o[$off + 9] -ne 0)
+    table_count = [int]$o[$off + 10]
+    pdcon_mode = [int]$o[$off + 11]
+    saved_mode = [int]$o[$off + 12]
+    state_valid = ($o[$off + 13] -ne 0)
+    seq = [BitConverter]::ToUInt32($o, $off + 16)
+    notify_count = [BitConverter]::ToUInt32($o, $off + 20)
+    last_error = [BitConverter]::ToInt32($o, $off + 24)
+    state_hex = $stBytes
+    active_vids = @($vids)
+    at = (Get-Date).ToString('o')
+  }
+}
+if ($UsbcDevices -ne '') {
+  $k = 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters'
+  if (-not (Test-Path $k)) { New-Item -Path $k -Force | Out-Null }
+  New-ItemProperty -Path $k -Name UsbcDpDevices -PropertyType String -Value $UsbcDevices -Force | Out-Null
+}
+if ($UsbcApply -or $UsbcReconnect) {
+  $op = if ($UsbcApply) { [uint32]1 } else { [uint32]2 }
+  $in = [byte[]]::new(8)
+  [BitConverter]::GetBytes([uint32]8).CopyTo($in, 0)
+  [BitConverter]::GetBytes($op).CopyTo($in, 4)
+  $o = [Ps5Pwr]::Call([Ps5Pwr]::USBC_CTRL, $in, 68)
+  [ordered]@{
+    op = [BitConverter]::ToUInt32($o, 4)
+    result = [BitConverter]::ToInt32($o, 8)
+    status = (ConvertFrom-Ps5UsbcStatus $o 12)
+  } | ConvertTo-Json -Depth 4
+  return
+}
+if ($UsbcStatus) {
+  $o = [Ps5Pwr]::Call([Ps5Pwr]::USBC_STATUS, $null, 56)
+  ConvertFrom-Ps5UsbcStatus $o 0 | ConvertTo-Json -Depth 3
+  return
 }
 # v1.13: struct ps5_hp_pick = seq, mode_id, offered_mask, edid_ok, refresh_hz (5x u32), ps5_timing (clock_khz u32, 8x u16,
 # hpos/vpos u8 + 2 pad = 24 bytes), edid_bytes u32, edid[512] -> 560 bytes (C_ASSERT in ps5pwr.c)

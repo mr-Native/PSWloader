@@ -10,7 +10,7 @@
 # ("PSWloader Check", "PSWloader Support Zip", "PSWloader Boot Manager", "PSWloader Fix", set up by PSWSetup component Dashboard).
 # Open source, part of PSWloader (https://github.com/mr-Native/PSWloader). -Preview <png> [-Page ...] renders a page with sample
 # graphs; -SelfTest <png> opens the real window, lets it read live values for 8 s, saves a picture of it and closes (test).
-param([string]$Preview = '', [ValidateSet('Overview', 'Power', 'Graphics', 'Controller', 'Health', 'Tools', 'Help', 'Updates', 'Support', 'WhatsNew', 'Vram')][string]$Page = 'Overview', [string]$SelfTest = '', [switch]$Autostart, [string]$ReportJson = '', [string]$Lang = '', [int]$PreviewSpanSec = 0, [int]$PreviewSamples = 60, [switch]$PreviewScan, [switch]$PreviewTweaksOpen, [switch]$PreviewCksPending, [switch]$PreviewMultiDisk, [switch]$ClassicDesign)   # -Preview <png> -ReportJson <fix-result.json>: the troubleshooting report
+param([string]$Preview = '', [ValidateSet('Overview', 'Power', 'Graphics', 'Controller', 'Health', 'Tools', 'Help', 'Updates', 'Support', 'WhatsNew', 'Vram')][string]$Page = 'Overview', [string]$SelfTest = '', [switch]$Autostart, [string]$ReportJson = '', [string]$Lang = '', [int]$PreviewSpanSec = 0, [int]$PreviewSamples = 60, [switch]$PreviewScan, [switch]$PreviewTweaksOpen, [switch]$PreviewCksPending, [switch]$PreviewMultiDisk, [switch]$PreviewMultiDisplay, [switch]$PreviewElfModal, [switch]$ClassicDesign)   # -Preview <png> -ReportJson <fix-result.json>: the troubleshooting report
 $ErrorActionPreference = 'SilentlyContinue'
 $script:SelfPath = if ($PSCommandPath) { $PSCommandPath } else { "$env:ProgramFiles\PSWloader\PSWDashboard.ps1" }
 [Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::GetCultureInfo('en-GB')   # v1.6: 1.2 Gbps and 56.9 degrees - not a localized decimal comma
@@ -57,6 +57,150 @@ $script:ClassicDesign = if ($PSBoundParameters.ContainsKey('ClassicDesign')) { [
 }
 $Blue = if ($script:ClassicDesign) { '#3A86E0' } else { '#3B86E0' }
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+# Multi-display enumeration via QueryDisplayConfig (with safe empty return in Session 0 / error).
+if (-not ('PswDisplayEnum' -as [type])) {
+  try {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+
+public class PswDisplayItem {
+  public int Index { get; set; }
+  public string Name { get; set; }
+  public int Width { get; set; }
+  public int Height { get; set; }
+  public int RefreshHz { get; set; }
+  public string Connector { get; set; }
+  public bool Primary { get; set; }
+  public string DeviceName { get; set; }
+}
+
+public static class PswDisplayEnum {
+  const uint QDC_ONLY_ACTIVE_PATHS = 2;
+  const int ENUM_CURRENT_SETTINGS = -1;
+  const int DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME = 1;
+  const int DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME = 2;
+
+  [StructLayout(LayoutKind.Sequential)] struct LUID { public uint LowPart; public int HighPart; }
+  [StructLayout(LayoutKind.Sequential)] struct RATIONAL { public uint Numerator; public uint Denominator; }
+  [StructLayout(LayoutKind.Sequential)] struct PATH_SOURCE_INFO { public LUID adapterId; public uint id; public uint modeInfoIdx; public uint statusFlags; }
+  [StructLayout(LayoutKind.Sequential)] struct PATH_TARGET_INFO {
+    public LUID adapterId; public uint id; public uint modeInfoIdx;
+    public uint outputTechnology; public uint rotation; public uint scaling;
+    public RATIONAL refreshRate; public uint scanLineOrdering; public int targetAvailable; public uint statusFlags;
+  }
+  [StructLayout(LayoutKind.Sequential)] struct PATH_INFO { public PATH_SOURCE_INFO sourceInfo; public PATH_TARGET_INFO targetInfo; public uint flags; }
+  [StructLayout(LayoutKind.Sequential)] struct MODE_INFO {
+    public uint infoType; public uint id; public LUID adapterId;
+    [MarshalAs(UnmanagedType.ByValArray, SizeConst = 48)] public byte[] data;
+  }
+  [StructLayout(LayoutKind.Sequential)] struct DEV_INFO_HEADER { public int type; public uint size; public LUID adapterId; public uint id; }
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct SOURCE_DEVICE_NAME {
+    public DEV_INFO_HEADER header;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string viewGdiDeviceName;
+  }
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct TARGET_DEVICE_NAME {
+    public DEV_INFO_HEADER header;
+    public uint flags; public uint outputTechnology; public ushort edidMfg; public ushort edidProd; public uint connectorInstance;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string monitorFriendlyDeviceName;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string monitorDevicePath;
+  }
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct DEVMODEW {
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+    public ushort dmSpecVersion, dmDriverVersion, dmSize, dmDriverExtra;
+    public uint dmFields;
+    public int dmPositionX, dmPositionY;
+    public uint dmDisplayOrientation, dmDisplayFixedOutput;
+    public short dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+    public ushort dmLogPixels;
+    public uint dmBitsPerPel, dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency;
+    public uint dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2, dmPanningWidth, dmPanningHeight;
+  }
+
+  [DllImport("user32.dll")] static extern int GetDisplayConfigBufferSizes(uint flags, out uint numPaths, out uint numModes);
+  [DllImport("user32.dll")] static extern int QueryDisplayConfig(uint flags, ref uint numPaths, [Out] PATH_INFO[] paths, ref uint numModes, [Out] MODE_INFO[] modes, IntPtr topologyId);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int DisplayConfigGetDeviceInfo(ref SOURCE_DEVICE_NAME requestPacket);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int DisplayConfigGetDeviceInfo(ref TARGET_DEVICE_NAME requestPacket);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplaySettingsEx(string deviceName, int modeNum, ref DEVMODEW devMode, uint flags);
+
+  static string ConnectorName(uint tech) {
+    switch (tech) {
+      case 5: case 15: return "HDMI";
+      case 10: case 11: return "DisplayPort";
+      case 4: return "DVI";
+      case 0: return "VGA";
+      default: return tech == 0x80000000u ? "Internal" : "Display";
+    }
+  }
+
+  public static PswDisplayItem[] GetActiveDisplays() {
+    var list = new List<PswDisplayItem>();
+    try {
+      uint np = 0, nm = 0;
+      if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out np, out nm) != 0 || np == 0) return list.ToArray();
+      var paths = new PATH_INFO[np];
+      var modes = new MODE_INFO[nm];
+      if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref np, paths, ref nm, modes, IntPtr.Zero) != 0) return list.ToArray();
+      var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+      for (int i = 0; i < np; i++) {
+        var p = paths[i];
+        var sn = new SOURCE_DEVICE_NAME();
+        sn.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        sn.header.size = (uint)Marshal.SizeOf(typeof(SOURCE_DEVICE_NAME));
+        sn.header.adapterId = p.sourceInfo.adapterId;
+        sn.header.id = p.sourceInfo.id;
+        string gdi = "";
+        if (DisplayConfigGetDeviceInfo(ref sn) == 0 && !string.IsNullOrEmpty(sn.viewGdiDeviceName)) gdi = sn.viewGdiDeviceName;
+
+        var tn = new TARGET_DEVICE_NAME();
+        tn.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+        tn.header.size = (uint)Marshal.SizeOf(typeof(TARGET_DEVICE_NAME));
+        tn.header.adapterId = p.targetInfo.adapterId;
+        tn.header.id = p.targetInfo.id;
+        string monName = "";
+        uint tech = p.targetInfo.outputTechnology;
+        if (DisplayConfigGetDeviceInfo(ref tn) == 0) {
+          monName = (tn.monitorFriendlyDeviceName ?? "").Trim();
+          if (tn.outputTechnology != 0) tech = tn.outputTechnology;
+        }
+
+        int w = 0, h = 0, hz = 0; bool primary = false;
+        if (!string.IsNullOrEmpty(gdi)) {
+          var dm = new DEVMODEW();
+          dm.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODEW));
+          if (EnumDisplaySettingsEx(gdi, ENUM_CURRENT_SETTINGS, ref dm, 0)) {
+            w = (int)dm.dmPelsWidth; h = (int)dm.dmPelsHeight; hz = (int)dm.dmDisplayFrequency;
+            primary = (dm.dmPositionX == 0 && dm.dmPositionY == 0);
+          }
+        }
+        if (hz <= 0 && p.targetInfo.refreshRate.Denominator > 0) {
+          hz = (int)Math.Round((double)p.targetInfo.refreshRate.Numerator / p.targetInfo.refreshRate.Denominator);
+        }
+        string key = gdi + "|" + monName + "|" + p.targetInfo.id;
+        if (!seen.Add(key)) continue;
+        list.Add(new PswDisplayItem {
+          Index = list.Count,
+          Name = string.IsNullOrEmpty(monName) ? gdi : monName,
+          Width = w, Height = h, RefreshHz = hz,
+          Connector = ConnectorName(tech),
+          Primary = primary,
+          DeviceName = gdi
+        });
+      }
+      list.Sort((a, b) => {
+        int cp = b.Primary.CompareTo(a.Primary);
+        return cp != 0 ? cp : a.Index.CompareTo(b.Index);
+      });
+      for (int i = 0; i < list.Count; i++) list[i].Index = i;
+    } catch { }
+    return list.ToArray();
+  }
+}
+'@
+  } catch { }
+}
 
 # >>> psw-ui v1.4 (PSWloader v1.4) - cohesive modern PSWloader dialog & window chrome (with live Classic-Design support inside PSWDashboard).
 # Source: installer/engine/psw-ui.ps1, copied between these markers into the scripts that show windows
@@ -113,6 +257,150 @@ function Set-PswDarkTitle($Window) {
 }
 function New-PswUiRoot([string]$Head, [string]$Text, [string[]]$Buttons, [string]$Middle = '') {
   Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+# Multi-display enumeration via QueryDisplayConfig (with safe empty return in Session 0 / error).
+if (-not ('PswDisplayEnum' -as [type])) {
+  try {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+
+public class PswDisplayItem {
+  public int Index { get; set; }
+  public string Name { get; set; }
+  public int Width { get; set; }
+  public int Height { get; set; }
+  public int RefreshHz { get; set; }
+  public string Connector { get; set; }
+  public bool Primary { get; set; }
+  public string DeviceName { get; set; }
+}
+
+public static class PswDisplayEnum {
+  const uint QDC_ONLY_ACTIVE_PATHS = 2;
+  const int ENUM_CURRENT_SETTINGS = -1;
+  const int DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME = 1;
+  const int DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME = 2;
+
+  [StructLayout(LayoutKind.Sequential)] struct LUID { public uint LowPart; public int HighPart; }
+  [StructLayout(LayoutKind.Sequential)] struct RATIONAL { public uint Numerator; public uint Denominator; }
+  [StructLayout(LayoutKind.Sequential)] struct PATH_SOURCE_INFO { public LUID adapterId; public uint id; public uint modeInfoIdx; public uint statusFlags; }
+  [StructLayout(LayoutKind.Sequential)] struct PATH_TARGET_INFO {
+    public LUID adapterId; public uint id; public uint modeInfoIdx;
+    public uint outputTechnology; public uint rotation; public uint scaling;
+    public RATIONAL refreshRate; public uint scanLineOrdering; public int targetAvailable; public uint statusFlags;
+  }
+  [StructLayout(LayoutKind.Sequential)] struct PATH_INFO { public PATH_SOURCE_INFO sourceInfo; public PATH_TARGET_INFO targetInfo; public uint flags; }
+  [StructLayout(LayoutKind.Sequential)] struct MODE_INFO {
+    public uint infoType; public uint id; public LUID adapterId;
+    [MarshalAs(UnmanagedType.ByValArray, SizeConst = 48)] public byte[] data;
+  }
+  [StructLayout(LayoutKind.Sequential)] struct DEV_INFO_HEADER { public int type; public uint size; public LUID adapterId; public uint id; }
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct SOURCE_DEVICE_NAME {
+    public DEV_INFO_HEADER header;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string viewGdiDeviceName;
+  }
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct TARGET_DEVICE_NAME {
+    public DEV_INFO_HEADER header;
+    public uint flags; public uint outputTechnology; public ushort edidMfg; public ushort edidProd; public uint connectorInstance;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string monitorFriendlyDeviceName;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string monitorDevicePath;
+  }
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct DEVMODEW {
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+    public ushort dmSpecVersion, dmDriverVersion, dmSize, dmDriverExtra;
+    public uint dmFields;
+    public int dmPositionX, dmPositionY;
+    public uint dmDisplayOrientation, dmDisplayFixedOutput;
+    public short dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+    public ushort dmLogPixels;
+    public uint dmBitsPerPel, dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency;
+    public uint dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2, dmPanningWidth, dmPanningHeight;
+  }
+
+  [DllImport("user32.dll")] static extern int GetDisplayConfigBufferSizes(uint flags, out uint numPaths, out uint numModes);
+  [DllImport("user32.dll")] static extern int QueryDisplayConfig(uint flags, ref uint numPaths, [Out] PATH_INFO[] paths, ref uint numModes, [Out] MODE_INFO[] modes, IntPtr topologyId);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int DisplayConfigGetDeviceInfo(ref SOURCE_DEVICE_NAME requestPacket);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int DisplayConfigGetDeviceInfo(ref TARGET_DEVICE_NAME requestPacket);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplaySettingsEx(string deviceName, int modeNum, ref DEVMODEW devMode, uint flags);
+
+  static string ConnectorName(uint tech) {
+    switch (tech) {
+      case 5: case 15: return "HDMI";
+      case 10: case 11: return "DisplayPort";
+      case 4: return "DVI";
+      case 0: return "VGA";
+      default: return tech == 0x80000000u ? "Internal" : "Display";
+    }
+  }
+
+  public static PswDisplayItem[] GetActiveDisplays() {
+    var list = new List<PswDisplayItem>();
+    try {
+      uint np = 0, nm = 0;
+      if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out np, out nm) != 0 || np == 0) return list.ToArray();
+      var paths = new PATH_INFO[np];
+      var modes = new MODE_INFO[nm];
+      if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref np, paths, ref nm, modes, IntPtr.Zero) != 0) return list.ToArray();
+      var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+      for (int i = 0; i < np; i++) {
+        var p = paths[i];
+        var sn = new SOURCE_DEVICE_NAME();
+        sn.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        sn.header.size = (uint)Marshal.SizeOf(typeof(SOURCE_DEVICE_NAME));
+        sn.header.adapterId = p.sourceInfo.adapterId;
+        sn.header.id = p.sourceInfo.id;
+        string gdi = "";
+        if (DisplayConfigGetDeviceInfo(ref sn) == 0 && !string.IsNullOrEmpty(sn.viewGdiDeviceName)) gdi = sn.viewGdiDeviceName;
+
+        var tn = new TARGET_DEVICE_NAME();
+        tn.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+        tn.header.size = (uint)Marshal.SizeOf(typeof(TARGET_DEVICE_NAME));
+        tn.header.adapterId = p.targetInfo.adapterId;
+        tn.header.id = p.targetInfo.id;
+        string monName = "";
+        uint tech = p.targetInfo.outputTechnology;
+        if (DisplayConfigGetDeviceInfo(ref tn) == 0) {
+          monName = (tn.monitorFriendlyDeviceName ?? "").Trim();
+          if (tn.outputTechnology != 0) tech = tn.outputTechnology;
+        }
+
+        int w = 0, h = 0, hz = 0; bool primary = false;
+        if (!string.IsNullOrEmpty(gdi)) {
+          var dm = new DEVMODEW();
+          dm.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODEW));
+          if (EnumDisplaySettingsEx(gdi, ENUM_CURRENT_SETTINGS, ref dm, 0)) {
+            w = (int)dm.dmPelsWidth; h = (int)dm.dmPelsHeight; hz = (int)dm.dmDisplayFrequency;
+            primary = (dm.dmPositionX == 0 && dm.dmPositionY == 0);
+          }
+        }
+        if (hz <= 0 && p.targetInfo.refreshRate.Denominator > 0) {
+          hz = (int)Math.Round((double)p.targetInfo.refreshRate.Numerator / p.targetInfo.refreshRate.Denominator);
+        }
+        string key = gdi + "|" + monName + "|" + p.targetInfo.id;
+        if (!seen.Add(key)) continue;
+        list.Add(new PswDisplayItem {
+          Index = list.Count,
+          Name = string.IsNullOrEmpty(monName) ? gdi : monName,
+          Width = w, Height = h, RefreshHz = hz,
+          Connector = ConnectorName(tech),
+          Primary = primary,
+          DeviceName = gdi
+        });
+      }
+      list.Sort((a, b) => {
+        int cp = b.Primary.CompareTo(a.Primary);
+        return cp != 0 ? cp : a.Index.CompareTo(b.Index);
+      });
+      for (int i = 0; i < list.Count; i++) list[i].Index = i;
+    } catch { }
+    return list.ToArray();
+  }
+}
+'@
+  } catch { }
+}
   $e = { param($t) [Security.SecurityElement]::Escape($t) -replace "`n", '&#x0a;' }
   $isClassic = [bool](Get-Variable ClassicDesign -Scope Script -ValueOnly -ErrorAction SilentlyContinue)
   $uVar = Get-Variable u -Scope Script -ValueOnly -ErrorAction SilentlyContinue
@@ -1028,6 +1316,7 @@ $xaml = @"
       <DockPanel>
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
           <Button x:Name="HealthLastReport" Style="{DynamicResource Btn}" Visibility="Collapsed" Margin="0,0,10,0" Content="Last report"/>
+          <Button x:Name="ClearNotesBtn" Style="{DynamicResource Btn}" Visibility="Collapsed" Margin="0,0,10,0" Content="Clear notes" ToolTip="Archive/clear this historical note (new occurrences will still be reported)"/>
           <Button x:Name="FixNow" Style="{DynamicResource Btn}" IsEnabled="False" Margin="0,0,10,0" Content="Troubleshoot"/>
           <Button x:Name="CheckNow" Style="{DynamicResource Primary}" Content="Check now"/>
         </StackPanel>
@@ -1504,6 +1793,23 @@ $xaml = @"
                 <TextBlock DockPanel.Dock="Left" Width="148" Text="Cursor sensitivity" FontSize="12.5" Foreground="#9A9A9A" VerticalAlignment="Center"/>
                 <Slider x:Name="CtrlSensSlider" Style="{DynamicResource PswSlider}" Minimum="20" Maximum="200" Value="100" SmallChange="5" LargeChange="20" VerticalAlignment="Center" Margin="8,0,10,0"/>
               </DockPanel>
+              <DockPanel Margin="0,0,0,10">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
+                  <TextBlock x:Name="CtrlMuteState" Text="On" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="12" Foreground="#4EC97A" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                  <CheckBox x:Name="CtrlMuteToggle" Style="{DynamicResource Switch}" IsChecked="True" VerticalAlignment="Center"/>
+                </StackPanel>
+                <StackPanel VerticalAlignment="Center">
+                  <TextBlock Text="Mute button mutes Windows audio" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="12.5" Foreground="#F3F3F3"/>
+                  <TextBlock Text="Maps the DualSense mute button to Windows system audio mute (USB &amp; Bluetooth Enhanced mode)." FontSize="11.5" Foreground="#8E8E8E" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                </StackPanel>
+              </DockPanel>
+              <DockPanel Margin="0,0,0,12">
+                <Button x:Name="CtrlWhitelistBtn" DockPanel.Dock="Right" Style="{DynamicResource Btn}" Content="Open config" Height="28" Padding="12,0" FontSize="11.5" VerticalAlignment="Center" Margin="14,0,0,0"/>
+                <StackPanel VerticalAlignment="Center">
+                  <TextBlock Text="Desktop apps whitelist" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="12.5" Foreground="#F3F3F3"/>
+                  <TextBlock Text="Keep controller desktop mode active in fullscreen apps (browsers, media/photo viewers). One .exe per line." FontSize="11.5" Foreground="#8E8E8E" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                </StackPanel>
+              </DockPanel>
               <Border Background="{DynamicResource InsetBg}" BorderBrush="{DynamicResource InsetEdge}" BorderThickness="1" CornerRadius="7" Padding="12,8">
                 <UniformGrid Columns="2">
                   <StackPanel Margin="0,0,12,0">
@@ -1769,11 +2075,11 @@ $root = [Windows.Markup.XamlReader]::Parse($xaml)
 $u = @{}; foreach ($n in 'RootGrid','SideCol','SideBorder','SideDock','SideBrandStack','SideLogoMark','SideLogoPath','SideLogoAccent','SideVerPill','SideVerPillTxt','SideFooterCard','SideBtnGrid','SideSupportLbl','SideStatusStack','NavGrpSys','NavGrpHw','NavGrpPref','ContentShell','PagesHost','OverviewStatusPill','OverviewTelBar','OverviewTelCap','ToolsAppCap','ToolsDiagCap','ToolClassicDesign','LoadCard',
                       'ModalOverlay','ModalHost','LedMixIcon','LedMixRing','LedPurple','LedName','LedMix','LedMixPop','LedSphere','LedKnob','LedMixB','LedMixW','LedMixA','LedIce','LedPct','LedSlider','LedBlue','LedWhite','LedAmber','LoadOverlay','LoadBar','LoadPct','LoadStep','SideSupport','SideDiscord','PageSupport','SupportQr','SupportOpen','SupportDiscord','SideDot','SideState','SideVersion','NavOverview','NavPower','NavGraphics','NavController','NavHealth','NavTools','NavHelp','NavUpdates','PageOverview','PagePower','PageGraphics','PageController','PageHealth','PageTools','PageHelp','PageUpdates',
                       'OneTimeRowWrap','DiagSendNowBtn','OneTimeSendBtn','OneTimeProgPanel','OneTimeProgTrack','OneTimeProgBar','OneTimeProgPct','OneTimeProgText','OneTimeBanner','OneTimeBannerDot','OneTimeBannerHead','OneTimeBannerText','ManualSupportBox','ManualZipBtn','DiagIdBoxWrap','DiagNotSentHint','SupportGitHubBtn','SupportDiscordBtn',
-                      'CtrlScroll','CtrlDisconnectBtn','CtrlStatusDot','CtrlStatusText','CtrlFactDot','CtrlFactState','CtrlFactConn','CtrlFactBat','CtrlFactBolt','CtrlFactChg','CtrlBatFillCol','CtrlBatRestCol','CtrlBatBar','CtrlModeDefault','CtrlModeStatic','CtrlModeFlow','CtrlModeHint','CtrlWheel','CtrlWheelCanvas','CtrlWheelKnob','CtrlPreviewDot','CtrlHexText','CtrlSwIce','CtrlSwBlue','CtrlSwCyan','CtrlSwGreen','CtrlSwGold','CtrlSwRed','CtrlSwPurple','CtrlSwWhite','CtrlBrightPct','CtrlBrightSlider','CtrlSpeedRow','CtrlSpeedPct','CtrlSpeedSlider','CtrlSpeedHint','CtrlGameLedState','CtrlGameLedToggle','CtrlBtEnhancedState','CtrlBtEnhancedToggle','CtrlBtEnhancedHint','CtrlDesktopState','CtrlDesktopToggle','CtrlSensPct','CtrlSensSlider',
+                      'CtrlScroll','CtrlDisconnectBtn','CtrlStatusDot','CtrlStatusText','CtrlFactDot','CtrlFactState','CtrlFactConn','CtrlFactBat','CtrlFactBolt','CtrlFactChg','CtrlBatFillCol','CtrlBatRestCol','CtrlBatBar','CtrlModeDefault','CtrlModeStatic','CtrlModeFlow','CtrlModeHint','CtrlWheel','CtrlWheelCanvas','CtrlWheelKnob','CtrlPreviewDot','CtrlHexText','CtrlSwIce','CtrlSwBlue','CtrlSwCyan','CtrlSwGreen','CtrlSwGold','CtrlSwRed','CtrlSwPurple','CtrlSwWhite','CtrlBrightPct','CtrlBrightSlider','CtrlSpeedRow','CtrlSpeedPct','CtrlSpeedSlider','CtrlSpeedHint','CtrlGameLedState','CtrlGameLedToggle','CtrlBtEnhancedState','CtrlBtEnhancedToggle','CtrlBtEnhancedHint','CtrlDesktopState','CtrlDesktopToggle','CtrlMuteState','CtrlMuteToggle','CtrlWhitelistBtn','CtrlSensPct','CtrlSensSlider',
                       'GfxScroll','GfxGpuTitle','GfxProBadge','GfxProDot','GfxProBadgeText','GfxProSub','GfxSumLine','GfxFsrDesc','GfxAdvToggle','GfxAdvArrow','GfxAdvBody','GfxViolaDiag','GfxHangLine','GfxFeatLine','PswOverlayToggle','PswOverlayStatus','GfxFps','GfxVsync','GfxAf','GfxLatency','GfxVkRoute','GfxFsr4','GfxApply','GfxReset','GfxGameStatus','GfxTdr','GfxHwPtr','GfxDwmDxvk','GfxComputeRow','GfxCompute','GfxGdiRow','GfxGdi','GfxDrvApply','GfxDrvRestart','GfxDrvStatus','GfxCacheD3d12Text','GfxCacheD3d12Clear','GfxCacheD3d11Text','GfxCacheD3d11Clear','GfxCacheMesaText','GfxCacheMesaClear','GfxCacheRefresh','GfxCacheClearAll','GfxCacheStatus',
                       'Facts','StatusBanner','StatusDot','StatusHead','StatusText','OverviewScanBtn','OverviewScanProg','OverviewScanDots','OverviewScanCount','GlobalSpanBar','GlobalSpanStack','Tiles','Specs','Disks','DiskScroll','DiskLive',
                       'FanLiveReadout','FanHint','FanProfileBar','FanProfList','FanProfAdd','FanProfRename','FanProfDelete','FanFooter','PwrEff','PwrEffDesc','PwrOc','PwrOcDesc','CuLine','CuRow','CuUnlock','CuNote','ProGpuLine','ProGpuRow','ProGpuDot','ProGpuText','PageCu','CuHead','CuIntro','CuRisk','CuFoot','CuRestart','CuCancel','VramActive','VramVal','VramSplit','VramMinus','VramPlus','VramSlider','VramDot','VramZoneText','VramFoot','VramApply','VramRestart','FanDefault','FanCustom','FanCanvas','FanApply','FanReset','PwrStatus',
-                      'FixNow','CheckNow','HealthLastReport','HealthFacts','HealthSub','HealthList','ToolsScroll','ToolsHelp','ToolsTweaksToggle','ToolsTweaksArrow','ToolsTweaksBody','ToolsTweaks','ToolsTweaksStatus',
+                      'FixNow','CheckNow','HealthLastReport','ClearNotesBtn','HealthFacts','HealthSub','HealthList','ToolsScroll','ToolsHelp','ToolsTweaksToggle','ToolsTweaksArrow','ToolsTweaksBody','ToolsTweaks','ToolsTweaksStatus',
                       'SideDiagBox','SideDiagId','ToolShareDiag','ToolDiagIdText','ToolCopyDiagId','ToolDiagStatus',
                       'UpdInstalled','UpdFirmware','UpdLatest','UpdLatestDate','UpdLatestCap','UpdState','UpdCheck','UpdInstall','UpdBeta','UpdAuto','ToolAutostart',
                       'UpdProg','UpdTrack','UpdBar','UpdPct','UpdProgText','UpdAsk','UpdAskHead','UpdAskText','UpdElfWarn','UpdElfWarnHead','UpdElfWarnText','UpdElfOpen','UpdResult','UpdResultHead','UpdResultText','UpdNews','PageWhatsNew','NewsVer','NewsCards',
@@ -1975,9 +2281,26 @@ if (-not $i.Vram) {
     $q = (Get-ItemProperty $k.PSPath -Name 'HardwareInformation.qwMemorySize' -ErrorAction SilentlyContinue).'HardwareInformation.qwMemorySize'; if ($q) { $i.Vram = [uint64]$q; break } }
 }
 Step 5 'Reading the display'
-$i.Display = if ($vc.CurrentHorizontalResolution) { "$($vc.CurrentHorizontalResolution) x $($vc.CurrentVerticalResolution), $($vc.CurrentRefreshRate) Hz" } else { 'no display' }
-$mon = Get-CimInstance -Namespace root\wmi WmiMonitorID -ErrorAction SilentlyContinue | Select-Object -First 1
-$i.Monitor = if ($mon -and $mon.UserFriendlyName) { -join ($mon.UserFriendlyName | Where-Object { $_ } | ForEach-Object { [char]$_ }) } else { '' }
+$i.Displays = @()
+try {
+  if ('PswDisplayEnum' -as [type]) {
+    $qdc = @([PswDisplayEnum]::GetActiveDisplays())
+    if ($qdc.Count -gt 0) { $i.Displays = $qdc }
+  }
+} catch { }
+if (@($i.Displays).Count -gt 0) {
+  $p0 = $i.Displays[0]
+  $i.Display = if ($p0.Width -gt 0) { "$($p0.Width) x $($p0.Height), $($p0.RefreshHz) Hz" } else { 'no display' }
+  $i.Monitor = [string]$p0.Name
+} else {
+  $i.Display = if ($vc.CurrentHorizontalResolution) { "$($vc.CurrentHorizontalResolution) x $($vc.CurrentVerticalResolution), $($vc.CurrentRefreshRate) Hz" } else { 'no display' }
+  $mon = Get-CimInstance -Namespace root\wmi WmiMonitorID -ErrorAction SilentlyContinue | Select-Object -First 1
+  $i.Monitor = if ($mon -and $mon.UserFriendlyName) { -join ($mon.UserFriendlyName | Where-Object { $_ } | ForEach-Object { [char]$_ }) } else { '' }
+  $i.Displays = @([pscustomobject]@{
+    Index = 0; Name = $i.Monitor; Width = [int]$vc.CurrentHorizontalResolution; Height = [int]$vc.CurrentVerticalResolution
+    RefreshHz = [int]$vc.CurrentRefreshRate; Connector = 'HDMI'; Primary = $true; DeviceName = ''
+  })
+}
 $csInfo = Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue
 $i.RamTotal = [double]$csInfo.TotalPhysicalMemory
 $i.OemStrings = @($csInfo.OEMStringArray)
@@ -2014,8 +2337,21 @@ if ($vc) {
   try { if ('PswDxgi' -as [type]) { $dv = [PswDxgi]::GetDedicatedVram(); if ($dv -gt 0) { $d.Vram = [uint64]$dv } } } catch { }
   $d.Display = if ($vc.CurrentHorizontalResolution) { "$($vc.CurrentHorizontalResolution) x $($vc.CurrentVerticalResolution), $($vc.CurrentRefreshRate) Hz" } else { 'no display' }
 }
-$mon = Get-CimInstance -Namespace root\wmi WmiMonitorID -ErrorAction SilentlyContinue | Select-Object -First 1
-$d.Monitor = if ($mon -and $mon.UserFriendlyName) { -join ($mon.UserFriendlyName | Where-Object { $_ } | ForEach-Object { [char]$_ }) } else { '' }
+$d.Displays = @()
+try {
+  if ('PswDisplayEnum' -as [type]) {
+    $qdc = @([PswDisplayEnum]::GetActiveDisplays())
+    if ($qdc.Count -gt 0) { $d.Displays = $qdc }
+  }
+} catch { }
+if (@($d.Displays).Count -gt 0) {
+  $p0 = $d.Displays[0]
+  $d.Display = if ($p0.Width -gt 0) { "$($p0.Width) x $($p0.Height), $($p0.RefreshHz) Hz" } else { 'no display' }
+  $d.Monitor = [string]$p0.Name
+} else {
+  $mon = Get-CimInstance -Namespace root\wmi WmiMonitorID -ErrorAction SilentlyContinue | Select-Object -First 1
+  $d.Monitor = if ($mon -and $mon.UserFriendlyName) { -join ($mon.UserFriendlyName | Where-Object { $_ } | ForEach-Object { [char]$_ }) } else { '' }
+}
 $na = @(Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.MediaConnectState -eq 1 -and -not $_.Virtual })
 $d.Net = if ($na.Count) { ($na | ForEach-Object { $sp = [double]$_.Speed; "$(switch ([int]$_.NdisPhysicalMedium) { 9 { 'Wi-Fi' } 14 { 'Ethernet' } 10 { 'Bluetooth' } default { $_.Name } }) $(if ($sp -ge 1e9) { '{0:0.#} Gbps' -f ($sp / 1e9) } else { '{0:0} Mbps' -f ($sp / 1e6) })" }) -join ', ' } else { 'not connected' }
 $ns = 'root/Microsoft/Windows/Storage'
@@ -2554,6 +2890,50 @@ function Fill-Disks($DiskList) {
   if ($hgt -gt 0) { $u.DiskScroll.MaxHeight = [Math]::Ceiling($hgt) + 1 }
   $u.Disks.Margin = $(if ($shown.Count -gt 3) { '0,0,10,0' } else { '0' })
 }
+$script:Displays = @()
+$script:DisplayIndex = 0
+$script:DispValTxt = $null
+$script:DispNav = $null
+$script:DispIdxTxt = $null
+$script:ElfModalDismissed = $false
+function Format-DisplayEntry($d) {
+  if (-not $d) { return (L 'no display') }
+  $res = if ($d.Width -gt 0 -and $d.Height -gt 0) { "$($d.Width) x $($d.Height), $($d.RefreshHz) Hz" } else { L 'no display' }
+  $nm = [string]$d.Name
+  $conn = [string]$d.Connector
+  if ($conn -eq 'DisplayPort') { $conn = 'USB-C DP' }
+  $tail = if ($nm -and $conn -and $conn -ne 'Display') { "$nm ($conn)" } elseif ($nm) { $nm } elseif ($conn -and $conn -ne 'Display') { $conn } else { '' }
+  return ((@($res, $tail) | Where-Object { $_ }) -join " $([char]0xB7) ")
+}
+function Update-DisplaySpecRow {
+  if (-not $script:DispValTxt) { return }
+  $arr = @($script:Displays)
+  if ($arr.Count -eq 0) {
+    $txt = if ($script:Info) { ((@($script:Info.Display, $script:Info.Monitor) | Where-Object { $_ }) -join ', ') } else { L 'no display' }
+    $script:DispValTxt.Text = $txt; $script:DispValTxt.ToolTip = $txt
+    if ($script:DispNav) { $script:DispNav.Visibility = 'Collapsed' }
+    return
+  }
+  if ($script:DisplayIndex -lt 0) { $script:DisplayIndex = $arr.Count - 1 }
+  if ($script:DisplayIndex -ge $arr.Count) { $script:DisplayIndex = 0 }
+  $cur = $arr[$script:DisplayIndex]
+  $txt = Format-DisplayEntry $cur
+  $script:DispValTxt.Text = $txt
+  $tipLines = @()
+  for ($di = 0; $di -lt $arr.Count; $di++) {
+    $mark = if ($arr[$di].Primary) { " [$(L 'Primary')]" } else { '' }
+    $tipLines += "$($di + 1)/$($arr.Count): $(Format-DisplayEntry $arr[$di])$mark"
+  }
+  $script:DispValTxt.ToolTip = ($tipLines -join "`n")
+  if ($script:DispNav) {
+    if ($arr.Count -gt 1) {
+      $script:DispNav.Visibility = 'Visible'
+      if ($script:DispIdxTxt) { $script:DispIdxTxt.Text = "$($script:DisplayIndex + 1)/$($arr.Count)" }
+    } else {
+      $script:DispNav.Visibility = 'Collapsed'
+    }
+  }
+}
 function Fill-Overview($i) {
   $script:IsPro = [bool]$i.IsPro
   $con = $i.Console
@@ -2580,7 +2960,44 @@ function Fill-Overview($i) {
   $gpuVerTxt = if ($i.UmdVersion) { "$($i.GpuDriver) $([char]0xB7) UMD $($i.UmdVersion)" } else { "$($i.GpuDriver)" }
   $script:GpuDrvSpec = Spec 'GPU driver' ((@($gpuVerTxt, $(if ($i.Vram) { "$(Size $i.Vram) VRAM" })) | Where-Object { $_ }) -join " $([char]0xB7) "); [void]$u.Specs.Children.Add($script:GpuDrvSpec)
   $script:MemSpec = $null
-  $script:DispSpec = Spec 'Display' ((@($i.Display, $i.Monitor) | Where-Object { $_ }) -join ', '); [void]$u.Specs.Children.Add($script:DispSpec)
+  # v1.4.2: Display spec row with compact < 1/2 > switcher when multiple displays are active (no overlap/clipping).
+  $script:Displays = if ($i.Displays -and @($i.Displays).Count -gt 0) { @($i.Displays) } else { @() }
+  if ($script:DisplayIndex -ge @($script:Displays).Count) { $script:DisplayIndex = 0 }
+  $dispBorder = New-Object System.Windows.Controls.Border
+  $dispBorder.Padding = '0,6'
+  $dispBorder.BorderBrush = (Br '#2A2A2A')
+  $dispBorder.BorderThickness = '0,0,0,1'
+  $dispGrid = New-Object System.Windows.Controls.Grid
+  $dc0 = New-Object System.Windows.Controls.ColumnDefinition; $dc0.Width = [System.Windows.GridLength]::new(108)
+  $dc1 = New-Object System.Windows.Controls.ColumnDefinition; $dc1.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+  $dc2 = New-Object System.Windows.Controls.ColumnDefinition; $dc2.Width = [System.Windows.GridLength]::Auto
+  [void]$dispGrid.ColumnDefinitions.Add($dc0); [void]$dispGrid.ColumnDefinitions.Add($dc1); [void]$dispGrid.ColumnDefinitions.Add($dc2)
+  $lblColD = if ($script:ClassicDesign) { '#8A8A85' } else { '#858E9F' }
+  $valColD = if ($script:ClassicDesign) { '#E6E6E2' } else { '#E6EAF2' }
+  $dispLbl = T (L 'Display') 12.5 $lblColD; $dispLbl.TextWrapping = 'NoWrap'; $dispLbl.TextTrimming = 'CharacterEllipsis'; $dispLbl.VerticalAlignment = 'Center'; $dispLbl.Margin = '0,0,8,0'
+  $script:DispValTxt = T '' 12.5 $valColD; $script:DispValTxt.TextWrapping = 'NoWrap'; $script:DispValTxt.TextTrimming = 'CharacterEllipsis'; $script:DispValTxt.VerticalAlignment = 'Center'; $script:DispValTxt.Margin = '0,0,6,0'
+  [System.Windows.Controls.Grid]::SetColumn($script:DispValTxt, 1)
+  $script:DispNav = New-Object System.Windows.Controls.StackPanel; $script:DispNav.Orientation = 'Horizontal'; $script:DispNav.VerticalAlignment = 'Center'; $script:DispNav.Visibility = 'Collapsed'
+  [System.Windows.Controls.Grid]::SetColumn($script:DispNav, 2)
+  $newDispBtn = {
+    param([string]$Glyph, [string]$Tip)
+    $btn = New-Object System.Windows.Controls.Button
+    $btn.Content = $Glyph; $btn.Width = 22; $btn.Height = 20; $btn.FontSize = 12; $btn.Padding = '0,-1,0,0'
+    $btn.Background = (Br '#262930'); $btn.Foreground = (Br '#DCE2EC'); $btn.BorderBrush = (Br '#3A3F4A'); $btn.BorderThickness = '1'
+    $btn.Cursor = 'Hand'; $btn.ToolTip = $Tip
+    $btn
+  }
+  $dispPrev = & $newDispBtn ([string][char]0x2039) (L 'Previous display')
+  $dispPrev.Add_Click({ if (@($script:Displays).Count -gt 1) { $script:DisplayIndex = ($script:DisplayIndex - 1 + @($script:Displays).Count) % @($script:Displays).Count; Update-DisplaySpecRow } })
+  $script:DispIdxTxt = T '1/1' 11 '#8A8A85' 'Segoe UI Semibold'; $script:DispIdxTxt.VerticalAlignment = 'Center'; $script:DispIdxTxt.Margin = '5,0,5,0'; $script:DispIdxTxt.TextWrapping = 'NoWrap'
+  $dispNext = & $newDispBtn ([string][char]0x203A) (L 'Next display')
+  $dispNext.Add_Click({ if (@($script:Displays).Count -gt 1) { $script:DisplayIndex = ($script:DisplayIndex + 1) % @($script:Displays).Count; Update-DisplaySpecRow } })
+  [void]$script:DispNav.Children.Add($dispPrev); [void]$script:DispNav.Children.Add($script:DispIdxTxt); [void]$script:DispNav.Children.Add($dispNext)
+  [void]$dispGrid.Children.Add($dispLbl); [void]$dispGrid.Children.Add($script:DispValTxt); [void]$dispGrid.Children.Add($script:DispNav)
+  $dispBorder.Child = $dispGrid; $dispBorder.Tag = $script:DispValTxt
+  $script:DispSpec = $dispBorder
+  [void]$u.Specs.Children.Add($script:DispSpec)
+  Update-DisplaySpecRow
   $script:NetSpec = Spec 'Network' $i.Net; [void]$u.Specs.Children.Add($script:NetSpec)
   # v1.3: compact single-line Security row with 3 colored status dots (Secure Boot, TPM 2.0, CKS 2026)
   $secRow = New-Object System.Windows.Controls.Grid; $secRow.Margin = '0,6,0,6'
@@ -2878,7 +3295,9 @@ function Fill-Health($i) {
       [void]$u.HealthFacts.Children.Add((New-HealthFact (L 'Auto-repair') (L 'Ready') (L 'Intelligent self-healing') '#9A9A95'))
       [void]$u.HealthFacts.Children.Add((New-HealthFact (L 'Last check') '-' '' '#9A9A95' $true))
     }
-    $u.HealthSub.Text = ''; $u.HealthSub.Visibility = 'Collapsed'; $u.FixNow.IsEnabled = $false; return }
+    $u.HealthSub.Text = ''; $u.HealthSub.Visibility = 'Collapsed'; $u.FixNow.IsEnabled = $false
+    if ($u.ClearNotesBtn) { $u.ClearNotesBtn.Visibility = 'Collapsed' }
+    return }
   $np = @($list | Where-Object { [int]$_.state -eq 2 }).Count; $nn = @($list | Where-Object { [int]$_.state -eq 1 }).Count
   $nPass = @($list | Where-Object { [int]$_.state -eq 0 }).Count
   $nActive = [Math]::Max(1, @($list | Where-Object { [int]$_.state -ge 0 }).Count)
@@ -2931,6 +3350,54 @@ function Fill-Health($i) {
 
   $bad = @($list | Where-Object { $_.state -ge 1 } | Sort-Object { - $_.state }, { $script:HealthCats.IndexOf((Get-HealthView $_)[0]) }, { Get-HealthOrder $_ })
   if ($pend) { $bad = @() }
+  if (-not (Get-Command Invoke-ClearHealthNote -ErrorAction SilentlyContinue)) {
+    function script:Invoke-ClearHealthNote([string]$Key) {
+      try {
+        $reqDir = "$Data\power-req"; $reqFile = "$reqDir\request.json"
+        if (-not (Test-Path -LiteralPath $reqDir)) { New-Item -ItemType Directory -Force $reqDir | Out-Null }
+        $prevTicks = try { ([IO.File]::GetLastWriteTimeUtc($ChecksFile)).Ticks } catch { 0L }
+        ([ordered]@{ clearNote = $Key; clearNoteOnly = $true } | ConvertTo-Json -Compress) | Set-Content -LiteralPath $reqFile -Encoding UTF8
+        if (-not (Start-UserTask 'PSWloader Power')) {
+          Say 'Task missing' 'The PSWloader Power task is missing - use Health > Troubleshoot or run the updater once.'
+          return
+        }
+        if ($script:ClearNoteTimer) { try { $script:ClearNoteTimer.Stop() } catch { } }
+        $script:ClearNotePrevTicks = $prevTicks
+        $script:ClearNoteTries = 0
+        $script:ClearNoteTimer = New-Object System.Windows.Threading.DispatcherTimer
+        $script:ClearNoteTimer.Interval = [TimeSpan]::FromMilliseconds(200)
+        $script:ClearNoteTimer.Add_Tick({
+          $script:ClearNoteTries++
+          $curTicks = try { ([IO.File]::GetLastWriteTimeUtc($ChecksFile)).Ticks } catch { 0L }
+          if ($curTicks -ne $script:ClearNotePrevTicks -or $script:ClearNoteTries -ge 20) {
+            $script:ClearNoteTimer.Stop()
+            $nc = $null
+            try { if (Test-Path -LiteralPath $ChecksFile) { $nc = Get-Content -LiteralPath $ChecksFile -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json } } catch { }
+            if ($nc -and $script:Info) {
+              $script:Info.Checks = $nc
+              Fill-Health $script:Info
+            } elseif ($script:Info) {
+              Fill-Health $script:Info
+            }
+          }
+        })
+        $script:ClearNoteTimer.Start()
+      } catch {
+        Say 'Could not clear note' $_.Exception.Message
+      }
+    }
+  }
+  $clearableKeys = @('crashes', 'starthistory', 'servicecrashes')
+  $clearableBad = @($bad | Where-Object { [int]$_.state -eq 1 -and ([string]$_.fix -in $clearableKeys) })
+  if ($u.ClearNotesBtn) {
+    if (-not $pend -and $clearableBad.Count -gt 0) {
+      $u.ClearNotesBtn.Visibility = 'Visible'
+      $u.ClearNotesBtn.IsEnabled = $true
+      $u.ClearNotesBtn.Content = (L 'Clear notes')
+    } else {
+      $u.ClearNotesBtn.Visibility = 'Collapsed'
+    }
+  }
   if ($bad.Count) {
     $attCard = New-Object System.Windows.Controls.Border
     $attCard.Background = (Br '#1F1B1A'); $attCard.BorderBrush = (Br $(if ($np) { '#5A2D2A' } else { '#523E20' })); $attCard.BorderThickness = 1
@@ -3064,7 +3531,137 @@ function Fill-Tools {
         } catch { Say 'Could not restore display mode' $_.Exception.Message }
       }
     } $false $true))
+  } else {
+    $pwrConv = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters' -Name HdmiConverter -ErrorAction SilentlyContinue).HdmiConverter
+    if ($pwrConv -eq 3) {
+      $verdeTestOn = ($null -ne $kmdHms -and ([int]$kmdHms -band 8) -and $pwrHm -eq 4)
+      if (-not $verdeTestOn) {
+        [void]$u.ToolsHelp.Children.Add((Row 'PS5 Slim display modes (VERDE)' 'Unlock 4K and monitor resolutions on the PS5 Slim VERDE HDMI chip. After restart you have 15 seconds to confirm the picture, otherwise PSWloader automatically falls back to safe mode.' 'Enable & restart' {
+          if (Ask 'PS5 Slim display modes (VERDE)' ((L 'Unlock 4K and monitor resolutions on the PS5 Slim VERDE HDMI chip (up to 4K@60Hz TMDS).') + "`n`n" + (L 'After restart you have 15 seconds to confirm the desktop is visible; otherwise PSWloader automatically reverts to safe mode and restarts.') + "`n`n" + (L 'Open programs are closed - save your work first.')) 'Enable & restart') {
+            try {
+              $reqDir = "$Data\power-req"; $reqFile = "$reqDir\request.json"
+              if (-not (Test-Path -LiteralPath $reqDir)) { New-Item -ItemType Directory -Force $reqDir | Out-Null }
+              ([ordered]@{ displayState = 'test'; displayConfirm = $true; displayRestart = $true; displayOnly = $true } | ConvertTo-Json -Compress) | Set-Content -LiteralPath $reqFile -Encoding UTF8
+              if (-not (Start-UserTask 'PSWloader Power')) { Say 'Task missing' 'The PSWloader Power task is missing - use Health > Troubleshoot or run the updater once.' }
+            } catch { Say 'Could not switch display mode' $_.Exception.Message }
+          }
+        } $false $true))
+      } else {
+        [void]$u.ToolsHelp.Children.Add((Row 'PS5 Slim display modes (VERDE)' 'VERDE monitor resolution switching is active (up to 4K@60Hz TMDS). Switch back to safe boot resolution if you experience display issues.' 'Use safe mode' {
+          if (Ask 'PS5 Slim display modes (VERDE)' ((L 'Switch back to safe boot resolution on the PS5 Slim VERDE HDMI chip and restart Windows?') + "`n`n" + (L 'Open programs are closed - save your work first.')) 'Switch & restart') {
+            try {
+              $reqDir = "$Data\power-req"; $reqFile = "$reqDir\request.json"
+              if (-not (Test-Path -LiteralPath $reqDir)) { New-Item -ItemType Directory -Force $reqDir | Out-Null }
+              ([ordered]@{ displayState = 'normal'; displayRestart = $true; displayOnly = $true } | ConvertTo-Json -Compress) | Set-Content -LiteralPath $reqFile -Encoding UTF8
+              if (-not (Start-UserTask 'PSWloader Power')) { Say 'Task missing' 'The PSWloader Power task is missing - use Health > Troubleshoot or run the updater once.' }
+            } catch { Say 'Could not switch display mode' $_.Exception.Message }
+          }
+        } $false $false))
+      }
+    }
   }
+  # USB-C DisplayPort (Dual Display) card: live IOCTL_PS5PWR_USBC_STATUS + enable toggle + reconnect + custom PD VIDs
+  try {
+    if (-not ('PswUsbcNative' -as [type])) {
+      Add-Type -TypeDefinition @"
+using System; using System.Runtime.InteropServices;
+public static class PswUsbcNative {
+  [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+  static extern IntPtr CreateFileW(string n, uint a, uint s, IntPtr sa, uint c, uint f, IntPtr t);
+  [DllImport("kernel32.dll", SetLastError=true)]
+  static extern bool DeviceIoControl(IntPtr h, uint code, byte[] i, int il, byte[] o, int ol, out int ret, IntPtr ov);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+  public static byte[] Call(uint code, byte[] input, int outLen) {
+    IntPtr h = CreateFileW("\\\\.\\Ps5Pwr", 0xC0000000, 0, IntPtr.Zero, 3, 0, IntPtr.Zero);
+    if (h == new IntPtr(-1)) return null;
+    try {
+      byte[] o = new byte[Math.Max(outLen, 4)]; int r;
+      if (!DeviceIoControl(h, code, input, input == null ? 0 : input.Length, o, o.Length, out r, IntPtr.Zero)) return null;
+      return r >= outLen ? o : null;
+    } finally { CloseHandle(h); }
+  }
+}
+"@ -ErrorAction SilentlyContinue
+    }
+    $usbcPwrKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters'
+    $usbcKmdKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters'
+    $usbcEnVal = (Get-ItemProperty $usbcPwrKey -Name UsbcDpEnable -ErrorAction SilentlyContinue).UsbcDpEnable
+    $usbcEn = ($null -eq $usbcEnVal -or [int]$usbcEnVal -ne 0)
+    $usbcDevs = [string](Get-ItemProperty $usbcPwrKey -Name UsbcDpDevices -ErrorAction SilentlyContinue).UsbcDpDevices
+    $usbcCard = New-Object System.Windows.Controls.Border
+    $usbcCard.SetResourceReference([System.Windows.FrameworkElement]::StyleProperty, 'Row')
+    $usbcStack = New-Object System.Windows.Controls.StackPanel
+    $usbcTop = New-Object System.Windows.Controls.Grid
+    $c0 = New-Object System.Windows.Controls.ColumnDefinition; $c0.Width = '1*'
+    $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = 'Auto'
+    [void]$usbcTop.ColumnDefinitions.Add($c0); [void]$usbcTop.ColumnDefinitions.Add($c1)
+    $usbcTitle = New-Object System.Windows.Controls.StackPanel
+    [void]$usbcTitle.Children.Add((T (L 'USB-C DisplayPort (Dual Display)') 14 '#F2F2F0' 'SemiBold'))
+    $usbcSub = T (L 'Enable front USB-C DisplayPort Alt-Mode alongside HDMI (takes full effect after restart).') 12 '#9A9A9A'
+    $usbcSub.TextWrapping = 'Wrap'; $usbcSub.Margin = '0,2,0,0'; [void]$usbcTitle.Children.Add($usbcSub)
+    $usbcStatusTxt = T '' 12 '#8FB8EC'; $usbcStatusTxt.Margin = '0,4,0,0'; [void]$usbcTitle.Children.Add($usbcStatusTxt)
+    [void]$usbcTop.Children.Add($usbcTitle)
+    $usbcCb = New-Object System.Windows.Controls.CheckBox
+    $usbcCb.SetResourceReference([System.Windows.FrameworkElement]::StyleProperty, 'Switch')
+    $usbcCb.IsChecked = $usbcEn; $usbcCb.VerticalAlignment = 'Center'; $usbcCb.Margin = '16,0,0,0'
+    [System.Windows.Controls.Grid]::SetColumn($usbcCb, 1); [void]$usbcTop.Children.Add($usbcCb)
+    [void]$usbcStack.Children.Add($usbcTop)
+    $usbcBar = New-Object System.Windows.Controls.StackPanel; $usbcBar.Orientation = 'Horizontal'; $usbcBar.Margin = '0,10,0,0'
+    $usbcBox = New-Object System.Windows.Controls.TextBox
+    $usbcBox.Width = 220; $usbcBox.Height = 30; $usbcBox.Text = $usbcDevs
+    $usbcBox.VerticalContentAlignment = 'Center'; $usbcBox.Padding = '8,0,8,0'
+    $usbcBox.Foreground = '#F2F2F0'; $usbcBox.Background = '#1C1C1C'; $usbcBox.BorderBrush = '#3A3A3A'
+    $usbcBox.ToolTip = (L 'Optional comma-separated USB-PD VIDs (e.g. 05e3,0bda,2109). Empty uses defaults.')
+    $usbcApplyBtn = New-Object System.Windows.Controls.Button
+    $usbcApplyBtn.Content = (L 'Apply VIDs'); $usbcApplyBtn.SetResourceReference([System.Windows.FrameworkElement]::StyleProperty, 'Btn')
+    $usbcApplyBtn.Margin = '8,0,0,0'; $usbcApplyBtn.MinWidth = 100
+    $usbcReconBtn = New-Object System.Windows.Controls.Button
+    $usbcReconBtn.Content = (L 'Reconnect'); $usbcReconBtn.SetResourceReference([System.Windows.FrameworkElement]::StyleProperty, 'Btn')
+    $usbcReconBtn.Margin = '8,0,0,0'; $usbcReconBtn.MinWidth = 100
+    [void]$usbcBar.Children.Add($usbcBox); [void]$usbcBar.Children.Add($usbcApplyBtn); [void]$usbcBar.Children.Add($usbcReconBtn)
+    [void]$usbcStack.Children.Add($usbcBar)
+    $usbcRefresh = {
+      $o = if ('PswUsbcNative' -as [type]) { [PswUsbcNative]::Call(0x80026458, $null, 56) } else { $null }
+      if ($o) {
+        $pol = if ($o[9] -ne 0) { 'OK' } else { 'pending' }
+        $mode = [int]$o[11]; $cnt = [int]$o[10]; $nt = [BitConverter]::ToUInt32($o, 20)
+        $usbcStatusTxt.Text = "PDCON mode=$mode  |  policy=$pol  |  devices=$cnt  |  events=$nt"
+      } else {
+        $usbcStatusTxt.Text = (L 'Status unavailable (requires ps5pwr 1.36.25.0+).')
+      }
+    }
+    & $usbcRefresh
+    $usbcCb.Add_Click({
+      $v = if ($usbcCb.IsChecked) { 1 } else { 0 }
+      try {
+        if (-not (Test-Path $usbcPwrKey)) { New-Item -Path $usbcPwrKey -Force | Out-Null }
+        if (-not (Test-Path $usbcKmdKey)) { New-Item -Path $usbcKmdKey -Force | Out-Null }
+        New-ItemProperty -Path $usbcPwrKey -Name UsbcDpEnable -PropertyType DWord -Value $v -Force | Out-Null
+        New-ItemProperty -Path $usbcKmdKey -Name Ps5UsbcDpEnable -PropertyType DWord -Value $v -Force | Out-Null
+        $usbcStatusTxt.Text = (L 'Saved. Restart Windows to apply dual-display change.')
+      } catch { Say 'USB-C DisplayPort' $_.Exception.Message }
+    })
+    $usbcReconBtn.Add_Click({
+      $in = [byte[]]::new(8); [BitConverter]::GetBytes([uint32]8).CopyTo($in, 0); [BitConverter]::GetBytes([uint32]2).CopyTo($in, 4)
+      $res = if ('PswUsbcNative' -as [type]) { [PswUsbcNative]::Call(0x8002a45c, $in, 68) } else { $null }
+      if ($res) { & $usbcRefresh } else { Say 'USB-C DisplayPort' (L 'Reconnect failed (requires ps5pwr 1.36.25.0+ and administrator rights).') }
+    })
+    $usbcApplyBtn.Add_Click({
+      try {
+        if (-not (Test-Path $usbcPwrKey)) { New-Item -Path $usbcPwrKey -Force | Out-Null }
+        New-ItemProperty -Path $usbcPwrKey -Name UsbcDpDevices -PropertyType String -Value $usbcBox.Text.Trim() -Force | Out-Null
+        if ('PswUsbcNative' -as [type]) {
+          foreach ($op in 1, 2) {
+            $in = [byte[]]::new(8); [BitConverter]::GetBytes([uint32]8).CopyTo($in, 0); [BitConverter]::GetBytes([uint32]$op).CopyTo($in, 4)
+            [void][PswUsbcNative]::Call(0x8002a45c, $in, 68)
+          }
+        }
+        & $usbcRefresh
+      } catch { Say 'USB-C DisplayPort' $_.Exception.Message }
+    })
+    $usbcCard.Child = $usbcStack
+    [void]$u.ToolsHelp.Children.Add($usbcCard)
+  } catch { }
   [void]$u.ToolsHelp.Children.Add((Row 'UEFI Boot Manager' 'Restart straight into it: start another disk, boot order, PSWloader settings.' 'Restart' {
     if (Ask 'UEFI Boot Manager' ((L 'Windows restarts now and opens the PSWloader UEFI Boot Manager.') + "`n`n" + (L 'Open programs are closed - save your work first.')) 'Restart') {
       $t0 = Get-Date
@@ -3757,6 +4354,12 @@ if ($u.HealthLastReport) {
     } catch { }
   })
 }
+if ($u.ClearNotesBtn) {
+  $u.ClearNotesBtn.Add_Click({
+    $this.IsEnabled = $false; $this.Content = '...'
+    Invoke-ClearHealthNote 'all'
+  })
+}
 function Invoke-TroubleshootDialogAndStart {
   $fx = @(Get-Troubleshootable $script:Info.Checks)
   if (-not $fx.Count) { Say 'Nothing to troubleshoot' 'The fresh check found no problem.'; return }
@@ -4225,6 +4828,66 @@ function Attach-SelectableIdMenu($Box) {
 }
 Attach-SelectableIdMenu $u.SideDiagId
 Attach-SelectableIdMenu $u.ToolDiagIdText
+function Show-VerdeConfirmModal {
+  if ($Preview -or $SelfTest -or $script:VerdeModalShown) { return }
+  $vp = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\PSWloader\Display' -Name VerdeConfirmPending -ErrorAction SilentlyContinue).VerdeConfirmPending
+  if ([int]$vp -ne 1) { return }
+  $script:VerdeModalShown = $true
+  $script:VerdeRem = 15
+  $e = { param($t) [Security.SecurityElement]::Escape($t) }
+  $msgInit = LF 'Can you see the desktop clearly? Click Keep within {0} seconds, otherwise PSWloader will automatically revert to safe display mode and restart.' @($script:VerdeRem)
+  $vRoot = [Windows.Markup.XamlReader]::Parse(@"
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" MaxWidth="520" Background="#1E1E1E" TextOptions.TextFormattingMode="Display" UseLayoutRounding="True" SnapsToDevicePixels="True">
+  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+  <StackPanel Grid.Row="0" Margin="28,24,28,20">
+    <TextBlock Text="$(& $e (L 'Confirm PS5 Slim display mode'))" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="20" Foreground="#F3F3F3" Margin="0,0,0,10" TextWrapping="Wrap"/>
+    <TextBlock x:Name="VerdeCountdownText" Text="$(& $e $msgInit)" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="13.5" LineHeight="20" Foreground="#C8C8C8" TextWrapping="Wrap"/>
+  </StackPanel>
+  <Border Grid.Row="1" Background="#171717" BorderBrush="#2A2A2A" BorderThickness="0,1,0,0" Padding="28,14,28,16">
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+      <Button x:Name="VerdeRevertBtn" Content="$(& $e (L 'Revert now'))" Height="34" Padding="16,0" Margin="0,0,10,0" Background="#2B2B2B" Foreground="#F3F3F3" BorderBrush="#3A3A3A" BorderThickness="1" Cursor="Hand"/>
+      <Button x:Name="VerdeKeepBtn" Content="$(& $e (L 'Keep display mode'))" Height="34" Padding="16,0" Background="#3B86E0" Foreground="#FFFFFF" BorderBrush="#3B86E0" BorderThickness="1" Cursor="Hand" IsDefault="True"/>
+    </StackPanel>
+  </Border>
+</Grid>
+"@)
+  $cntTxt = $vRoot.FindName('VerdeCountdownText')
+  $keepBtn = $vRoot.FindName('VerdeKeepBtn')
+  $revBtn = $vRoot.FindName('VerdeRevertBtn')
+  $sendVerde = {
+    param([bool]$Keep)
+    try {
+      $reqDir = "$Data\power-req"; $reqFile = "$reqDir\request.json"
+      if (-not (Test-Path -LiteralPath $reqDir)) { New-Item -ItemType Directory -Force $reqDir | Out-Null }
+      $pl = if ($Keep) { [ordered]@{ displayConfirmOk = $true; displayOnly = $true } } else { [ordered]@{ displayConfirmRevert = $true; displayOnly = $true } }
+      ($pl | ConvertTo-Json -Compress) | Set-Content -LiteralPath $reqFile -Encoding UTF8
+      [void](Start-UserTask 'PSWloader Power')
+    } catch { }
+  }
+  $frame = New-Object System.Windows.Threading.DispatcherFrame
+  $prevChild = $u.ModalHost.Child
+  $vTimer = New-Object System.Windows.Threading.DispatcherTimer
+  $vTimer.Interval = [TimeSpan]::FromSeconds(1)
+  $vTimer.Add_Tick({
+    $script:VerdeRem--
+    if ($script:VerdeRem -le 0) {
+      $vTimer.Stop()
+      & $sendVerde $false
+      $frame.Continue = $false
+    } elseif ($cntTxt) {
+      $cntTxt.Text = LF 'Can you see the desktop clearly? Click Keep within {0} seconds, otherwise PSWloader will automatically revert to safe display mode and restart.' @($script:VerdeRem)
+    }
+  })
+  $keepBtn.Add_Click({ $vTimer.Stop(); & $sendVerde $true; $frame.Continue = $false })
+  $revBtn.Add_Click({ $vTimer.Stop(); & $sendVerde $false; $frame.Continue = $false })
+  $u.ModalHost.Child = $vRoot
+  $u.ModalOverlay.Visibility = 'Visible'
+  $vTimer.Start()
+  try { [System.Windows.Threading.Dispatcher]::PushFrame($frame) } finally {
+    $vTimer.Stop()
+    if ($prevChild) { $u.ModalHost.Child = $prevChild } else { $u.ModalHost.Child = $null; $u.ModalOverlay.Visibility = 'Collapsed' }
+  }
+}
 function Show-DiagnosticsPromptModal {
   if ($Preview -or $SelfTest -or $script:DiagModalShown) { return }
   if (Test-PswDiagnosticsPrompted) { return }
@@ -4636,6 +5299,61 @@ function Update-ElfWarn {
     (L 'An updated PSWloader.elf from PSWloader {0} (firmware {1} or newer) is required. Replace PSWloader.elf in your PS5 Payload Manager and start Windows from GameOS.') -f $elfVer, $needRev
   }
   $u.UpdElfWarn.Visibility = 'Visible'
+}
+function Show-ElfOutdatedModal([switch]$ForcePreview) {
+  if (-not $u.ModalOverlay -or -not $u.ModalHost) { return }
+  if (-not $ForcePreview -and ($Preview -or $SelfTest -or $script:ElfModalDismissed)) { return }
+  if (-not $ForcePreview -and $u.ModalOverlay.Visibility -eq 'Visible') { return }
+  $vj = if ($script:Info -and $script:Info.VersionJson) { $script:Info.VersionJson } else { Read-JsonFile "$Data\version.json" }
+  $needRev = if ($vj -and $vj.elfRequiredRev) { [string]$vj.elfRequiredRev } elseif ($vj -and $vj.payloadChanged) { [string]$vj.minFirmware } else { '' }
+  $elfVer = if ($vj -and $vj.elfRequiredVersion) { [string]$vj.elfRequiredVersion } elseif ($vj -and $vj.version) { [string]$vj.version } else { 'v1.4.2' }
+  if (-not $ForcePreview) {
+    if (-not $needRev) { return }
+    if (-not (Test-ElfUpdateNeeded $needRev ([bool]($vj -and $vj.payloadChanged)))) { return }
+  } else {
+    if (-not $needRev) { $needRev = 'r6.2.62' }
+  }
+  $bi = Get-PswBootInfo
+  $curRev = if ($bi.rev) { $bi.rev } elseif ($script:Info -and $script:Info.Firmware -match '(r\d+\.\d+\.\d+)') { $Matches[1] } else { (L 'unknown') }
+  $targetUrl = "https://github.com/$Repo/releases/tag/$elfVer"
+  $bodyTxt = if ($bi.mode -eq 'esp') {
+    (L 'This console started the updated firmware from your Windows drive, so GameOS still uses an older PSWloader.elf ({0}). Replace PSWloader.elf in your PS5 Payload Manager with the one from PSWloader {1} ({2} or newer) and start Windows from GameOS once.') -f $curRev, $elfVer, $needRev
+  } else {
+    (L 'Your current PSWloader.elf ({0}) is outdated. PSWloader {1} requires firmware {2} or newer for USB-C DisplayPort, AuthService, and SMBIOS fixes. Replace PSWloader.elf in your PS5 Payload Manager and start Windows from GameOS.') -f $curRev, $elfVer, $needRev
+  }
+  $card = New-Object System.Windows.Controls.Border
+  $card.Width = 490; $card.Padding = '24,22,24,20'; $card.Background = (Br '#1E1F24')
+  $card.BorderBrush = (Br '#E8A33D'); $card.BorderThickness = '1'; $card.CornerRadius = 10
+  $sp = New-Object System.Windows.Controls.StackPanel
+  $badge = New-Object System.Windows.Controls.Border
+  $badge.Background = (Br '#332817'); $badge.BorderBrush = (Br '#E8A33D'); $badge.BorderThickness = '1'
+  $badge.CornerRadius = 4; $badge.Padding = '8,3'; $badge.HorizontalAlignment = 'Left'; $badge.Margin = '0,0,0,12'
+  $badgeTxt = T (L 'ACTION REQUIRED') 10.5 '#F2B857' 'Segoe UI Semibold'; $badge.Child = $badgeTxt
+  [void]$sp.Children.Add($badge)
+  $head = T (L 'PSWloader.elf update required') 18 '#F3F4F6' 'Segoe UI Semibold'; $head.TextWrapping = 'Wrap'; $head.Margin = '0,0,0,10'
+  [void]$sp.Children.Add($head)
+  $body = T $bodyTxt 13 '#C5CAD3'; $body.TextWrapping = 'Wrap'; $body.LineHeight = 20; $body.Margin = '0,0,0,18'
+  [void]$sp.Children.Add($body)
+  $btnRow = New-Object System.Windows.Controls.StackPanel; $btnRow.Orientation = 'Horizontal'; $btnRow.HorizontalAlignment = 'Right'
+  $btnDismiss = New-Object System.Windows.Controls.Button
+  $btnDismiss.Content = (L 'I understand, remind me next time')
+  $btnDismiss.Padding = '14,8'; $btnDismiss.Margin = '0,0,10,0'; $btnDismiss.FontSize = 12.5
+  $btnDismiss.Background = (Br '#2A2D35'); $btnDismiss.Foreground = (Br '#DCE2EC'); $btnDismiss.BorderBrush = (Br '#3E4350'); $btnDismiss.BorderThickness = '1'; $btnDismiss.Cursor = 'Hand'
+  $btnDismiss.Add_Click({
+    $script:ElfModalDismissed = $true
+    $u.ModalHost.Child = $null
+    $u.ModalOverlay.Visibility = 'Collapsed'
+  })
+  $btnDl = New-Object System.Windows.Controls.Button
+  $btnDl.Content = (L 'Download PSWloader.elf')
+  $btnDl.Padding = '16,8'; $btnDl.FontSize = 12.5; $btnDl.FontWeight = 'SemiBold'
+  $btnDl.Background = (Br $Blue); $btnDl.Foreground = (Br '#FFFFFF'); $btnDl.BorderThickness = '0'; $btnDl.Cursor = 'Hand'
+  $btnDl.Add_Click({ Start-Process $targetUrl }.GetNewClosure())
+  [void]$btnRow.Children.Add($btnDismiss); [void]$btnRow.Children.Add($btnDl)
+  [void]$sp.Children.Add($btnRow)
+  $card.Child = $sp
+  $u.ModalHost.Child = $card
+  $u.ModalOverlay.Visibility = 'Visible'
 }
 $u.UpdElfOpen.Add_Click({
   $targetUrl = if ($script:UpdElfUrl) { $script:UpdElfUrl } else { "https://github.com/$Repo/releases" }
@@ -5591,6 +6309,7 @@ $script:CtrlAllowGameLed = $false
 $script:CtrlBtEnhanced = $false
 $script:CtrlBtEnhancedWarn = $false
 $script:CtrlDesktop = $true
+$script:CtrlMuteButton = $true
 $script:CtrlSens = 100
 $script:CtrlLoading = $false
 $script:CtrlWheelR = 78.0
@@ -5653,6 +6372,14 @@ function Ensure-PswControllerRunning {
     $sid = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
     $running = @(Get-Process -Name 'PSWController' -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $sid }).Count -gt 0
     if (-not $running) {
+      $ct = Get-ScheduledTask -TaskName 'PSWloader Controller' -ErrorAction SilentlyContinue
+      if ($ct) {
+        if ($ct.State -ne 'Disabled') {
+          Start-ScheduledTask -TaskName 'PSWloader Controller' -ErrorAction Stop
+          return
+        }
+        return
+      }
       $exe = @((Join-Path $PSScriptRoot 'PSWController.exe'), "$env:ProgramFiles\PSWloader\PSWController.exe", "$Data\tools\dashboard\PSWController.exe") |
         Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
       if ($exe) { Start-Process -FilePath $exe -WindowStyle Hidden -ErrorAction SilentlyContinue }
@@ -5669,6 +6396,7 @@ function Save-ControllerConfig {
         Set-ItemProperty -Path $rp -Name 'Brightness'     -Value ([int]$script:CtrlBright) -Type DWord -Force -ErrorAction Stop
         Set-ItemProperty -Path $rp -Name 'FlowSpeed'      -Value ([int]$script:CtrlSpeed) -Type DWord -Force -ErrorAction Stop
         Set-ItemProperty -Path $rp -Name 'DesktopControl' -Value $(if ($script:CtrlDesktop) { 1 } else { 0 }) -Type DWord -Force -ErrorAction Stop
+        Set-ItemProperty -Path $rp -Name 'MuteButton'     -Value $(if ($script:CtrlMuteButton) { 1 } else { 0 }) -Type DWord -Force -ErrorAction Stop
         Set-ItemProperty -Path $rp -Name 'CursorSpeed'    -Value ([int]$script:CtrlSens) -Type DWord -Force -ErrorAction Stop
         Set-ItemProperty -Path $rp -Name 'AllowGameLed'   -Value $(if ($script:CtrlAllowGameLed) { 1 } else { 0 }) -Type DWord -Force -ErrorAction Stop
         Set-ItemProperty -Path $rp -Name 'BtEnhancedMode' -Value $(if ($script:CtrlBtEnhanced) { 1 } else { 0 }) -Type DWord -Force -ErrorAction Stop
@@ -5743,6 +6471,7 @@ function Load-ControllerUi {
     $vBright = if ($pCu -and $null -ne $pCu.Brightness)     { $pCu.Brightness }     elseif ($pLm -and $null -ne $pLm.Brightness)     { $pLm.Brightness }     else { $null }
     $vSpeed  = if ($pCu -and $null -ne $pCu.FlowSpeed)      { $pCu.FlowSpeed }      elseif ($pLm -and $null -ne $pLm.FlowSpeed)      { $pLm.FlowSpeed }      else { $null }
     $vDesk   = if ($pCu -and $null -ne $pCu.DesktopControl) { $pCu.DesktopControl } elseif ($pLm -and $null -ne $pLm.DesktopControl) { $pLm.DesktopControl } else { $null }
+    $vMute   = if ($pCu -and $null -ne $pCu.MuteButton)     { $pCu.MuteButton }     elseif ($pLm -and $null -ne $pLm.MuteButton)     { $pLm.MuteButton }     else { $null }
     $vSens   = if ($pCu -and $null -ne $pCu.CursorSpeed)    { $pCu.CursorSpeed }    elseif ($pLm -and $null -ne $pLm.CursorSpeed)    { $pLm.CursorSpeed }    else { $null }
     $vAllow  = if ($pCu -and $null -ne $pCu.AllowGameLed)   { $pCu.AllowGameLed }   elseif ($pLm -and $null -ne $pLm.AllowGameLed)   { $pLm.AllowGameLed }   else { $null }
     $vBtEnh  = if ($pCu -and $null -ne $pCu.BtEnhancedMode) { $pCu.BtEnhancedMode } elseif ($pLm -and $null -ne $pLm.BtEnhancedMode) { $pLm.BtEnhancedMode } else { $null }
@@ -5751,6 +6480,7 @@ function Load-ControllerUi {
     if ($null -ne $vBright) { $script:CtrlBright  = [Math]::Max(0, [Math]::Min(100, [int]$vBright)) }
     if ($null -ne $vSpeed)  { $script:CtrlSpeed   = [Math]::Max(1, [Math]::Min(100, [int]$vSpeed)) }
     if ($null -ne $vDesk)   { $script:CtrlDesktop = ([int]$vDesk -ne 0) }
+    if ($null -ne $vMute)   { $script:CtrlMuteButton = ([int]$vMute -ne 0) }
     if ($null -ne $vSens)   { $script:CtrlSens    = [Math]::Max(20, [Math]::Min(200, [int]$vSens)) }
     if ($null -ne $vAllow)  { $script:CtrlAllowGameLed = ([int]$vAllow -ne 0) }
     if ($null -ne $vBtEnh)  { $script:CtrlBtEnhanced   = ([int]$vBtEnh -ne 0) }
@@ -5761,6 +6491,11 @@ function Load-ControllerUi {
   if ($u.CtrlGameLedToggle)    { $u.CtrlGameLedToggle.IsChecked = $script:CtrlAllowGameLed }
   if ($u.CtrlBtEnhancedToggle) { $u.CtrlBtEnhancedToggle.IsChecked = $script:CtrlBtEnhanced }
   if ($u.CtrlDesktopToggle)    { $u.CtrlDesktopToggle.IsChecked = $script:CtrlDesktop }
+  if ($u.CtrlMuteToggle)       { $u.CtrlMuteToggle.IsChecked = $script:CtrlMuteButton }
+  if ($u.CtrlMuteState)        {
+    $u.CtrlMuteState.Text = if ($script:CtrlMuteButton) { L 'On' } else { L 'Off' }
+    $u.CtrlMuteState.Foreground = Br $(if ($script:CtrlMuteButton) { '#4EC97A' } else { '#8E8E8E' })
+  }
   $script:CtrlLoading = $false
   Update-ControllerUi
 }
@@ -5999,6 +6734,41 @@ if ($u.CtrlDesktopToggle) {
     $script:CtrlDesktop = [bool]$u.CtrlDesktopToggle.IsChecked
     Save-ControllerConfig
     Update-ControllerLive
+  })
+}
+if ($u.CtrlMuteToggle) {
+  $u.CtrlMuteToggle.Add_Click({
+    if ($script:CtrlLoading) { return }
+    $script:CtrlMuteButton = [bool]$u.CtrlMuteToggle.IsChecked
+    if ($u.CtrlMuteState) {
+      $u.CtrlMuteState.Text = if ($script:CtrlMuteButton) { L 'On' } else { L 'Off' }
+      $u.CtrlMuteState.Foreground = Br $(if ($script:CtrlMuteButton) { '#4EC97A' } else { '#8E8E8E' })
+    }
+    Save-ControllerConfig
+  })
+}
+if ($u.CtrlWhitelistBtn) {
+  $u.CtrlWhitelistBtn.Add_Click({
+    try {
+      $wlDir = Join-Path $env:APPDATA 'PSWloader'
+      $wlFile = Join-Path $wlDir 'controller-whitelist.txt'
+      if (-not (Test-Path -LiteralPath $wlFile)) {
+        New-Item -ItemType Directory -Path $wlDir -Force | Out-Null
+        $tpl = @(
+          '# PSWloader Controller Whitelist (live-reloaded every 2 seconds)',
+          '# One executable name per line (.exe optional, case-insensitive).',
+          '# Plain entry = keep Desktop Control active even in fullscreen.',
+          "# Prefix with '!' = force Game Mode (pass controller directly to app).",
+          '#',
+          '# Examples:',
+          '# potplayermini64.exe',
+          '# picasaphotoviewer',
+          '# !mygame.exe'
+        ) -join "`r`n"
+        [System.IO.File]::WriteAllText($wlFile, $tpl + "`r`n", (New-Object System.Text.UTF8Encoding($false)))
+      }
+      Start-Process -FilePath 'notepad.exe' -ArgumentList "`"$wlFile`"" -ErrorAction SilentlyContinue
+    } catch { }
   })
 }
 $script:CtrlLiveTimer = New-Object System.Windows.Threading.DispatcherTimer
@@ -6332,6 +7102,7 @@ function Show-Info {   # everything that depends on the data read from the PC
   if (-not $Preview -and -not $SelfTest -and (Get-PswOverlayEnabled)) { Sync-PswOverlayState $true $false }
   $u.UpdInstalled.Text = $script:Info.Version; $u.UpdFirmware.Text = $script:Info.Firmware
   Update-ElfWarn
+  Show-ElfOutdatedModal
   if (-not $Preview -and -not $SelfTest -and -not $script:HealthPending -and -not $script:AutoCheckStarted) {
     $needFull = (-not $script:Info.Checks)
     if (-not $needFull -and $script:Info.Checks.time) {
@@ -6423,6 +7194,16 @@ if ($Preview) {
     for ($si = 0; $si -lt 12; $si++) { $st = $(if ($si -eq 5) { 1 } else { 0 }); $script:ProgressDone["chk$si"] = $st; [void]$script:ProgressOrder.Add($st) }
     $u.StatusDot.Fill = (Br '#7A7A75'); $u.StatusHead.Text = (L 'Checking ...'); $u.StatusText.Text = ''; $u.StatusText.Visibility = 'Collapsed'
     Update-OverviewScanUI
+  }
+  if ($PreviewMultiDisplay) {
+    $script:Info.Displays = @(
+      [pscustomobject]@{ Index = 0; Name = 'UGREEN-UHD'; Width = 1920; Height = 1080; RefreshHz = 60; Connector = 'HDMI'; Primary = $true; DeviceName = '\\.\DISPLAY1' },
+      [pscustomobject]@{ Index = 1; Name = 'DELL S3422DWG'; Width = 3440; Height = 1440; RefreshHz = 100; Connector = 'DisplayPort'; Primary = $false; DeviceName = '\\.\DISPLAY2' }
+    )
+    Fill-Overview $script:Info
+  }
+  if ($PreviewElfModal) {
+    Show-ElfOutdatedModal -ForcePreview
   }
   $root.UpdateLayout()
   $bmp = [System.Windows.Media.Imaging.RenderTargetBitmap]::new([int]($root.ActualWidth * 2), [int]($root.ActualHeight * 2), 192, 192, [System.Windows.Media.PixelFormats]::Pbgra32)
@@ -6801,9 +7582,13 @@ $script:BgTimer.Add_Tick({
     elseif ($n -eq 'cores') { $script:Cores = [int]$res; if ($script:Info -and $script:Cores) { $script:Info.Cores = $script:Cores; if ($script:CpuSpec) { $script:CpuSpec.Tag.Text = "$($script:Info.Cpu), $($script:Cores) $(L 'cores'), $($script:Info.Threads) $(L 'threads')" } } }
     elseif ($n -eq 'dyn' -and $res -and $script:Info) {
       # v1.4: apply live hardware updates (Display/Monitor, Network, GPU, Storage, Health) without rebuilding the whole page
-      if ($res.Display) {
-        $script:Info.Display = $res.Display; $script:Info.Monitor = $res.Monitor
-        if ($script:DispSpec) { $script:DispSpec.Tag.Text = ((@($res.Display, $res.Monitor) | Where-Object { $_ }) -join ', ') }
+      if ($res.Display -or ($res.Displays -and @($res.Displays).Count -gt 0)) {
+        if ($res.Displays -and @($res.Displays).Count -gt 0) {
+          $script:Info.Displays = @($res.Displays)
+          $script:Displays = @($res.Displays)
+        }
+        if ($res.Display) { $script:Info.Display = $res.Display; $script:Info.Monitor = $res.Monitor }
+        Update-DisplaySpecRow
       }
       if ($res.Gpu) { $script:Info.Gpu = $res.Gpu; if ($script:GpuSpec) { $script:GpuSpec.Tag.Text = $res.Gpu } }
       if ($res.Vram) { $script:Info.Vram = $res.Vram }
@@ -6881,10 +7666,17 @@ $script:LoadTimer.Add_Tick({
     $fade = New-Object System.Windows.Media.Animation.DoubleAnimation(1, 0, [TimeSpan]::FromMilliseconds(280))
     $fade.Add_Completed({
       $u.LoadOverlay.Visibility = 'Collapsed'
-      if (-not $Preview -and -not $SelfTest -and -not (Test-PswDiagnosticsPrompted)) {
-        $pt = New-Object System.Windows.Threading.DispatcherTimer; $pt.Interval = [TimeSpan]::FromMilliseconds(450)
-        $pt.Add_Tick({ $this.Stop(); Show-DiagnosticsPromptModal })
-        $pt.Start()
+      if (-not $Preview -and -not $SelfTest) {
+        $vpNow = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\PSWloader\Display' -Name VerdeConfirmPending -ErrorAction SilentlyContinue).VerdeConfirmPending
+        if ([int]$vpNow -eq 1) {
+          $vt = New-Object System.Windows.Threading.DispatcherTimer; $vt.Interval = [TimeSpan]::FromMilliseconds(350)
+          $vt.Add_Tick({ $this.Stop(); Show-VerdeConfirmModal; if (-not (Test-PswDiagnosticsPrompted)) { Show-DiagnosticsPromptModal } })
+          $vt.Start()
+        } elseif (-not (Test-PswDiagnosticsPrompted)) {
+          $pt = New-Object System.Windows.Threading.DispatcherTimer; $pt.Interval = [TimeSpan]::FromMilliseconds(450)
+          $pt.Add_Tick({ $this.Stop(); Show-DiagnosticsPromptModal })
+          $pt.Start()
+        }
       }
     })
     $u.LoadOverlay.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $fade) } })

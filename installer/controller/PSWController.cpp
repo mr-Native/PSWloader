@@ -12,6 +12,7 @@
 #endif
 
 #include <windows.h>
+#include <sddl.h>
 #include <dbt.h>
 #include <hidsdi.h>
 #include <hidpi.h>
@@ -138,6 +139,7 @@ struct ControllerConfig {
   uint32_t brightness     = 100;        // 0..100
   uint32_t flowSpeed      = 40;         // 1..100 %
   uint32_t desktopControl = 1;          // 0/1
+  uint32_t muteButton     = 1;          // 0/1 (Mute button maps to VK_VOLUME_MUTE in Desktop mode)
   uint32_t cursorSpeed    = 100;        // 20..200 %
   uint32_t allowGameLed   = 0;          // 0=PSWloader overrides (default), 1=Let game control LED
   uint32_t btEnhancedMode = 0;          // 0=Standard BT HID (0x01, max game/joy.cpl compat), 1=Sony extended (0x31, RGB/touchpad/battery)
@@ -420,6 +422,8 @@ ControllerConfig LoadConfig() {
   readCtrl(L"FlowSpeed", c.flowSpeed);
   c.flowSpeed = std::clamp<uint32_t>(c.flowSpeed, 1u, 100u);
   readCtrl(L"DesktopControl", c.desktopControl);
+  readCtrl(L"MuteButton", c.muteButton);
+  c.muteButton = c.muteButton ? 1u : 0u;
   readCtrl(L"CursorSpeed", c.cursorSpeed);
   c.cursorSpeed = std::clamp<uint32_t>(c.cursorSpeed, 20u, 200u);
   readCtrl(L"AllowGameLed", c.allowGameLed);
@@ -556,7 +560,13 @@ bool IsDesktopNonGameApp(const std::wstring& exeLower) {
     L"ms-teams.exe", L"photos.exe", L"microsoft.photos.exe",
     L"hwinfo64.exe", L"rtss.exe", L"msiafterburner.exe", L"cpuz.exe", L"gpuz.exe",
     L"pswoverlay.exe", L"pswcontroller.exe", L"pswupdater.exe", L"tabtip.exe", L"osk.exe",
-    L"textinputhost.exe", L"snippingtool.exe", L"screenclippinghost.exe"
+    L"textinputhost.exe", L"snippingtool.exe", L"screenclippinghost.exe",
+    L"picasaphotoviewer.exe", L"potplayermini64.exe", L"potplayermini.exe",
+    L"samsunginternet.exe", L"mpc-hc64.exe", L"mpc-hc.exe", L"mpc-be64.exe", L"mpc-be.exe",
+    L"wmplayer.exe", L"video.ui.exe", L"i_view64.exe", L"i_view32.exe",
+    L"xnviewmp.exe", L"nomacs.exe", L"imageglass.exe",
+    L"zen.exe", L"arc.exe", L"librewolf.exe", L"waterfox.exe", L"floorp.exe", L"thorium.exe",
+    L"stremio.exe", L"plex.exe", L"jellyfinmediaplayer.exe"
   };
   for (const auto* n : kNonGames) {
     if (exeLower == n) return true;
@@ -614,6 +624,165 @@ std::wstring DetectExternalControllerSoftware() {
   CloseHandle(snap);
   return found;
 }
+
+// ---------------------------------------------------------------------------
+// External Controller Whitelist Config (%APPDATA% + ProgramData, live reload)
+// ---------------------------------------------------------------------------
+void ParseWhitelistText(const std::string& utf8,
+                        std::vector<std::wstring>& outDesktopApps,
+                        std::vector<std::wstring>& outForceGames) {
+  size_t pos = 0;
+  // Strip UTF-8 BOM if present
+  if (utf8.size() >= 3 &&
+      static_cast<uint8_t>(utf8[0]) == 0xEF &&
+      static_cast<uint8_t>(utf8[1]) == 0xBB &&
+      static_cast<uint8_t>(utf8[2]) == 0xBF) {
+    pos = 3;
+  }
+  while (pos < utf8.size()) {
+    size_t nl = utf8.find('\n', pos);
+    std::string line = (nl == std::string::npos) ? utf8.substr(pos) : utf8.substr(pos, nl - pos);
+    pos = (nl == std::string::npos) ? utf8.size() : nl + 1;
+    // Strip inline '#' comment and whitespace
+    size_t hash = line.find('#');
+    if (hash != std::string::npos) line.resize(hash);
+    auto trim = [](std::string& s) {
+      size_t a = 0;
+      while (a < s.size() && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r')) ++a;
+      size_t b = s.size();
+      while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r')) --b;
+      s = s.substr(a, b - a);
+    };
+    trim(line);
+    if (line.empty() || line[0] == ';') continue;
+    bool forceGame = false;
+    if (line[0] == '!') {
+      forceGame = true;
+      line.erase(0, 1);
+      trim(line);
+      if (line.empty()) continue;
+    }
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, line.c_str(), static_cast<int>(line.size()), nullptr, 0);
+    if (wlen <= 0) continue;
+    std::wstring wline(static_cast<size_t>(wlen), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, line.c_str(), static_cast<int>(line.size()), &wline[0], wlen);
+    wline = ToLowerW(wline);
+    // Keep only basename if user pasted a full path
+    size_t slash = wline.find_last_of(L"\\/");
+    if (slash != std::wstring::npos) wline = wline.substr(slash + 1);
+    if (wline.empty()) continue;
+    if (wline.size() < 4 || wline.compare(wline.size() - 4, 4, L".exe") != 0) {
+      wline += L".exe";
+    }
+    auto& target = forceGame ? outForceGames : outDesktopApps;
+    if (std::find(target.begin(), target.end(), wline) == target.end()) {
+      target.push_back(std::move(wline));
+    }
+  }
+}
+
+class WhitelistConfig {
+public:
+  WhitelistConfig() {
+    wchar_t appData[MAX_PATH] = {};
+    DWORD n = GetEnvironmentVariableW(L"APPDATA", appData, MAX_PATH);
+    if (n > 0 && n < MAX_PATH) {
+      userDir_ = std::wstring(appData) + L"\\PSWloader";
+      userPath_ = userDir_ + L"\\controller-whitelist.txt";
+    }
+    sysPath_ = L"C:\\ProgramData\\PSWloader\\controller-whitelist.txt";
+    EnsureUserTemplate();
+    ReloadIfNeeded(GetTickCount64(), true);
+  }
+
+  void ReloadIfNeeded(ULONGLONG nowMs, bool force = false) {
+    if (!force && lastCheckMs_ > 0 && (nowMs - lastCheckMs_) < 2000ULL) return;
+    lastCheckMs_ = nowMs;
+    FILETIME userFt{}, sysFt{};
+    bool userOk = QueryWriteTime(userPath_, userFt);
+    bool sysOk  = QueryWriteTime(sysPath_, sysFt);
+    if (!force &&
+        userOk == hasUser_ && sysOk == hasSys_ &&
+        CompareFileTime(&userFt, &lastUserFt_) == 0 &&
+        CompareFileTime(&sysFt, &lastSysFt_) == 0) {
+      return;
+    }
+    hasUser_ = userOk; lastUserFt_ = userFt;
+    hasSys_ = sysOk;   lastSysFt_ = sysFt;
+    std::vector<std::wstring> desk, forceG;
+    if (sysOk)  ParseFileInto(sysPath_, desk, forceG);
+    if (userOk) ParseFileInto(userPath_, desk, forceG);
+    desktopApps_.swap(desk);
+    forceGames_.swap(forceG);
+  }
+
+  bool IsWhitelistedDesktop(const std::wstring& exeLower) const {
+    return std::find(desktopApps_.begin(), desktopApps_.end(), exeLower) != desktopApps_.end();
+  }
+
+  bool IsForcedGame(const std::wstring& exeLower) const {
+    return std::find(forceGames_.begin(), forceGames_.end(), exeLower) != forceGames_.end();
+  }
+
+private:
+  void EnsureUserTemplate() const {
+    if (userPath_.empty()) return;
+    if (GetFileAttributesW(userPath_.c_str()) != INVALID_FILE_ATTRIBUTES) return;
+    CreateDirectoryW(userDir_.c_str(), nullptr);
+    static const char kTemplate[] =
+      "# PSWloader Controller Whitelist (live-reloaded every 2 seconds)\r\n"
+      "# One executable name per line (.exe optional, case-insensitive).\r\n"
+      "# Plain entry = keep Desktop Control active even in fullscreen.\r\n"
+      "# Prefix with '!' = force Game Mode (pass controller directly to app).\r\n"
+      "#\r\n"
+      "# Examples:\r\n"
+      "# potplayermini64.exe\r\n"
+      "# picasaphotoviewer\r\n"
+      "# !mygame.exe\r\n";
+    HANDLE h = CreateFileW(userPath_.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                           CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h != INVALID_HANDLE_VALUE) {
+      DWORD wr = 0;
+      WriteFile(h, kTemplate, static_cast<DWORD>(sizeof(kTemplate) - 1), &wr, nullptr);
+      CloseHandle(h);
+    }
+  }
+
+  static bool QueryWriteTime(const std::wstring& path, FILETIME& outFt) {
+    outFt = {};
+    if (path.empty()) return false;
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) return false;
+    outFt = fad.ftLastWriteTime;
+    return true;
+  }
+
+  static void ParseFileInto(const std::wstring& path,
+                            std::vector<std::wstring>& desk,
+                            std::vector<std::wstring>& forceG) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return;
+    LARGE_INTEGER sz{};
+    if (GetFileSizeEx(h, &sz) && sz.QuadPart > 0 && sz.QuadPart <= 262144LL) {
+      std::string buf(static_cast<size_t>(sz.QuadPart), '\0');
+      DWORD rd = 0;
+      if (ReadFile(h, &buf[0], static_cast<DWORD>(buf.size()), &rd, nullptr)) {
+        buf.resize(rd);
+        ParseWhitelistText(buf, desk, forceG);
+      }
+    }
+    CloseHandle(h);
+  }
+
+  std::wstring userDir_, userPath_, sysPath_;
+  bool hasUser_ = false, hasSys_ = false;
+  FILETIME lastUserFt_{}, lastSysFt_{};
+  ULONGLONG lastCheckMs_ = 0;
+  std::vector<std::wstring> desktopApps_;
+  std::vector<std::wstring> forceGames_;
+};
 
 class GameDetector {
 public:
@@ -680,7 +849,15 @@ public:
       return false;
     }
 
-    if (!exeLower.empty() && IsDesktopNonGameApp(exeLower)) {
+    ULONGLONG now = GetTickCount64();
+    whitelist_.ReloadIfNeeded(now);
+
+    if (!exeLower.empty() && whitelist_.IsForcedGame(exeLower)) {
+      outExe = label;
+      return true;
+    }
+
+    if (!exeLower.empty() && (IsDesktopNonGameApp(exeLower) || whitelist_.IsWhitelistedDesktop(exeLower))) {
       return false;
     }
 
@@ -715,7 +892,6 @@ public:
     }
 
     // Check PSWOverlay ETW + UMD shared memory for live 3D rendering in foreground PID
-    ULONGLONG now = GetTickCount64();
     EnsureShm();
     if (hudShm_ && hudShm_->magic == HUD_SHM_MAGIC && hudShm_->version == HUD_SHM_VERSION) {
       DWORD umdPid = hudShm_->umdActivePid;
@@ -785,6 +961,7 @@ private:
   DWORD lastPid_ = 0;
   std::wstring lastBase_;
   std::wstring lastFullPath_;
+  WhitelistConfig whitelist_;
 };
 
 // ---------------------------------------------------------------------------
@@ -963,7 +1140,9 @@ bool ParseDualSenseInput(const uint8_t* buf, size_t len, bool isBt, DualSenseSta
     st.r3       = (b1 & BTN1_R3) != 0;
     st.ps       = (b2 & BTN2_PS) != 0;
     st.touchpadBtn = (b2 & BTN2_TOUCHPAD) != 0;
-    st.mute     = (b2 & BTN2_MUTE) != 0;
+    // In DualSense BT 10-byte report 0x01, buf[7] bits 2..7 are the rolling 6-bit packet counter,
+    // NOT the Mute button; reading BTN2_MUTE here caused rapid VK_VOLUME_MUTE spam.
+    st.mute     = false;
     st.hasTouch = false;
     st.hasBattery = false;
     st.valid = true;
@@ -990,7 +1169,7 @@ public:
 
   // Returns nothing; PS+Options toggle edge is handled exclusively in ControllerWorker
   // so toggling never double-flips or races with ReleaseAll().
-  void Process(const DualSenseState& cur, ULONGLONG nowMs, uint32_t cursorSpeedPct, bool desktopActive, bool comboHeld) {
+  void Process(const DualSenseState& cur, ULONGLONG nowMs, uint32_t cursorSpeedPct, bool desktopActive, bool comboHeld, bool allowMute = true) {
     if (comboHeld) {
       comboTriggered_ = true;
       prev_ = cur;
@@ -1169,7 +1348,7 @@ public:
     if (cur.l1 && !prev_.l1)             SendKeyTap(VK_BROWSER_BACK);
     if (cur.r1 && !prev_.r1)             SendKeyTap(VK_BROWSER_FORWARD);
     if (cur.options && !prev_.options && !cur.ps) SendKeyTap(VK_RETURN);
-    if (cur.mute && !prev_.mute)         SendKeyTap(VK_VOLUME_MUTE);
+    if (allowMute && cur.mute && !prev_.mute) SendKeyTap(VK_VOLUME_MUTE);
 
     // Create button -> Alt+Tab (short tap switches app cleanly)
     if (cur.create && !prev_.create) {
@@ -1666,12 +1845,35 @@ LRESULT CALLBACK HotplugWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 // ---------------------------------------------------------------------------
 // Worker Loop: Manages DualSense devices, RGB engine, and Desktop Control
 // ---------------------------------------------------------------------------
+struct ScopedCrossIlSa {
+  SECURITY_ATTRIBUTES sa{};
+  PSECURITY_DESCRIPTOR psd = nullptr;
+  bool valid = false;
+
+  ScopedCrossIlSa() {
+    // Allow Medium-IL Dashboard (same interactive user) to signal High-IL elevated PSWController events/mutex.
+    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
+          L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;IU)S:(ML;;NW;;;ME)",
+          SDDL_REVISION_1, &psd, nullptr)) {
+      sa.nLength = sizeof(sa);
+      sa.lpSecurityDescriptor = psd;
+      sa.bInheritHandle = FALSE;
+      valid = true;
+    }
+  }
+  ~ScopedCrossIlSa() {
+    if (psd) LocalFree(psd);
+  }
+  LPSECURITY_ATTRIBUTES get() { return valid ? &sa : nullptr; }
+};
+
 void ControllerWorker(HANDLE stopEvent) {
   GameDetector gameDetector;
   DesktopMapper mapper;
   DsLedBridge dsLed;
   std::vector<std::unique_ptr<DualSenseDevice>> devices;
-  HANDLE disconnectEvent = CreateEventW(nullptr, FALSE, FALSE, EVENT_DISCONNECT_NAME);
+  ScopedCrossIlSa ipcSa;
+  HANDLE disconnectEvent = CreateEventW(ipcSa.get(), FALSE, FALSE, EVENT_DISCONNECT_NAME);
   ULONGLONG disconnectSuppressUntilMs = 0;
 
   ControllerConfig cfg = LoadConfig();
@@ -1928,7 +2130,7 @@ void ControllerWorker(HANDLE stopEvent) {
             lastCharging = st.charging;
             hasValidBat = true;
           }
-          mapper.Process(st, now, cfg.cursorSpeed, desktopActive, comboHeld);
+          mapper.Process(st, now, cfg.cursorSpeed, desktopActive, comboHeld, cfg.muteButton != 0u);
         }
         if (comboEdge && cfg.desktopControl != 0 && (now - lastToggleMs >= 450ULL)) {
           lastToggleMs = now;
@@ -1990,14 +2192,15 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
     return 0;
   }
 
-  // Single-instance guard per user session
-  HANDLE mutex = CreateMutexW(nullptr, TRUE, MUTEX_NAME);
+  // Single-instance guard per user session (cross-IL SA allows Medium-IL Dashboard IPC)
+  ScopedCrossIlSa ipcSa;
+  HANDLE mutex = CreateMutexW(ipcSa.get(), TRUE, MUTEX_NAME);
   if (!mutex || GetLastError() == ERROR_ALREADY_EXISTS) {
     if (mutex) CloseHandle(mutex);
     return 0;
   }
 
-  HANDLE stopEvent = CreateEventW(nullptr, TRUE, FALSE, EVENT_STOP_NAME);
+  HANDLE stopEvent = CreateEventW(ipcSa.get(), TRUE, FALSE, EVENT_STOP_NAME);
   if (!stopEvent) {
     CloseHandle(mutex);
     return 1;

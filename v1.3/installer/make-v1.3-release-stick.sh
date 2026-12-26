@@ -139,7 +139,7 @@ fi
 # v1.3 shipped the build of gpu-realmodes-1233 (0.7.216.1233: Viola report, first EDID by hotplug). v1.3.1: KMD_SYS =
 # 0.7.216.1234 (1233 + the firmware's mode matcher, gpu/ps5-modematch-0.7.216.1234.patch), DriverVer stamped from
 # KMD_DRIVERVER - PSWUpdate only replaces the GPU driver when the INF DriverVer differs from the installed one.
-KMD_SYS="${KMD_SYS:-/root/ps5-v1.4-out/bc250kmd-1300/out/bc250kmd.sys}"
+KMD_SYS="${KMD_SYS:-/root/ps5-v1.4-out/bc250kmd-1326/out/bc250kmd.sys}"
 [ -f "$KMD_SYS" ] || { echo "KMD GATE FAILED: missing KMD_SYS=$KMD_SYS (refusing silent fallback to legacy template)" >&2; exit 1; }
 psw_check_kmd_not_blacklisted "$KMD_SYS"
 # Hard gate: never ship a bc250kmd.sys built without /DBC250_PS5_DPAUDIO=1 (which pins EnableDpAudio=0 in guard.obj)
@@ -184,6 +184,26 @@ if [ -n "${UMD_DIR:-}" ]; then
     if [ -f "$UMD_DIR/amdgpu-state.bin" ]; then
       cp "$UMD_DIR/amdgpu-state.bin" "$d/amdgpu-state.bin"; n=$((n+1))
     fi
+    # Stage PS5 Oberon VCN 2.0.3 firmware (ps5_vcn.bin) for lazy hardware H.264 encode
+    VCN_FW="${VCN_FW:-/root/ps5-v1.4-out/firmware/ps5_vcn.bin}"
+    [ -f "$VCN_FW" ] || { echo "VCN FW GATE FAILED: missing $VCN_FW" >&2; exit 1; }
+    cp "$VCN_FW" "$d/ps5_vcn.bin"; n=$((n+1))
+    python3 - "$d/ps5gpu.inf" <<'PYVCN'
+import sys
+p = sys.argv[1]
+t = open(p, 'r', encoding='utf-8', errors='replace').read()
+if 'ps5_vcn.bin = 1' not in t:
+    assert 'cyan_skillfish2_pfp.bin = 1' in t, 'ps5gpu.inf SourceDisksFiles missing cyan_skillfish2_pfp.bin'
+    t = t.replace('cyan_skillfish2_pfp.bin = 1', 'cyan_skillfish2_pfp.bin = 1\r\nps5_vcn.bin = 1', 1)
+if '\nps5_vcn.bin\n' not in t.replace('\r\n', '\n'):
+    t_nl = t.replace('\r\n', '\n')
+    assert '\ncyan_skillfish2_pfp.bin\n' in t_nl, 'ps5gpu.inf CopyFiles missing cyan_skillfish2_pfp.bin'
+    t = t.replace('cyan_skillfish2_pfp.bin\r\n', 'cyan_skillfish2_pfp.bin\r\nps5_vcn.bin\r\n', 1)
+    if 'ps5_vcn.bin\r\n' not in t:
+        t = t.replace('cyan_skillfish2_pfp.bin\n', 'cyan_skillfish2_pfp.bin\nps5_vcn.bin\n', 1)
+assert 'ps5_vcn.bin = 1' in t and '\nps5_vcn.bin\n' in t.replace('\r\n', '\n'), 'ps5gpu.inf ps5_vcn.bin patch failed'
+open(p, 'w', encoding='utf-8', newline='').write(t)
+PYVCN
     python3 - "$d/ps5gpu.inf" "${UMD_VERSION}" "${AMD_ADRENALIN_VER:-26.12.1}" "${AMD_RELEASE_VER:-26.20.21.02-261216a-419818C-AMD-Software-Adrenalin-Edition}" "$d/amdgpu-state.bin" "$d/bc250kmd.sys" <<'PYCAT'
 import pathlib, re, sys
 p, umd_ver, adr_ver, amd_rel, state_bin, kmd_sys = sys.argv[1:7]
@@ -442,8 +462,8 @@ from pathlib import Path
 
 out = Path(sys.argv[1])
 rel  = os.environ.get("RELEASE_VERSION", "v1.4")
-fw   = os.environ.get("RELEASE_FWREV", "r6.2.60")
-kmd  = os.environ.get("KMD_DRIVERVER", "40.7.216.1324")
+fw   = os.environ.get("RELEASE_FWREV", "r6.2.61")
+kmd  = os.environ.get("KMD_DRIVERVER", "40.7.216.1326")
 pwr  = os.environ.get("PS5PWR_DRIVERVER", "1.36.24.0")
 gbe  = os.environ.get("PS5GBE_VER", "1.0.15.0")
 wifi = os.environ.get("PS5WIFI_VER", "1.0.34.0")

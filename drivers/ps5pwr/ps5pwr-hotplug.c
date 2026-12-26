@@ -687,6 +687,13 @@ int ps5_hp_program_timing(struct ps5_hp *hp, const struct ps5_icc_io *io, struct
         unsigned step = 0;
         if (hp->pending) ps5_hp_log(hp->log_ctx, "hotplug: program: scheduled replay cancelled");
         hp->pending = 0;
+        if (hp->frl_active) {
+            if (!gate || !gate(ctx, 0, 7, 0)) {
+                (void)ps5_flava3_frl_cleanup(&hp->cfg, io, packet, ps5_hp_note, hp);
+                if (gate) gate(ctx, 0, 7, 1);
+            }
+            hp->frl_active = 0;
+        }
         ps5_hp_log(hp->log_ctx, "hotplug: program FLAVA3 FRL for %ux%u %u kHz (VIC %u, sel %u)",
                    t->h, t->v, t->clock_khz, ps5_cea_vic_of(t), ps5_hdmi_frl_selector(t));
         result = ps5_flava3_frl_program_gated(&hp->cfg, io, packet, t, ps5_hp_note, hp,

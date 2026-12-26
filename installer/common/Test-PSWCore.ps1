@@ -31,8 +31,8 @@ $ladder  = @(
     'v1.4-PRE2', 'v1.4-PRE3', 'v1.4-PRE3.1', 'v1.4-PRE4',
     'v1.4'
 )
-$newer = @('v1.4.1', 'v1.4.11', 'v1.4.12', 'v1.4.13', 'v1.4.14', 'v1.4.15', 'v1.4.2', 'v1.5')
-$h14   = @('v1.4', 'v1.4.1', 'v1.4.11', 'v1.4.12', 'v1.4.13', 'v1.4.14', 'v1.4.15', 'v1.4.2', 'v1.5')
+$newer = @('v1.4.1', 'v1.4.11', 'v1.4.12', 'v1.4.13', 'v1.4.14', 'v1.4.15', 'v1.4.16', 'v1.4.2', 'v1.5')
+$h14   = @('v1.4', 'v1.4.1', 'v1.4.11', 'v1.4.12', 'v1.4.13', 'v1.4.14', 'v1.4.15', 'v1.4.16', 'v1.4.2', 'v1.5')
 
 # Test PSWCore.psm1 directly
 Assert-True ((Compare-PswVersion 'v1.4' 'v1.4') -eq 0) 'PSWCore version equal'
@@ -186,7 +186,7 @@ if ([System.IO.Directory]::Exists($UpdaterDir)) {
     Assert-True ([System.IO.File]::Exists($uf2) -and ((Get-FileHash -Algorithm SHA256 $uf2).Hash -eq $hr)) 'parity repo<->updater setup PSWCore.psm1'
 
     # 10. Release-readiness invariants for v1.3+ Updater & Install-Files
-    $wantVer = if ($env:RELEASE_VERSION) { $env:RELEASE_VERSION } else { 'v1.4.15' }
+    $wantVer = if ($env:RELEASE_VERSION) { $env:RELEASE_VERSION } else { 'v1.4.2' }
     $relSh = Join-Path $RepoRoot 'v1.3-beta/release-versions.sh'
     if ([System.IO.File]::Exists($relSh)) {
         $relTxt = [System.IO.File]::ReadAllText($relSh)
