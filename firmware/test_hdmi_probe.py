@@ -56,7 +56,13 @@ static EFI_DXE_SERVICES Ds;
 EFI_BOOT_SERVICES *gBS=&Bs;
 EFI_SYSTEM_TABLE *gST=NULL;
 static EFI_STATUS EFIAPI MockGetVariable(CHAR16*N,EFI_GUID*G,UINT32*A,UINTN*S,VOID*D){(void)N;(void)G;(void)A;(void)S;(void)D;return EFI_NOT_FOUND;}   /* r6.1: no PswLed -> default light */
-static EFI_RUNTIME_SERVICES Rt={.GetVariable=MockGetVariable};
+static int UsbcCalls,UsbcBad,UsbcFailFirstMode,UsbcModeTries,UsbcTableOk,UsbcVarWrites,UsbcVarTbl,UsbcVarMode;
+static EFI_STATUS EFIAPI MockSetVariable(CHAR16*N,EFI_GUID*G,UINT32 A,UINTN S,VOID*D){
+ (void)G;(void)A;
+ if(N && N[0]=='P' && S>=2 && D){const UINT8*b=D;UsbcVarWrites++;UsbcVarTbl=b[0];UsbcVarMode=b[1];}
+ return EFI_SUCCESS;
+}
+static EFI_RUNTIME_SERVICES Rt={.GetVariable=MockGetVariable,.SetVariable=MockSetVariable};
 EFI_RUNTIME_SERVICES *gRT=&Rt;
 UINTN EFIAPI UnicodeSPrint(CHAR16 *B,UINTN S,CONST CHAR16 *F,...){return 0;}
 static EFI_STATUS EFIAPI MockCreateEvent(UINT32 T,EFI_TPL P,EFI_EVENT_NOTIFY N,VOID *C,EFI_EVENT *E){*E=(EFI_EVENT)1;return EFI_SUCCESS;}
@@ -86,9 +92,31 @@ BOOLEAN EFIAPI SetInterruptState(BOOLEAN New){Irq=New;return New;}
 void ps5_edid_notification(void *C,uint8_t S,uint16_t T,const uint8_t *P,unsigned N){}
 static int UsbcCalls,UsbcBad;
 int ps5_icc_query_events(const struct ps5_icc_io*io,uint8_t service,uint16_t type,const uint8_t*payload,unsigned bytes,uint8_t*out,unsigned cap,unsigned*ob,ps5_icc_notification cb,void*ctx){
- if(service==0x12){UsbcCalls++;if(type!=0x10||bytes!=2||payload[0]!=0||payload[1]!=5||Irq||Tpl!=TPL_HIGH_LEVEL)UsbcBad++;return 0;}
+ if(service==0x12 && type==0x19){
+  if(!UsbcTableOk)return -1;
+  if(out && cap>=2){out[0]=0;out[1]=0;}
+  if(ob)*ob=2;
+  return 0;
+ }
+ if(service==0x05 && type==0x00)return 0;
+ if(service==0x12 && type==0x15)return 0;
+ if(service==0x12){
+  UsbcCalls++;
+  UsbcModeTries++;
+  if(type!=0x10||bytes!=2||payload[0]!=0||payload[1]!=5||Irq||Tpl!=TPL_HIGH_LEVEL)UsbcBad++;
+  if(UsbcFailFirstMode>0){UsbcFailFirstMode--;return -2;}
+  return 0;
+ }
  return -1;}
-int UsbcValue(int N){return N?UsbcBad:UsbcCalls;}
+int Run(int Device,int Mapping,int Result,int InitialIrq);
+int RunUsbcRetry(int FailCount){
+ UsbcTableOk=1;UsbcFailFirstMode=FailCount;UsbcModeTries=0;UsbcVarWrites=0;UsbcVarTbl=0;UsbcVarMode=0;UsbcCalls=0;UsbcBad=0;
+ mUsbcBootTbl=0;mUsbcVarWritten=FALSE;
+ int ok=Run(1,0,0,1);
+ UsbcTableOk=0;UsbcFailFirstMode=0;
+ return ok;
+}
+int UsbcValue(int N){switch(N){case 0:return UsbcCalls;case 1:return UsbcBad;case 2:return UsbcModeTries;case 3:return UsbcVarWrites;case 4:return UsbcVarTbl;case 5:return UsbcVarMode;default:return -1;}}
 int ps5_hdmi_read_config_events(const struct ps5_icc_io *Io,struct ps5_hdmi_config *Out,ps5_icc_notification C,void *Context){
  Queries++;if(Irq||Tpl!=TPL_HIGH_LEVEL||C!=ps5_edid_notification||Context!=&mEdid)WrongContext++;
  *Out=(struct ps5_hdmi_config){0};Out->converter=2;return Reply;
@@ -142,6 +170,15 @@ int Value(int N){switch(N){case 0:return Queries;case 1:return Polls;case 2:retu
         self.assertEqual(self.lib.UsbcValue(1), 0)
         self.assertFalse(self.lib.Run(1, 0, -3, 1))      # failed HDMI config query -> no USB-C command
         self.assertEqual(self.lib.UsbcValue(0), before + 1)
+
+    def test_usbc_retries_on_busy_minus2_and_publishes_boot_init_var(self):
+        """r6.2.65: warm re-entry ICC mailbox busy (-2) must drain+retry SET_PDCON_OP_MODE and publish Ps5UsbcBootInit."""
+        self.assertTrue(self.lib.RunUsbcRetry(1))
+        self.assertEqual(self.lib.UsbcValue(1), 0)
+        self.assertEqual(self.lib.UsbcValue(2), 2)
+        self.assertEqual(self.lib.UsbcValue(3), 1)
+        self.assertEqual(self.lib.UsbcValue(4), 8)
+        self.assertEqual(self.lib.UsbcValue(5), 5)
 
     def test_preparation_explicit_only_and_context_restored(self):
         for irq in (0,1):

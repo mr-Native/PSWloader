@@ -317,7 +317,7 @@ typedef struct { ULONG size, major, minor, patch, caps; } PS5PWR_VERSION_OUT;
 #include "../common/ps5-salina-spcie.h"
 #define PS5PWR_VER_MAJOR 1u
 #define PS5PWR_VER_MINOR 36u
-#define PS5PWR_VER_PATCH 31u
+#define PS5PWR_VER_PATCH 32u
 #define PS5PWR_CAPS (0x40000000u | 0x20000000u | 0x10000000u | 0x8000000u | 0x4000000u | 0x2000000u | 0x1000000u | 0x800000u | 0x400000u | 0x200000u | 0x100000u | 0x08u | 0x10u | 0x20u | 0x40u | 0x80u | 0x100u | 0x200u | 0x400u | 0x800u | 0x1000u | 0x2000u | 0x4000u | 0x8000u | 0x10000u | 0x20000u | 0x40000u | 0x80000u)   /* v1.36.25: 0x40000000 USB-C DP policy & status */   /* v1.36.21: 0x20000000 HP_AUDIO_REFRESH */   /* v1.36.0: 0x1000000 per-core MP1 CPU P-states 0x0B/0x0C, 0x2000000 read-only PS5 hardware RTC, 0x4000000 VERDE HDR EDID strip, 0x8000000 PS5 hardware buzzer IOCTL, 0x10000000 VERDE hotplug storm guard */   /* v1.35.0: 0x800000 FLAVA3 native FRL 4K100/120 + high-refresh TMDS */   /* v1.27.0: 0x80000 GPU_FW (Viola WGPs / SMU block) */   /* v1.24.0: 0x40000 own LED mix (Led\Mix) */   /* v1.23.0: 0x20000 LED colour + brightness */   /* v1.22.0: 0x10000 CPU clock bridge */   /* v1.21.0: 0x8000 CpbDis cleared at start */   /* v1.18.0: 0x4000 hotplug FLAVA3+VERDE, on by default */   /* v1.17.0: 0x2000 PS5 Linux fan curve in the driver */   /* v1.16.0: 0x1000 warm restart left to the firmware */   /* v1.15.0: 0x400 op 21 boost window ceiling, 0x800 BAPM op 3 GFX CAC scale */   /* v1.14.0: 0x200 OC ops 7..20 */   /* v1.13: 0x100 hotplug pick + program */
 #define IOCTL_PS5PWR_RTC_READ     CTL_CODE(0x8002, 0x913, METHOD_BUFFERED, FILE_READ_ACCESS)  /* v1.36.0: read-only PS5 hardware RTC = 0x8002644c */
 #define IOCTL_PS5PWR_CORE_PSTATE  CTL_CODE(0x8002, 0x914, METHOD_BUFFERED, FILE_READ_ACCESS)  /* v1.36.0: live per-core MP1 P-state query = 0x80026450 */
@@ -475,6 +475,7 @@ typedef struct _EXT {
     UCHAR usbc_saw_empty;
     UCHAR usbc_policy_applied;
     UCHAR usbc_reconn_tried;
+    UCHAR usbc_reconn_attempts;
     PKEVENT usbc_event; HANDLE usbc_handle; /* \BaseNamedObjects\Ps5PwrUsbcEvent */
 } EXT, *PEXT;
 static PDEVICE_OBJECT g_ctl;                     /* \\.\Ps5Pwr */
@@ -2264,6 +2265,7 @@ static void usbc_tick(PEXT e)
             e->usbc_saw_empty = (e->usbc.state_valid && e->usbc.state.connected == 1u) ? 1u : 0u;
             e->usbc_policy_applied = (r == 0 || r == 1 || uefi_tbl >= 3u) ? 1u : 0u;
             e->usbc_reconn_tried = 0u;
+            e->usbc_reconn_attempts = 0u;
             e->usbc_last_op_ms = now_ms();
             e->usbc_conn_since_ms = now_ms();
             e->usbc_probe_after_ms = now_ms() + 6000ULL;
@@ -2285,7 +2287,12 @@ static void usbc_tick(PEXT e)
             e->usbc_probe_after_ms = now_ms() + 6000ULL;
             if (now_ms() - e->usbc_disc_since_ms >= 1500ULL) {
                 e->usbc_saw_empty = 1u;
-                e->usbc_reconn_tried = 0u;
+                if (now_ms() - e->usbc_disc_since_ms >= 5000ULL) {
+                    /* Only reset retry budget after a genuine physical unplug (>= 5 s empty),
+                     * never after a transient 1.5-4 s PDCON bounce caused by apply_policy itself. */
+                    e->usbc_reconn_tried = 0u;
+                    e->usbc_reconn_attempts = 0u;
+                }
                 if ((e->usbc_deferred || !e->usbc.policy_ok ||
                      e->usbc.pdcon_mode != PS5_USBC_MODE_NORMAL || !e->usbc_policy_applied) &&
                     now_ms() - e->usbc_last_op_ms >= 10000ULL) {
@@ -2305,12 +2312,19 @@ static void usbc_tick(PEXT e)
                 e->usbc_probe_after_ms = now_ms() + 6000ULL;
             }
             e->usbc_disc_since_ms = 0;
+            if (e->usbc.state.dp_alt == 2u) {
+                e->usbc_reconn_tried = 0u;
+                e->usbc_reconn_attempts = 0u;
+            }
             if (e->usbc_saw_empty && e->usbc.state.dp_alt != 2u && !e->usbc_reconn_tried &&
+                e->usbc_reconn_attempts < 2u &&
                 e->usbc_conn_since_ms != 0 && now_ms() - e->usbc_conn_since_ms >= 2500ULL &&
-                now_ms() - e->usbc_last_op_ms >= 10000ULL) {
-                if (!e->usbc_policy_applied || e->usbc.pdcon_mode != PS5_USBC_MODE_NORMAL ||
+                now_ms() - e->usbc_last_op_ms >= 15000ULL) {
+                if (!e->usbc_policy_applied || !e->usbc.policy_ok ||
+                    e->usbc.pdcon_mode != PS5_USBC_MODE_NORMAL ||
                     (e->usbc.state.vconn == 2u && e->usbc.state.mux == 2u && e->usbc.state.dp_alt == 1u)) {
                     e->usbc_reconn_tried = 1u;
+                    e->usbc_reconn_attempts++;
                     (void)usbc_run_op(e, 1u);
                 }
             }
