@@ -1,4 +1,4 @@
-name: Moderate issues for v1.4.21
+name: Moderate issues for v1.4.22
 
 on:
   workflow_dispatch:
@@ -12,10 +12,10 @@ permissions:
   issues: write
 
 jobs:
-  moderate-v1421:
+  moderate-v1422:
     runs-on: ubuntu-latest
     steps:
-      - name: Moderate open issues for PSWloader v1.4.21
+      - name: Moderate open issues for PSWloader v1.4.22
         uses: actions/github-script@v7
         with:
           script: |
@@ -23,89 +23,61 @@ jobs:
             const header =
               "**Note:** This message was prepared with the assistance of an AI tool and has been manually reviewed and approved for accuracy by the project author before being sent.\n\n" +
               "We use AI-assisted tools to help process issues more efficiently, maintain a clear overview, and ensure that requests are handled in a timely and structured manner.\n\n";
-            const relUrl = "https://github.com/mr-Native/PSWloader/releases/tag/v1.4.21";
+            const relUrl = "https://github.com/mr-Native/PSWloader/releases/tag/v1.4.22";
 
             const actions = [
               {
-                num: 158,
-                marker: "thermal zone 1 into mode `5`",
-                labels: ["bug", "waiting for feedback"],
-                state: "open",
-                text:
-                  `**PSWloader v1.4.21 (UEFI \`r6.2.63\`, \`ps5pwr 1.36.29.0\`)** is now live: ${relUrl}\n\n` +
-                  `The \`v1.4.2\` regression happened because EMC puts thermal zone 1 into mode \`5\` once front USB-C VBUS/SoC-working is active, which previously caused \`fc_start()\` to abort (\`FanCurveState=2\`) and leave fans stuck at ~13%.\n\n` +
-                  `- Both UEFI \`r6.2.63\` and \`ps5pwr 1.36.29.0\` now accept EMC mode \`5\` on thermal zone 1 while still guarding against conflicting override modes.\n` +
-                  `- Health Check now explicitly verifies **Fan control** status.\n\n` +
-                  `Please update both **\`PSWloader.elf\` (\`r6.2.63\`)** and run \`pswloader-v1.4.21-Updater.zip\`, reboot, and confirm if your custom fan curve works properly now.`
-              },
-              {
                 num: 157,
-                marker: "test Performance / Efficiency mode switching again",
+                marker: "Default` fan curve intentionally stays silent",
                 labels: ["bug", "waiting for feedback"],
                 state: "open",
                 text:
-                  `Thank you for the screenshots! **PSWloader v1.4.21 (UEFI \`r6.2.63\`, \`ps5pwr 1.36.29.0\`)** is now live: ${relUrl}\n\n` +
-                  `Please update both **\`PSWloader.elf\` (\`r6.2.63\`)** and run \`pswloader-v1.4.21-Updater.zip\`, reboot, and test Performance / Efficiency mode switching again. If clocks still look capped, please reply with a fresh **Diagnostics ID** so we can inspect the live CPU bridge telemetry.`
+                  `We inspected your latest Diagnostics reports (\`AQFEYZPQL9WPEJPC\`, \`165822\`/\`170950\`) and shipped **PSWloader v1.4.22 (UEFI \`r6.2.64\`, \`ps5pwr 1.36.30.0\`)**: ${relUrl}\n\n` +
+                  `- **Fan at ~13%:** Your console is on \`FanPreset = 0\` (\`Default\`). The \`Default\` fan curve intentionally stays silent (~10–13% clamped to \`PswFanOriginal\` minimum \`12.8%\`) up to **~75 °C** and ramps steeply above **79 °C**. Across all 1,123 logged samples in your report, \`zone0_mainsoc\` peaked at **74.5 °C**, so \`13%\` is expected behavior for \`Default\`. Please switch to **Custom** in the Dashboard if you want higher fan speeds below 75 °C.\n` +
+                  `- **\`ps5pwr 1.36.30.0\` fixes:** Aligned the IOCTL version with \`DriverVer\` (removes false \`driver_mismatch\` / \`1.36.28\` warnings), labeled \`E-Eiger/Denali Samsung\` cleanly, and added live \`cpu_bridge_mhz\`, \`cpu_min_pstate\`, and \`cpu_pstate_updates\` telemetry to \`thermal-manager.jsonl\`.\n` +
+                  `- **CPU clocks:** Your logs show \`preset=oc\`, \`BridgeCpuMaxMhz=3500\`, \`CpuBridgeCeiling=3500\`, \`CpuBridgeMinIdx=0\`, and \`cap_mhz=0\`. Please update to \`v1.4.22\`, test under CPU load (and with a Custom fan curve), and share a fresh Diagnostics ID after updating (or after your clean install).`
               },
               {
                 num: 155,
-                marker: "kernel-level VERDE test-mode boot watchdog",
+                marker: "resolution=2160p60",
                 labels: ["bug", "waiting for feedback"],
                 state: "open",
                 text:
-                  `Thanks for testing the VERDE toggle! **PSWloader v1.4.21 (UEFI \`r6.2.63\`, \`ps5pwr 1.36.29.0\`)** is now live: ${relUrl}\n\n` +
-                  `It adds a **kernel-level VERDE test-mode boot watchdog** inside \`ps5pwr\` (\`hp_arm()\`) that automatically reverts unconfirmed VERDE display modes on boot 2 to prevent black-screen loops, alongside the 15-second confirm-or-revert dialog.\n\n` +
-                  `Please update both **\`PSWloader.elf\` (\`r6.2.63\`)** and run \`pswloader-v1.4.21-Updater.zip\`, reboot, and let us know if rollback safety and display modes behave cleanly on your Slim.`
+                  `Great to hear the kernel boot watchdog recovered your display cleanly! **PSWloader v1.4.22 (UEFI \`r6.2.64\`, \`ps5pwr 1.36.30.0\`)** is now live: ${relUrl}\n\n` +
+                  `Your \`kmd-startrecord\` confirms that automatic boot selection behind **VERDE** stays on stock modes (up to \`1440p@60\`) for safety, while runtime switching (\`EnableHotplugModeSet=15\`) tripped the watchdog on your \`RTK WCS Display\`.\n\n` +
+                  `As a safe static 4K@60 alternative on PS5 Slim (**VERDE**), you can set \`resolution=2160p60\` in \`PS5UEFI.CFG\` on your EFI partition (now also noted directly in Dashboard > Tools). Please update to **\`v1.4.22\`** (\`PSWloader.elf r6.2.64\` + Updater) and let us know whether \`resolution=2160p60\` works cleanly on your displays.`
               },
               {
-                num: 154,
-                marker: "Ps5UsbcBootInit",
-                labels: ["bug", "waiting for feedback"],
+                num: 147,
+                marker: "PswUsbcEarly=0",
+                labels: ["bug", "need to be checked"],
                 state: "open",
                 text:
-                  `Thanks for the detailed report, @paparounass! **PSWloader v1.4.21 (UEFI \`r6.2.63\`, \`ps5pwr 1.36.29.0\`)** is now live: ${relUrl}\n\n` +
-                  `- Front USB-C PD allowlist initialization has been moved into early UEFI (\`Ps5UsbcBootInit\`, before USB disk enumeration) so front USB-C boot SSDs no longer hit mid-boot link resets (\`0x7B\`) and coexist safely with USB-C Display Out.\n` +
-                  `- \`UsbcDpAutoProbe\` now defaults to \`0\` (opt-in).\n` +
-                  `- \`journal.json\` / Updater recovery and CKS auto-heal have been hardened.\n\n` +
-                  `Please replace **\`PSWloader.elf\` (\`r6.2.63\`)** on your PS5 and run \`pswloader-v1.4.21-Updater.zip\`, then share a fresh **Diagnostics ID** if anything still needs attention.`
+                  `Thanks for reporting the \`v1.4.21\` regression, @Intelligible007! **PSWloader v1.4.22 (UEFI \`r6.2.64\`)** is now live: ${relUrl}\n\n` +
+                  `The only UEFI change in \`r6.2.63\` was early front USB-C allowlist/\`VBUS\`/\`NOTIFY_SOC_WORKING\` initialization before USB enumeration. \`r6.2.64\` adds extra step logging (\`on=%u\`) and a \`PswUsbcEarly=0\` UEFI fallback variable so we can isolate this immediately.\n\n` +
+                  `Could you please try **\`PSWloader.elf (r6.2.64)\`** and attach the generated **\`PSWLOGS\\pswloader.txt\`** from that black-screen boot (or test without the dongle once to confirm)? That will let us pinpoint the exact line where it stops before the boot menu.`
               },
               {
                 num: 132,
-                marker: "4K120 -> 4K60` fallback hardening",
+                marker: "v1.4.22` includes `ps5pwr 1.36.30.0",
                 labels: ["bug", "waiting for feedback"],
                 state: "open",
                 text:
-                  `Thanks for the fresh Diagnostics ID, @robloxOBCTBCBC! **PSWloader v1.4.21 (UEFI \`r6.2.63\`, \`bc250kmd 40.7.216.1336\`, \`ps5pwr 1.36.29.0\`)** is now live: ${relUrl}\n\n` +
-                  `This release includes the PS5 Pro \`4K120 -> 4K60\` fallback hardening, updated CKS / Secure Boot auto-heal, and dual-display / hotplug stability fixes.\n\n` +
-                  `Please update both **\`PSWloader.elf\` (\`r6.2.63\`)** and run \`pswloader-v1.4.21-Updater.zip\`, test 4K60 / 4K120 switching again, and reply with a fresh **Diagnostics ID** if you hit any remaining issue.`
+                  `Quick update, @robloxOBCTBCBC: **PSWloader v1.4.22 (UEFI \`r6.2.64\`, \`ps5pwr 1.36.30.0\`)** is now live: ${relUrl}\n\n` +
+                  `\`v1.4.22\` includes \`ps5pwr 1.36.30.0\` (proper IOCTL version matching, \`PS5 Pro Trinity\` board label, and accurate live driver/USB-C DP diagnostics reporting). Please update both **\`PSWloader.elf\` (\`r6.2.64\`)** and run \`pswloader-v1.4.22-Updater.zip\`, and share a fresh Diagnostics ID if you hit any issue switching \`4K@120 ↔ 4K@60\`.`
               }
             ];
 
             for (const a of actions) {
-              const { data: comments } = await github.rest.issues.listComments({
-                owner,
-                repo,
-                issue_number: a.num,
-                per_page: 100,
-              });
-              const alreadyPosted = comments.some(c => (c.body || '').includes(a.marker));
-              if (!alreadyPosted) {
-                await github.rest.issues.createComment({
-                  owner,
-                  repo,
-                  issue_number: a.num,
-                  body: header + a.text,
-                });
-                console.log('#' + a.num + ': commented');
+              const { data: comments } = await github.rest.issues.listComments({ owner, repo, issue_number: a.num, per_page: 50 });
+              const already = comments.some(c => (c.body || "").includes(a.marker));
+              if (!already) {
+                await github.rest.issues.createComment({ owner, repo, issue_number: a.num, body: header + a.text });
+                console.log(`Commented on #${a.num}`);
               } else {
-                console.log('#' + a.num + ': comment already posted');
+                console.log(`Skipped comment on #${a.num} (already posted)`);
               }
-              await github.rest.issues.update({
-                owner,
-                repo,
-                issue_number: a.num,
-                labels: a.labels,
-                state: a.state,
-              });
-              console.log('#' + a.num + ': updated labels=[' + a.labels.join(', ') + '] state=' + a.state);
+              await github.rest.issues.setLabels({ owner, repo, issue_number: a.num, labels: a.labels });
+              await github.rest.issues.update({ owner, repo, issue_number: a.num, state: a.state });
+              console.log(`Updated labels/state on #${a.num}`);
             }
