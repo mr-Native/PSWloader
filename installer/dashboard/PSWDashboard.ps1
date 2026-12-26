@@ -1282,7 +1282,7 @@ $xaml = @"
           <DockPanel Margin="0,0,0,8">
             <Border DockPanel.Dock="Right" Background="{DynamicResource InsetBg}" BorderBrush="{DynamicResource InsetEdge}" BorderThickness="1" CornerRadius="8" Padding="3" VerticalAlignment="Center">
               <StackPanel Orientation="Horizontal">
-                <Button x:Name="FanDefault" Style="{DynamicResource Primary}" Content="Default" Height="26" Padding="12,0" FontSize="12" Margin="0,0,3,0"/>
+                <Button x:Name="FanDefault" Style="{DynamicResource Primary}" Content="Default" Height="26" Padding="12,0" FontSize="12" Margin="0,0,3,0" ToolTip="Whisper-quiet GameOS curve: stays ~10-13% up to 75 C, ramps steeply above 79 C. Use Custom for higher fan speed below 75 C."/>
                 <Button x:Name="FanCustom" Style="{DynamicResource Btn}" Content="Custom" Height="26" Padding="12,0" FontSize="12"/>
               </StackPanel>
             </Border>
@@ -3542,7 +3542,7 @@ function Fill-Tools {
     if ($pwrConv -eq 3) {
       $verdeTestOn = ($null -ne $kmdHms -and ([int]$kmdHms -band 8) -and $pwrHm -eq 4)
       if (-not $verdeTestOn) {
-        [void]$u.ToolsHelp.Children.Add((Row 'PS5 Slim display modes (VERDE)' 'Unlock 4K and monitor resolutions on the PS5 Slim VERDE HDMI chip. After restart you have 15 seconds to confirm the picture, otherwise PSWloader automatically falls back to safe mode.' 'Enable & restart' {
+        [void]$u.ToolsHelp.Children.Add((Row 'PS5 Slim display modes (VERDE)' 'Unlock 4K and monitor resolutions on the PS5 Slim VERDE HDMI chip. After restart you have 15 seconds to confirm the picture, otherwise PSWloader automatically falls back to safe mode. Note: setting resolution=2160p60 in PS5UEFI.CFG also works as a static safe boot mode.' 'Enable & restart' {
           if (Ask 'PS5 Slim display modes (VERDE)' ((L 'Unlock 4K and monitor resolutions on the PS5 Slim VERDE HDMI chip (up to 4K@60Hz TMDS).') + "`n`n" + (L 'After restart you have 15 seconds to confirm the desktop is visible; otherwise PSWloader automatically reverts to safe mode and restarts.') + "`n`n" + (L 'Open programs are closed - save your work first.')) 'Enable & restart') {
             try {
               $reqDir = "$Data\power-req"; $reqFile = "$reqDir\request.json"
