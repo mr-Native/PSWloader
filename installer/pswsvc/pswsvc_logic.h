@@ -146,7 +146,6 @@ static inline int psw_is_supported_win11_edition_w(const wchar_t *ed, const wcha
     return 1;
 }
 
-/* Reformat-safe nvmewatch state machine (v2.6.1). */
 /* What nvmewatch writes into a freshly copied Windows. The USB boot settings do not depend on the M.2 drivers: a stick
  * without them (or a console whose M.2 never came up) still has to produce a bootable USB target. */
 #define PSW_OFFLINE_M2_FILTERS 1u
@@ -156,6 +155,7 @@ static inline unsigned int psw_offline_plan(int have_m2_drivers, int target_is_n
     return (have_m2_drivers ? PSW_OFFLINE_M2_FILTERS : 0u) | (target_is_nvme ? 0u : PSW_OFFLINE_USB_BOOT);
 }
 
+/* Reformat-safe nvmewatch state machine (v2.6.1). */
 typedef struct {
     unsigned int done_mask;
     unsigned int preexisting_mask;
