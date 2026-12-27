@@ -20,6 +20,74 @@ New-Item -ItemType Directory -Force -Path $Dir | Out-Null
 function W([string]$m) { Add-Content -Path $Log -Value $m -Encoding UTF8 }
 function T($d) { '{0:yyyy-MM-dd HH:mm:ss}' -f $d }
 
+# ps5m2flt as disk CLASS filter sits on every disk, also on the USB disk Windows runs from: once Windows refuses the driver, no
+# disk starts (0x7B, #113). A USB Windows needs it on the internal M.2 only. Without ps5m2flt the M.2 shows its raw GameOS
+# areas, so the class filter goes only when no NVMe can start unfiltered.
+function Get-M2Controllers([string]$Cs) {
+  foreach ($inst in @(Get-ChildItem "$Cs\Enum\PCI\*\*" -ErrorAction SilentlyContinue)) {
+    $ip = Get-ItemProperty $inst.PSPath -ErrorAction SilentlyContinue
+    if (-not $ip -or ((@($ip.CompatibleIDs) + @($ip.HardwareID)) -join ' ') -notmatch '(?i)CC_010802') { continue }
+    $disks = @()
+    if ($ip.ParentIdPrefix) {
+      $pre = "$($ip.ParentIdPrefix)&"
+      $disks = @(Get-ChildItem "$Cs\Enum\SCSI\*\*" -ErrorAction SilentlyContinue |
+        Where-Object { ([string]$_.PSChildName).StartsWith($pre, [StringComparison]::OrdinalIgnoreCase) } | ForEach-Object {
+          $u = @((Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).UpperFilters | Where-Object { $_ })
+          [pscustomobject]@{ Path = $_.PSPath; Upper = $u; Filtered = ($u -contains 'ps5m2flt') } })
+    }
+    $l = @($ip.LowerFilters | Where-Object { $_ })
+    [pscustomobject]@{ Path = $inst.PSPath; Lower = $l; Armed = ($l -contains 'ps5nvmsi'); Disks = $disks }
+  }
+}
+# ClassFilter: first = ps5m2flt first in the class list, remove = out of it, leave = unchanged
+function Get-M2FilterPlan([string]$SystemBus, [object[]]$Controllers, [bool]$NvmsiStaged, [bool]$M2fltStaged, [bool]$Refused) {
+  $plan = [pscustomobject]@{ ClassFilter = 'first'; FilterDisks = @(); Disarm = @(); Reason = '' }
+  if (-not $SystemBus -or $SystemBus -eq 'NVMe') {
+    if ($Refused) { $plan.ClassFilter = 'leave' }
+    $plan.Reason = "system disk bus '$SystemBus'"; return $plan
+  }
+  $ctl = @($Controllers | Where-Object { $_ })
+  $plan.FilterDisks = @($ctl | ForEach-Object { $_.Disks } | Where-Object { $_ -and -not $_.Filtered })
+  $blind = @($ctl | Where-Object { $_.Armed -and -not @($_.Disks | Where-Object { $_ }).Count })
+  if ($Refused) {
+    $plan.ClassFilter = 'remove'; $plan.Disarm = $blind; $plan.Reason = 'driver refused, Windows runs from USB'
+  } elseif ($blind.Count) {
+    $plan.Reason = 'an NVMe with ps5nvmsi has not shown its disk yet'
+  } elseif ($NvmsiStaged -and -not $M2fltStaged) {
+    $plan.Reason = 'ps5nvmsi.inf would start a new M.2, ps5m2flt.inf is not in the driver store'
+  } else {
+    $plan.ClassFilter = 'remove'; $plan.Reason = 'Windows runs from USB, every M.2 disk carries its own filter'
+  }
+  $plan
+}
+function Update-M2Filter([string]$Cs, [string]$SystemBus, [bool]$Refused, [bool]$NvmsiStaged, [bool]$M2fltStaged, [string]$At) {
+  $dc = "$Cs\Control\Class\{4d36e967-e325-11ce-bfc1-08002be10318}"
+  $plan = Get-M2FilterPlan $SystemBus @(Get-M2Controllers $Cs) $NvmsiStaged $M2fltStaged $Refused
+  foreach ($d in $plan.FilterDisks) {
+    Set-ItemProperty $d.Path -Name UpperFilters -Value ([string[]](@('ps5m2flt') + $d.Upper)) -Type MultiString
+    if (@((Get-ItemProperty $d.Path -ErrorAction SilentlyContinue).UpperFilters) -notcontains 'ps5m2flt') {
+      W "$At boot guard: ps5m2flt could not be set on $($d.Path) - disk class filter unchanged"; return 'failed' }
+    W "$At boot guard: ps5m2flt device filter on $($d.Path)"
+  }
+  foreach ($c in $plan.Disarm) {
+    $rest = @($c.Lower | Where-Object { $_ -ine 'ps5nvmsi' })
+    if ($rest.Count) { Set-ItemProperty $c.Path -Name LowerFilters -Value ([string[]]$rest) -Type MultiString } else { Remove-ItemProperty $c.Path -Name LowerFilters }
+    if (@((Get-ItemProperty $c.Path -ErrorAction SilentlyContinue).LowerFilters) -contains 'ps5nvmsi') {
+      W "$At boot guard: ps5nvmsi could not be taken off $($c.Path) - disk class filter unchanged"; return 'failed' }
+    W "$At boot guard: ps5nvmsi off $($c.Path) until the drivers are accepted again (the M.2 stays off)"
+  }
+  $uf = @((Get-ItemProperty $dc -Name UpperFilters -ErrorAction SilentlyContinue).UpperFilters | Where-Object { $_ })
+  $rest = @($uf | Where-Object { $_ -ine 'ps5m2flt' })
+  if ($plan.ClassFilter -eq 'first' -and ($uf.Count -eq 0 -or $uf[0] -ine 'ps5m2flt')) {
+    Set-ItemProperty $dc -Name UpperFilters -Value ([string[]](@('ps5m2flt') + $rest)) -Type MultiString
+    W "$At boot guard: ps5m2flt first disk upper filter (was: $($uf -join ','); $($plan.Reason))"
+  } elseif ($plan.ClassFilter -eq 'remove' -and $uf -contains 'ps5m2flt' -and $rest -contains 'partmgr') {
+    Set-ItemProperty $dc -Name UpperFilters -Value ([string[]]$rest) -Type MultiString
+    W "$At boot guard: ps5m2flt off the disk class filters ($($plan.Reason))"
+  }
+  $plan.ClassFilter
+}
+
 # one run at a time (the task also says IgnoreNew)
 $mutex = New-Object Threading.Mutex($false, 'Global\PSWloaderWatch')
 if (-not $mutex.WaitOne(0)) { exit 0 }
@@ -49,7 +117,7 @@ try {
   #  2. BootDriverFlags carries USB and USB3 disk boot (0x14), so a Windows installed internally also boots from USB
   #  3. every NVMe instance (PCI class 01/08/02, any vendor - only the M.2 slot carries one) Windows has seen gets ps5nvmsi as lower filter and the MSI limit 1 (also on a USB Windows,
   #     so it boots once the disk sits in the internal slot); only complete instance keys (with Service) are touched, never created
-  #  4. ps5m2flt stays the first upper filter of the disk class (nested GPT of the internal M.2)
+  #  4. ps5m2flt stays the first upper filter of the disk class (nested GPT of the internal M.2); on a USB Windows it moves to the M.2 disk itself
   $cs = 'HKLM:\SYSTEM\CurrentControlSet'
   # v1.7 (#113): a PS5 driver that Code Integrity refuses (event 3077/3033, e.g. after a Windows update brings a new driver policy)
   # is left out of steps 1, 3 and 4 - a refused boot-start disk filter turns into INACCESSIBLE_BOOT_DEVICE (0x7B) at every start.
@@ -234,12 +302,16 @@ try {
     if ($restUsb.Count) { Set-ItemProperty $usbCls -Name LowerFilters -Value ([string[]]$restUsb) -Type MultiString } else { Remove-ItemProperty $usbCls -Name LowerFilters -ErrorAction SilentlyContinue }
     W "$(T (Get-Date)) boot guard: ps5nvmsi removed from USB class LowerFilters (xhci1MsiOk=$xhci1MsiOk, ciRefused=$ciRefused)"
   }
-  if ((Test-Path "$cs\Services\ps5m2flt") -and -not $ciRefused) {
-    $dc = "$cs\Control\Class\{4d36e967-e325-11ce-bfc1-08002be10318}"
-    $uf = @((Get-ItemProperty $dc -Name UpperFilters -ErrorAction SilentlyContinue).UpperFilters | Where-Object { $_ })
-    if ($uf.Count -eq 0 -or $uf[0] -ine 'ps5m2flt') {
-      Set-ItemProperty $dc -Name UpperFilters -Value ([string[]](@('ps5m2flt') + @($uf | Where-Object { $_ -ine 'ps5m2flt' }))) -Type MultiString
-      W "$(T (Get-Date)) boot guard: ps5m2flt first disk upper filter (was: $($uf -join ','))" }
+  $m2Mode = [string]$(if ($st) { $st.m2filter })
+  if (Test-Path "$cs\Services\ps5m2flt") {
+    $uf = @((Get-ItemProperty "$cs\Control\Class\{4d36e967-e325-11ce-bfc1-08002be10318}" -Name UpperFilters -ErrorAction SilentlyContinue).UpperFilters | Where-Object { $_ })
+    $settled = -not $newBoot -and -not $ciRefused -and
+      (($m2Mode -eq 'first' -and $uf.Count -and $uf[0] -ieq 'ps5m2flt') -or ($m2Mode -eq 'remove' -and $uf -notcontains 'ps5m2flt'))
+    if (-not $settled) {
+      $sysBus = try { [string](Get-Partition -DriveLetter $env:SystemDrive[0] -ErrorAction Stop | Get-Disk -ErrorAction Stop).BusType } catch { '' }
+      $repo = "$env:SystemRoot\System32\DriverStore\FileRepository"
+      $m2Mode = Update-M2Filter $cs $sysBus $ciRefused (Test-Path "$repo\ps5nvmsi.inf_amd64_*") (Test-Path "$repo\ps5m2flt.inf_amd64_*") (T (Get-Date))
+    }
   }
 
   if ($newBoot) {
@@ -642,7 +714,7 @@ namespace PswMftReg {
     }
   } catch { }
 
-  $o = [ordered]@{ boot = $bootKey; seen = (T $now); rec = $rec; devs = $cur; fwlogs = $fwlogs; hdmiHealedAt = $hdmiHealedAt; btHealedAt = $btHealedAt }
+  $o = [ordered]@{ boot = $bootKey; seen = (T $now); rec = $rec; devs = $cur; fwlogs = $fwlogs; hdmiHealedAt = $hdmiHealedAt; btHealedAt = $btHealedAt; m2filter = $m2Mode }
   $tmp = "$StateFile.tmp"
   $o | ConvertTo-Json -Depth 4 | Set-Content -Path $tmp -Encoding UTF8
   Move-Item $tmp $StateFile -Force

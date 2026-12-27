@@ -502,6 +502,18 @@ function Get-NvmeInstanceKeys {
   }
   return @($out)
 }
+# A Windows on USB carries ps5m2flt on the M.2 disk itself instead of the disk class (PSWWatch Update-M2Filter)
+function Test-M2DiskFiltered {
+  $keys = @(Get-NvmeInstanceKeys)
+  foreach ($k in $keys) {
+    $pre = [string](Get-RegValue $k 'ParentIdPrefix')
+    if (-not $pre) { return $false }
+    $disks = @(Get-ChildItem "$CS\Enum\SCSI\*\*" -ErrorAction SilentlyContinue | Where-Object { ([string]$_.PSChildName).StartsWith("$pre&", [StringComparison]::OrdinalIgnoreCase) })
+    if (-not $disks.Count) { return $false }
+    foreach ($d in $disks) { if (@((Get-ItemProperty $d.PSPath -ErrorAction SilentlyContinue).UpperFilters) -notcontains 'ps5m2flt') { return $false } }
+  }
+  $keys.Count -gt 0
+}
 function Find-EspVbios {   # the firmware exports the VBIOS at every boot: \PS5VBIOS.BIN on the boot ESP (or a stick)
   $cands = @(); $free = $null
   foreach ($ep in @(Get-Partition -ErrorAction SilentlyContinue | Where-Object { [string]$_.GptType -eq '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' -or $_.IsSystem })) {
@@ -940,7 +952,7 @@ $Comp.Storage = @{ Phase = 2
   Default = $false   # set below from the hardware
   Detect = {
     $r = [ordered]@{}
-    $uf = @(@(Get-RegValue $DiskClass 'UpperFilters') | ForEach-Object { $_ }); $r.UpperFiltersFirst = ($uf.Count -gt 0 -and $uf[0] -ieq 'ps5m2flt')   # 0.7.2: flat (nested, [0] was the whole list)
+    $uf = @(@(Get-RegValue $DiskClass 'UpperFilters') | ForEach-Object { $_ }); $r.UpperFiltersFirst = (($uf.Count -gt 0 -and $uf[0] -ieq 'ps5m2flt') -or (Test-M2DiskFiltered))   # 0.7.2: flat (nested, [0] was the whole list)
     $r.m2fltBoot = ((Get-RegValue "$CS\Services\ps5m2flt" 'Start') -eq 0)
     $r.nvmsiBoot = ((Get-RegValue "$CS\Services\ps5nvmsi" 'Start') -eq 0)
     $r.Files = (Test-FileHashIs "$env:SystemRoot\System32\drivers\ps5m2flt.sys" (Get-PayloadEntry 'drivers/ps5m2flt/ps5m2flt.sys').sha256) -and
