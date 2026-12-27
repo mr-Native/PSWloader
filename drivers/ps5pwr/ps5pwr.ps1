@@ -146,6 +146,8 @@ function ConvertFrom-Ps5UsbcStatus([byte[]]$o, [int]$off = 0) {
     notify_count = [BitConverter]::ToUInt32($o, $off + 20)
     last_error = [BitConverter]::ToInt32($o, $off + 24)
     state_hex = $stBytes
+    dp_alt = [int]$o[$off + 34]
+    hpd = [int]$o[$off + 36]
     active_vids = @($vids)
     at = (Get-Date).ToString('o')
   }

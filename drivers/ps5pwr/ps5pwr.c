@@ -317,7 +317,7 @@ typedef struct { ULONG size, major, minor, patch, caps; } PS5PWR_VERSION_OUT;
 #include "../common/ps5-salina-spcie.h"
 #define PS5PWR_VER_MAJOR 1u
 #define PS5PWR_VER_MINOR 36u
-#define PS5PWR_VER_PATCH 34u
+#define PS5PWR_VER_PATCH 35u
 #define PS5PWR_CAPS (0x40000000u | 0x20000000u | 0x10000000u | 0x8000000u | 0x4000000u | 0x2000000u | 0x1000000u | 0x800000u | 0x400000u | 0x200000u | 0x100000u | 0x08u | 0x10u | 0x20u | 0x40u | 0x80u | 0x100u | 0x200u | 0x400u | 0x800u | 0x1000u | 0x2000u | 0x4000u | 0x8000u | 0x10000u | 0x20000u | 0x40000u | 0x80000u)   /* v1.36.25: 0x40000000 USB-C DP policy & status */   /* v1.36.21: 0x20000000 HP_AUDIO_REFRESH */   /* v1.36.0: 0x1000000 per-core MP1 CPU P-states 0x0B/0x0C, 0x2000000 read-only PS5 hardware RTC, 0x4000000 VERDE HDR EDID strip, 0x8000000 PS5 hardware buzzer IOCTL, 0x10000000 VERDE hotplug storm guard */   /* v1.35.0: 0x800000 FLAVA3 native FRL 4K100/120 + high-refresh TMDS */   /* v1.27.0: 0x80000 GPU_FW (Viola WGPs / SMU block) */   /* v1.24.0: 0x40000 own LED mix (Led\Mix) */   /* v1.23.0: 0x20000 LED colour + brightness */   /* v1.22.0: 0x10000 CPU clock bridge */   /* v1.21.0: 0x8000 CpbDis cleared at start */   /* v1.18.0: 0x4000 hotplug FLAVA3+VERDE, on by default */   /* v1.17.0: 0x2000 PS5 Linux fan curve in the driver */   /* v1.16.0: 0x1000 warm restart left to the firmware */   /* v1.15.0: 0x400 op 21 boost window ceiling, 0x800 BAPM op 3 GFX CAC scale */   /* v1.14.0: 0x200 OC ops 7..20 */   /* v1.13: 0x100 hotplug pick + program */
 #define IOCTL_PS5PWR_RTC_READ     CTL_CODE(0x8002, 0x913, METHOD_BUFFERED, FILE_READ_ACCESS)  /* v1.36.0: read-only PS5 hardware RTC = 0x8002644c */
 #define IOCTL_PS5PWR_CORE_PSTATE  CTL_CODE(0x8002, 0x914, METHOD_BUFFERED, FILE_READ_ACCESS)  /* v1.36.0: live per-core MP1 P-state query = 0x80026450 */
@@ -478,6 +478,7 @@ typedef struct _EXT {
     UCHAR usbc_reconn_attempts;
     UCHAR usbc_empty_attempts;
     UCHAR usbc_mode_bad_streak;
+    UCHAR verde_boot_checked;
     PKEVENT usbc_event; HANDLE usbc_handle; /* \BaseNamedObjects\Ps5PwrUsbcEvent */
 } EXT, *PEXT;
 static PDEVICE_OBJECT g_ctl;                     /* \\.\Ps5Pwr */
@@ -1430,28 +1431,6 @@ static ULONG hp_arm(PEXT e, ULONG cfg)
     st = fw_var(PS5_HDMI_MODE_VAR_NAME, mode_var, &len);
     if (!NT_SUCCESS(st)) ps5_hp_log(e, "hotplug: Ps5HdmiMode unavailable (%08lx): bridge readback", (ULONG)st);
     else if ((var_r = ps5_hp_mode_from_var(hp, mode_var, len)) != 0) ps5_hp_log(e, "hotplug: Ps5HdmiMode invalid (%d, %lu B)", var_r, len);
-    /* v1.36.26 (#155): Kernel-level VERDE test-mode boot watchdog (runs at t~2 s before any user-mode task).
-     * Boot 1: marks VerdeConfirmBoots=1 immediately so even a 5 s power-off is recorded on disk.
-     * Boot 2+: if still unconfirmed, reverts bc250kmd EnableHotplugModeSet=7 + ps5pwr HotplugMode=0 and keeps firmware picture. */
-    if (reg_dword(L"VerdeConfirmPending", 0) == 1u) {
-        ULONG vb = reg_dword(L"VerdeConfirmBoots", 0);
-        if (vb >= 1u) {
-            ULONG z = 0u, one = 1u;
-            reg_set(L"VerdeConfirmPending", REG_DWORD, &z, sizeof(z));
-            reg_set(L"VerdeConfirmBoots", REG_DWORD, &z, sizeof(z));
-            reg_set(L"VerdeAutoReverted", REG_DWORD, &one, sizeof(one));
-            reg_set(L"HotplugMode", REG_DWORD, &z, sizeof(z));
-            reg_set_abs_dword(L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\bc250kmd\\Parameters",
-                              L"EnableHotplugModeSet", 7u);
-            ps5_hp_log(e, "hotplug: VERDE test mode unconfirmed on previous boot (boots=%lu) -> kernel auto-revert to safe display", vb);
-            e->hp_cfg = 0;
-            return HP_INACTIVE;
-        } else {
-            ULONG one = 1u;
-            reg_set(L"VerdeConfirmBoots", REG_DWORD, &one, sizeof(one));
-            ps5_hp_log(e, "hotplug: VERDE test mode pending confirmation (kernel boot counter 0 -> 1)");
-        }
-    }
     /* v1.36.0 (ps5-linux c8fe83a4): read registry knobs at PASSIVE_LEVEL before acquiring icc_lock (FAST_MUTEX) */
     int verde_hide_hdr = reg_dword(L"VerdeHideHdr", 1) ? 1 : 0;
     int verde_hp_guard = reg_dword(L"VerdeHotplugGuard", 1) ? 1 : 0;
@@ -2138,7 +2117,7 @@ static void usbc_load_config(PEXT e)
 {
     char ascii[256];
     ULONG en = reg_dword(L"UsbcDpEnable", 1u);
-    ULONG auto_probe = reg_dword(L"UsbcDpAutoProbe", 0u);   /* v1.36.26: opt-in only so non-DP USB-C SSDs/controllers are never cycled */
+    ULONG auto_probe = reg_dword(L"UsbcDpAutoProbe", 2u);   /* v1.36.35: 0=off, 1=all conn=3, 2=smart default (vconn==2 && mux==2) */
     ULONG learned = reg_dword(L"UsbcDpLearnedVid", 0u);
     OBJECT_ATTRIBUTES oa; HANDLE h; UNICODE_STRING v; ULONG len = 0;
     UCHAR buf[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + 512];
@@ -2162,7 +2141,7 @@ static void usbc_load_config(PEXT e)
         }
     }
     e->usbc.enabled = en ? 1u : 0u;
-    e->usbc_auto_probe = auto_probe ? 1u : 0u;
+    e->usbc_auto_probe = (auto_probe <= 2u) ? auto_probe : 2u;
     e->usbc_custom_list = (ascii[0] != 0) ? 1u : 0u;
     e->usbc_learned_vid = (learned > 0u && learned <= 0xffffu) ? learned : 0u;
     e->usbc.delay_ms = usbc_delay_ms;
@@ -2365,34 +2344,45 @@ static void usbc_tick(PEXT e)
                     (void)usbc_run_op(e, 1u);
                 }
             }
-            if (e->usbc.state.dp_alt == 1u && e->usbc_auto_probe && !e->usbc_custom_list &&
-                !e->usbc_probed_attach && now_ms() >= e->usbc_probe_after_ms) {
-                /* Re-query state right before probing so a cable that already finished
-                 * entering DP Alt-Mode (dp_alt==2) is never disturbed. */
-                (void)usbc_run_op(e, 3u);
-                if (e->usbc.state_valid && e->usbc.state.connected == 3u && e->usbc.state.dp_alt == 1u) {
-                    uint16_t found = 0u;
-                    int pr = 0;
-                    e->usbc_probed_attach = 1u;
-                    icc_acquire(e);
-                    if (e->mbox && !e->hp_stop && !e->btn_sx && !e->s5_quiet) {
-                        struct ps5_icc_io io;
-                        icc_io(e, &io, 4000);
-                        io.relax = icc_relax_yield;
-                        pr = ps5_usbc_auto_probe(&io, &e->usbc, g_ps5_usbc_probe_vids, PS5_USBC_PROBE_VID_COUNT, &found);
-                        if (pr > 0 && NT_SUCCESS(usbc_event_create(e)))
-                            KeSetEvent(e->usbc_event, IO_NO_INCREMENT, FALSE);
-                    }
-                    icc_release(e);
-                    e->usbc_probe_after_ms = now_ms() + 15000ULL;
-                    if (pr > 0 && found != 0u) {
-                        ULONG lv = (ULONG)found;
-                        e->usbc_learned_vid = lv;
-                        reg_set(L"UsbcDpLearnedVid", REG_DWORD, &lv, sizeof(lv));
-                        ps5_hp_log(e, "usbc: auto-probe learned vid=0x%04x alt=%u hpd=%u",
-                                   found, e->usbc.state.dp_alt, e->usbc.state.hpd);
-                    } else {
-                        ps5_hp_log(e, "usbc: auto-probe no dp-alt match (r=%d)", pr);
+            {
+                int probe_eligible = (e->usbc_auto_probe == 1u) ||
+                                     (e->usbc_auto_probe == 2u && !e->usbc_deferred &&
+                                      e->usbc.state.vconn == 2u && e->usbc.state.mux == 2u);
+                if (e->usbc.state.dp_alt == 1u && probe_eligible && !e->usbc_custom_list &&
+                    !e->usbc_probed_attach && now_ms() >= e->usbc_probe_after_ms) {
+                    /* Re-query state right before probing so a cable that already finished
+                     * entering DP Alt-Mode (dp_alt==2) is never disturbed. */
+                    (void)usbc_run_op(e, 3u);
+                    if (e->usbc.state_valid && e->usbc.state.connected == 3u && e->usbc.state.dp_alt == 1u &&
+                        (e->usbc_auto_probe == 1u || (e->usbc.state.vconn == 2u && e->usbc.state.mux == 2u))) {
+                        uint16_t found = 0u;
+                        int pr = 0;
+                        e->usbc_probed_attach = 1u;
+                        icc_acquire(e);
+                        if (e->mbox && !e->hp_stop && !e->btn_sx && !e->s5_quiet) {
+                            struct ps5_icc_io io;
+                            icc_io(e, &io, 4000);
+                            io.relax = icc_relax_yield;
+                            pr = ps5_usbc_auto_probe(&io, &e->usbc, g_ps5_usbc_probe_vids, PS5_USBC_PROBE_VID_COUNT, &found);
+                            if (pr > 0 && NT_SUCCESS(usbc_event_create(e)))
+                                KeSetEvent(e->usbc_event, IO_NO_INCREMENT, FALSE);
+                        }
+                        icc_release(e);
+                        e->usbc_probe_after_ms = now_ms() + 15000ULL;
+                        e->usbc_last_op_ms = now_ms();
+                        if (pr > 0 && found != 0u) {
+                            ULONG lv = (ULONG)found;
+                            e->usbc_learned_vid = lv;
+                            e->usbc_policy_applied = 1u;
+                            e->usbc_reconn_tried = 0u;
+                            e->usbc_empty_attempts = 0u;
+                            e->usbc_mode_bad_streak = 0u;
+                            reg_set(L"UsbcDpLearnedVid", REG_DWORD, &lv, sizeof(lv));
+                            ps5_hp_log(e, "usbc: auto-probe learned vid=0x%04x alt=%u hpd=%u",
+                                       found, e->usbc.state.dp_alt, e->usbc.state.hpd);
+                        } else {
+                            ps5_hp_log(e, "usbc: auto-probe no dp-alt match (r=%d)", pr);
+                        }
                     }
                 }
             }
@@ -2401,11 +2391,39 @@ static void usbc_tick(PEXT e)
     }
 }
 
+static void verde_boot_watchdog_check(PEXT e)
+{
+    /* v1.36.35 (#155): Run EXACTLY ONCE per OS boot at hp_thread entry.
+     * Boot 1: marks VerdeConfirmBoots=1 immediately so even a 5 s hard power-off is recorded on disk.
+     * Boot 2+: if still unconfirmed, reverts bc250kmd EnableHotplugModeSet=7 + ps5pwr HotplugMode=0 and keeps firmware picture.
+     * Never called inside hp_arm(), so runtime HotplugMode changes on Boot 0 before reboot can never burn the counter. */
+    if (e->verde_boot_checked) return;
+    e->verde_boot_checked = 1u;
+    if (reg_dword(L"VerdeConfirmPending", 0) == 1u) {
+        ULONG vb = reg_dword(L"VerdeConfirmBoots", 0);
+        if (vb >= 1u) {
+            ULONG z = 0u, one = 1u;
+            reg_set(L"VerdeConfirmPending", REG_DWORD, &z, sizeof(z));
+            reg_set(L"VerdeConfirmBoots", REG_DWORD, &z, sizeof(z));
+            reg_set(L"VerdeAutoReverted", REG_DWORD, &one, sizeof(one));
+            reg_set(L"HotplugMode", REG_DWORD, &z, sizeof(z));
+            reg_set_abs_dword(L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\bc250kmd\\Parameters",
+                              L"EnableHotplugModeSet", 7u);
+            ps5_hp_log(e, "hotplug: VERDE test mode unconfirmed after previous boot (%lu) -> auto-reverted to safe display mode", vb);
+        } else {
+            ULONG one = 1u;
+            reg_set(L"VerdeConfirmBoots", REG_DWORD, &one, sizeof(one));
+            ps5_hp_log(e, "hotplug: VERDE test boot 1 marked (confirm required in Windows; auto-reverts on next boot if unconfirmed)");
+        }
+    }
+}
+
 static VOID hp_thread(PVOID ctx)
 {
     PEXT e = ctx; ULONG tick = 0, tries = 0; ULONGLONG retry_at = 0;
     LARGE_INTEGER period;
     rtc_init_once(e);                                    /* v1.36.0: read-only Salina RTC + NVS correction */
+    verde_boot_watchdog_check(e);                        /* v1.36.35: once-per-boot VERDE confirm watchdog */
     while (!e->hp_stop) {
         int second = tick++ % (1000 / HP_TICK_MS) == 0;
         if (second) btn_config(e);                       /* v1.10: EnablePowerButton once per second */
@@ -2413,14 +2431,23 @@ static VOID hp_thread(PVOID ctx)
             ULONG m = reg_dword(L"HotplugMode", HP_CFG_MISSING);   /* v1.18.0: on by default (was 0 = off) */
             ULONG missing = m == HP_CFG_MISSING;                 /* v1.33: the converter decides what a missing value means (hp_arm) */
             if (missing) m = PS5_HP_PICK;
-            if (missing != e->hp_default) { e->hp_default = missing; if (e->hp_state == HP_INACTIVE || e->hp_state == HP_ARMED) { if (e->hp_state == HP_ARMED) hp_disarm(e); e->hp_state = HP_IDLE; tries = 0; retry_at = 0; } }
+            if (missing != e->hp_default) {
+                e->hp_default = missing;
+                if (reg_dword(L"VerdeConfirmPending", 0) == 1u && reg_dword(L"VerdeConfirmBoots", 0) == 0u) {
+                    /* Pending reboot to activate VERDE test mode: do not live-rearm on Boot 0. */
+                    ps5_hp_log(e, "hotplug: VERDE test mode staged for next boot; keeping current state until restart");
+                } else if (e->hp_state == HP_INACTIVE || e->hp_state == HP_ARMED) {
+                    if (e->hp_state == HP_ARMED) hp_disarm(e);
+                    e->hp_state = HP_IDLE; tries = 0; retry_at = 0;
+                }
+            }
             if (m > PS5_HP_PICK) m = 0;   /* v1.13: 4 = PICK */
             if (m != e->hp_cfg) {
                 ps5_hp_log(e, "hotplug: HotplugMode %lu -> %lu", e->hp_cfg, m);
                 if (!m && e->hp_state == HP_ARMED) hp_disarm(e);
                 if (!m) e->hp_state = HP_IDLE;
                 else if (e->hp_state == HP_ARMED) { e->hp.mode = m; e->hp.pending = 0; }
-                else { e->hp_state = HP_IDLE; tries = 0; retry_at = 0; }
+                else if (!(reg_dword(L"VerdeConfirmPending", 0) == 1u && reg_dword(L"VerdeConfirmBoots", 0) == 0u)) { e->hp_state = HP_IDLE; tries = 0; retry_at = 0; }
                 e->hp_cfg = m;
             }
         }
