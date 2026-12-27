@@ -1,0 +1,183 @@
+name: Moderate and notify issues for v1.4.3 beta
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - beta
+    paths:
+      - '.github/workflows/release-notify-beta.yml'
+
+permissions:
+  issues: write
+
+jobs:
+  moderate-v143-beta:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Notify open issues for PSWloader v1.4.3 beta and set waiting for feedback
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const header =
+              "**Note:** This message was prepared with the assistance of an AI tool and has been manually reviewed and approved for accuracy by the project author before being sent.\n\n" +
+              "We use AI-assisted tools to help process issues more efficiently, maintain a clear overview, and ensure that requests are handled in a timely and structured manner.\n\n";
+            const relUrl = "https://github.com/mr-Native/PSWloader/releases/tag/v1.4.3";
+
+            const actions = [
+              {
+                num: 160,
+                marker: "PSW_DXVK_CS_THREAD=0",
+                labels: ["bug", "waiting for feedback"],
+                state: "open",
+                text:
+                  `Thanks for testing and digging into that, @wgs2001!\n\n` +
+                  `Two quick clarifications from our build:\n` +
+                  `- PSWloader's D3D11 UMD is \`d3d11\\amdgpu_wddm_dxvk.dll\` (not \`bc250d3d.dll\`).\n` +
+                  `- \`DXVK_LOG_LEVEL\` file logging is compiled out in release builds, so no log file is expected. However, **\`PSW_DXVK_CS_THREAD=0\`** *is* compiled in and disables DXVK's command-stream worker thread.\n\n` +
+                  `We just published **PSWloader v1.4.3 (Beta Pre-Release)** with \`bc250kmd 40.7.216.1339\` and UEFI \`r6.2.66\`: ${relUrl} (enable **Include pre-releases** under **Dashboard → Update** or download manually, and replace \`PSWloader.elf\`).\n\n` +
+                  `Could you please test:\n` +
+                  `1. Updating to **\`v1.4.3\` Beta** (\`KMD 40.7.216.1339\` + \`PSWloader.elf r6.2.66\`).\n` +
+                  `2. Setting the user environment variable **\`PSW_DXVK_CS_THREAD=0\`** before launching Battle.net / Overwatch 2.\n` +
+                  `3. Switching Overwatch 2 to **Borderless Windowed** mode.\n\n` +
+                  `Please let us know whether any of those gets past the ~6-second Lost Device crash, and share a fresh **Diagnostics ID** right after a crash on \`v1.4.3\` Beta.`
+              },
+              {
+                num: 159,
+                marker: "ps5btx 0.10.16.0",
+                labels: ["bug", "waiting for feedback"],
+                state: "open",
+                text:
+                  `Thanks for the detailed report, @cargeaux! We inspected \`ps5btx.log\` from your Diagnostics report (\`MN3ZTU942NFUKTN6\`) and found the root cause for the Bluetooth Code 43 issue:\n\n` +
+                  `After long uptime, a Bluetooth \`command 11\` timeout triggered controller recovery, and a bug in \`PollThread()\` aborted recovery immediately on the **first failed attempt** (\`recovery exhausted - stopping\`), leaving Bluetooth stuck in Code 43 until reboot.\n\n` +
+                  `**PSWloader v1.4.3 (Beta Pre-Release)** ships **\`ps5btx 0.10.16.0\`** with a fix: ${relUrl} (enable **Include pre-releases** under **Dashboard → Update** or download manually, and replace \`PSWloader.elf\` with \`r6.2.66\`):\n` +
+                  `- 5-attempt exponential backoff recovery (\`1s → 15s\`, resetting after 30s of healthy operation)\n` +
+                  `- Sticky \`USBSTS\` / \`IMAN\` reset cleanup\n` +
+                  `- Salina xHCI fallback path and 400 ms port settle\n\n` +
+                  `For the **YouTube playback stutter** after long uptime, could you let us know **which browser** you use and whether **hardware acceleration** is enabled in it? Please test \`v1.4.3\` Beta and share a fresh **Diagnostics ID** right after reproducing either issue.`
+              },
+              {
+                num: 157,
+                marker: "ps5pwr 1.36.33.0",
+                labels: ["bug", "waiting for feedback"],
+                state: "open",
+                text:
+                  `Thanks for the follow-up logs, @fitz1117! Your \`v1.4.22\` Diagnostics report (\`AQFEYZPQL9WPEJPC\`) confirms \`preset=oc\`, \`CpuBridgeCeiling=3500\`, \`tctl_c\` around 61–63 °C, \`cpu_pstate_updates\` rising to 3,564, and the fan working properly.\n\n` +
+                  `We just published **PSWloader v1.4.3 (Beta Pre-Release)** with **\`ps5pwr 1.36.33.0\`**: ${relUrl} (enable **Include pre-releases** under **Dashboard → Update** or download manually, and replace \`PSWloader.elf\` with \`r6.2.66\`). Changes targeting the 2.4 GHz lock on PS5 Slim (\`CFI-2200\`):\n` +
+                  `- Automatic **per-core P0 reset fallback** (\`0x0B(1<<c, 0)\`) if the Slim SMU rejects broadcast \`0xFF\`\n` +
+                  `- P0 reset on every boost-window entry and ceiling change\n` +
+                  `- Live hardware **APERF/MPERF** clock telemetry (\`cpu_perf_pct\`, \`cpu_est_mhz\`) and exact SMU return codes (\`CpuBridgeLastRc\`, \`CpuCorePstateResetRc\`) in \`thermal-manager.jsonl\`\n\n` +
+                  `Please update to **\`v1.4.3\` Beta**, run ~60 seconds of CPU load, and share a fresh **Diagnostics ID** together with a screenshot of Task Manager / HWiNFO CPU clock during load.`
+              },
+              {
+                num: 155,
+                marker: "crc32=",
+                labels: ["bug", "waiting for feedback"],
+                state: "open",
+                text:
+                  `Thanks for reporting back, @fitz1117! We found why editing \`resolution=2160p60\` in \`PS5UEFI.CFG\` didn't take effect:\n\n` +
+                  `1. \`PS5UEFI.CFG\` is protected by a **CRC-32 checksum** (\`crc32=...\`) — manual edits without recalculating the checksum cause UEFI to ignore the file.\n` +
+                  `2. The current firmware build expects \`3840x2160@60\` (we added the friendly \`2160p60\` alias in source for the next firmware build).\n\n` +
+                  `Here is the easy way to apply \`4K@60\` safely:\n` +
+                  `1. Open **PSWloader Dashboard → Tools → UEFI Boot Manager → Restart** (or press the PS5 power button 5× within 5 seconds during boot).\n` +
+                  `2. Go to **Display** and select **\`3840x2160@60\`**.\n` +
+                  `3. Save & boot (this writes a valid CRC automatically while leaving VERDE runtime mode switching untouched).\n\n` +
+                  `Please test this — ideally on **PSWloader v1.4.3 (Beta Pre-Release, \`r6.2.66\`)**: ${relUrl} — and let us know if \`4K@60\` boots cleanly.`
+              },
+              {
+                num: 151,
+                marker: "viewpoint.render.IndirectPass",
+                labels: ["bug", "waiting for feedback"],
+                state: "open",
+                text:
+                  `Thanks for clarifying, @cargeaux! Good to confirm that \`v1.4.11\` fixed the original native crash.\n\n` +
+                  `The remaining \`0x8CDD\` (**\`GL_FRAMEBUFFER_UNSUPPORTED\`** in \`viewpoint.render.IndirectPass\`) is a separate Zink/RADV OpenGL framebuffer attachment compatibility issue when hosting multiplayer.\n\n` +
+                  `To track this down precisely, could you please share:\n` +
+                  `1. The full Project Zomboid **\`console.txt\`** / Java stack trace and your **Viewpoint mod version**.\n` +
+                  `2. Whether it still reproduces on **PSWloader v1.4.3 (Beta Pre-Release)**: ${relUrl} (enable **Include pre-releases** under **Dashboard → Update** or download manually, and replace \`PSWloader.elf\` with \`r6.2.66\`).\n` +
+                  `3. A fresh **Diagnostics ID** right after reproducing it (so we can also check VRAM pressure while hosting).`
+              },
+              {
+                num: 150,
+                marker: "GSM LG TV SSCR2",
+                labels: ["bug", "waiting for feedback"],
+                state: "open",
+                text:
+                  `Thanks for the update, @cargeaux! Your Diagnostics report (\`MN3ZTU942NFUKTN6\`) shows the console is still on \`v1.4.2\` (\`r6.2.62\`) at \`3840x2160@30Hz\` on your \`GSM LG TV SSCR2\`.\n\n` +
+                  `Could you please update to **PSWloader v1.4.3 (Beta Pre-Release)** including **\`PSWloader.elf r6.2.66\`**: ${relUrl} (enable **Include pre-releases** under **Dashboard → Update** or download manually)?\n\n` +
+                  `If the 1080p cold-boot black screen still happens on \`r6.2.66\`, please place an **empty file named \`pswloader.txt\`** in the root of a FAT32 USB stick, keep it plugged in during the failing 1080p cold boot, and attach the generated \`pswloader.txt\` here so we can inspect the exact UEFI mode/EDID log.`
+              },
+              {
+                num: 148,
+                marker: "Borderless Windowed",
+                labels: ["bug", "waiting for feedback"],
+                state: "open",
+                text:
+                  `Thanks for that super clear 3×3 matrix, @pankosoknap — that narrows it down a lot!\n\n` +
+                  `Notice why **\`4K@60\`** works across all three renderers: it matches the native/boot mode with no exclusive fullscreen mode switch. At \`1080p@60\` / \`1080p@120\`, the API's fullscreen mode-switch timing appears to race HDMI audio restart (\`DpAudioStop → HpProgram → DpAudioStart\`).\n\n` +
+                  `Could you please test:\n` +
+                  `1. **Borderless Windowed** mode in BeamNG.drive (to confirm whether avoiding the exclusive mode switch keeps audio working at \`1080p@60\` / \`1080p@120\`).\n` +
+                  `2. **PSWloader v1.4.3 (Beta Pre-Release)** (\`bc250kmd 40.7.216.1339\`, \`ps5pwr 1.36.33.0\`, \`PSWloader.elf r6.2.66\`): ${relUrl} — reproduce the missing audio once (e.g. D3D12 \`1080p@60\`) and share a fresh **Diagnostics ID** immediately afterward so we can inspect the exact \`ps5pwr-hotplug-and-fan.txt\` timestamps.`
+              },
+              {
+                num: 147,
+                marker: "02-21-10",
+                labels: ["bug", "waiting for feedback"],
+                state: "open",
+                text:
+                  `Thanks for the detailed port matrix and \`logs.zip\`, @Intelligible007!\n\n` +
+                  `What we saw inside \`logs.zip\`: \`logs/watch/uefi/\` only archives \`PS5UEFI.LOG\` after Windows **boots successfully** (for example, \`02-21-10\` booted \`r6.2.64\` with \`Cablet MD202\` on \`xhci 0 port 3\` + dongle on \`xhci 1 port 2\`, and \`02-32-12\` booted with \`Cablet MD202\` on front USB-C \`xhci 1\`). Any failed black-screen boot before the boot menu gets overwritten on the next successful boot.\n\n` +
+                  `To pinpoint where the failing boot stops, could you please:\n` +
+                  `1. Update **\`PSWloader.elf\`** to **PSWloader v1.4.3 (Beta Pre-Release, \`r6.2.66\`)**: ${relUrl} (includes updated early USB-C/DP init).\n` +
+                  `2. Capture the **actual failing boot log** — either place an **empty file named \`pswloader.txt\`** in the root of a FAT32 USB stick plugged in during a black-screen boot, **or** read \`\\PS5UEFI.LOG\` from the Windows drive's EFI partition on another PC *before* booting Windows again.\n` +
+                  `3. Let us know what the **PS5 LED** does during the black screen (solid blue, pulsing blue, or white).`
+              },
+              {
+                num: 132,
+                marker: "HDC HDMI ADAPTER",
+                labels: ["bug", "waiting for feedback"],
+                state: "open",
+                text:
+                  `Good news from your latest Diagnostics report (\`HJZ66RXSB3DE625B\`), @robloxOBCTBCBC: all **60 PS5 Pro GPU Compute Units are now active** (\`wgp=30->30\`, \`state=1\`) and \`3840x2160@60\` runs cleanly!\n\n` +
+                  `One key clue in the log: your display reports as **\`HDC HDMI ADAPTER\`** at **\`frl_rate=4\` (32 Gbps)**, which is right at the bandwidth ceiling for uncompressed \`4K@120\`.\n\n` +
+                  `Could you please test **PSWloader v1.4.3 (Beta Pre-Release)** (\`PSWloader.elf r6.2.66\`, \`bc250kmd 40.7.216.1339\`, \`ps5pwr 1.36.33.0\`): ${relUrl} (enable **Include pre-releases** under **Dashboard → Update** or download manually, and replace \`PSWloader.elf\`), and let us know:\n` +
+                  `1. What exact symptom occurs when selecting \`3840x2160@120\` (instant black screen / No Signal that reverts, hard freeze, or reboot/BSOD)?\n` +
+                  `2. Whether \`HDC HDMI ADAPTER\` is a capture card, splitter, or HDMI switch — and if connecting the PS5 Pro **directly** to the TV/monitor behaves the same.\n` +
+                  `3. A fresh **Diagnostics ID** right after the attempt.`
+              }
+            ];
+
+            for (const a of actions) {
+              const { data: comments } = await github.rest.issues.listComments({
+                owner,
+                repo,
+                issue_number: a.num,
+                per_page: 50,
+              });
+              const already = comments.some(c => (c.body || "").includes(a.marker));
+              if (!already) {
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: a.num,
+                  body: header + a.text,
+                });
+                console.log(`Commented on #${a.num}`);
+              } else {
+                console.log(`Skipped comment on #${a.num} (already posted)`);
+              }
+              await github.rest.issues.setLabels({
+                owner,
+                repo,
+                issue_number: a.num,
+                labels: a.labels,
+              });
+              await github.rest.issues.update({
+                owner,
+                repo,
+                issue_number: a.num,
+                state: a.state,
+              });
+              console.log(`Updated labels/state on #${a.num}`);
+            }
