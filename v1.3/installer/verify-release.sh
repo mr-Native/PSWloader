@@ -653,7 +653,7 @@ for mft_needle in (b'D3DKMTEscape', b'BC250_MFT_DISABLE_VCN'):
     if mft_needle not in mft_b:
         sys.exit(f'MISSING {mft_needle!r} in {mft_p}')
 
-# Verify VCN 2.0.3 firmware (ps5_vcn.bin), ps5gpu.inf wiring, and bc250kmd.sys 40.7.216.1339
+# Verify VCN 2.0.3 firmware (ps5_vcn.bin), ps5gpu.inf wiring, and bc250kmd.sys 40.7.216.1340
 vcn_expect_sha = 'bbd15ab65e76178c2918e8224b6ab4ab1711f1b59d935ee131ab188a9712e596'
 for vcn_p in (p_root / 'drivers/bc250kmd/ps5_vcn.bin',):
     if not vcn_p.is_file():
@@ -664,8 +664,8 @@ for vcn_p in (p_root / 'drivers/bc250kmd/ps5_vcn.bin',):
 inf_t = (p_root / 'drivers/bc250kmd/ps5gpu.inf').read_text(encoding='utf-8', errors='replace')
 if 'ps5_vcn.bin = 1' not in inf_t or '\nps5_vcn.bin\n' not in inf_t.replace('\r\n', '\n'):
     sys.exit('ps5gpu.inf missing ps5_vcn.bin entries')
-if not re.search(r'(?m)^DriverVer.*,40\.7\.216\.1339\b', inf_t):
-    sys.exit('ps5gpu.inf DriverVer is not 40.7.216.1339')
+if not re.search(r'(?m)^DriverVer.*,40\.7\.216\.1340\b', inf_t):
+    sys.exit('ps5gpu.inf DriverVer is not 40.7.216.1340')
 kmd_b = (p_root / 'drivers/bc250kmd/bc250kmd.sys').read_bytes()
 for kmd_needle in (b'ps5_vcn.bin', b'VCN 2.0.3 ready', b'usbc child reported', b'usbc: modeset OK', b'after HDMI gate', b'usbc: link lost', b'edid-recovered', b'hpd-rise-retrain', b'LT-RETRY', b'LT-FAIL', b'commit dual OK', b'P\x00s\x005\x00U\x00s\x00b\x00c\x00'):
     if kmd_needle not in kmd_b:

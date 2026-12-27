@@ -725,7 +725,7 @@ Step 'pswloader check' {
   } catch { }
   # PS5 drivers by service; expected versions for PSWloader v1.4.3 (older = note, newer = recognized as testing)
   $relVer = 'v1.4.3'
-  $expect = @{ bc250kmd = '40.7.216.1339'; ps5pwr = '1.36.34.0'; ps5gbe = '1.0.16.0'; ps5wifi = '1.0.38.0'; mtkwlex = '3.6.0.1435'; mtkwecx = '26.40.3.70'; ps5btx = '0.10.16.0' }
+  $expect = @{ bc250kmd = '40.7.216.1340'; ps5pwr = '1.36.34.0'; ps5gbe = '1.0.16.0'; ps5wifi = '1.0.38.0'; mtkwlex = '3.6.0.1435'; mtkwecx = '26.40.3.70'; ps5btx = '0.10.16.0' }
   foreach ($d in @(@('bc250kmd', 'Graphics driver'), @('ps5pwr', 'Power and fan driver'), @('ps5gbe', 'Ethernet driver'), @('ps5wifi', 'Wi-Fi driver'), @('ps5btx', 'Bluetooth driver'))) {
     $svc = $d[0]
     $e = @(Get-CimInstance Win32_PnPEntity -Filter "Service='$svc'" -ErrorAction SilentlyContinue)
@@ -1751,6 +1751,32 @@ Step 'pswloader logs' {
       Where-Object { $_.Length -lt 20MB } | ForEach-Object { Copy-IfThere $_.FullName (Join-Path $d 'PSWSetup') } }
   Get-ChildItem 'C:\ps5-work' -Filter *.log -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -lt 20MB } |
     ForEach-Object { Copy-IfThere $_.FullName (Join-Path $d 'ps5-work') }
+  try {
+    $dlLines = New-Object System.Collections.Generic.List[string]
+    Get-ChildItem 'C:\Users' -Directory -ErrorAction SilentlyContinue |
+      Where-Object { $_.Name -notin @('Public', 'Default', 'Default User', 'All Users') } |
+      ForEach-Object {
+        $cand = Join-Path $_.FullName 'AppData\Local\PSWloader\dxvk-device-lost.log'
+        if (Test-Path -LiteralPath $cand) {
+          try {
+            $fsDl = [IO.File]::Open($cand, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+            try {
+              $maxDl = 65536L
+              $seekDl = [Math]::Max(0L, $fsDl.Length - $maxDl)
+              [void]$fsDl.Seek($seekDl, [IO.SeekOrigin]::Begin)
+              $bufDl = New-Object byte[] ([int]($fsDl.Length - $seekDl))
+              $readDl = $fsDl.Read($bufDl, 0, $bufDl.Length)
+              $txtDl = [Text.Encoding]::UTF8.GetString($bufDl, 0, $readDl) -replace '(?i)C:\\Users\\[^\\]+\\', 'C:\Users\<user>\'
+              if ($txtDl.Trim()) { $dlLines.Add($txtDl.TrimEnd()) }
+            } finally { $fsDl.Dispose() }
+          } catch { }
+        }
+      }
+    if ($dlLines.Count -gt 0) {
+      New-Item -ItemType Directory -Force -Path $d | Out-Null
+      Set-Content -LiteralPath (Join-Path $d 'dxvk-device-lost.log') -Value ($dlLines -join "`r`n") -Encoding UTF8 -Force
+    }
+  } catch { }
   try {
     $tmJsonlSrc = 'C:\ps5-work\thermal-manager.jsonl'
     if (Test-Path -LiteralPath $tmJsonlSrc) {
