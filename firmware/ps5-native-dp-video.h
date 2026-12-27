@@ -306,7 +306,19 @@ STATIC BOOLEAN Ps5NativeScanout(EFI_PCI_IO_PROTOCOL *Pci) {
   DEBUG((DEBUG_ERROR,"PS5 mmhub vm (%a): cntl %x %x pt %x:%x start %x:%x end %x:%x\n",WarmRun?"warm":"cold",
          Cur[0],Cur[1],Cur[3],Cur[2],Cur[5],Cur[4],Cur[7],Cur[6]));
   if(!WarmRun){Sv[0]=0x314D564255484D4DULL;for(UINTN I=0;I<8;I++)Sv[1+I]=Cur[I];}
-  else if(Sv[0]==0x314D564255484D4DULL){
+  else {
+   if(Sv[0]!=0x314D564255484D4DULL){
+    /* Chain-update into a new ESP firmware skipped the cold-boot save: seed with either the live GameOS
+     * hand-over state or the universal PS5 GameOS defaults (0x7FFE80/0x7FFE80/0...) if Windows GART ran. */
+    Sv[0]=0x314D564255484D4DULL;
+    if(Cur[0]==0x7FFE80U && Cur[1]==0x7FFE80U && Cur[2]==0U && Cur[3]==0U){
+     for(UINTN I=0;I<8;I++)Sv[1+I]=Cur[I];
+    } else {
+     STATIC CONST UINT32 Def[8]={0x7FFE80U,0x7FFE80U,0U,0U,0U,0U,0U,0U};
+     for(UINTN I=0;I<8;I++)Sv[1+I]=Def[I];
+     DEBUG((DEBUG_ERROR,"PS5 mmhub vm: warm run without saved baseline - seeded GameOS defaults\n"));
+    }
+   }
    BOOLEAN Diff=FALSE;
    for(UINTN I=0;I<8;I++)if(Cur[I]!=(UINT32)Sv[1+I])Diff=TRUE;
    if(Diff){

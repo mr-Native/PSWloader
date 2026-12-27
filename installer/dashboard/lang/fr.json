@@ -1113,5 +1113,8 @@
   "Desktop apps whitelist": "Liste blanche d’apps bureau",
   "Keep controller desktop mode active in fullscreen apps (browsers, media/photo viewers). One .exe per line.": "Garde le mode bureau actif dans les apps plein écran (navigateurs, lecteurs média/photo). Un .exe par ligne.",
   "Open config": "Ouvrir la config",
-  "On": "Oui"
+  "On": "Oui",
+  "Joystick cursor speed": "Vitesse du curseur (stick)",
+  "Touchpad speed": "Vitesse du pavé tactile",
+  "Bluetooth touchpad requires BT Enhanced Mode (USB always works).": "Le pavé tactile Bluetooth nécessite le mode amélioré BT (en USB, il fonctionne toujours)."
 }

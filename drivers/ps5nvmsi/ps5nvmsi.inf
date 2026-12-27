@@ -7,8 +7,8 @@ Class       = Extension
 ClassGuid   = {e2f84ce7-8efa-411c-aa69-97454ca4cb57}
 ExtensionId = {12ea1901-7342-487c-bbca-f4744b82d03a}
 Provider    = %Provider%
-; v1.4.1: synchronous Salina spcie_init guard + stale real MSI/MSI-X recovery on proxy NIC (40:00.7)
-DriverVer   = 12/23/2026,0.9.8.0
+; v1.4.3: quiesce real proxy NIC (clear BME, INTx off, D3hot) on shutdown & wake D3hot->D0 on boot (fixes MT7961 warm-reboot KP)
+DriverVer   = 12/27/2026,0.9.9.0
 CatalogFile = ps5nvmsi.cat
 PnpLockdown = 1
 

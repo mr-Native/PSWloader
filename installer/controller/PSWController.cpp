@@ -140,7 +140,8 @@ struct ControllerConfig {
   uint32_t flowSpeed      = 40;         // 1..100 %
   uint32_t desktopControl = 1;          // 0/1
   uint32_t muteButton     = 1;          // 0/1 (Mute button maps to VK_VOLUME_MUTE in Desktop mode)
-  uint32_t cursorSpeed    = 100;        // 20..200 %
+  uint32_t cursorSpeed    = 100;        // 20..200 % (Left Stick cursor speed)
+  uint32_t touchpadSpeed  = 100;        // 20..200 % (Touchpad cursor speed)
   uint32_t allowGameLed   = 0;          // 0=PSWloader overrides (default), 1=Let game control LED
   uint32_t btEnhancedMode = 0;          // 0=Standard BT HID (0x01, max game/joy.cpl compat), 1=Sony extended (0x31, RGB/touchpad/battery)
 
@@ -426,6 +427,8 @@ ControllerConfig LoadConfig() {
   c.muteButton = c.muteButton ? 1u : 0u;
   readCtrl(L"CursorSpeed", c.cursorSpeed);
   c.cursorSpeed = std::clamp<uint32_t>(c.cursorSpeed, 20u, 200u);
+  readCtrl(L"TouchpadSpeed", c.touchpadSpeed);
+  c.touchpadSpeed = std::clamp<uint32_t>(c.touchpadSpeed, 20u, 200u);
   readCtrl(L"AllowGameLed", c.allowGameLed);
   c.allowGameLed = c.allowGameLed ? 1u : 0u;
   readCtrl(L"BtEnhancedMode", c.btEnhancedMode);
@@ -1169,7 +1172,7 @@ public:
 
   // Returns nothing; PS+Options toggle edge is handled exclusively in ControllerWorker
   // so toggling never double-flips or races with ReleaseAll().
-  void Process(const DualSenseState& cur, ULONGLONG nowMs, uint32_t cursorSpeedPct, bool desktopActive, bool comboHeld, bool allowMute = true) {
+  void Process(const DualSenseState& cur, ULONGLONG nowMs, uint32_t cursorSpeedPct, uint32_t touchpadSpeedPct, bool desktopActive, bool comboHeld, bool allowMute = true) {
     if (comboHeld) {
       comboTriggered_ = true;
       prev_ = cur;
@@ -1186,6 +1189,7 @@ public:
     }
 
     double speedScale = std::clamp(double(cursorSpeedPct) / 100.0, 0.2, 2.0);
+    double tpScale    = std::clamp(double(touchpadSpeedPct) / 100.0, 0.2, 2.0);
     double dtSec = (lastTickMs_ > 0 && nowMs > lastTickMs_)
       ? std::min(0.05, double(nowMs - lastTickMs_) / 1000.0)
       : 0.008;
@@ -1226,7 +1230,7 @@ public:
               touchMoved_ = true;
             }
             double mag = std::hypot(double(dx), double(dy));
-            double accel = (0.72 + std::min(1.8, mag * 0.045)) * speedScale;
+            double accel = (0.22 + std::min(0.45, mag * 0.012)) * tpScale;
             cursorAccumX_ += dx * accel;
             cursorAccumY_ += dy * accel;
           }
@@ -1825,16 +1829,211 @@ void DisconnectDualSenseBluetooth(const std::vector<uint64_t>& knownAddrs) {
 }
 
 // ---------------------------------------------------------------------------
-// Hidden Message Window for Instant WM_DEVICECHANGE Hotplug + Stop Event
+// Software Cursor Overlay (for headless / no-physical-mouse Windows 11 setups)
 // ---------------------------------------------------------------------------
+constexpr UINT_PTR TIMER_SOFT_CURSOR = 1u;
+constexpr UINT     WM_APP_CURSOR_STATE = WM_APP + 1u;
+
 std::atomic<bool> g_running{ true };
 std::atomic<bool> g_rescanNeeded{ true };
+std::atomic<bool> g_softCursorActive{ false };
+std::atomic<HWND> g_hostHwnd{ nullptr };
+
+class SoftCursorOverlay {
+public:
+  bool Init(HINSTANCE hInst) {
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = hInst;
+    wc.lpszClassName = L"PSWControllerCursorOverlay";
+    RegisterClassExW(&wc);
+
+    size_ = std::max(48, std::max(GetSystemMetrics(SM_CXCURSOR), GetSystemMetrics(SM_CYCURSOR)));
+    hwnd_ = CreateWindowExW(
+      WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+      wc.lpszClassName, L"", WS_POPUP,
+      0, 0, size_, size_, nullptr, nullptr, hInst, nullptr);
+    if (!hwnd_) return false;
+
+    HDC screenDc = GetDC(nullptr);
+    memDc_ = CreateCompatibleDC(screenDc);
+    altDc_ = CreateCompatibleDC(screenDc);
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = size_;
+    bmi.bmiHeader.biHeight = -size_;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    dib_ = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, reinterpret_cast<void**>(&bits_), nullptr, 0);
+    altDib_ = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, reinterpret_cast<void**>(&altBits_), nullptr, 0);
+    ReleaseDC(nullptr, screenDc);
+    if (!memDc_ || !altDc_ || !dib_ || !altDib_ || !bits_ || !altBits_) {
+      Destroy();
+      return false;
+    }
+    oldBmp_ = SelectObject(memDc_, dib_);
+    oldAltBmp_ = SelectObject(altDc_, altDib_);
+    return true;
+  }
+
+  void Destroy() {
+    if (memDc_ && oldBmp_) { SelectObject(memDc_, oldBmp_); oldBmp_ = nullptr; }
+    if (altDc_ && oldAltBmp_) { SelectObject(altDc_, oldAltBmp_); oldAltBmp_ = nullptr; }
+    if (dib_) { DeleteObject(dib_); dib_ = nullptr; bits_ = nullptr; }
+    if (altDib_) { DeleteObject(altDib_); altDib_ = nullptr; altBits_ = nullptr; }
+    if (memDc_) { DeleteDC(memDc_); memDc_ = nullptr; }
+    if (altDc_) { DeleteDC(altDc_); altDc_ = nullptr; }
+    if (hwnd_) { DestroyWindow(hwnd_); hwnd_ = nullptr; }
+    visible_ = false;
+    lastCursor_ = nullptr;
+  }
+
+  void Hide() {
+    if (hwnd_ && visible_) {
+      ShowWindow(hwnd_, SW_HIDE);
+      visible_ = false;
+    }
+  }
+
+  void Update(bool active) {
+    if (!hwnd_ || !active) {
+      Hide();
+      return;
+    }
+    CURSORINFO ci{};
+    ci.cbSize = sizeof(ci);
+    BOOL hasCi = GetCursorInfo(&ci);
+    bool mousePresent = (GetSystemMetrics(SM_MOUSEPRESENT) != 0);
+    if (mousePresent && hasCi && (ci.flags & CURSOR_SHOWING)) {
+      Hide();
+      return;
+    }
+
+    POINT pt{};
+    if (!GetCursorPos(&pt)) {
+      Hide();
+      return;
+    }
+    HCURSOR hcur = (hasCi && ci.hCursor) ? ci.hCursor : LoadCursorW(nullptr, IDC_ARROW);
+    if (!hcur) {
+      Hide();
+      return;
+    }
+
+    bool needRedraw = !visible_ || (hcur != lastCursor_);
+    if (needRedraw) {
+      ICONINFO ii{};
+      if (GetIconInfo(hcur, &ii)) {
+        hotX_ = static_cast<int>(ii.xHotspot);
+        hotY_ = static_cast<int>(ii.yHotspot);
+        if (ii.hbmMask) DeleteObject(ii.hbmMask);
+        if (ii.hbmColor) DeleteObject(ii.hbmColor);
+      } else {
+        hotX_ = 0;
+        hotY_ = 0;
+      }
+
+      const size_t pxCount = static_cast<size_t>(size_) * static_cast<size_t>(size_);
+      std::memset(bits_, 0, pxCount * 4);
+      std::memset(altBits_, 0xFF, pxCount * 4);
+      DrawIconEx(memDc_, 0, 0, hcur, 0, 0, 0, nullptr, DI_NORMAL);
+      DrawIconEx(altDc_, 0, 0, hcur, 0, 0, 0, nullptr, DI_NORMAL);
+
+      bool hasAlpha = false;
+      for (size_t i = 0; i < pxCount; ++i) {
+        if ((bits_[i] >> 24) != 0u) { hasAlpha = true; break; }
+      }
+      if (!hasAlpha) {
+        for (size_t i = 0; i < pxCount; ++i) {
+          uint32_t pb = bits_[i];
+          uint32_t pw = altBits_[i];
+          int rB = int((pb >> 16) & 0xFFu);
+          int gB = int((pb >> 8) & 0xFFu);
+          int bB = int(pb & 0xFFu);
+          int dR = int((pw >> 16) & 0xFFu) - rB;
+          int dG = int((pw >> 8) & 0xFFu) - gB;
+          int dB = int(pw & 0xFFu) - bB;
+          int dAvg = (dR + dG + dB) / 3;
+          if (dAvg >= 250) {
+            bits_[i] = 0u;
+          } else if (dAvg <= -180) {
+            // Inverted/XOR cursor (e.g. monochrome I-beam): crisp neutral light glyph
+            bits_[i] = 0xFFDCDCDCu;
+          } else {
+            int a = std::clamp(255 - dAvg, 0, 255);
+            int r = std::clamp(rB, 0, a);
+            int g = std::clamp(gB, 0, a);
+            int b = std::clamp(bB, 0, a);
+            bits_[i] = (uint32_t(a) << 24) | (uint32_t(r) << 16) | (uint32_t(g) << 8) | uint32_t(b);
+          }
+        }
+      }
+
+      POINT dst{ pt.x - hotX_, pt.y - hotY_ };
+      POINT src{ 0, 0 };
+      SIZE sz{ size_, size_ };
+      BLENDFUNCTION bf{};
+      bf.BlendOp = AC_SRC_OVER;
+      bf.SourceConstantAlpha = 255;
+      bf.AlphaFormat = AC_SRC_ALPHA;
+      UpdateLayeredWindow(hwnd_, nullptr, &dst, &sz, memDc_, &src, 0, &bf, ULW_ALPHA);
+      SetWindowPos(hwnd_, HWND_TOPMOST, dst.x, dst.y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+      visible_ = true;
+      lastCursor_ = hcur;
+      lastPt_ = pt;
+    } else if (pt.x != lastPt_.x || pt.y != lastPt_.y) {
+      SetWindowPos(hwnd_, HWND_TOPMOST, pt.x - hotX_, pt.y - hotY_, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+      lastPt_ = pt;
+    }
+  }
+
+private:
+  HWND hwnd_ = nullptr;
+  HDC memDc_ = nullptr;
+  HDC altDc_ = nullptr;
+  HBITMAP dib_ = nullptr;
+  HBITMAP altDib_ = nullptr;
+  HGDIOBJ oldBmp_ = nullptr;
+  HGDIOBJ oldAltBmp_ = nullptr;
+  uint32_t* bits_ = nullptr;
+  uint32_t* altBits_ = nullptr;
+  int size_ = 48;
+  int hotX_ = 0;
+  int hotY_ = 0;
+  bool visible_ = false;
+  HCURSOR lastCursor_ = nullptr;
+  POINT lastPt_{};
+};
+
+SoftCursorOverlay g_softCursor;
+bool g_softCursorTimerOn = false;
 
 LRESULT CALLBACK HotplugWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   if (msg == WM_DEVICECHANGE) {
     if (wp == DBT_DEVICEARRIVAL || wp == DBT_DEVICEREMOVECOMPLETE || wp == DBT_DEVNODES_CHANGED) {
       g_rescanNeeded.store(true);
     }
+  } else if (msg == WM_APP_CURSOR_STATE) {
+    bool want = (wp != 0);
+    if (want && !g_softCursorTimerOn) {
+      SetTimer(hwnd, TIMER_SOFT_CURSOR, 16, nullptr);
+      g_softCursorTimerOn = true;
+    } else if (!want && g_softCursorTimerOn) {
+      KillTimer(hwnd, TIMER_SOFT_CURSOR);
+      g_softCursorTimerOn = false;
+    }
+    g_softCursor.Update(want);
+    return 0;
+  } else if (msg == WM_TIMER && wp == TIMER_SOFT_CURSOR) {
+    bool want = g_softCursorActive.load();
+    g_softCursor.Update(want);
+    if (!want && g_softCursorTimerOn) {
+      KillTimer(hwnd, TIMER_SOFT_CURSOR);
+      g_softCursorTimerOn = false;
+    }
+    return 0;
   } else if (msg == WM_QUERYENDSESSION || msg == WM_ENDSESSION || msg == WM_CLOSE) {
     g_running.store(false);
     return TRUE;
@@ -1899,6 +2098,7 @@ void ControllerWorker(HANDLE stopEvent) {
   uint32_t lastBatPct = 0;
   bool hasValidBat = false;
   bool lastCharging = false;
+  bool lastSoftCursorWant = false;
 
   while (g_running.load()) {
     if (WaitForSingleObject(stopEvent, 0) == WAIT_OBJECT_0) {
@@ -1948,6 +2148,11 @@ void ControllerWorker(HANDLE stopEvent) {
     }
 
     if (!yieldedToApp.empty()) {
+      if (lastSoftCursorWant) {
+        lastSoftCursorWant = false;
+        g_softCursorActive.store(false);
+        if (HWND h = g_hostHwnd.load()) PostMessageW(h, WM_APP_CURSOR_STATE, 0, 0);
+      }
       if (now - lastStatusWriteMs >= 500ULL) {
         lastStatusWriteMs = now;
         WriteStatusToRegistry(false, 0, L"", 0, false, false, L"", 0, false, yieldedToApp);
@@ -2130,7 +2335,7 @@ void ControllerWorker(HANDLE stopEvent) {
             lastCharging = st.charging;
             hasValidBat = true;
           }
-          mapper.Process(st, now, cfg.cursorSpeed, desktopActive, comboHeld, cfg.muteButton != 0u);
+          mapper.Process(st, now, cfg.cursorSpeed, cfg.touchpadSpeed, desktopActive, comboHeld, cfg.muteButton != 0u);
         }
         if (comboEdge && cfg.desktopControl != 0 && (now - lastToggleMs >= 450ULL)) {
           lastToggleMs = now;
@@ -2139,6 +2344,16 @@ void ControllerWorker(HANDLE stopEvent) {
           if (anyLedDevice) flashUntilMs = now + 440ULL;
           lastStatusWriteMs = 0;
         }
+      }
+    }
+
+    // 6b. Drive software cursor overlay timer only while Desktop Mode + controller are active
+    {
+      bool wantSoftCursor = desktopActive && !devices.empty();
+      if (wantSoftCursor != lastSoftCursorWant) {
+        lastSoftCursorWant = wantSoftCursor;
+        g_softCursorActive.store(wantSoftCursor);
+        if (HWND h = g_hostHwnd.load()) PostMessageW(h, WM_APP_CURSOR_STATE, wantSoftCursor ? 1 : 0, 0);
       }
     }
 
@@ -2160,6 +2375,8 @@ void ControllerWorker(HANDLE stopEvent) {
     Sleep(devices.empty() ? 80 : (anyInput ? 4 : 8));
   }
 
+  g_softCursorActive.store(false);
+  if (HWND h = g_hostHwnd.load()) PostMessageW(h, WM_APP_CURSOR_STATE, 0, 0);
   dsLed.ReleaseOwner();
   mapper.ReleaseAll();
   WriteStatusToRegistry(false, 0, L"", 0, false, false, L"", 0, false, L"", false, 0, false);
@@ -2220,6 +2437,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
 
   HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"PSWController", 0,
                               0, 0, 0, 0, HWND_MESSAGE, nullptr, hInst, nullptr);
+  g_hostHwnd.store(hwnd);
+  g_softCursor.Init(hInst);
   HDEVNOTIFY hNotify = nullptr;
   if (hwnd) {
     GUID hidGuid{};
@@ -2254,6 +2473,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
   SetEvent(stopEvent);
   if (worker.joinable()) worker.join();
 
+  if (hwnd && g_softCursorTimerOn) { KillTimer(hwnd, TIMER_SOFT_CURSOR); g_softCursorTimerOn = false; }
+  g_softCursor.Destroy();
+  g_hostHwnd.store(nullptr);
   if (hNotify) UnregisterDeviceNotification(hNotify);
   if (hwnd) DestroyWindow(hwnd);
   CloseHandle(stopEvent);

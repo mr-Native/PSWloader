@@ -167,6 +167,7 @@ typedef struct _FDX {
   PUCHAR Bar0;                                /* BAR0 of the device (translated address) */
   ULONG Bar0Size;                             /* mapped length of BAR0 */
   ULONG Rid, MsixCap, Entries, TableOff;
+  ULONG RealId, PmCap;                        /* v0.9.9: real PCI ID + PM cap (0x01) for D3hot quiesce across warm reboot */
   BOOLEAN Touched;                            /* a write happened -> Restore must run */
   BOOLEAN Armed;                              /* fully armed: the D0 re-arm may run */
   BOOLEAN Gone;                               /* v0.4: surprise-removed - never touch SFC/MMIO again */
@@ -499,6 +500,7 @@ static NTSTATUS Arm (PFDX F, PCM_RESOURCE_LIST Raw, PCM_RESOURCE_LIST Translated
     FAIL ("real identity / not NVMe or a network controller");
   }
   LOGP ("real %s %04lx:%04lx class %06lx rid %04lx\n", F->Generic ? "network controller" : "NVMe", RealId & 0xFFFFU, RealId >> 16, RealClass, F->Rid);
+  F->RealId = RealId;
   if (F->Generic) {
     /* v0.9.8: guarantee Salina glue IP clocks/power (104D:9107) are ready synchronously before
      * MediaTek/proxy Wi-Fi MiniportInitializeEx runs (prevents Event 5006 / Code 10 when ps5gbe starts late). */
@@ -554,13 +556,32 @@ static NTSTATUS Arm (PFDX F, PCM_RESOURCE_LIST Raw, PCM_RESOURCE_LIST Translated
                                                              * BAR0; bus mastering waits for ApplyArm, after the controller is
                                                              * quiescent (an enabled controller with stale queues must not DMA) */
   }
-  ULONG Cap = RealRead32 (F, 0x34) & 0xFC; F->MsixCap = 0; F->MsiCap = 0;
+  ULONG Cap = RealRead32 (F, 0x34) & 0xFC; F->MsixCap = 0; F->MsiCap = 0; F->PmCap = 0;
   for (ULONG N = 0; N < 48 && Cap >= 0x40 && Cap <= 0xF4; N++) {
     ULONG H = RealRead32 (F, Cap);
     ULONG Id = H & 0xFF;
     if (Id == 0x11 && F->MsixCap == 0) F->MsixCap = Cap;
     else if (Id == 0x05 && F->MsiCap == 0) F->MsiCap = Cap;
+    else if (Id == 0x01 && F->PmCap == 0) F->PmCap = Cap;
     Cap = (H >> 8) & 0xFC;
+  }
+  if (F->Generic && F->PmCap) {
+    /* v0.9.9: wake real proxy NIC back to D0 if a previous shutdown quiesced it into D3hot */
+    USHORT Pmcsr = RealRead16 (F, F->PmCap + 4);
+    if ((Pmcsr & 3U) != 0U) {
+      USHORT OldD = (USHORT)(Pmcsr & 3U);
+      RealWrite16 (F, F->PmCap + 4, (USHORT)(Pmcsr & ~3U));
+      LARGE_INTEGER Wait15; Wait15.QuadPart = -15LL * 10000;
+      KeDelayExecutionThread (KernelMode, FALSE, &Wait15);
+      ULONG CheckId = RealRead32 (F, 0);
+      LOGP ("real PMCSR woken D%u -> D0 (id %08lx)\n", (ULONG)OldD, CheckId);
+      if (CheckId != ShadowId) FAIL ("real proxy NIC did not respond after D3hot -> D0 wake");
+    }
+  }
+  if (F->Generic && (RealRead16 (F, 4) & 4U)) {
+    /* v0.9.9: silence any stray DMA before MSI arming; Snap.Cmd is taken later after quiesce */
+    RealWrite16 (F, 4, (USHORT)(RealRead16 (F, 4) & ~4U));
+    LOGP ("real proxy NIC had BME=1 before arm - cleared\n");
   }
   {                                                                                /* v0.8.4: PCIe device control, real vs shadow */
     ULONG C = RealRead32 (F, 0x34) & 0xFC; F->PcieCap = 0; F->ArmDevCtl = 0;
@@ -812,16 +833,30 @@ static NTSTATUS DispatchPower (PDEVICE_OBJECT D, PIRP Irp)
         return PoCallDriver (F->Lower, Irp);
       }
       KIRQL Irql;
-      BOOLEAN DidDisarm = FALSE, Ok = FALSE;
+      BOOLEAN DidDisarm = FALSE, Ok = FALSE, DidQuiesce = FALSE;
+      USHORT QCmd = 0, QPmBefore = 0, QPmAfter = 0;
       KeAcquireSpinLock (&F->StateLock, &Irql);
       if (F->ShuttingDown && F->Armed && !F->Gone && F->Bar0 && F->Sfc) {
         F->Armed = FALSE;
         Ok = Restore (F);
         if (Ok) F->Touched = FALSE;
         DidDisarm = TRUE;
+        if (F->Generic) {
+          /* v0.9.9: explicitly silence real proxy NIC (esp. MT7961 14C3:7961 with no FLR) across warm reboot */
+          QCmd = (USHORT)((RealRead16 (F, 4) & ~4U) | 0x400U);
+          RealWrite16 (F, 4, QCmd);
+          if (F->PmCap) {
+            QPmBefore = RealRead16 (F, F->PmCap + 4);
+            QPmAfter = (USHORT)((QPmBefore & ~3U) | 3U);
+            RealWrite16 (F, F->PmCap + 4, QPmAfter);
+          }
+          DidQuiesce = TRUE;
+        }
       }
       KeReleaseSpinLock (&F->StateLock, Irql);
       if (DidDisarm) LOGP ("D3-shutdown: disarmed real proxy MSI/MSI-X (%s)\n", Ok ? "verified" : "FAILED");
+      if (DidQuiesce) LOGP ("D3-shutdown: quiesced real proxy NIC %04lx:%04lx (cmd %04x, pm %04x->%04x)\n",
+                            F->RealId & 0xFFFFU, F->RealId >> 16, QCmd, QPmBefore, QPmAfter);
     }
   }
   return ForwardHeld (F, Irp, TRUE);
@@ -1213,7 +1248,7 @@ NTSTATUS DriverEntry (PDRIVER_OBJECT Drv, PUNICODE_STRING RegPath)
     if (gFormatOk) RtlQueryRegistryValues (RTL_REGISTRY_ABSOLUTE, Path, Q3, NULL, NULL);
     if (gDevCtlMode > 2) gDevCtlMode = 0;
   }
-  LOGP ("v0.9.8 msi-mode %lu, format %s (addr %08lx data %08lx kind %lu)\n", gUseMsi, gFormatOk ? "ok" : "MISSING/INCONSISTENT - will not arm", gAddrTemplate, gDataTemplate, gDestKind);
+  LOGP ("v0.9.9 msi-mode %lu, format %s (addr %08lx data %08lx kind %lu)\n", gUseMsi, gFormatOk ? "ok" : "MISSING/INCONSISTENT - will not arm", gAddrTemplate, gDataTemplate, gDestKind);
   for (ULONG I = 0; I <= IRP_MJ_MAXIMUM_FUNCTION; I++) Drv->MajorFunction[I] = PassThrough;
   Drv->MajorFunction[IRP_MJ_PNP] = DispatchPnp;
   Drv->MajorFunction[IRP_MJ_POWER] = DispatchPower;
