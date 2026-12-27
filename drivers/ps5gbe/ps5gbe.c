@@ -1081,10 +1081,9 @@ static NDIS_STATUS initialize(NDIS_HANDLE handle, NDIS_HANDLE drvctx, PNDIS_MINI
             NdisSetTimerObject(a->timer, due, POLL_MS, NULL);
         }
     }
-    /* informational entry: step 100 = initialized; extra = LINK register */
+    /* v1.0.16: removed bogus NDIS_ERROR_CODE_DRIVER_FAILURE (Event ID 5005 Error) on successful init; OK(40) keeps the trace. */
     OK(40);
     fb_unmap();                 /* v1.0.10: diagnosis boxes never outlive initialize */
-    NdisWriteErrorLogEntry(handle, NDIS_ERROR_CODE_DRIVER_FAILURE, 4, 100, a->chip, rd(a, GBE_REG_LINK), a->tx_ring_pa.LowPart);
     return NDIS_STATUS_SUCCESS;
 fail:
     BAD(step);

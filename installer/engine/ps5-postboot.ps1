@@ -488,7 +488,19 @@ try {
       $epOk = @(Get-PnpDevice -Class AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -match 'HDMI|High Definition Audio' -and $_.Status -eq 'OK' })
       if (-not $epOk.Count) {
         & pnputil.exe /restart-device "$($hda[0].InstanceId)" 2>&1 | Out-Null
-        L "hdmi-audio: no active HDMI AudioEndpoint -> restarted $($hda[0].InstanceId) (exit $LASTEXITCODE)"
+        $rc = $LASTEXITCODE
+        Start-Sleep -Seconds 4
+        $epOk = @(Get-PnpDevice -Class AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -match 'HDMI|High Definition Audio' -and $_.Status -eq 'OK' })
+        if (-not $epOk.Count) {
+          foreach ($sn in @('AudioEndpointBuilder', 'Audiosrv')) {
+            try { Restart-Service -Name $sn -Force -ErrorAction SilentlyContinue } catch { }
+          }
+          Start-Sleep -Seconds 3
+          $epOk = @(Get-PnpDevice -Class AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -match 'HDMI|High Definition Audio' -and $_.Status -eq 'OK' })
+          L "hdmi-audio: no active HDMI AudioEndpoint -> restarted $($hda[0].InstanceId) (exit $rc) + audio services -> active=$($epOk.Count)"
+        } else {
+          L "hdmi-audio: no active HDMI AudioEndpoint -> restarted $($hda[0].InstanceId) (exit $rc) -> active=$($epOk.Count)"
+        }
       }
     }
   } catch { L "hdmi-audio check: $($_.Exception.Message)" }

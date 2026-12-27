@@ -899,7 +899,12 @@ function Fix-HdmiAudio {   # v2.1: HDMI sound - cause first (controller, codec, 
     [void](Invoke-Tool 'pnputil.exe' @('/enable-device', $cod.InstanceId) 45)
     [void](Invoke-Tool 'pnputil.exe' @('/restart-device', $cod.InstanceId) 60); Start-Sleep -Seconds 6
     if (& $hdmiOk) { return New-FixResult $cause (@($acts + 'HDMI codec restarted - the HDMI output is back') -join ', ') 'fixed' }
-    return New-FixResult $cause (@($acts + 'HDMI codec restarted - still no HDMI output') -join ', ') 'manual' 'Check that the display (or receiver) takes audio over HDMI and is not muted; then restart Windows.' }
+    foreach ($sn in @('AudioEndpointBuilder', 'Audiosrv')) {
+      try { Restart-Service -Name $sn -Force -ErrorAction SilentlyContinue; $acts += "$sn restarted" } catch { }
+    }
+    Start-Sleep -Seconds 4
+    if (& $hdmiOk) { return New-FixResult $cause (@($acts + 'HDMI codec + audio services restarted - the HDMI output is back') -join ', ') 'fixed' }
+    return New-FixResult $cause (@($acts + 'HDMI codec + audio services restarted - still no HDMI output') -join ', ') 'manual' 'Check that the display (or receiver) takes audio over HDMI and is not muted; then restart Windows.' }
   New-FixResult 'HDMI sound works now' (@($acts + 'nothing else needed') -join ', ') 'fixed'
 }
 

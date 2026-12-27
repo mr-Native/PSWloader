@@ -725,7 +725,7 @@ Step 'pswloader check' {
   } catch { }
   # PS5 drivers by service; expected versions for PSWloader v1.4.3 (older = note, newer = recognized as testing)
   $relVer = 'v1.4.3'
-  $expect = @{ bc250kmd = '40.7.216.1339'; ps5pwr = '1.36.32.0'; ps5gbe = '1.0.15.0'; ps5wifi = '1.0.38.0'; mtkwlex = '3.6.0.1435'; mtkwecx = '26.40.3.70'; ps5btx = '0.10.15.0' }
+  $expect = @{ bc250kmd = '40.7.216.1339'; ps5pwr = '1.36.32.0'; ps5gbe = '1.0.16.0'; ps5wifi = '1.0.38.0'; mtkwlex = '3.6.0.1435'; mtkwecx = '26.40.3.70'; ps5btx = '0.10.15.0' }
   foreach ($d in @(@('bc250kmd', 'Graphics driver'), @('ps5pwr', 'Power and fan driver'), @('ps5gbe', 'Ethernet driver'), @('ps5wifi', 'Wi-Fi driver'), @('ps5btx', 'Bluetooth driver'))) {
     $svc = $d[0]
     $e = @(Get-CimInstance Win32_PnPEntity -Filter "Service='$svc'" -ErrorAction SilentlyContinue)
@@ -1074,6 +1074,26 @@ public static class PswVkProbe {
           if ($glog -match 'dpaudio: start refused: ([^;|]+)') { $kmdAudio = "refused: $($Matches[1].Trim())" } elseif ($glog -match 'AUDIO_ENABLED set') { $kmdAudio = 'on' } } catch { }
     $asrv = @(Get-Service Audiosrv, AudioEndpointBuilder -ErrorAction SilentlyContinue | Where-Object { $_.Status -ne 'Running' })
     $hver = if ($hcod) { (Get-PnpDeviceProperty -InstanceId $hcod.InstanceId -KeyName DEVPKEY_Device_DriverVersion -ErrorAction SilentlyContinue).Data } else { '' }
+    $edidAudio = $false
+    if (-not $hok.Count -and $kmdAudio -eq 'on') {
+      try {
+        foreach ($mon in @(Get-PnpDevice -Class Monitor -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'OK' })) {
+          $eb = (Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Enum\$($mon.InstanceId)\Device Parameters" -Name EDID -ErrorAction SilentlyContinue).EDID
+          if ($eb -and $eb.Length -ge 132 -and $eb[128] -eq 0x02) {
+            if (($eb[131] -band 0x40) -ne 0) { $edidAudio = $true; break }
+            $dtdOff = [int]$eb[130]
+            $p = 132
+            while ($p -lt (128 + $dtdOff) -and $p -lt $eb.Length) {
+              $tag = ($eb[$p] -shr 5) -band 0x07
+              $len = $eb[$p] -band 0x1F
+              if ($tag -eq 1 -and $len -gt 0) { $edidAudio = $true; break }
+              $p += 1 + $len
+            }
+            if ($edidAudio) { break }
+          }
+        }
+      } catch { }
+    }
     if ($script:RestartPending -and ($gpuDev -and ($gpuDev.Status -ne 'OK' -or -not $hctl -or $hctl.Status -ne 'OK' -or -not $hcod -or $hcod.Status -ne 'OK' -or $kmdAudio -like 'refused*'))) { Chk 1 'HDMI audio' 'HDMI audio activates after the restart.' }
     elseif (-not $gpuDev) { Chk 2 'HDMI audio' 'No HDMI sound - graphics adapter not detected.' 'hdmiaudio' }
     elseif ($gpuDev.Status -ne 'OK') { Chk 2 'HDMI audio' "No HDMI sound - the graphics driver is not running ($($gpuDev.Problem)), so HDMI audio cannot initialize." 'hdmiaudio' }
@@ -1083,8 +1103,7 @@ public static class PswVkProbe {
     elseif ($hcod.Status -ne 'OK') { Chk 2 'HDMI audio' "The HDMI audio codec reports a problem ($($hcod.Status))." 'hdmiaudio' }
     elseif ($kmdAudio -like 'refused*') { Chk 2 'HDMI audio' "No HDMI sound - the graphics driver did not start its audio part ($($kmdAudio -replace '^refused: ', '')). Run the PSWloader updater to get the graphics driver with HDMI sound." 'hdmiaudio' }
     elseif ($asrv.Count) { Chk 2 'HDMI audio' "The Windows audio service is not running ($(($asrv | ForEach-Object { $_.Name }) -join ', '))." 'hdmiaudio' }
-    # v1.15.2: no active HDMI sound device while controller, codec, graphics driver audio and services are fine =
-    # the display has no speakers (or no audio over HDMI) - not a fault, so no note in the Dashboard
+    elseif (-not $hok.Count -and $kmdAudio -eq 'on' -and $edidAudio) { Chk 1 'HDMI audio' "The HDMI audio codec is running, but Windows has no active HDMI output for this audio-capable display$(if ($hver) { " (HDMI codec driver $hver)" }). Run Troubleshoot to re-enumerate HDMI audio." 'hdmiaudio' }
     elseif (-not $hok.Count) { Chk 0 'HDMI audio' "Ready - the connected display has no speakers or takes no audio over HDMI$(if ($hver) { " (HDMI codec driver $hver)" })." }
     else { Chk 0 'HDMI audio' "$($hok[0].FriendlyName) is active$(if ($hver) { ", HDMI codec driver $hver" })." }
   } catch { Chk 1 'HDMI audio' "The HDMI sound check could not run: $($_.Exception.Message)" }
