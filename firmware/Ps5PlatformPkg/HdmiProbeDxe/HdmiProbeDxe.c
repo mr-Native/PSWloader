@@ -948,93 +948,107 @@ EFI_STATUS EFIAPI Ps5HdmiProbeEntry(EFI_HANDLE ImageHandle,EFI_SYSTEM_TABLE *Sys
    * brightness (PswLed, default ice blue 50 % since r6.1.2) instead of white/dim (ps5-led.h = the PS5 Linux ps5_led_set_raw record). */
   int LedResult=-1;
   if(Result==0) LedResult=ps5_icc_query_events(&Io,PS5_LED_SERVICE,PS5_LED_TYPE,LedRecord,sizeof(LedRecord),NULL,0,NULL,ps5_edid_notification,&mEdid);
-  int UsbcResult=-1,VbusResult=-1,WorkResult=-1,Warm4Result=-99,WarmQResult=-99;
-  unsigned UsbcTableCount=0,WarmGot=0,WarmMode=99;
+  int UsbcResult=-1,VbusResult=-99,WorkResult=-99,WarmQResult=-99,WarmSqResult=-99;
+  unsigned UsbcTableCount=0,WarmGot=0,WarmMode=99,WarmSgot=0,WarmConn=0,WarmAlt=0,WarmHpd=0;
+  BOOLEAN WarmKeep=FALSE;
   if(Result==0) {
-    /* r6.2.63/r6.2.64/r6.2.65: install volatile RAM-only USB-C DP partner allowlist (8->6->4->3 step-down) + VBUS + SoC working +
+    /* r6.2.63..r6.2.69: install volatile RAM-only USB-C DP partner allowlist (8->6->4->3 step-down) + VBUS=1 + SoC working +
      * 200 ms settle + PDCON NORMAL mode (5) with ICC busy/timeout (-2/-3) drain+retry before UEFI/Windows USB disk enumeration
-     * (escape hatch: UEFI var PswUsbcEarly=0). */
+     * (escape hatch: UEFI var PswUsbcEarly=0).
+     * r6.2.69: NEVER send VBUS=0 ({2,0}, kills Salina Ethernet) or SET_PDCON_OP_MODE(4) on WarmEntry. On WarmEntry, read-only
+     * query PDCON mode + connection state first: if PDCON is already NORMAL (5) with an active DP Alt-Mode sink (conn=3, alt=2),
+     * preserve the live link completely untouched (zero writes). Otherwise run the proven cold-boot sequence with 3 s timeout. */
+    struct ps5_icc_io UsbcIo=Io;
+    UsbcIo.timeout_ticks=TSC_HZ*3;
     int LastTr=0;
     if(UsbcEarlyOn) {
-      static const unsigned UsbcCaps[4]={8u,6u,4u,3u};
-      UINT8 UsbcTbl[PS5_USBC_MAX_TABLE_BYTES];
-      UINT8 UsbcRep[64];
-      unsigned UsbcGot=0;
-      for(unsigned Ci=0;Ci<4u;Ci++) {
-        unsigned TryExtra=UsbcCaps[Ci]-PS5_USBC_SONY_DEVICES;
-        unsigned TotalOut=0;
-        unsigned Bytes=ps5_usbc_build_supported_devices(UsbcTbl,(unsigned)sizeof(UsbcTbl),
-                                                        g_ps5_usbc_generic_defaults,TryExtra,&TotalOut,NULL);
-        if(Bytes==0u) continue;
-        UsbcGot=0;
+      if(WarmEntry) {
+        CONST UINT8 ModeQ[2]={(UINT8)PS5_USBC_PORT,0u};
+        UINT8 ModeRep[64]={0};
         for(unsigned Attempt=0;Attempt<3u;Attempt++) {
-          LastTr=ps5_icc_query_events(&Io,PS5_USBC_SERVICE,PS5_USBC_SET_SUPPORTED_DEVS,UsbcTbl,Bytes,UsbcRep,sizeof(UsbcRep),&UsbcGot,ps5_edid_notification,&mEdid);
-          if(LastTr!=-2 && LastTr!=-3) break;
+          WarmGot=0;
+          WarmQResult=ps5_icc_query_events(&UsbcIo,PS5_USBC_SERVICE,PS5_USBC_GET_PDCON_OP_MODE,ModeQ,sizeof(ModeQ),ModeRep,sizeof(ModeRep),&WarmGot,ps5_edid_notification,&mEdid);
+          if(WarmQResult!=-2 && WarmQResult!=-3) break;
           UsbcDrainIdle(&Io);
           UINT64 Wt=AsmReadTsc(); while(AsmReadTsc()-Wt<TSC_HZ/10) CpuPause();
         }
-        if(LastTr==0 && UsbcGot>=2u && (UsbcRep[0]|UsbcRep[1])==0) { UsbcTableCount=TotalOut; break; }
-        if(LastTr!=0) break;
+        if(WarmQResult!=0) { UsbcDrainIdle(&Io); }
+        if(WarmQResult==0 && WarmGot>=3u && (ModeRep[0]|ModeRep[1])==0) {
+          WarmMode=ModeRep[2];
+        }
+        UINT8 StateRep[64]={0};
+        for(unsigned Attempt=0;Attempt<3u;Attempt++) {
+          WarmSgot=0;
+          WarmSqResult=ps5_icc_query_events(&UsbcIo,PS5_USBC_SERVICE,PS5_USBC_GET_DEV_CONN_STATE,ModeQ,sizeof(ModeQ),StateRep,sizeof(StateRep),&WarmSgot,ps5_edid_notification,&mEdid);
+          if(WarmSqResult!=-2 && WarmSqResult!=-3) break;
+          UsbcDrainIdle(&Io);
+          UINT64 Wt=AsmReadTsc(); while(AsmReadTsc()-Wt<TSC_HZ/10) CpuPause();
+        }
+        if(WarmSqResult!=0) { UsbcDrainIdle(&Io); }
+        if(WarmSqResult==0 && WarmSgot>=11u && (StateRep[0]|StateRep[1])==0) {
+          WarmConn=StateRep[2];
+          WarmAlt=StateRep[8];
+          WarmHpd=StateRep[10];
+        }
+        if(WarmMode==(unsigned)PS5_USBC_MODE_NORMAL && WarmConn==3u && WarmAlt==2u) {
+          WarmKeep=TRUE;
+          UsbcTableCount=PS5_USBC_MAX_DEVICES;
+          UsbcResult=0;
+          mUsbcBootTbl=(UINT8)UsbcTableCount;
+        }
       }
-      if(UsbcTableCount>=3u && LastTr==0) {
-        CONST UINT8 Vbus[2]={(UINT8)PS5_DEV_ID_VBUS,1u};
-        CONST UINT8 Working[2]={(UINT8)PS5_USBC_PORT,0u};
-        for(unsigned Attempt=0;Attempt<3u;Attempt++) {
-          VbusResult=ps5_icc_query_events(&Io,PS5_DEV_SERVICE,PS5_DEV_CMD_SET_POWER,Vbus,sizeof(Vbus),NULL,0,NULL,ps5_edid_notification,&mEdid);
-          if(VbusResult!=-2 && VbusResult!=-3) break;
-          UsbcDrainIdle(&Io);
-          UINT64 Wt=AsmReadTsc(); while(AsmReadTsc()-Wt<TSC_HZ/10) CpuPause();
-        }
-        for(unsigned Attempt=0;Attempt<3u;Attempt++) {
-          WorkResult=ps5_icc_query_events(&Io,PS5_USBC_SERVICE,PS5_USBC_NOTIFY_SOC_WORKING,Working,sizeof(Working),NULL,0,NULL,ps5_edid_notification,&mEdid);
-          if(WorkResult!=-2 && WorkResult!=-3) break;
-          UsbcDrainIdle(&Io);
-          UINT64 Wt=AsmReadTsc(); while(AsmReadTsc()-Wt<TSC_HZ/10) CpuPause();
-        }
-        /* Match ps5pwr-usbc.c / PS5 Linux 9bad84f9: settle 200 ms after NOTIFY_SOC_WORKING before SET_PDCON_OP_MODE(5). */
-        UINT64 Settle=AsmReadTsc(); while(AsmReadTsc()-Settle<TSC_HZ/5) CpuPause();
-        /* r6.2.66: On warm reboot (shutdown /r), PDCON remains in NORMAL (5) instead of cold-boot
-         * USB_CHARGING (4), so SET_PDCON_OP_MODE(5) becomes a 5->5 no-op and active USB-C DP sinks
-         * flap 01<->03 (vconn=1, mux=1, dp_alt=1). Cycle through USB_CHARGING (4) for 300 ms to
-         * produce a clean 4->5 edge (NEVER sends DETECT_ONLY=3 and NEVER powers off VBUS=2). */
-        if(WarmEntry) {
-          CONST UINT8 ModeQ[2]={(UINT8)PS5_USBC_PORT,0u};
-          UINT8 ModeRep[64]={0};
-          struct ps5_icc_io WarmIo=Io;
-          WarmIo.timeout_ticks=TSC_HZ*3;
+      if(!WarmKeep) {
+        static const unsigned UsbcCaps[4]={8u,6u,4u,3u};
+        UINT8 UsbcTbl[PS5_USBC_MAX_TABLE_BYTES];
+        UINT8 UsbcRep[64];
+        unsigned UsbcGot=0;
+        for(unsigned Ci=0;Ci<4u;Ci++) {
+          unsigned TryExtra=UsbcCaps[Ci]-PS5_USBC_SONY_DEVICES;
+          unsigned TotalOut=0;
+          unsigned Bytes=ps5_usbc_build_supported_devices(UsbcTbl,(unsigned)sizeof(UsbcTbl),
+                                                          g_ps5_usbc_generic_defaults,TryExtra,&TotalOut,NULL);
+          if(Bytes==0u) continue;
+          UsbcGot=0;
           for(unsigned Attempt=0;Attempt<3u;Attempt++) {
-            WarmGot=0;
-            WarmQResult=ps5_icc_query_events(&WarmIo,PS5_USBC_SERVICE,PS5_USBC_GET_PDCON_OP_MODE,ModeQ,sizeof(ModeQ),ModeRep,sizeof(ModeRep),&WarmGot,ps5_edid_notification,&mEdid);
-            if(WarmQResult!=-2 && WarmQResult!=-3) break;
+            LastTr=ps5_icc_query_events(&UsbcIo,PS5_USBC_SERVICE,PS5_USBC_SET_SUPPORTED_DEVS,UsbcTbl,Bytes,UsbcRep,sizeof(UsbcRep),&UsbcGot,ps5_edid_notification,&mEdid);
+            if(LastTr!=-2 && LastTr!=-3) break;
             UsbcDrainIdle(&Io);
             UINT64 Wt=AsmReadTsc(); while(AsmReadTsc()-Wt<TSC_HZ/10) CpuPause();
           }
-          if(WarmQResult!=0) { UsbcDrainIdle(&Io); }
-          if(WarmQResult==0 && WarmGot>=3u && (ModeRep[0]|ModeRep[1])==0) {
-            WarmMode=ModeRep[2];
+          if(LastTr==0 && UsbcGot>=2u && (UsbcRep[0]|UsbcRep[1])==0) { UsbcTableCount=TotalOut; break; }
+          if(LastTr!=0) break;
+        }
+        if(UsbcTableCount>=3u && LastTr==0) {
+          CONST UINT8 Vbus[2]={(UINT8)PS5_DEV_ID_VBUS,1u};
+          CONST UINT8 Working[2]={(UINT8)PS5_USBC_PORT,0u};
+          for(unsigned Attempt=0;Attempt<3u;Attempt++) {
+            VbusResult=ps5_icc_query_events(&UsbcIo,PS5_DEV_SERVICE,PS5_DEV_CMD_SET_POWER,Vbus,sizeof(Vbus),NULL,0,NULL,ps5_edid_notification,&mEdid);
+            if(VbusResult!=-2 && VbusResult!=-3) break;
+            UsbcDrainIdle(&Io);
+            UINT64 Wt=AsmReadTsc(); while(AsmReadTsc()-Wt<TSC_HZ/10) CpuPause();
           }
-          if(WarmMode==(unsigned)PS5_USBC_MODE_NORMAL || WarmMode==99u) {
-            CONST UINT8 Mode4[2]={(UINT8)PS5_USBC_PORT,(UINT8)PS5_USBC_MODE_USB_CHARGING};
-            for(unsigned Attempt=0;Attempt<3u;Attempt++) {
-              Warm4Result=ps5_icc_query_events(&WarmIo,PS5_USBC_SERVICE,PS5_USBC_SET_PDCON_OP_MODE,Mode4,sizeof(Mode4),NULL,0,NULL,ps5_edid_notification,&mEdid);
-              if(Warm4Result!=-2 && Warm4Result!=-3) break;
-              UsbcDrainIdle(&Io);
-              UINT64 Wt=AsmReadTsc(); while(AsmReadTsc()-Wt<TSC_HZ/10) CpuPause();
-            }
-            UINT64 Settle4=AsmReadTsc(); while(AsmReadTsc()-Settle4<(TSC_HZ*3)/10) CpuPause();
+          for(unsigned Attempt=0;Attempt<3u;Attempt++) {
+            WorkResult=ps5_icc_query_events(&UsbcIo,PS5_USBC_SERVICE,PS5_USBC_NOTIFY_SOC_WORKING,Working,sizeof(Working),NULL,0,NULL,ps5_edid_notification,&mEdid);
+            if(WorkResult!=-2 && WorkResult!=-3) break;
+            UsbcDrainIdle(&Io);
+            UINT64 Wt=AsmReadTsc(); while(AsmReadTsc()-Wt<TSC_HZ/10) CpuPause();
           }
+          /* Match ps5pwr-usbc.c / PS5 Linux 9bad84f9: settle 200 ms after NOTIFY_SOC_WORKING before SET_PDCON_OP_MODE(5). */
+          UINT64 Settle=AsmReadTsc(); while(AsmReadTsc()-Settle<TSC_HZ/5) CpuPause();
         }
       }
     }
-    CONST UINT8 Usbc[2]={(UINT8)PS5_USBC_PORT,(UINT8)PS5_USBC_MODE_NORMAL};
-    for(unsigned Attempt=0;Attempt<3u;Attempt++) {
-      UsbcResult=ps5_icc_query_events(&Io,PS5_USBC_SERVICE,PS5_USBC_SET_PDCON_OP_MODE,Usbc,sizeof(Usbc),NULL,0,NULL,ps5_edid_notification,&mEdid);
-      if(UsbcResult!=-2 && UsbcResult!=-3) break;
-      UsbcDrainIdle(&Io);
-      UINT64 Wt=AsmReadTsc(); while(AsmReadTsc()-Wt<TSC_HZ/10) CpuPause();
-    }
-    if(UsbcResult==0 && UsbcTableCount>=3u) {
-      mUsbcBootTbl=(UINT8)UsbcTableCount;
+    if(!WarmKeep) {
+      CONST UINT8 Usbc[2]={(UINT8)PS5_USBC_PORT,(UINT8)PS5_USBC_MODE_NORMAL};
+      for(unsigned Attempt=0;Attempt<3u;Attempt++) {
+        UsbcResult=ps5_icc_query_events(&UsbcIo,PS5_USBC_SERVICE,PS5_USBC_SET_PDCON_OP_MODE,Usbc,sizeof(Usbc),NULL,0,NULL,ps5_edid_notification,&mEdid);
+        if(UsbcResult!=-2 && UsbcResult!=-3) break;
+        UsbcDrainIdle(&Io);
+        UINT64 Wt=AsmReadTsc(); while(AsmReadTsc()-Wt<TSC_HZ/10) CpuPause();
+      }
+      if(UsbcResult==0 && UsbcTableCount>=3u) {
+        mUsbcBootTbl=(UINT8)UsbcTableCount;
+      }
     }
   }
 #ifdef PS5_HDMI_PREPARE
@@ -1075,7 +1089,8 @@ EFI_STATUS EFIAPI Ps5HdmiProbeEntry(EFI_HANDLE ImageHandle,EFI_SYSTEM_TABLE *Sys
   DEBUG((DEBUG_ERROR,"PS5 HDMI probe entry: poll-errors=%u icc-tolerated=%u icc-dropped=%u (EDID request deferred to the first BDS video stage)\n",
     EntryPollErrors,ps5_icc_tolerated.count,ps5_icc_dropped.count));
 #endif
-  DEBUG((DEBUG_ERROR,"PS5 USB-C: early init on=%u tbl=%u vbus=%d work=%d warm=%u wq=%d wg=%u wm=%u warm4=%d mode=5 result=%d\n",(unsigned)UsbcEarlyOn,UsbcTableCount,VbusResult,WorkResult,(unsigned)WarmEntry,WarmQResult,WarmGot,WarmMode,Warm4Result,UsbcResult));
+  DEBUG((DEBUG_ERROR,"PS5 USB-C: early init on=%u keep=%u tbl=%u vbus=%d work=%d mode=5 result=%d\n",(unsigned)UsbcEarlyOn,(unsigned)WarmKeep,UsbcTableCount,VbusResult,WorkResult,UsbcResult));
+  if(WarmEntry) DEBUG((DEBUG_ERROR,"PS5 USB-C: warm query wq=%d wm=%u wsq=%d wconn=%u walt=%u whpd=%u\n",WarmQResult,WarmMode,WarmSqResult,WarmConn,WarmAlt,WarmHpd));
   DEBUG((DEBUG_ERROR,"PS5 LED: colour %u brightness %u%% mix %06x (PswLed, service 9 type 0x20) result=%d\n",LedColor,LedPct,LedMix,LedResult));
   if(Result==0) DEBUG((DEBUG_ERROR,"PS5 HDMI probe: converter=%u TMDS polarity=%u swap=%u DP polarity=%u swap=%u raw-prefix=%02x/%02x/%02x\n",
     Config.converter,Config.tmds_polarity,Config.tmds_swap,Config.dp_polarity,Config.dp_swap,
