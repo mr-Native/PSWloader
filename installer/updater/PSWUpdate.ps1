@@ -764,6 +764,36 @@ if (Test-Path $DriversDir) {
             $newVer = ((Select-String -Path $inf.FullName -Pattern '^\s*DriverVer\s*=\s*[^,]+,\s*([0-9.]+)' | Select-Object -First 1).Matches.Groups[1].Value)
             $allGpu = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue |
                 Where-Object { $_.Service -eq 'bc250kmd' -and @($_.HardwareID) -like 'PCI\VEN_1002&DEV_13*' })
+            # Recover a GPU disabled by 3x power-button Display Rescue ('basic' mode / CM_PROB_DISABLED) even if files already match.
+            $disabledGpu = @($allGpu | Where-Object { $_.Problem -eq 'CM_PROB_DISABLED' -or $_.ConfigManagerErrorCode -eq 22 -or $_.ConfigManagerErrorCode -eq 'CM_PROB_DISABLED' })
+            if ($disabledGpu.Count) {
+                $kmdK = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters'
+                $pwrK = 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters'
+                $dispK = 'HKLM:\SOFTWARE\PSWloader\Display'
+                $hmsVal = (Get-ItemProperty -LiteralPath $kmdK -Name EnableHotplugModeSet -ErrorAction SilentlyContinue).EnableHotplugModeSet
+                $hmVal = (Get-ItemProperty -LiteralPath $pwrK -Name HotplugMode -ErrorAction SilentlyContinue).HotplugMode
+                $dispState = [string](Get-ItemProperty -LiteralPath $dispK -Name State -ErrorAction SilentlyContinue).State
+                $usbcByRescue = (Get-ItemProperty -LiteralPath $dispK -Name UsbcDpPausedByRescue -ErrorAction SilentlyContinue).UsbcDpPausedByRescue
+                if ($dispState -eq 'basic' -or $hmsVal -eq 0 -or $hmVal -eq 0) {
+                    if (Test-Path -LiteralPath $kmdK) {
+                        New-ItemProperty -LiteralPath $kmdK -Name EnableHotplugModeSet -PropertyType DWord -Value 7 -Force | Out-Null
+                        New-ItemProperty -LiteralPath $kmdK -Name Ps5EdidDescriptor -PropertyType DWord -Value 1 -Force | Out-Null
+                        if ($null -ne $usbcByRescue -and [int]$usbcByRescue -ne 0) {
+                            Remove-ItemProperty -LiteralPath $kmdK -Name Ps5UsbcDpEnable -Force -ErrorAction SilentlyContinue
+                            Remove-ItemProperty -LiteralPath $dispK -Name UsbcDpPausedByRescue -Force -ErrorAction SilentlyContinue
+                        }
+                    }
+                    if (Test-Path -LiteralPath $pwrK) { Remove-ItemProperty -LiteralPath $pwrK -Name HotplugMode -Force -ErrorAction SilentlyContinue }
+                    if (-not (Test-Path -LiteralPath $dispK)) { New-Item -Path $dispK -Force | Out-Null }
+                    New-ItemProperty -LiteralPath $dispK -Name State -PropertyType String -Value 'normal' -Force | Out-Null
+                    New-ItemProperty -LiteralPath $dispK -Name By -PropertyType String -Value 'updater' -Force | Out-Null
+                }
+                foreach ($dg in $disabledGpu) {
+                    & "$env:SystemRoot\System32\pnputil.exe" /enable-device "$($dg.InstanceId)" 2>&1 | Out-Null
+                    LogInfo "  ps5gpu: re-enabled disabled GPU device ($($dg.InstanceId)) and restored normal display mode (exit $LASTEXITCODE)"
+                }
+                $script:NeedRestart = $true
+            }
             if ($allGpu.Count) {
                 $gpuChanged = $hasLocalCat
                 $kImg = [string](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd' -Name ImagePath -ErrorAction SilentlyContinue).ImagePath

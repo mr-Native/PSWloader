@@ -300,7 +300,8 @@ try {
   $desk = @(Get-Process explorer -ErrorAction SilentlyContinue).Count -gt 0
   # v1.4.13: One-shot Code 37 / missing-Active self-heal after scrubbing forbidden Parameters keys on desktop
   $activeDataOk = [bool]($a -and $d -and (Test-Path -LiteralPath $d))
-  if ($scrubbedParams.Count -gt 0 -and $desk -and $gpu.Count -and (-not $activeDataOk -or $gpu[0].Status -ne 'OK')) {
+  $gpuDisabled = [bool]($gpu.Count -and ($gpu[0].Problem -eq 'CM_PROB_DISABLED' -or $gpu[0].ConfigManagerErrorCode -in @(22, 'CM_PROB_DISABLED')))
+  if ($scrubbedParams.Count -gt 0 -and $desk -and $gpu.Count -and -not $gpuDisabled -and (-not $activeDataOk -or $gpu[0].Status -ne 'OK')) {
     $vHealSub = 'SOFTWARE\PSWloader\PendingParamHeal'
     $healDone = $false
     try { $rkH = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($vHealSub); if ($rkH) { $healDone = $true; $rkH.Close() } } catch { }
