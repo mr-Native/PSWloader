@@ -555,6 +555,13 @@ static int inject_offline_nvme(wchar_t drive, wchar_t stick_drive, const wchar_t
             disk_len(dpath, &bus, &rem);
         }
     }
+    /* A filter service without its .sys makes every disk behind it fail (0x7B), so both files must be there. */
+    int have_m2 = GetFileAttributesW(nvmsi_src) != INVALID_FILE_ATTRIBUTES &&
+                  GetFileAttributesW(m2flt_src) != INVALID_FILE_ATTRIBUTES;
+    unsigned int plan = psw_offline_plan(have_m2, bus == BusTypeNvme);
+    if (logf) { fwprintf(logf, L"nvmewatch: %lc:\\ target bus %d, M.2 drivers %ls -> plan %u\n", drive, (int)bus, have_m2 ? L"present" : L"MISSING", plan); fflush(logf); }
+    if (!plan) return 1;
+
     enable_reg_privs();
     LONG rc = ERROR_SHARING_VIOLATION;
     int attempt = 0;
@@ -573,9 +580,12 @@ static int inject_offline_nvme(wchar_t drive, wchar_t stick_drive, const wchar_t
         fflush(logf);
     }
 
-    BOOL c1 = CopyFileW(nvmsi_src, dst_nv, FALSE);
-    BOOL c2 = CopyFileW(m2flt_src, dst_m2, FALSE);
-    if (logf) { fwprintf(logf, L"nvmewatch: %lc:\\ copy ps5nvmsi=%d ps5m2flt=%d\n", drive, (int)c1, (int)c2); fflush(logf); }
+    BOOL c1 = TRUE, c2 = TRUE;
+    if (plan & PSW_OFFLINE_M2_FILTERS) {
+        c1 = CopyFileW(nvmsi_src, dst_nv, FALSE);
+        c2 = CopyFileW(m2flt_src, dst_m2, FALSE);
+    }
+    if (logf && (plan & PSW_OFFLINE_M2_FILTERS)) { fwprintf(logf, L"nvmewatch: %lc:\\ copy ps5nvmsi=%d ps5m2flt=%d\n", drive, (int)c1, (int)c2); fflush(logf); }
 
     int patched_ok = 0;
     HKEY root = NULL;
@@ -588,11 +598,11 @@ static int inject_offline_nvme(wchar_t drive, wchar_t stick_drive, const wchar_t
         }
         wchar_t cs[64]; swprintf(cs, 64, L"ControlSet%03lu", (unsigned long)(csnum ? csnum : 1));
         wchar_t sub[512]; HKEY hk = NULL, pk = NULL;
-        int nv_key_ok = 0, m2_key_ok = 0;
+        int nv_key_ok = 0, m2_key_ok = 0, usb_ok = 0;
 
         /* 1. Services\ps5nvmsi (boot-start, BootFlags=0x14 for winload USB/Stage-2 boot) */
         swprintf(sub, 512, L"%ls\\Services\\ps5nvmsi", cs);
-        if (RegCreateKeyExW(root, sub, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &hk, NULL) == ERROR_SUCCESS) {
+        if ((plan & PSW_OFFLINE_M2_FILTERS) && RegCreateKeyExW(root, sub, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &hk, NULL) == ERROR_SUCCESS) {
             reg_set_dw(hk, L"Type", 1); reg_set_dw(hk, L"Start", 0); reg_set_dw(hk, L"ErrorControl", 1);
             reg_set_dw(hk, L"BootFlags", 0x14U);
             reg_set_str(hk, L"Group", REG_SZ, L"System Bus Extender");
@@ -613,7 +623,7 @@ static int inject_offline_nvme(wchar_t drive, wchar_t stick_drive, const wchar_t
 
         /* 2. Services\ps5m2flt (boot-start) */
         swprintf(sub, 512, L"%ls\\Services\\ps5m2flt", cs);
-        if (RegCreateKeyExW(root, sub, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &hk, NULL) == ERROR_SUCCESS) {
+        if ((plan & PSW_OFFLINE_M2_FILTERS) && RegCreateKeyExW(root, sub, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &hk, NULL) == ERROR_SUCCESS) {
             reg_set_dw(hk, L"Type", 1); reg_set_dw(hk, L"Start", 0); reg_set_dw(hk, L"ErrorControl", 1);
             reg_set_str(hk, L"Group", REG_SZ, L"System Bus Extender");
             reg_set_str(hk, L"ImagePath", REG_EXPAND_SZ, L"System32\\drivers\\ps5m2flt.sys");
@@ -661,14 +671,13 @@ static int inject_offline_nvme(wchar_t drive, wchar_t stick_drive, const wchar_t
         /* 3c. v2.5 (PSWloader v1.3.4, 79% first-reboot 0x7B fix): because pswdisk.sys spoofs USB target drives as SATA
          * during WinPE Setup, Windows Setup leaves Control\BootDriverFlags=0 and the USB storage stack at Start=3
          * (Demand). For any non-NVMe target (USB SSD/HDD), promote USBXHCI/UCX01000/USBHUB3/USBSTOR/UASPStor to boot-start. */
-        if (bus != BusTypeNvme) {
+        if (plan & PSW_OFFLINE_USB_BOOT) {
             swprintf(sub, 512, L"%ls\\Control", cs);
             if (RegOpenKeyExW(root, sub, 0, KEY_ALL_ACCESS, &hk) == ERROR_SUCCESS) {
                 reg_set_dw(hk, L"BootDriverFlags", 0x14U);
                 RegCloseKey(hk);
             }
             static const wchar_t * const usb_svcs[] = { L"USBXHCI", L"UCX01000", L"USBHUB3", L"USBSTOR", L"UASPStor" };
-            int usb_ok = 0;
             for (int u = 0; u < 5; u++) {
                 swprintf(sub, 512, L"%ls\\Services\\%ls", cs, usb_svcs[u]);
                 if (RegOpenKeyExW(root, sub, 0, KEY_ALL_ACCESS, &hk) == ERROR_SUCCESS) {
@@ -684,7 +693,7 @@ static int inject_offline_nvme(wchar_t drive, wchar_t stick_drive, const wchar_t
 
         /* 4. DiskDrive class UpperFilters = ps5m2flt before PartMgr */
         swprintf(sub, 512, L"%ls\\Control\\Class\\{4d36e967-e325-11ce-bfc1-08002be10318}", cs);
-        if (RegOpenKeyExW(root, sub, 0, KEY_ALL_ACCESS, &hk) == ERROR_SUCCESS) {
+        if ((plan & PSW_OFFLINE_M2_FILTERS) && RegOpenKeyExW(root, sub, 0, KEY_ALL_ACCESS, &hk) == ERROR_SUCCESS) {
             reg_prepend_multisz(hk, L"UpperFilters", L"ps5m2flt");
             RegCloseKey(hk);
         }
@@ -695,8 +704,8 @@ static int inject_offline_nvme(wchar_t drive, wchar_t stick_drive, const wchar_t
          * load, UASPStor failed and the USB Windows died with 0x7B (P2 C0000034). The INF attaches ps5nvmsi per device. */
         swprintf(sub, 512, L"%ls\\Control\\Class\\{4d36e97b-e325-11ce-bfc1-08002be10318}", cs);
         if (logf) { fwprintf(logf, L"nvmewatch: %lc:\\ target bus %d -> SCSIAdapter class filter %ls\n", drive, (int)bus,
-                             (bus == BusTypeNvme || bus == BusTypeUnknown) ? L"set" : L"NOT set (not the internal M.2)"); fflush(logf); }
-        if ((bus == BusTypeNvme || bus == BusTypeUnknown) && RegCreateKeyExW(root, sub, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &hk, NULL) == ERROR_SUCCESS) {
+                             ((plan & PSW_OFFLINE_M2_FILTERS) && (bus == BusTypeNvme || bus == BusTypeUnknown)) ? L"set" : L"NOT set (not the internal M.2)"); fflush(logf); }
+        if ((plan & PSW_OFFLINE_M2_FILTERS) && (bus == BusTypeNvme || bus == BusTypeUnknown) && RegCreateKeyExW(root, sub, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &hk, NULL) == ERROR_SUCCESS) {
             reg_prepend_multisz(hk, L"LowerFilters", L"ps5nvmsi");
             RegCloseKey(hk);
         }
@@ -704,7 +713,7 @@ static int inject_offline_nvme(wchar_t drive, wchar_t stick_drive, const wchar_t
         /* 4b2. v1.4-PRE1.2: Attach ps5nvmsi temporarily to USB class LowerFilters on ALL PS5 consoles so 1022:13DE/13DD/13ED/13EE
          * are clamped to 1 MSI on CPU 0 ALREADY during Stage 2 ("Getting devices ready") before psw-specialize runs.
          * ps5nvmsi 0.9.7+ attaches ONLY to PS5 xHCI IDs as ClampOnly (no ARI/SFC); psw-specialize strips this class filter. */
-        {
+        if (plan & PSW_OFFLINE_M2_FILTERS) {
             swprintf(sub, 512, L"%ls\\Control\\Class\\{36fc9e60-c465-11cf-8056-444553540000}", cs);
             if (RegCreateKeyExW(root, sub, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &hk, NULL) == ERROR_SUCCESS) {
                 reg_prepend_multisz(hk, L"LowerFilters", L"ps5nvmsi");
@@ -733,15 +742,15 @@ static int inject_offline_nvme(wchar_t drive, wchar_t stick_drive, const wchar_t
         if (logf) { fwprintf(logf, L"nvmewatch: %lc:\\ offline SYSTEM (%ls) patched ok (nv=%d m2=%d)\n", drive, cs, nv_key_ok, m2_key_ok); fflush(logf); }
         RegFlushKey(root);
         RegCloseKey(root);
-        if (nv_key_ok && m2_key_ok) patched_ok = 1;
+        patched_ok = (plan & PSW_OFFLINE_M2_FILTERS) ? (nv_key_ok && m2_key_ok) : (usb_ok > 0);
     }
 
     LONG urc = RegUnLoadKeyW(HKEY_LOCAL_MACHINE, L"PSW_OFFLINE_SYS");
     if (logf) { fwprintf(logf, L"nvmewatch: RegUnLoadKey=%ld patched_ok=%d\n", urc, patched_ok); fflush(logf); }
     if (stick_drive) mirror_to_rundir(stick_drive, L"X:\\psw-nvmewatch.log", L"psw-nvmewatch.log");
     if (!(c1 && c2 && patched_ok && urc == ERROR_SUCCESS)) {
-        DeleteFileW(dst_nv);
-        if (logf) { fwprintf(logf, L"nvmewatch: %lc:\\ incomplete injection - removed dst ps5nvmsi.sys for clean retry\n", drive); fflush(logf); }
+        if (plan & PSW_OFFLINE_M2_FILTERS) DeleteFileW(dst_nv);
+        if (logf) { fwprintf(logf, L"nvmewatch: %lc:\\ incomplete injection - will retry\n", drive); fflush(logf); }
         return 0;
     }
 

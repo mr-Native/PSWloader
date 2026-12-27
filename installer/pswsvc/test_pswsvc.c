@@ -117,6 +117,12 @@ int main(void)
     CHECK(psw_nvmewatch_decide(&st, D, 1, 1, 0, 1000) == PSW_NW_ACT_SKIP_PREEXISTING_LOG);
     CHECK(psw_nvmewatch_decide(&st, D, 1, 0, 1, 2000) == PSW_NW_ACT_FRESH_AFTER_PREEXISTING_INJECT);
 
+    /* 8. offline plan: USB boot settings never depend on the M.2 drivers */
+    CHECK(psw_offline_plan(1, 0) == (PSW_OFFLINE_M2_FILTERS | PSW_OFFLINE_USB_BOOT));
+    CHECK(psw_offline_plan(0, 0) == PSW_OFFLINE_USB_BOOT);
+    CHECK(psw_offline_plan(1, 1) == PSW_OFFLINE_M2_FILTERS);
+    CHECK(psw_offline_plan(0, 1) == 0u);
+
     printf("test_pswsvc: %d/%d checks passed\n", g_pass, g_pass);
     return 0;
 }
