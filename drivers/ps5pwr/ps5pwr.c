@@ -317,7 +317,7 @@ typedef struct { ULONG size, major, minor, patch, caps; } PS5PWR_VERSION_OUT;
 #include "../common/ps5-salina-spcie.h"
 #define PS5PWR_VER_MAJOR 1u
 #define PS5PWR_VER_MINOR 36u
-#define PS5PWR_VER_PATCH 32u
+#define PS5PWR_VER_PATCH 33u
 #define PS5PWR_CAPS (0x40000000u | 0x20000000u | 0x10000000u | 0x8000000u | 0x4000000u | 0x2000000u | 0x1000000u | 0x800000u | 0x400000u | 0x200000u | 0x100000u | 0x08u | 0x10u | 0x20u | 0x40u | 0x80u | 0x100u | 0x200u | 0x400u | 0x800u | 0x1000u | 0x2000u | 0x4000u | 0x8000u | 0x10000u | 0x20000u | 0x40000u | 0x80000u)   /* v1.36.25: 0x40000000 USB-C DP policy & status */   /* v1.36.21: 0x20000000 HP_AUDIO_REFRESH */   /* v1.36.0: 0x1000000 per-core MP1 CPU P-states 0x0B/0x0C, 0x2000000 read-only PS5 hardware RTC, 0x4000000 VERDE HDR EDID strip, 0x8000000 PS5 hardware buzzer IOCTL, 0x10000000 VERDE hotplug storm guard */   /* v1.35.0: 0x800000 FLAVA3 native FRL 4K100/120 + high-refresh TMDS */   /* v1.27.0: 0x80000 GPU_FW (Viola WGPs / SMU block) */   /* v1.24.0: 0x40000 own LED mix (Led\Mix) */   /* v1.23.0: 0x20000 LED colour + brightness */   /* v1.22.0: 0x10000 CPU clock bridge */   /* v1.21.0: 0x8000 CpbDis cleared at start */   /* v1.18.0: 0x4000 hotplug FLAVA3+VERDE, on by default */   /* v1.17.0: 0x2000 PS5 Linux fan curve in the driver */   /* v1.16.0: 0x1000 warm restart left to the firmware */   /* v1.15.0: 0x400 op 21 boost window ceiling, 0x800 BAPM op 3 GFX CAC scale */   /* v1.14.0: 0x200 OC ops 7..20 */   /* v1.13: 0x100 hotplug pick + program */
 #define IOCTL_PS5PWR_RTC_READ     CTL_CODE(0x8002, 0x913, METHOD_BUFFERED, FILE_READ_ACCESS)  /* v1.36.0: read-only PS5 hardware RTC = 0x8002644c */
 #define IOCTL_PS5PWR_CORE_PSTATE  CTL_CODE(0x8002, 0x914, METHOD_BUFFERED, FILE_READ_ACCESS)  /* v1.36.0: live per-core MP1 P-state query = 0x80026450 */
@@ -829,9 +829,10 @@ static void cpb_enable(void)
 #define PS5_MSR_PSTATE_DEF0   0xC0010064u
 #define PS5_CPU_CORES         8u
 static struct ps5_pstate g_br_ps[PS5_PSS_MAX];
-static ULONG g_br_n, g_br_init, g_br_dead, g_br_errs, g_br_low, g_br_high, g_br_ticks, g_br_entries, g_br_logged_ceiling = 0xffffffffu, g_br_logged_idx = 0xffffffffu;
+static ULONG g_br_n, g_br_init, g_br_dead, g_br_errs, g_br_low, g_br_high, g_br_ticks, g_br_entries, g_br_logged_ceiling = 0xffffffffu, g_br_logged_idx = 0xffffffffu, g_br_logged_entries = 0xffffffffu;
 static ULONG g_br_cfg_on = 1, g_br_cfg_pause, g_br_cfg_cpu_max = 3500, g_br_cfg_cpu_min = 800, g_br_cfg_gpu_min = 500, g_br_cfg_gpu_max = 2230;
-static ULONG g_br_cpupstate_hw, g_br_cpupstate_cfg = 1, g_br_cpupstate_dead, g_br_cpupstate_updates, g_br_cpupstate_logged_mask = 0xffffffffu;
+static ULONG g_br_cpupstate_hw, g_br_cpupstate_cfg = 1, g_br_cpupstate_dead, g_br_cpupstate_updates, g_br_cpupstate_logged_mask = 0xffffffffu, g_br_cpupstate_logged_updates = 0xffffffffu;
+static LONG g_br_last_rc, g_br_last_reset_rc;
 static volatile LONG g_br_minidx;
 static volatile LONG g_br_core_min[PS5_CPU_CORES];
 static LONG g_br_core_sent[PS5_CPU_CORES];
@@ -907,10 +908,24 @@ static int br_core_send(uint8_t core_mask, uint8_t pstate)
 }
 static void br_cores_reset_p0(void)
 {
+    int rc;
     if (!g_br_cpupstate_hw || g_br_cpupstate_dead || ps5_smu_blocked()) return;
-    if (br_core_send(0xFFu, 0u) == 0) {
+    rc = br_core_send(0xFFu, 0u);
+    if (rc == 0) {
         for (ULONG c = 0; c < PS5_CPU_CORES; c++) g_br_core_sent[c] = 0;
+        g_br_last_reset_rc = 0;
+        return;
     }
+    /* v1.36.33 (#157): fall back to per-core P0 reset if broadcast mask 0xFF is rejected on any SMU revision */
+    int last_err = rc;
+    int any_fail = 0;
+    for (ULONG c = 0; c < PS5_CPU_CORES; c++) {
+        int crc = br_core_send((uint8_t)(1u << c), 0u);
+        if (crc == 0) { g_br_core_sent[c] = 0; g_br_cpupstate_updates++; }
+        else { g_br_core_sent[c] = -1; last_err = crc; any_fail = 1; }
+    }
+    g_br_last_reset_rc = any_fail ? last_err : 0;
+    { ULONG v = (ULONG)g_br_last_reset_rc; reg_set(L"CpuCorePstateResetRc", REG_DWORD, &v, sizeof(v)); }
 }
 static void br_cores_invalidate(void)
 {
@@ -994,8 +1009,9 @@ static void br_tick(int second)                               /* hotplug thread,
             cur = (ULONG)g_br_cur_p3;
             if (++g_br_ticks >= 240) { g_br_ticks = 0; if (g_br_open) { g_br_cur_p3 = g_br_cur_p2 = 0; cur = 0; } }
             if (!g_br_open || cur != p3 || (ULONG)g_br_cur_p2 != p2) {
-                if (!g_br_open) br_cores_reset_p0();
+                br_cores_reset_p0();
                 rc = br_send(1, p2, p3);
+                g_br_last_rc = rc;
                 if (rc == 0) { g_br_cur_p3 = (LONG)p3; g_br_cur_p2 = (LONG)p2; InterlockedExchange(&g_br_open, 1); g_br_errs = 0; g_br_entries++; }
                 else if (++g_br_errs >= 3) { g_br_dead = 1; { ULONG v = (ULONG)(LONG)rc; reg_set(L"CpuBridgeError", REG_DWORD, &v, sizeof(v)); } }
             }
@@ -1056,14 +1072,17 @@ report:
     if (second) {
         ULONG mask = br_pack_core_mask();
         ULONG pc_active = (g_br_cpupstate_hw && g_br_cpupstate_cfg && !g_br_cpupstate_dead) ? 1u : 0u;
-        if ((ULONG)(g_br_cur_p3 & 0xffff) != g_br_logged_ceiling || idx != g_br_logged_idx || mask != g_br_cpupstate_logged_mask) {
-            ULONG c = (ULONG)(g_br_cur_p3 & 0xffff), st = g_br_entries, up = g_br_cpupstate_updates;
+        if ((ULONG)(g_br_cur_p3 & 0xffff) != g_br_logged_ceiling || idx != g_br_logged_idx || mask != g_br_cpupstate_logged_mask ||
+            g_br_entries != g_br_logged_entries || g_br_cpupstate_updates != g_br_cpupstate_logged_updates) {
+            ULONG c = (ULONG)(g_br_cur_p3 & 0xffff), st = g_br_entries, up = g_br_cpupstate_updates, lrc = (ULONG)g_br_last_rc;
             reg_set(L"CpuBridgeCeiling", REG_DWORD, &c, sizeof(c)); reg_set(L"CpuBridgeMinIdx", REG_DWORD, &idx, sizeof(idx));
             reg_set(L"CpuBridgeEntries", REG_DWORD, &st, sizeof(st));
+            reg_set(L"CpuBridgeLastRc", REG_DWORD, &lrc, sizeof(lrc));
             reg_set(L"CpuCorePstatesActive", REG_DWORD, &pc_active, sizeof(pc_active));
             reg_set(L"CpuCorePstateMask", REG_DWORD, &mask, sizeof(mask));
             reg_set(L"CpuCorePstateUpdates", REG_DWORD, &up, sizeof(up));
             g_br_logged_ceiling = c; g_br_logged_idx = idx; g_br_cpupstate_logged_mask = mask;
+            g_br_logged_entries = st; g_br_cpupstate_logged_updates = up;
         }
     }
 }

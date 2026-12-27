@@ -812,16 +812,25 @@ while ($true) {
     } catch { W ([ordered]@{ event = 'fan_status_error'; error = $_.Exception.Message }); $fanErr++; if ($fanErr -ge 5) { $fanPoll = $false } }
   }
   if (((Get-Date) - $lastSample).TotalSeconds -ge 60) {
-    $brCeil = $null; $brIdx = $null; $brUpd = $null
+    $brCeil = $null; $brIdx = $null; $brUpd = $null; $brRc = $null; $brRstRc = $null; $cpuPerfPct = $null; $cpuEstMhz = $null
     try {
-      $bp = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters' -Name CpuBridgeCeiling, CpuBridgeMinIdx, CpuCorePstateUpdates -ErrorAction SilentlyContinue
+      $bp = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters' -Name CpuBridgeCeiling, CpuBridgeMinIdx, CpuCorePstateUpdates, CpuBridgeLastRc, CpuCorePstateResetRc -ErrorAction SilentlyContinue
       if ($bp) {
         if ($null -ne $bp.CpuBridgeCeiling) { $brCeil = [int]$bp.CpuBridgeCeiling }
         if ($null -ne $bp.CpuBridgeMinIdx) { $brIdx = [int]$bp.CpuBridgeMinIdx }
         if ($null -ne $bp.CpuCorePstateUpdates) { $brUpd = [int]$bp.CpuCorePstateUpdates }
+        if ($null -ne $bp.CpuBridgeLastRc) { $brRc = [int]$bp.CpuBridgeLastRc }
+        if ($null -ne $bp.CpuCorePstateResetRc) { $brRstRc = [int]$bp.CpuCorePstateResetRc }
       }
     } catch { }
-    W ([ordered]@{ event = 'sample'; tctl_c = $t; tctl_raw_c = $raw; gpu_mhz = $gpuSet; cpu_max = $cpu; cpu_bridge_mhz = $brCeil; cpu_min_pstate = $brIdx; cpu_pstate_updates = $brUpd; oc_mhz = $(if ($ocGpu) { $ocCur } else { $null }) })
+    try {
+      $pc = Get-CimInstance -ClassName Win32_PerfFormattedData_Counters_ProcessorInformation -Filter "Name='_Total'" -ErrorAction SilentlyContinue
+      if ($pc -and $null -ne $pc.PercentProcessorPerformance) {
+        $cpuPerfPct = [int]$pc.PercentProcessorPerformance
+        $cpuEstMhz = [int][Math]::Round($cpuPerfPct * 15.96)
+      }
+    } catch { }
+    W ([ordered]@{ event = 'sample'; tctl_c = $t; tctl_raw_c = $raw; gpu_mhz = $gpuSet; cpu_max = $cpu; cpu_bridge_mhz = $brCeil; cpu_min_pstate = $brIdx; cpu_pstate_updates = $brUpd; cpu_last_rc = $brRc; cpu_reset_rc = $brRstRc; cpu_perf_pct = $cpuPerfPct; cpu_est_mhz = $cpuEstMhz; oc_mhz = $(if ($ocGpu) { $ocCur } else { $null }) })
     $lastSample = Get-Date
   }
   if (-not $DriverFanCurve -and ((Get-Date) - $lastFan).TotalSeconds -ge ($(if ($fanOk) { 600 } else { 30 }))) { $fanOk = Set-Fan; $lastFan = Get-Date }

@@ -66,7 +66,15 @@ static inline int ps5_settings_parse(const char *t, unsigned size, ps5_crc32_fn 
         else if (ps5_set_eq(k, kn, "pstates") && vn == 1 && (v[0] == '0' || v[0] == '1')) r.pstates = (unsigned)(v[0] - '0');
         else if (ps5_set_eq(k, kn, "bootorder") && (x = ps5_set_pick(v, vn, ps5_set_boot, 2)) >= 0) r.bootorder = (unsigned)x;
         else if (ps5_set_eq(k, kn, "refresh") && (x = ps5_set_pick(v, vn, ps5_set_refresh, 2)) >= 0) r.refresh = (unsigned)x;
-        else if (ps5_set_eq(k, kn, "resolution") && (x = ps5_set_pick(v, vn, ps5_set_res, PS5_SET_RES_COUNT)) >= 0) r.resolution = (unsigned)x;   /* v1.10 */
+        else if (ps5_set_eq(k, kn, "resolution")) {   /* v1.10 + friendly aliases (#155) */
+            if ((x = ps5_set_pick(v, vn, ps5_set_res, PS5_SET_RES_COUNT)) >= 0) r.resolution = (unsigned)x;
+            else if (ps5_set_eq(v, vn, "1080p60"))  r.resolution = 1;
+            else if (ps5_set_eq(v, vn, "1080p120")) r.resolution = 2;
+            else if (ps5_set_eq(v, vn, "1440p60"))  r.resolution = 3;
+            else if (ps5_set_eq(v, vn, "1440p120")) r.resolution = 4;
+            else if (ps5_set_eq(v, vn, "2160p60"))  r.resolution = 7;
+            else if (ps5_set_eq(v, vn, "720p144"))  r.resolution = 8;
+        }
         else if (ps5_set_eq(k, kn, "vram") && vn >= 1 && vn <= 5) {   /* v1.11: 0 or 1024..8192 MiB in 512 MiB steps */
             unsigned mv = 0, ok = 1;
             for (unsigned j = 0; j < vn; j++) { if (v[j] < '0' || v[j] > '9') { ok = 0; break; } mv = mv * 10u + (unsigned)(v[j] - '0'); }

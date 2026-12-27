@@ -431,6 +431,7 @@ static int XhciStart(void)
     if (gChip == 0x110000) XClr(0x100000, 2);
     OPW(0, 2); Sleep(1000);
     if (Wait(gOp, 2, 0, 5) || Wait(gOp + 4, 1UL << 11, 0, 5)) { LogF("xhci: reset did not finish (cmd %08x sts %08x)", OPR(0), OPR(4)); return -1; }
+    OPW(4, OPR(4) & 0x041CUL); /* v0.10.16 (#159): clear stale EINT|PCD|HSE W1C bits after HCRST */
     if (gChip == 0x110000) { XTog(0x100000, 1); XTog(0x100000, 17); XTog(0x100000, 25); Sleep(30000); }
     XClr(0x100000, 1); Sleep(20000);
     if (gChip == 0x110000) { XSet(0x100000, 2); Sleep(20000); }
@@ -446,7 +447,7 @@ static int XhciStart(void)
     ULONGLONG *erst = (ULONGLONG *)Page(&gErstPa); if (!erst) return -1;
     erst[0] = gEv.p; erst[1] = 256;
     OPW(0x38, 1); W64(gOp + 0x30, gDcbaaPa); W64(gOp + 0x18, gCmd.p | 1);
-    XW(gRt + 0x28, 1); W64(gRt + 0x38, gEv.p); W64(gRt + 0x30, gErstPa); XW(gRt + 0x20, 0);
+    XW(gRt + 0x28, 1); W64(gRt + 0x38, gEv.p); W64(gRt + 0x30, gErstPa); XW(gRt + 0x20, 1); /* clear IP pending bit */
     OPW(0, 1);
     if (Wait(gOp + 4, 1, 0, 50)) { LogF("xhci: does not run (sts %08x)", OPR(4)); return -1; }
     gRunning = TRUE;
@@ -465,7 +466,7 @@ static int DeviceUp(int powerCyclePort)
             ULONG pr = 0x400 + 0x10 * (p - 1), s = OPR(pr);
             OPW(pr, (s & 0x0E00C1E0UL) | (1UL << 9)); /* set PP (bit 9) */
         }
-        Sleep(100000);
+        Sleep(400000); /* v0.10.16 (#159): extra settle after long-uptime Salina port power-cycle */
     }
     gPort = 0;
     for (int w = 0; w < 20 && !gPort; w++) {          /* the BT function shows up once the combo firmware runs (ps5wifi) */
@@ -739,7 +740,7 @@ static void MtkBtInit(int allowReset)
                     }
                     LogF("mtk: section %u downloaded (%u bytes)", i, dlSize);
                 }
-                Sleep(100000);
+                Sleep(400000); /* v0.10.16 (#159): extra settle after long-uptime Salina port power-cycle */
             }
             ExFreePoolWithTag(fw, TAG);
         } else {
@@ -1080,6 +1081,7 @@ static int RecoverController(const char *why)
     if (gStop || !gXhci) return -1;
     LogF("recover: %s - reinitializing Salina xHCI", why);
     for (ULONG w = 0; w < 20 && !gStop && !SalinaXhciReady(); w++) Sleep(100000);
+    if (!gStop && !SalinaXhciReady()) SalinaInitXhciFallback();
     if (gStop) return -1;
     EnsurePci9108();
     FreeRings();
@@ -1278,10 +1280,11 @@ static int DeferredBringUp(void);
 static VOID PollThread(PVOID ctx)
 {
     UNREFERENCED_PARAMETER(ctx);
-    LARGE_INTEGER ms1; ms1.QuadPart = -10000; ULONG tick = 0, recFail = 0, lastDrop = 0, lastErr = 0;
+    LARGE_INTEGER ms1; ms1.QuadPart = -10000; ULONG tick = 0, recFail = 0, healthyTicks = 0, lastDrop = 0, lastErr = 0;
+    static const ULONG recBackoffMs[5] = { 1000, 2000, 4000, 8000, 15000 };
     ExSetTimerResolution(10000, TRUE);
     if (!gHwReady) {
-        if (!gLog) { LogOpen(); if (gLog) LogF("==== ps5btx v0.10.15 log opened late (boot start: C: was not ready)"); }
+        if (!gLog) { LogOpen(); if (gLog) LogF("==== ps5btx v0.10.16 log opened late (boot start: C: was not ready)"); }
         if (DeferredBringUp() != 0) {
             DrainWriteQueue(gStop ? STATUS_CANCELLED : STATUS_DEVICE_NOT_READY);
             LogF("poll: deferred bring-up did not complete (stop=%ld)", gStop);
@@ -1291,12 +1294,20 @@ static VOID PollThread(PVOID ctx)
         }
     }
     while (!gStop) {
-        if (!gLog && tick % 1000 == 0) { LogOpen(); if (gLog) LogF("==== ps5btx v0.10.15 log opened late (boot start: C: was not ready)"); }
+        if (!gLog && tick % 1000 == 0) { LogOpen(); if (gLog) LogF("==== ps5btx v0.10.16 log opened late (boot start: C: was not ready)"); }
         if (!gXhci) { DrainWriteQueue(STATUS_DEVICE_NOT_READY); break; }
         if (!gRunning || !gSlot || !gOutBuf || !gBulkOut.v) {
             DrainWriteQueue(STATUS_DEVICE_NOT_READY);
-            LogF("poll: controller/rings not active (run=%u slot=%u)", (unsigned)gRunning, gSlot);
-            if (recFail < 3 && RecoverController("controller down") == 0) { recFail++; continue; }
+            LogF("poll: controller/rings not active (run=%u slot=%u recFail=%u)", (unsigned)gRunning, gSlot, recFail);
+            healthyTicks = 0;
+            if (recFail < 5) {
+                ULONG waitUs = recBackoffMs[recFail] * 1000UL;
+                recFail++;
+                if (RecoverController("controller down") == 0) continue;
+                LogF("poll: recovery attempt %u/5 failed - backing off %u ms", recFail, waitUs / 1000UL);
+                for (ULONG d = 0; d < waitUs / 100000UL && !gStop; d++) Sleep(100000);
+                continue;
+            }
             LogF("poll: recovery exhausted - stopping"); break;
         }
         WDFREQUEST r;
@@ -1315,12 +1326,21 @@ static VOID PollThread(PVOID ctx)
         ULONG st = OPR(4);
         ULONG psc = gPort ? OPR(0x400 + 0x10 * (gPort - 1)) : 0;
         if ((st & ((1 << 2) | (1 << 12))) || st == 0xFFFFFFFF || (gPort && (psc & 3) != 3)) {
-            LogF("poll: controller/port fault (usbsts=%08x portsc=%08x)", st, psc);
-            if (recFail < 3 && RecoverController("poll fault") == 0) { recFail++; continue; }
+            LogF("poll: controller/port fault (usbsts=%08x portsc=%08x recFail=%u)", st, psc, recFail);
+            healthyTicks = 0;
+            if (recFail < 5) {
+                ULONG waitUs = recBackoffMs[recFail] * 1000UL;
+                recFail++;
+                if (RecoverController("poll fault") == 0) continue;
+                DrainWriteQueue(STATUS_DEVICE_NOT_READY);
+                LogF("poll: recovery attempt %u/5 failed - backing off %u ms", recFail, waitUs / 1000UL);
+                for (ULONG d = 0; d < waitUs / 100000UL && !gStop; d++) Sleep(100000);
+                continue;
+            }
             DrainWriteQueue(STATUS_DEVICE_NOT_READY);
             LogF("poll: recovery exhausted - stopping"); break;
         }
-        recFail = 0;
+        if (recFail > 0 && ++healthyTicks >= 30000) { recFail = 0; healthyTicks = 0; }
         while (gIoTrShown < gIoTrN && gIoTrShown < 32) { IOTR *t = &gIoTr[gIoTrShown];
             LogF("ioctl #%d: code %08x (fn %03x) major %u out %u in %u", gIoTrShown, t->code, (t->code >> 2) & 0xFFF, t->major, t->outLen, t->inLen); gIoTrShown++; }
         ++tick;
@@ -1843,7 +1863,7 @@ static int DeferredBringUp(void)
     while (!gStop && elapsed < 20000u) {
         if (!gLog && (elapsed % 1000u) == 0u) {
             LogOpen();
-            if (gLog) LogF("==== ps5btx v0.10.15 log opened late (deferred bring-up at %u ms)", elapsed);
+            if (gLog) LogF("==== ps5btx v0.10.16 log opened late (deferred bring-up at %u ms)", elapsed);
         }
         if (!SalinaXhciReady()) {
             if (elapsed >= 15000u && !didFallback) {
@@ -1853,7 +1873,7 @@ static int DeferredBringUp(void)
                 elapsed += 50u;
                 continue;
             }
-            Sleep(100000);
+            Sleep(400000); /* v0.10.16 (#159): extra settle after long-uptime Salina port power-cycle */
             elapsed += 100u;
             continue;
         }
@@ -1893,7 +1913,7 @@ static int DeferredBringUp(void)
 static NTSTATUS PrepareHw(WDFDEVICE dev, WDFCMRESLIST raw, WDFCMRESLIST tr)
 {
     UNREFERENCED_PARAMETER(raw);
-    LogOpen(); LogF("==== ps5btx v0.10.15 start");
+    LogOpen(); LogF("==== ps5btx v0.10.16 start");
     gHwReady = FALSE;
     for (ULONG i = 0; i < WdfCmResourceListGetCount(tr); i++) {
         PCM_PARTIAL_RESOURCE_DESCRIPTOR d = WdfCmResourceListGetDescriptor(tr, i);

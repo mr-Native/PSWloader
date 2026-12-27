@@ -725,7 +725,7 @@ Step 'pswloader check' {
   } catch { }
   # PS5 drivers by service; expected versions for PSWloader v1.4.3 (older = note, newer = recognized as testing)
   $relVer = 'v1.4.3'
-  $expect = @{ bc250kmd = '40.7.216.1339'; ps5pwr = '1.36.32.0'; ps5gbe = '1.0.16.0'; ps5wifi = '1.0.38.0'; mtkwlex = '3.6.0.1435'; mtkwecx = '26.40.3.70'; ps5btx = '0.10.15.0' }
+  $expect = @{ bc250kmd = '40.7.216.1339'; ps5pwr = '1.36.33.0'; ps5gbe = '1.0.16.0'; ps5wifi = '1.0.38.0'; mtkwlex = '3.6.0.1435'; mtkwecx = '26.40.3.70'; ps5btx = '0.10.16.0' }
   foreach ($d in @(@('bc250kmd', 'Graphics driver'), @('ps5pwr', 'Power and fan driver'), @('ps5gbe', 'Ethernet driver'), @('ps5wifi', 'Wi-Fi driver'), @('ps5btx', 'Bluetooth driver'))) {
     $svc = $d[0]
     $e = @(Get-CimInstance Win32_PnPEntity -Filter "Service='$svc'" -ErrorAction SilentlyContinue)
