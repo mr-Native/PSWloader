@@ -3542,7 +3542,7 @@ function Fill-Tools {
     if ($pwrConv -eq 3) {
       $verdeTestOn = ($null -ne $kmdHms -and ([int]$kmdHms -band 8) -and $pwrHm -eq 4)
       if (-not $verdeTestOn) {
-        [void]$u.ToolsHelp.Children.Add((Row 'PS5 Slim display modes (VERDE)' 'Unlock 4K and monitor resolutions on the PS5 Slim VERDE HDMI chip. After restart you have 15 seconds to confirm the picture, otherwise PSWloader automatically falls back to safe mode. Note: setting resolution=2160p60 in PS5UEFI.CFG also works as a static safe boot mode.' 'Enable & restart' {
+        [void]$u.ToolsHelp.Children.Add((Row 'PS5 Slim display modes (VERDE)' 'Unlock 4K and monitor resolutions on the PS5 Slim VERDE HDMI chip. After restart you have 15 seconds to confirm the picture, otherwise PSWloader automatically falls back to safe mode. Note: selecting 3840x2160@60 in Display or the UEFI boot menu (written as resolution=3840x2160@60 in PS5UEFI.CFG with CRC32) also works as a static safe boot mode.' 'Enable & restart' {
           if (Ask 'PS5 Slim display modes (VERDE)' ((L 'Unlock 4K and monitor resolutions on the PS5 Slim VERDE HDMI chip (up to 4K@60Hz TMDS).') + "`n`n" + (L 'After restart you have 15 seconds to confirm the desktop is visible; otherwise PSWloader automatically reverts to safe mode and restarts.') + "`n`n" + (L 'Open programs are closed - save your work first.')) 'Enable & restart') {
             try {
               $reqDir = "$Data\power-req"; $reqFile = "$reqDir\request.json"
