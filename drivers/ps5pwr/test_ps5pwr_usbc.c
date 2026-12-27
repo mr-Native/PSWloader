@@ -384,12 +384,61 @@ static void test_apply_policy_no_detect_only_on_connected_non_alt(void)
     assert(g_emc.table_calls == 1u && ctx.pdcon_mode == 5u && ctx.policy_ok == 1u);
 }
 
+static void test_fleet_vids_in_batch1(void)
+{
+    struct ps5_icc_io io = { NULL, m_read, m_write, m_ticks, m_relax, 10000 };
+    struct ps5_usbc_policy_ctx ctx;
+    const uint16_t fleet_vids[2] = { 0x057eu, 0x25a4u };
+    unsigned v;
+
+    /* Ensure fleet-verified VIDs (Nintendo/HJW 0x057E, 0x25A4) sit inside batch 1 (first 6 entries). */
+    assert(PS5_USBC_PROBE_VID_COUNT >= PS5_USBC_MAX_EXTRA_DEVICES);
+    for (v = 0u; v < 2u; v++) {
+        int in_batch1 = 0;
+        for (unsigned i = 0u; i < PS5_USBC_MAX_EXTRA_DEVICES; i++) {
+            if (g_ps5_usbc_probe_vids[i] == fleet_vids[v]) { in_batch1 = 1; break; }
+        }
+        assert(in_batch1);
+
+        memset(&g_emc, 0, sizeof(g_emc));
+        memset(&ctx, 0, sizeof(ctx));
+        wr16(g_emc.mbox + 0x7f4, 1u);
+        g_emc.cur_mode = 5u;
+        g_emc.max_table_slots = 8u;
+        g_emc.conn_state[0] = 3u; /* connected */
+        g_emc.conn_state[2] = 2u; /* active PD vconn */
+        g_emc.conn_state[4] = 2u; /* mux */
+        g_emc.conn_state[6] = 1u; /* dp_alt not yet negotiated */
+        g_emc.conn_state[8] = 1u; /* hpd */
+        g_match_vid = fleet_vids[v];
+
+        ctx.enabled = 1u;
+        ctx.delay_ms = m_delay;
+        ctx.state_valid = 1u;
+        ctx.state.connected = 3u;
+        ctx.state.vconn = 2u;
+        ctx.state.mux = 2u;
+        ctx.state.dp_alt = 1u;
+        ctx.extra_count = (uint8_t)ps5_usbc_parse_device_list(NULL, ctx.extra, PS5_USBC_MAX_EXTRA_DEVICES);
+
+        uint16_t found = 0u;
+        int r = ps5_usbc_auto_probe(&io, &ctx, g_ps5_usbc_probe_vids, PS5_USBC_PROBE_VID_COUNT, &found);
+        assert(r == 1 && found == fleet_vids[v]);
+        assert(ctx.extra[0].vid == fleet_vids[v]);
+        assert(ctx.state.dp_alt == 2u && ctx.state.hpd == 2u);
+        /* Must have found in batch 1 + binary search (at most 5 table writes). */
+        assert(g_emc.table_calls <= 5u);
+    }
+    g_match_vid = 0u;
+}
+
 int main(void)
 {
     test_parser();
     test_wire_format_and_apply();
     test_stepdown_fallback();
     test_auto_probe();
+    test_fleet_vids_in_batch1();
     test_boot_init_non_destructive();
     test_apply_policy_no_detect_only_on_connected_non_alt();
     printf("ps5pwr-usbc host tests: ALL PASSED\n");

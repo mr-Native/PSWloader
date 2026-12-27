@@ -699,7 +699,7 @@ for u_needle in (b'zone %u in EMC mode 5', b'PS5 USB-C: early init'):
     if u_needle not in upl_b:
         sys.exit(f'MISSING {u_needle!r} in pswloader-upl.bin')
 pwr_b = (p_root / 'drivers/ps5pwr/ps5pwr.sys').read_bytes()
-for p_needle in (b'zone %u in EMC mode %u', b'usbc: boot-init', b'kernel auto-revert'):
+for p_needle in (b'zone %u in EMC mode %u', b'usbc: boot-init', b'auto-reverted to safe display mode'):
     if p_needle not in pwr_b:
         sys.exit(f'MISSING {p_needle!r} in ps5pwr.sys')
 for sc in (p_root / 'tools/selfcheck/PSWSelfCheck.ps1', u_root / 'payload/tools/selfcheck/PSWSelfCheck.ps1'):
@@ -716,7 +716,7 @@ for up in (u_root / 'engine/PSWUpdate.ps1',):
         sys.exit(f'MISSING v1.4.21 CKS auto-heal / LTSC guard / PT5S BootConfirm in {up}')
 for pb in (p_root / 'scripts/ps5-postboot.ps1', u_root / 'payload/tools/ps5-postboot.ps1'):
     pt = pb.read_text(encoding='utf-8', errors='replace')
-    if 'postboot-kernel-revert' not in pt or 'Start-Sleep -Seconds 40' not in pt:
+    if 'postboot-kernel-revert' not in pt or 'Start-Sleep -Seconds 60' not in pt:
         sys.exit(f'MISSING v1.4.21 VERDE early watchdog in {pb}')
 PY1416
 }

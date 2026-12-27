@@ -33,29 +33,28 @@ try {
     & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $dispTool -Mode Revert -By 'postboot-kernel-revert' 2>&1 | Out-Null
     exit 0
   } elseif ($vdPending -and $dispTool) {
-    $vdBoots = [Math]::Max($(if ($vdP) { [int]$vdP.VerdeConfirmBoots } else { 0 }), $(if ($pwrVdP) { [int]$pwrVdP.VerdeConfirmBoots } else { 0 }))
+    # v1.4.3 (#155): ps5pwr.sys owns the kernel boot counter (ps5pwr\Parameters\VerdeConfirmBoots).
+    # Track ONLY the user-mode counter under SOFTWARE\PSWloader\Display so Boot 1 never double-increments 0 -> 1 -> 2 and auto-reverts prematurely.
     $vwPath = 'SOFTWARE\PSWloader\VolatileVerdeWatchdog'
     $vwExists = $false
     try { $rkVw = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($vwPath); if ($rkVw) { $vwExists = $true; $rkVw.Close() } } catch { }
     if (-not $vwExists) {
-      $vdBoots = $vdBoots + 1
+      try {
+        $bkVw = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey('SOFTWARE\PSWloader')
+        if ($bkVw) { $vkVw = $bkVw.CreateSubKey('VolatileVerdeWatchdog', $true, [Microsoft.Win32.RegistryOptions]::Volatile); if ($vkVw) { $vkVw.Close() }; $bkVw.Close() }
+      } catch { }
+      $umBoots = if ($vdP -and $null -ne $vdP.VerdeConfirmBoots) { [int]$vdP.VerdeConfirmBoots } else { 0 }
+      $umBoots = $umBoots + 1
       if (-not (Test-Path -LiteralPath $vdKey)) { New-Item -Path $vdKey -Force | Out-Null }
-      Set-ItemProperty -LiteralPath $vdKey -Name 'VerdeConfirmBoots' -Value $vdBoots -Type DWord -Force -ErrorAction SilentlyContinue
-      if (Test-Path -LiteralPath $pwrVdKey) {
-        Set-ItemProperty -LiteralPath $pwrVdKey -Name 'VerdeConfirmBoots' -Value $vdBoots -Type DWord -Force -ErrorAction SilentlyContinue
-      }
-      if ($vdBoots -ge 2) {
-        L "verde-confirm: previous test boot ($vdBoots) ended without confirmation -> auto-reverting to safe display mode"
+      Set-ItemProperty -LiteralPath $vdKey -Name 'VerdeConfirmBoots' -Value $umBoots -Type DWord -Force -ErrorAction SilentlyContinue
+      if ($umBoots -ge 2) {
+        L "verde-confirm: previous test boot ($umBoots) ended without confirmation -> auto-reverting to safe display mode"
         & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $dispTool -Mode Revert -By 'postboot-unconfirmed-boot' 2>&1 | Out-Null
         exit 0
       } else {
-        try {
-          $bkVw = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey('SOFTWARE\PSWloader')
-          if ($bkVw) { $vkVw = $bkVw.CreateSubKey('VolatileVerdeWatchdog', $true, [Microsoft.Win32.RegistryOptions]::Volatile); if ($vkVw) { $vkVw.Close() }; $bkVw.Close() }
-        } catch { }
-        $wdCmd = "Start-Sleep -Seconds 40; `$p = (Get-ItemProperty -LiteralPath '$vdKey' -Name VerdeConfirmPending -ErrorAction SilentlyContinue).VerdeConfirmPending; if ([int]`$p -eq 1) { & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '$dispTool' -Mode Revert -By 'postboot-timeout' }"
+        $wdCmd = "Start-Sleep -Seconds 60; `$p = (Get-ItemProperty -LiteralPath '$vdKey' -Name VerdeConfirmPending -ErrorAction SilentlyContinue).VerdeConfirmPending; if ([int]`$p -eq 1) { & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '$dispTool' -Mode Revert -By 'postboot-timeout' }"
         Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-Command', $wdCmd) -WindowStyle Hidden | Out-Null
-        L 'verde-confirm: armed 40 s safety-net auto-fallback watchdog (boot 1)'
+        L 'verde-confirm: armed 60 s safety-net auto-fallback watchdog (boot 1)'
       }
     }
   }

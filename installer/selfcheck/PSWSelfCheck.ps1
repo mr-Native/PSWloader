@@ -2271,7 +2271,8 @@ public static class PswScDisplayEnum {
     }
     $usbcObj = [ordered]@{
       enabled        = $(if ($pwrP2 -and $null -ne $pwrP2.UsbcDpEnable) { [bool]([int]$pwrP2.UsbcDpEnable -ne 0) } else { $true })
-      autoProbe      = $(if ($pwrP2 -and $null -ne $pwrP2.UsbcDpAutoProbe) { [bool]([int]$pwrP2.UsbcDpAutoProbe -ne 0) } else { $false })
+      autoProbe      = $(if ($pwrP2 -and $null -ne $pwrP2.UsbcDpAutoProbe) { [bool]([int]$pwrP2.UsbcDpAutoProbe -ne 0) } else { $true })
+      autoProbeMode  = $(if ($pwrP2 -and $null -ne $pwrP2.UsbcDpAutoProbe) { [int]$pwrP2.UsbcDpAutoProbe } else { 2 })
       learnedVid     = $(if ($pwrP2 -and $null -ne $pwrP2.UsbcDpLearnedVid -and [int]$pwrP2.UsbcDpLearnedVid -gt 0) { ('0x{0:X4}' -f [int]$pwrP2.UsbcDpLearnedVid) } else { $null })
       customDevices  = $(if ($pwrP2 -and $pwrP2.UsbcDpDevices) { [string]$pwrP2.UsbcDpDevices } else { $null })
       kmdDpEnable    = $(if ($kmdP2 -and $null -ne $kmdP2.Ps5UsbcDpEnable) { [int]$kmdP2.Ps5UsbcDpEnable } else { $null })

@@ -18,9 +18,10 @@ if ($Autostart) {   # v1.3: at sign-in, unless it is turned off under Tools for 
   $hk = Get-ItemProperty -Path 'HKCU:\Software\PSWloader' -ErrorAction SilentlyContinue
   # v1.9: the result of an update (restart done) or a page request (update check, PSWUpdater.exe) opens it anyway
   $updRes = try { [string](Get-Content "$env:ProgramData\PSWloader\update\result.json" -Raw -ErrorAction Stop | ConvertFrom-Json).at } catch { '' }
-  $pend = ($updRes -and $updRes -ne [string]$hk.UpdResultShown) -or [string]$hk.OpenPage
+  $verdePend = ((Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\PSWloader\Display' -Name VerdeConfirmPending -ErrorAction SilentlyContinue).VerdeConfirmPending -eq 1)
+  $pend = ($updRes -and $updRes -ne [string]$hk.UpdResultShown) -or [string]$hk.OpenPage -or $verdePend
   if ($hk.DashboardAutostart -eq 0 -and -not $pend) { exit 0 }
-  if ($pend) { $Page = 'Updates' }
+  if ($pend -and -not $verdePend) { $Page = 'Updates' }
   $tStart = Get-Date
   Start-Sleep -Seconds 3
   # Wait for RunOnce first-login status dialog (PSWSetupStatus) if due on this sign-in
@@ -4840,6 +4841,7 @@ function Show-VerdeConfirmModal {
   if ($Preview -or $SelfTest -or $script:VerdeModalShown) { return }
   $vp = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\PSWloader\Display' -Name VerdeConfirmPending -ErrorAction SilentlyContinue).VerdeConfirmPending
   if ([int]$vp -ne 1) { return }
+  if ($w.Visibility -ne 'Visible' -or $w.WindowState -eq 'Minimized') { Show-Dash }
   $script:VerdeModalShown = $true
   $script:VerdeRem = 15
   $e = { param($t) [Security.SecurityElement]::Escape($t) }
@@ -7678,7 +7680,7 @@ $script:LoadTimer.Add_Tick({
         $vpNow = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\PSWloader\Display' -Name VerdeConfirmPending -ErrorAction SilentlyContinue).VerdeConfirmPending
         if ([int]$vpNow -eq 1) {
           $vt = New-Object System.Windows.Threading.DispatcherTimer; $vt.Interval = [TimeSpan]::FromMilliseconds(350)
-          $vt.Add_Tick({ $this.Stop(); Show-VerdeConfirmModal; if (-not (Test-PswDiagnosticsPrompted)) { Show-DiagnosticsPromptModal } })
+          $vt.Add_Tick({ $this.Stop(); if ($w.Visibility -ne 'Visible' -or $w.WindowState -eq 'Minimized') { Show-Dash }; Show-VerdeConfirmModal; if (-not (Test-PswDiagnosticsPrompted)) { Show-DiagnosticsPromptModal } })
           $vt.Start()
         } elseif (-not (Test-PswDiagnosticsPrompted)) {
           $pt = New-Object System.Windows.Threading.DispatcherTimer; $pt.Interval = [TimeSpan]::FromMilliseconds(450)
