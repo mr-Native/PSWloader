@@ -87,7 +87,7 @@ jobs:
               },
               {
                 num: 151,
-                marker: "viewpoint.render.IndirectPass",
+                marker: "PSWloader v1.4.3 (Beta Pre-Release)",
                 labels: ["bug", "waiting for feedback"],
                 state: "open",
                 text:
@@ -100,7 +100,7 @@ jobs:
               },
               {
                 num: 150,
-                marker: "GSM LG TV SSCR2",
+                marker: "PSWloader v1.4.3 (Beta Pre-Release)",
                 labels: ["bug", "waiting for feedback"],
                 state: "open",
                 text:
@@ -155,7 +155,7 @@ jobs:
                 issue_number: a.num,
                 per_page: 50,
               });
-              const already = comments.some(c => (c.body || "").includes(a.marker));
+              const already = comments.some(c => c.user && c.user.type === "Bot" && (c.body || "").includes(a.marker));
               if (!already) {
                 await github.rest.issues.createComment({
                   owner,
