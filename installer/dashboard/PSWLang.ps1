@@ -26,7 +26,7 @@ function Test-PswLangChosen {
 }
 
 function Get-PswLangCode {
-  $valid = @('en', 'de', 'es', 'fr', 'zh-CN')
+  $valid = @('en', 'de', 'es', 'fr', 'pt', 'zh-CN')
   foreach ($cand in @(
     $(try { [string](Get-ItemProperty -Path 'HKCU:\Software\PSWloader' -Name Language -ErrorAction SilentlyContinue).Language } catch { '' }),
     $(try { $f = "$env:ProgramData\PSWloader\language.txt"; if (Test-Path -LiteralPath $f) { ([string](Get-Content -LiteralPath $f -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)).Trim() } else { '' } } catch { '' }),
@@ -49,6 +49,7 @@ function Get-PswLangCode {
     if ($cn -like 'de-*' -or $cn -eq 'de') { return 'de' }
     if ($cn -like 'es-*' -or $cn -eq 'es') { return 'es' }
     if ($cn -like 'fr-*' -or $cn -eq 'fr') { return 'fr' }
+    if ($cn -like 'pt-*' -or $cn -eq 'pt') { return 'pt' }
     if ($cn -like 'zh-*' -or $cn -eq 'zh') { return 'zh-CN' }
   } catch { }
   return 'en'
@@ -534,6 +535,20 @@ function New-PswFlagElement([string]$Code, [double]$Width = 28, [double]$Height 
       & $addRect 0 0 20.2 40 '#002654'
       & $addRect 20 0 20.2 40 '#FFFFFF'
       & $addRect 40 0 20 40 '#ED2939'
+    }
+    'pt' {
+      & $addRect 0 0 24 40 '#006600'
+      & $addRect 24 0 36 40 '#FF0000'
+      # Simplified armillary sphere & shield centered on the hoist split (x=24, y=20)
+      & $addPath 'M 24,11 A 9,9 0 1,1 23.99,11 Z' '#FFCC00' '#C99700' 0.8
+      & $addPath 'M 24,12.2 A 7.8,7.8 0 1,1 23.99,12.2 Z' '' '#006600' 0.5
+      & $addPath 'M 15.5,20 L 32.5,20 M 18,14.5 L 30,25.5 M 30,14.5 L 18,25.5' '' '#C99700' 0.9
+      & $addRect 20.2 15.2 7.6 9.6 '#D80027'
+      & $addRect 21.6 16.6 4.8 6.8 '#FFFFFF'
+      & $addRect 23.3 17.6 1.4 1.4 '#003399'
+      & $addRect 22.0 19.3 1.4 1.4 '#003399'
+      & $addRect 24.6 19.3 1.4 1.4 '#003399'
+      & $addRect 23.3 21.0 1.4 1.4 '#003399'
     }
     'zh-CN' {
       & $addRect 0 0 60 40 '#DE2910'

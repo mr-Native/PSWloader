@@ -492,7 +492,7 @@ function Show-PswLangPicker([string]$PreviewPath = '') {
       </Setter>
     </Style>
   </Grid.Resources>
-  <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Width="920">
+  <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Width="1080">
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,26">
       <Grid Width="44" Height="44">
         <Border CornerRadius="11" Background="#3B82F6"/>
@@ -503,8 +503,8 @@ function Show-PswLangPicker([string]$PreviewPath = '') {
       </TextBlock>
     </StackPanel>
     <TextBlock x:Name="TitleTxt" Text="Choose your language" HorizontalAlignment="Center" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="29" Foreground="#F3F5F8" Margin="0,0,0,8"/>
-    <TextBlock Text="Select language  &#x00B7;  Sprache w&#x00E4;hlen  &#x00B7;  Elige tu idioma  &#x00B7;  Choisissez votre langue  &#x00B7;  &#x9009;&#x62E9;&#x8BED;&#x8A00;" HorizontalAlignment="Center" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="14.5" Foreground="#949DAB" Margin="0,0,0,36"/>
-    <UniformGrid x:Name="CardGrid" Columns="5" HorizontalAlignment="Center" Width="900"/>
+    <TextBlock Text="Select language  &#x00B7;  Sprache w&#x00E4;hlen  &#x00B7;  Elige tu idioma  &#x00B7;  Choisissez votre langue  &#x00B7;  Escolhe o teu idioma  &#x00B7;  &#x9009;&#x62E9;&#x8BED;&#x8A00;" HorizontalAlignment="Center" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="14.5" Foreground="#949DAB" Margin="0,0,0,36"/>
+    <UniformGrid x:Name="CardGrid" Columns="6" HorizontalAlignment="Center" Width="1060"/>
     <StackPanel HorizontalAlignment="Center" Margin="0,38,0,0">
       <Button x:Name="ContinueBtn" Style="{StaticResource ContinueBtn}" Content="Continue" IsDefault="True"/>
       <TextBlock x:Name="HintTxt" Text="You can change the language anytime in PSWloader Dashboard &#x203A; Tools." HorizontalAlignment="Center" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="12.5" Foreground="#7E8796" Margin="0,14,0,0"/>
@@ -529,6 +529,7 @@ function Show-PswLangPicker([string]$PreviewPath = '') {
     @('de',    'Deutsch', 'DE'),
     @('es',    ('Espa' + [char]0x00F1 + 'ol'), 'ES'),
     @('fr',    ('Fran' + [char]0x00E7 + 'ais'), 'FR'),
+    @('pt',    ('Portugu' + [char]0x00EA + 's'), 'PT'),
     @('zh-CN', ([string][char]0x7B80 + [char]0x4F53 + [char]0x4E2D + [char]0x6587), 'ZH')
   )
 
@@ -595,9 +596,9 @@ function Show-PswLangPicker([string]$PreviewPath = '') {
       & $updateSelection $langs[(($curIdx + $langs.Count - 1) % $langs.Count)][0]; $e.Handled = $true
     } elseif ($k -eq 'Right' -or $k -eq 'Down') {
       & $updateSelection $langs[(($curIdx + 1) % $langs.Count)][0]; $e.Handled = $true
-    } elseif ($k -ge 'D1' -and $k -le 'D5') {
+    } elseif ($k -ge 'D1' -and $k -le 'D6') {
       & $updateSelection $langs[([int]$k - [int][System.Windows.Input.Key]::D1)][0]; $e.Handled = $true
-    } elseif ($k -ge 'NumPad1' -and $k -le 'NumPad5') {
+    } elseif ($k -ge 'NumPad1' -and $k -le 'NumPad6') {
       & $updateSelection $langs[([int]$k - [int][System.Windows.Input.Key]::NumPad1)][0]; $e.Handled = $true
     } elseif ($k -eq 'Return' -or $k -eq 'Space') {
       $script:PickerDone = $true; $win.Close(); $e.Handled = $true

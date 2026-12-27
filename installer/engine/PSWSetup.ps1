@@ -1730,7 +1730,7 @@ $DashFiles = @(@('PSWDashboard.ps1', 'tools/dashboard/PSWDashboard.ps1'), @('PSW
                @('psw-display.ps1', 'scripts/psw-display.ps1'),
                @('PSWUpdateRun.ps1', 'tools/dashboard/PSWUpdateRun.ps1'), @('PSWUpdateScreen.ps1', 'tools/dashboard/PSWUpdateScreen.ps1'),
                @('lang\de.json', 'tools/dashboard/lang/de.json'), @('lang\es.json', 'tools/dashboard/lang/es.json'),
-               @('lang\fr.json', 'tools/dashboard/lang/fr.json'), @('lang\zh-CN.json', 'tools/dashboard/lang/zh-CN.json'))   # PSWloader v1.3.3: updates + display rescue + i18n + FPS overlay in the Dashboard
+               @('lang\fr.json', 'tools/dashboard/lang/fr.json'), @('lang\pt.json', 'tools/dashboard/lang/pt.json'), @('lang\zh-CN.json', 'tools/dashboard/lang/zh-CN.json'))   # PSWloader v1.3.3: updates + display rescue + i18n + FPS overlay in the Dashboard
 $DashTasks = 'PSWloader Check', 'PSWloader Support Zip', 'PSWloader Boot Manager', 'PSWloader Fix', 'PSWloader Power', 'PSWloader Update', 'PSWloader Overlay Collector', 'PSWloader Diagnostics', 'PSWloader Heartbeat', 'PSWloader Controller'
 $DashLinks = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\PSWloader Dashboard.lnk", "$env:PUBLIC\Desktop\PSWloader Dashboard.lnk"
 $DashRun = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'   # v0.6.4: Dashboard at every sign-in

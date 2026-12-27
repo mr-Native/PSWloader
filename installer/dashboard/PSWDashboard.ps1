@@ -2101,7 +2101,7 @@ function Br([string]$c) {
   }
   $b
 }
-# v1.9.8: unified JSON i18n via PSWLang.ps1 (en default + de, es, fr, zh-CN; persisted in HKCU + ProgramData\PSWloader\language.txt + HKLM)
+# v1.9.8: unified JSON i18n via PSWLang.ps1 (en default + de, es, fr, pt, zh-CN; persisted in HKCU + ProgramData\PSWloader\language.txt + HKLM)
 foreach ($lp in @((Join-Path $PSScriptRoot 'PSWLang.ps1'), "$env:ProgramFiles\PSWloader\PSWLang.ps1", "$Data\PSWLang.ps1")) {
   if ($lp -and (Test-Path -LiteralPath $lp)) { try { . $lp; Initialize-PswLang $Lang; break } catch { } }
 }
@@ -2109,7 +2109,7 @@ if (-not (Get-Command L -ErrorAction SilentlyContinue)) { function L([string]$s)
 if (-not (Get-Command Translate-PswTree -ErrorAction SilentlyContinue)) { function Translate-PswTree($e) { } }
 $script:LangId = if ($script:PswLangId) { $script:PswLangId } else { 'en' }
 $script:LangMap = if ($script:PswLangMap) { $script:PswLangMap } else { @{} }
-$xmlLang = switch ($script:LangId) { 'zh-CN' { 'zh-CN' } 'de' { 'de-DE' } 'es' { 'es-ES' } 'fr' { 'fr-FR' } default { 'en-US' } }
+$xmlLang = switch ($script:LangId) { 'zh-CN' { 'zh-CN' } 'de' { 'de-DE' } 'es' { 'es-ES' } 'fr' { 'fr-FR' } 'pt' { 'pt-PT' } default { 'en-US' } }
 try { $root.Language = [System.Windows.Markup.XmlLanguage]::GetLanguage($xmlLang) } catch { }
 if ($script:LangMap.Count) { Translate-PswTree $root }
 function T([string]$Text, [double]$Size = 13, [string]$Color = '#B4B4AE', [string]$Font = 'Segoe UI, Microsoft YaHei UI') {
@@ -3693,9 +3693,10 @@ public static class PswUsbcNative {
   $flagBtnTpl = [Windows.Markup.XamlReader]::Parse('<ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="Button"><Border x:Name="B" CornerRadius="7" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border><ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="#283549"/><Setter TargetName="B" Property="BorderBrush" Value="#5A9EE8"/></Trigger><Trigger Property="IsPressed" Value="True"><Setter TargetName="B" Property="Opacity" Value="0.82"/></Trigger></ControlTemplate.Triggers></ControlTemplate>')
   $lblEs = "Espa$([char]0x00F1)ol"
   $lblFr = "Fran$([char]0x00E7)ais"
+  $lblPt = "Portugu$([char]0x00EA)s"
   $lblZhShort = "$([char]0x4E2D)$([char]0x6587)"
   $lblZhTip = "$([char]0x7B80)$([char]0x4F53)$([char]0x4E2D)$([char]0x6587)"
-  foreach ($item in @(@('en', 'EN', 'English'), @('de', 'DE', 'Deutsch'), @('es', 'ES', $lblEs), @('fr', 'FR', $lblFr), @('zh-CN', $lblZhShort, $lblZhTip))) {
+  foreach ($item in @(@('en', 'EN', 'English'), @('de', 'DE', 'Deutsch'), @('es', 'ES', $lblEs), @('fr', 'FR', $lblFr), @('pt', 'PT', $lblPt), @('zh-CN', $lblZhShort, $lblZhTip))) {
     $code = $item[0]; $short = $item[1]; $tip = $item[2]; $active = ($script:LangId -eq $code)
     $fb = New-Object System.Windows.Controls.Button; $fb.ToolTip = $tip; $fb.Margin = '6,0,0,0'; $fb.Padding = '10,6'; $fb.Cursor = [System.Windows.Input.Cursors]::Hand
     $fb.Template = $flagBtnTpl

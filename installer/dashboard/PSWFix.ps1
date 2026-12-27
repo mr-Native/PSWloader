@@ -1911,6 +1911,7 @@ function Fix-PswMeta {
     @('lang\de.json',         'tools/dashboard/lang/de.json'),
     @('lang\es.json',         'tools/dashboard/lang/es.json'),
     @('lang\fr.json',         'tools/dashboard/lang/fr.json'),
+    @('lang\pt.json',         'tools/dashboard/lang/pt.json'),
     @('lang\zh-CN.json',      'tools/dashboard/lang/zh-CN.json')
   )
   foreach ($dm in $dashMap) {

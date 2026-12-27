@@ -613,7 +613,7 @@ for rel in ("drivers/ps5tpm/ps5tpm.sys", "drivers/ps5tpm/ps5tpmd.exe"):
             sys.exit(f"MISSING payload/{rel} (PSWSetup component Tpm)")
         data.setdefault("files", []).append({"component": "Tpm", "path": rel})
 # v1.3.2: the Dashboard's update worker, update screen, and display rescue script (component Dashboard)
-for rel in ("tools/dashboard/PSWLang.ps1", "tools/dashboard/PSWOverlay.exe", "tools/dashboard/PSWController.exe", "tools/dashboard/PSWUpdateRun.ps1", "tools/dashboard/PSWUpdateScreen.ps1", "tools/dashboard/PSWDisplay.ps1", "tools/dashboard/lang/de.json", "tools/dashboard/lang/es.json", "tools/dashboard/lang/fr.json", "tools/dashboard/lang/zh-CN.json"):
+for rel in ("tools/dashboard/PSWLang.ps1", "tools/dashboard/PSWOverlay.exe", "tools/dashboard/PSWController.exe", "tools/dashboard/PSWUpdateRun.ps1", "tools/dashboard/PSWUpdateScreen.ps1", "tools/dashboard/PSWDisplay.ps1", "tools/dashboard/lang/de.json", "tools/dashboard/lang/es.json", "tools/dashboard/lang/fr.json", "tools/dashboard/lang/pt.json", "tools/dashboard/lang/zh-CN.json"):
     if rel not in have:
         if not (pdir / rel).is_file():
             sys.exit(f"MISSING payload/{rel} (PSWSetup component Dashboard)")

@@ -4,7 +4,7 @@
  *
  * Usage:
  *   pswui.exe <status file> [console title prefix] [stick_drive_letter]
- *   pswui.exe <status file> --bmp <out.bmp> [lang|overview|health|monitor|installing|tools|tools_adv|compact] [en|de|es|fr|zh-CN]
+ *   pswui.exe <status file> --bmp <out.bmp> [lang|overview|health|monitor|installing|tools|tools_adv|compact] [en|de|es|fr|pt|zh-CN]
  */
 #ifndef UNICODE
 #define UNICODE
@@ -488,7 +488,7 @@ static void paint_lang_picker(HDC dc, int w, int h)
     HFONT fCard = font(14, 600), fHint = font(11, 400), fBtn = font(13, 600);
     fill(dc, 0, 0, w, h, C_SHELL);
 
-    int cw = S(150), ch = S(138), gap = S(12);
+    int cw = S(122), ch = S(134), gap = S(10);
     int total_w = LANG_COUNT * cw + (LANG_COUNT - 1) * gap;
     int x0 = (w - total_w) / 2;
     int cy = h / 2 - S(172);
@@ -1173,7 +1173,7 @@ static void paint_tab_tools(HDC dc, int w, int h)
 
     /* Row 1: Language */
     int ry = cGen.top;
-    int pw = S(58), ph = S(30), pgap = S(5);
+    int pw = S(54), ph = S(30), pgap = S(4);
     int px0 = (x + cw - S(18)) - (LANG_COUNT * pw + (LANG_COUNT - 1) * pgap);
     text_xy(dc, fBld, C_TEXT, x + S(18), ry + S(15), S(180), tr(STR_TOOLS_LANG_TITLE));
     text_xy(dc, fSub, C_SUB,  x + S(18), ry + S(36), px0 - x - S(28), tr(STR_TOOLS_LANG_DESC));

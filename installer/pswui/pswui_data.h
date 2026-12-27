@@ -112,6 +112,7 @@ static int parse_lang_str(const wchar_t *s)
     if (!_wcsnicmp(s, L"de", 2)) return LANG_DE;
     if (!_wcsnicmp(s, L"es", 2)) return LANG_ES;
     if (!_wcsnicmp(s, L"fr", 2)) return LANG_FR;
+    if (!_wcsnicmp(s, L"pt", 2)) return LANG_PT;
     if (!_wcsnicmp(s, L"zh", 2)) return LANG_ZH;
     if (!_wcsnicmp(s, L"en", 2)) return LANG_EN;
     return -1;

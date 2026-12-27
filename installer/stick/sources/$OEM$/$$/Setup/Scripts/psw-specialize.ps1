@@ -561,7 +561,7 @@ try {
 } catch { L ("v1.3.4 specialize UsbMsi error: " + $_.Exception.Message) }
 # PSWloader v1.3.4: inherit WinPE-selected UI language into C:\ProgramData\PSWloader\language.txt + HKLM\SOFTWARE\PSWloader\Language
 try {
-  $validLangs = @('en','de','es','fr','zh-CN')
+  $validLangs = @('en','de','es','fr','pt','zh-CN')
   $pdDir = "$env:ProgramData\PSWloader"
   $langDst = Join-Path $pdDir 'language.txt'
   $chosenLang = ''
