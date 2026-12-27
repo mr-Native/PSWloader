@@ -209,7 +209,7 @@ if ($Gui -or $Preview) {
     Add-Lines @("5`tCollecting system information", "12`tCollecting PSWloader files and logs", "20`tReading devices and drivers", "30`tReading registry settings",
                 "38`tReading boot configuration, disks and network", "46`tReading firmware logs", "55`tCollecting event logs", "68`tCollecting setup logs and crash dumps",
                 "76`tReading scheduled tasks and processes", "82`tCreating the graphics report", "94`tCreating the zip file", "100`tDone")
-    $script:checks = @(@(0, 'PSWloader', 'Version v1.4.3 is installed.'), @(0, 'Firmware', 'PSWloader v1.4.3 (r6.2.69)'), @(0, 'Driver signing', 'Secure Boot + Custom Kernel Signers (PS5-CKS-2026).'),
+    $script:checks = @(@(0, 'PSWloader', 'Version v1.4.3 is installed.'), @(0, 'Firmware', 'PSWloader v1.4.3 (r6.2.70)'), @(0, 'Driver signing', 'Secure Boot + Custom Kernel Signers (PS5-CKS-2026).'),
       @(0, 'Graphics driver', 'Running, version 40.7.216.1323.'), @(2, 'Wi-Fi driver', 'The device reports a problem (code 10). Restart Windows; if it stays, attach the zip to an issue.'),
       @(0, 'Bluetooth driver', 'Running, version 0.10.15.0.'), @(1, 'Crashes', 'Windows stopped with an error once in the last 7 days (log: C:\Windows\Minidump\122526-12515-01.dmp; support zip: windows\minidump\ & events\critical-drivers-and-crashes.txt).'), @(0, 'Free space', '182.4 GB free on C:.'))
     $f.Head.Text = 'PSWloader check: 1 problem found'; $f.Sub.Text = "Support zip for an issue on GitHub:`nC:\PSWloader\selfcheck\results\PSW-selfcheck-2026-11-26_15-00-00.zip (12.4 MB)`nPersonal details (user and computer names, Wi-Fi names, MAC addresses, serial numbers) were removed from the files."
@@ -474,11 +474,11 @@ Step 'pswloader check' {
   $need = if ($vj -and $vj.minFirmware) { & $rev ([string]$vj.minFirmware) } else { $null }; $have = & $rev $bios
   if ($bios -notlike 'PSWloader*') { Chk 2 'Firmware' "Windows was not started by PSWloader (BIOS: $bios)." }
   elseif ($need -and (-not $have -or $have -lt $need)) { Chk 2 'Firmware' "PSWloader.elf is outdated ($bios). Replace it in the Payload Manager with the one from the $($vj.version) release." }
-  elseif ($have -and $have -lt (& $rev 'r6.2.69')) {
-    if ($script:RestartPending) { Chk 1 'Firmware' "$bios still runs - the update put r6.2.69 on the EFI partition, it starts after the restart." }
-    else { Chk 1 'Firmware' "$bios - older than in PSWloader v1.4.3 (r6.2.69). Run Troubleshoot to stage the firmware onto the EFI partition, or replace PSWloader.elf if it stays old after a restart." 'espboot' } }
-  elseif ($have -and $have -gt (& $rev 'r6.2.69')) {
-    Chk 0 'Firmware' "$bios (testing - newer than v1.4.3 r6.2.69)" }
+  elseif ($have -and $have -lt (& $rev 'r6.2.70')) {
+    if ($script:RestartPending) { Chk 1 'Firmware' "$bios still runs - the update put r6.2.70 on the EFI partition, it starts after the restart." }
+    else { Chk 1 'Firmware' "$bios - older than in PSWloader v1.4.3 (r6.2.70). Run Troubleshoot to stage the firmware onto the EFI partition, or replace PSWloader.elf if it stays old after a restart." 'espboot' } }
+  elseif ($have -and $have -gt (& $rev 'r6.2.70')) {
+    Chk 0 'Firmware' "$bios (testing - newer than v1.4.3 r6.2.70)" }
   else { Chk 0 'Firmware' "$bios" }
   try {
     $cPart = Get-Partition -DriveLetter ($env:SystemDrive.TrimEnd(':')) -ErrorAction SilentlyContinue
@@ -725,7 +725,7 @@ Step 'pswloader check' {
   } catch { }
   # PS5 drivers by service; expected versions for PSWloader v1.4.3 (older = note, newer = recognized as testing)
   $relVer = 'v1.4.3'
-  $expect = @{ bc250kmd = '40.7.216.1340'; ps5pwr = '1.36.34.0'; ps5gbe = '1.0.16.0'; ps5wifi = '1.0.38.0'; mtkwlex = '3.6.0.1435'; mtkwecx = '26.40.3.70'; ps5btx = '0.10.16.0' }
+  $expect = @{ bc250kmd = '40.7.216.1341'; ps5pwr = '1.36.35.0'; ps5gbe = '1.0.16.0'; ps5wifi = '1.0.38.0'; mtkwlex = '3.6.0.1435'; mtkwecx = '26.40.3.70'; ps5btx = '0.10.16.0' }
   foreach ($d in @(@('bc250kmd', 'Graphics driver'), @('ps5pwr', 'Power and fan driver'), @('ps5gbe', 'Ethernet driver'), @('ps5wifi', 'Wi-Fi driver'), @('ps5btx', 'Bluetooth driver'))) {
     $svc = $d[0]
     $e = @(Get-CimInstance Win32_PnPEntity -Filter "Service='$svc'" -ErrorAction SilentlyContinue)

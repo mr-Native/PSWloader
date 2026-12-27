@@ -1113,5 +1113,8 @@
   "Desktop apps whitelist": "桌面应用白名单",
   "Keep controller desktop mode active in fullscreen apps (browsers, media/photo viewers). One .exe per line.": "在全屏应用（浏览器、媒体/图片查看器）中保持手柄桌面模式启用。每行一个 .exe。",
   "Open config": "打开配置",
-  "On": "开"
+  "On": "开",
+  "Joystick cursor speed": "摇杆光标速度",
+  "Touchpad speed": "触控板速度",
+  "Bluetooth touchpad requires BT Enhanced Mode (USB always works).": "蓝牙触控板需要启用 BT 增强模式（USB 始终可用）。"
 }

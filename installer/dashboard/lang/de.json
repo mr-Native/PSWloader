@@ -1113,5 +1113,8 @@
   "Desktop apps whitelist": "Whitelist für Desktop-Apps",
   "Keep controller desktop mode active in fullscreen apps (browsers, media/photo viewers). One .exe per line.": "Hält den Desktop-Modus in Vollbild-Apps aktiv (Browser, Medien-/Bildbetrachter). Eine .exe pro Zeile.",
   "Open config": "Konfiguration öffnen",
-  "On": "Ein"
+  "On": "Ein",
+  "Joystick cursor speed": "Joystick-Zeigergeschwindigkeit",
+  "Touchpad speed": "Touchpad-Geschwindigkeit",
+  "Bluetooth touchpad requires BT Enhanced Mode (USB always works).": "Bluetooth-Touchpad benötigt den BT-Enhanced-Modus (USB funktioniert immer)."
 }

@@ -1795,11 +1795,17 @@ $xaml = @"
                   <TextBlock Text="Use the controller like a mouse and keyboard in Windows. Turns off automatically in games or when DS4Windows / DSX is running. Toggle here to disable permanently, or press PS + Options anytime." FontSize="12" Foreground="#8E8E8E" TextWrapping="Wrap" Margin="0,3,0,0"/>
                 </StackPanel>
               </DockPanel>
-              <DockPanel Margin="0,0,0,12">
+              <DockPanel Margin="0,0,0,8">
                 <TextBlock x:Name="CtrlSensPct" DockPanel.Dock="Right" Width="44" TextAlignment="Right" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="12.5" Foreground="#F3F3F3" Text="100 %" VerticalAlignment="Center"/>
-                <TextBlock DockPanel.Dock="Left" Width="148" Text="Cursor sensitivity" FontSize="12.5" Foreground="#9A9A9A" VerticalAlignment="Center"/>
+                <TextBlock DockPanel.Dock="Left" Width="168" Text="Joystick cursor speed" FontSize="12.5" Foreground="#9A9A9A" VerticalAlignment="Center"/>
                 <Slider x:Name="CtrlSensSlider" Style="{DynamicResource PswSlider}" Minimum="20" Maximum="200" Value="100" SmallChange="5" LargeChange="20" VerticalAlignment="Center" Margin="8,0,10,0"/>
               </DockPanel>
+              <DockPanel Margin="0,0,0,4">
+                <TextBlock x:Name="CtrlTpSensPct" DockPanel.Dock="Right" Width="44" TextAlignment="Right" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="12.5" Foreground="#F3F3F3" Text="100 %" VerticalAlignment="Center"/>
+                <TextBlock DockPanel.Dock="Left" Width="168" Text="Touchpad speed" FontSize="12.5" Foreground="#9A9A9A" VerticalAlignment="Center"/>
+                <Slider x:Name="CtrlTpSensSlider" Style="{DynamicResource PswSlider}" Minimum="20" Maximum="200" Value="100" SmallChange="5" LargeChange="20" VerticalAlignment="Center" Margin="8,0,10,0"/>
+              </DockPanel>
+              <TextBlock Text="Bluetooth touchpad requires BT Enhanced Mode (USB always works)." FontSize="11" Foreground="#8E8E8E" TextWrapping="Wrap" Margin="0,0,0,12"/>
               <DockPanel Margin="0,0,0,10">
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
                   <TextBlock x:Name="CtrlMuteState" Text="On" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="12" Foreground="#4EC97A" VerticalAlignment="Center" Margin="0,0,12,0"/>
@@ -6321,6 +6327,7 @@ $script:CtrlBtEnhancedWarn = $false
 $script:CtrlDesktop = $true
 $script:CtrlMuteButton = $true
 $script:CtrlSens = 100
+$script:CtrlTpSens = 100
 $script:CtrlLoading = $false
 $script:CtrlWheelR = 78.0
 
@@ -6408,6 +6415,7 @@ function Save-ControllerConfig {
         Set-ItemProperty -Path $rp -Name 'DesktopControl' -Value $(if ($script:CtrlDesktop) { 1 } else { 0 }) -Type DWord -Force -ErrorAction Stop
         Set-ItemProperty -Path $rp -Name 'MuteButton'     -Value $(if ($script:CtrlMuteButton) { 1 } else { 0 }) -Type DWord -Force -ErrorAction Stop
         Set-ItemProperty -Path $rp -Name 'CursorSpeed'    -Value ([int]$script:CtrlSens) -Type DWord -Force -ErrorAction Stop
+        Set-ItemProperty -Path $rp -Name 'TouchpadSpeed'  -Value ([int]$script:CtrlTpSens) -Type DWord -Force -ErrorAction Stop
         Set-ItemProperty -Path $rp -Name 'AllowGameLed'   -Value $(if ($script:CtrlAllowGameLed) { 1 } else { 0 }) -Type DWord -Force -ErrorAction Stop
         Set-ItemProperty -Path $rp -Name 'BtEnhancedMode' -Value $(if ($script:CtrlBtEnhanced) { 1 } else { 0 }) -Type DWord -Force -ErrorAction Stop
       } catch { }
@@ -6466,6 +6474,7 @@ function Update-ControllerUi {
   $u.CtrlBrightPct.Text = '{0} %' -f [int]$script:CtrlBright
   $u.CtrlSpeedPct.Text  = '{0} %' -f [int]$script:CtrlSpeed
   $u.CtrlSensPct.Text   = '{0} %' -f [int]$script:CtrlSens
+  if ($u.CtrlTpSensPct) { $u.CtrlTpSensPct.Text = '{0} %' -f [int]$script:CtrlTpSens }
   $u.CtrlSpeedRow.Opacity = if ($script:CtrlMode -eq 2) { 1.0 } else { 0.45 }
   $u.CtrlSpeedHint.Opacity = if ($script:CtrlMode -eq 2) { 1.0 } else { 0.45 }
   $u.CtrlWheel.Opacity = if ($script:CtrlMode -eq 1) { 1.0 } else { 0.72 }
@@ -6483,6 +6492,7 @@ function Load-ControllerUi {
     $vDesk   = if ($pCu -and $null -ne $pCu.DesktopControl) { $pCu.DesktopControl } elseif ($pLm -and $null -ne $pLm.DesktopControl) { $pLm.DesktopControl } else { $null }
     $vMute   = if ($pCu -and $null -ne $pCu.MuteButton)     { $pCu.MuteButton }     elseif ($pLm -and $null -ne $pLm.MuteButton)     { $pLm.MuteButton }     else { $null }
     $vSens   = if ($pCu -and $null -ne $pCu.CursorSpeed)    { $pCu.CursorSpeed }    elseif ($pLm -and $null -ne $pLm.CursorSpeed)    { $pLm.CursorSpeed }    else { $null }
+    $vTpSens = if ($pCu -and $null -ne $pCu.TouchpadSpeed)  { $pCu.TouchpadSpeed }  elseif ($pLm -and $null -ne $pLm.TouchpadSpeed)  { $pLm.TouchpadSpeed }  else { $null }
     $vAllow  = if ($pCu -and $null -ne $pCu.AllowGameLed)   { $pCu.AllowGameLed }   elseif ($pLm -and $null -ne $pLm.AllowGameLed)   { $pLm.AllowGameLed }   else { $null }
     $vBtEnh  = if ($pCu -and $null -ne $pCu.BtEnhancedMode) { $pCu.BtEnhancedMode } elseif ($pLm -and $null -ne $pLm.BtEnhancedMode) { $pLm.BtEnhancedMode } else { $null }
     if ($null -ne $vMode)   { $script:CtrlMode    = [Math]::Max(0, [Math]::Min(2, [int]$vMode)) }
@@ -6492,12 +6502,14 @@ function Load-ControllerUi {
     if ($null -ne $vDesk)   { $script:CtrlDesktop = ([int]$vDesk -ne 0) }
     if ($null -ne $vMute)   { $script:CtrlMuteButton = ([int]$vMute -ne 0) }
     if ($null -ne $vSens)   { $script:CtrlSens    = [Math]::Max(20, [Math]::Min(200, [int]$vSens)) }
+    if ($null -ne $vTpSens) { $script:CtrlTpSens  = [Math]::Max(20, [Math]::Min(200, [int]$vTpSens)) }
     if ($null -ne $vAllow)  { $script:CtrlAllowGameLed = ([int]$vAllow -ne 0) }
     if ($null -ne $vBtEnh)  { $script:CtrlBtEnhanced   = ([int]$vBtEnh -ne 0) }
   } catch { }
   if ($u.CtrlBrightSlider) { $u.CtrlBrightSlider.Value = $script:CtrlBright }
   if ($u.CtrlSpeedSlider)  { $u.CtrlSpeedSlider.Value  = $script:CtrlSpeed }
   if ($u.CtrlSensSlider)   { $u.CtrlSensSlider.Value   = $script:CtrlSens }
+  if ($u.CtrlTpSensSlider) { $u.CtrlTpSensSlider.Value = $script:CtrlTpSens }
   if ($u.CtrlGameLedToggle)    { $u.CtrlGameLedToggle.IsChecked = $script:CtrlAllowGameLed }
   if ($u.CtrlBtEnhancedToggle) { $u.CtrlBtEnhancedToggle.IsChecked = $script:CtrlBtEnhanced }
   if ($u.CtrlDesktopToggle)    { $u.CtrlDesktopToggle.IsChecked = $script:CtrlDesktop }
@@ -6693,6 +6705,14 @@ if ($u.CtrlSensSlider) {
     if ($script:CtrlLoading) { return }
     $script:CtrlSens = [int][Math]::Round($u.CtrlSensSlider.Value)
     $u.CtrlSensPct.Text = '{0} %' -f $script:CtrlSens
+    Save-ControllerConfig
+  })
+}
+if ($u.CtrlTpSensSlider) {
+  $u.CtrlTpSensSlider.Add_ValueChanged({
+    if ($script:CtrlLoading) { return }
+    $script:CtrlTpSens = [int][Math]::Round($u.CtrlTpSensSlider.Value)
+    $u.CtrlTpSensPct.Text = '{0} %' -f $script:CtrlTpSens
     Save-ControllerConfig
   })
 }

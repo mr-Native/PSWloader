@@ -1113,5 +1113,8 @@
   "Desktop apps whitelist": "Lista blanca de apps de escritorio",
   "Keep controller desktop mode active in fullscreen apps (browsers, media/photo viewers). One .exe per line.": "Mantiene activo el modo escritorio en apps a pantalla completa (navegadores, visores multimedia/fotos). Un .exe por línea.",
   "Open config": "Abrir config.",
-  "On": "Sí"
+  "On": "Sí",
+  "Joystick cursor speed": "Velocidad del cursor (stick)",
+  "Touchpad speed": "Velocidad del panel táctil",
+  "Bluetooth touchpad requires BT Enhanced Mode (USB always works).": "El panel táctil por Bluetooth requiere el modo mejorado BT (por USB siempre funciona)."
 }

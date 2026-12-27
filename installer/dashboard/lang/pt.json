@@ -1113,5 +1113,8 @@
   "Desktop apps whitelist": "Lista de permissões de apps do ambiente de trabalho",
   "Keep controller desktop mode active in fullscreen apps (browsers, media/photo viewers). One .exe per line.": "Mantém o modo ambiente de trabalho do comando ativo em apps de ecrã inteiro (navegadores, leitores de multimédia/fotos). Um .exe por linha.",
   "Open config": "Abrir config.",
-  "On": "Ativado"
+  "On": "Ativado",
+  "Joystick cursor speed": "Velocidade do cursor (stick)",
+  "Touchpad speed": "Velocidade do painel tátil",
+  "Bluetooth touchpad requires BT Enhanced Mode (USB always works).": "O painel tátil por Bluetooth requer o modo melhorado BT (por USB funciona sempre)."
 }
