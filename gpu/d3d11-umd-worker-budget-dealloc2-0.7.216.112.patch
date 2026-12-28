@@ -1,0 +1,137 @@
+diff --git a/driver/umd/dxvk/engine-session.cpp b/driver/umd/dxvk/engine-session.cpp
+index cc05f662..c01f075f 100644
+--- a/driver/umd/dxvk/engine-session.cpp
++++ b/driver/umd/dxvk/engine-session.cpp
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: MIT
++#include <cstring>
+ #include "engine-abi.h"
+ #include "engine-session.h"
+ namespace bc250::umd {
+@@ -32,16 +33,43 @@ HRESULT EngineSession::open(const BC250_DXVK_ENGINE_FUNCS &funcs,
+     if (requirements_.Size<sizeof(requirements_) || !requirements_.Features ||
+         requirements_.Features->sType!=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 ||
+         (requirements_.ExtensionCount && !requirements_.ExtensionNames)) { close(); return E_INVALIDARG; }
++    enabled_extensions_.clear();
++    enabled_extensions_.reserve(requirements_.ExtensionCount + 1);
++    bool has_mem_budget=false;
++    for (UINT32 i=0; i<requirements_.ExtensionCount; ++i) {
++        enabled_extensions_.push_back(requirements_.ExtensionNames[i]);
++        if (requirements_.ExtensionNames[i] && std::strcmp(requirements_.ExtensionNames[i], VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)==0)
++            has_mem_budget=true;
++    }
++    if (!has_mem_budget) {
++        auto enum_exts=reinterpret_cast<PFN_vkEnumerateDeviceExtensionProperties>(get(instance_.Instance,"vkEnumerateDeviceExtensionProperties"));
++        if (enum_exts) {
++            uint32_t ext_count=0;
++            if (enum_exts(instance_.PhysicalDevice,nullptr,&ext_count,nullptr)==VK_SUCCESS && ext_count) {
++                std::vector<VkExtensionProperties> avail(ext_count);
++                if (enum_exts(instance_.PhysicalDevice,nullptr,&ext_count,avail.data())==VK_SUCCESS) {
++                    for (uint32_t i=0; i<ext_count; ++i) {
++                        if (std::strcmp(avail[i].extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)==0) {
++                            enabled_extensions_.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
++                            break;
++                        }
++                    }
++                }
++            }
++        }
++    }
+     const float priority=1.0f;
+     VkDeviceQueueCreateInfo q{}; q.sType=VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+     q.queueFamilyIndex=requirements_.QueueFamily; q.queueCount=1; q.pQueuePriorities=&priority;
+     VkDeviceCreateInfo ci{}; ci.sType=VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+     ci.pNext=requirements_.Features; ci.queueCreateInfoCount=1; ci.pQueueCreateInfos=&q;
+-    ci.enabledExtensionCount=requirements_.ExtensionCount; ci.ppEnabledExtensionNames=requirements_.ExtensionNames;
++    ci.enabledExtensionCount=static_cast<uint32_t>(enabled_extensions_.size());
++    ci.ppEnabledExtensionNames=enabled_extensions_.empty() ? nullptr : enabled_extensions_.data();
+     VkResult result=create(instance_.PhysicalDevice,&ci,nullptr,&device_.Device);
+     if (result!=VK_SUCCESS) { device_.Device=VK_NULL_HANDLE; close(); return vk_error(result); }
+     device_.Size=sizeof(device_); device_.QueueFamily=requirements_.QueueFamily;
+-    device_.ExtensionCount=requirements_.ExtensionCount; device_.ExtensionNames=requirements_.ExtensionNames;
++    device_.ExtensionCount=static_cast<UINT32>(enabled_extensions_.size());
++    device_.ExtensionNames=enabled_extensions_.empty() ? nullptr : enabled_extensions_.data();
+     device_.Features=requirements_.Features;
+     queue(device_.Device,device_.QueueFamily,0,&device_.Queue);
+     if (!device_.Queue) { close(); return E_FAIL; }
+@@ -61,6 +89,7 @@ HRESULT EngineSession::close() {
+     }
+     if (device_.Device) { destroy_(device_.Device,nullptr); device_={}; }
+     if (have_requirements_) { funcs_.FreeDeviceRequirements(&requirements_); have_requirements_=false; requirements_={}; }
++    enabled_extensions_.clear();
+     return S_OK;
+ }
+ }
+diff --git a/driver/umd/dxvk/engine-session.h b/driver/umd/dxvk/engine-session.h
+index cb34aa99..75653ce7 100644
+--- a/driver/umd/dxvk/engine-session.h
++++ b/driver/umd/dxvk/engine-session.h
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ #pragma once
++#include <vector>
+ #include "runtime-domain.h"
+ #include "ddi/bc250_dxvk_engine.h"
+ namespace bc250::umd {
+@@ -27,6 +28,7 @@ private:
+     BC250_DXVK_SHELL_SERVICES services_{};
+     IBc250DxvkDevice *engine_=nullptr;
+     PFN_vkDestroyDevice destroy_=nullptr;
++    std::vector<const char *> enabled_extensions_;
+     bool have_requirements_=false, leaked_=false;
+ };
+ }
+diff --git a/driver/umd/dxvk/runtime-bridge.cpp b/driver/umd/dxvk/runtime-bridge.cpp
+index e405f10f..8cc1cb6f 100644
+--- a/driver/umd/dxvk/runtime-bridge.cpp
++++ b/driver/umd/dxvk/runtime-bridge.cpp
+@@ -243,7 +243,17 @@ static HRESULT Bc250HostOperation(HostBridge *s, uint32_t op, void *argument)
+    }
+    case BC250_HOST_DestroyAllocation2: {
+       auto *a=(D3DKMT_DESTROYALLOCATION2 *)argument;
+-      if (a->hResource || a->Flags.Value) return E_NOTIMPL;
++      if (a->hResource) return E_NOTIMPL;
++      D3DDDICB_DESTROYALLOCATION2FLAGS only = {};
++      only.AssumeNotInUse = a->Flags.AssumeNotInUse;
++      if (a->Flags.Value != only.Value) return E_NOTIMPL;
++      if (cb.pfnDeallocate2Cb) {
++         D3DDDICB_DEALLOCATE2 b = {};
++         b.NumAllocations=a->AllocationCount; b.HandleList=a->phAllocationList;
++         b.Flags.AssumeNotInUse=a->Flags.AssumeNotInUse;
++         return HOST_CALL(Deallocate2, &b);
++      }
++      if (a->Flags.Value) return E_NOTIMPL;
+       D3DDDICB_DEALLOCATE b = {};
+       b.NumAllocations=a->AllocationCount; b.HandleList=a->phAllocationList;
+       return HOST_CALL(Deallocate, &b);
+@@ -444,7 +454,10 @@ bool worker_admits_call(uint32_t operation, const void *argument) noexcept
+    }
+    case BC250_HOST_DestroyAllocation2: {
+       const auto *a=static_cast<const D3DKMT_DESTROYALLOCATION2 *>(argument);
+-      return !a->hResource && !a->Flags.Value;
++      if (a->hResource) return false;
++      D3DDDICB_DESTROYALLOCATION2FLAGS only = {};
++      only.AssumeNotInUse = a->Flags.AssumeNotInUse;
++      return a->Flags.Value == only.Value;
+    }
+    case BC250_HOST_WaitForSynchronizationObjectFromCpu: {
+       // The paging fence wait of an allocation: one object, no event (the call returns when the fence reached it).
+@@ -453,7 +466,7 @@ bool worker_admits_call(uint32_t operation, const void *argument) noexcept
+    }
+    case BC250_HOST_ReserveGpuVirtualAddress: case BC250_HOST_MapGpuVirtualAddress:
+    case BC250_HOST_FreeGpuVirtualAddress: case BC250_HOST_MakeResident:
+-   case BC250_HOST_Lock2: case BC250_HOST_Unlock2:
++   case BC250_HOST_Evict: case BC250_HOST_Lock2: case BC250_HOST_Unlock2:
+       return true;
+    default: return false;
+    }
+@@ -554,7 +567,8 @@ static int32_t Bc250WorkerDispatch(HostBridge &s, uint32_t operation, void *argu
+ int32_t host_dispatch(void *userdata, uint32_t operation, void *argument)
+ {
+    auto *s=(HostBridge *)userdata;
+-   if (s && s->device && !s->device->domain.entered() && s->device->workers.bound())
++   if (s && s->device && !s->device->domain.entered() &&
++       (s->device->workers.bound() || worker_admits_call(operation,argument)))
+       return Bc250WorkerDispatch(*s,operation,argument);
+    if (!s || !s->device || !s->device->domain.entered()) {
+       note_refused_thread(operation);

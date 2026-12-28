@@ -1,0 +1,181 @@
+--- a/src/driver/kmd/psp.c
++++ b/src/driver/kmd/psp.c
+@@ -159,7 +159,9 @@
+             RtlCopyMemory(sysPath, prefix, pLen * sizeof(WCHAR));
+             RtlCopyMemory(sysPath + pLen, path, (i + 1) * sizeof(WCHAR));
+             RtlInitUnicodeString(&unicode, sysPath);
+-            InitializeObjectAttributes(&attributes, &unicode, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE,
++            // GitHub #117: \SystemRoot is an Object Manager symlink, so OBJ_DONT_REPARSE always fails
++            // with STATUS_REPARSE_POINT_ENCOUNTERED (0xC000050B). Keep FILE_OPEN_REPARSE_POINT + tag check below.
++            InitializeObjectAttributes(&attributes, &unicode, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE,
+                                        NULL, NULL);
+             status = ZwCreateFile(&file, FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE, &attributes, &io, NULL, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ,
+                                   FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT, NULL, 0);
+--- a/src/driver/kmd/dpaudio.c
++++ b/src/driver/kmd/dpaudio.c
+@@ -39,6 +39,7 @@
+ // for audio, as Linux's audio stream disable and az_disable at DPMS off. Every entry point runs at PASSIVE_LEVEL
+ // (the settings are registry reads).
+ #include "bc250kmd.h"
++#include "regs.generated.h"
+ #include "dpaudio_seq.h"
+ #include "dcn_2_0_1_sh_mask.h" // Decode the saved observation for the log only.
+ #include "../shim/bc250_hdmi_audio.h"
+@@ -53,22 +54,49 @@
+ C_ASSERT(FIELD_OFFSET(BC250_ESCAPE_DPAUDIO, SwitchStream) == BC250_DPAUDIO_ABI1_SIZE);
+ C_ASSERT(FIELD_OFFSET(BC250_ESCAPE_DPAUDIO, PortId) == BC250_DPAUDIO_ABI2_SIZE);
+ 
++typedef struct _DPAUDIO_AZ_CTX {
++    const BC250_DEVICE* Device;
++    BOOLEAN IsPs5Pro;
++    BOOLEAN RefClkFallback;
++} DPAUDIO_AZ_CTX;
++
++static BOOLEAN DpAudioIsPs5Pro(_In_ const BC250_DEVICE* Device)
++{
++    UCHAR pci[2] = {0, 0};
++    ULONG pciBytes = 0;
++    USHORT devId = 0;
++    if (!Device || !Device->Dxgk.DxgkCbReadDeviceSpace) return FALSE;
++    if (NT_SUCCESS(Device->Dxgk.DxgkCbReadDeviceSpace(Device->Dxgk.DeviceHandle,
++            DXGK_WHICHSPACE_CONFIG, pci, 2, 2, &pciBytes)) && pciBytes == 2) {
++        devId = (USHORT)pci[0] | ((USHORT)pci[1] << 8);
++    }
++    return (devId == 0x13DA || devId == 0x13DC);
++}
++
+ // The callbacks dpaudio_seq.c performs its checked accesses through. The tables are checked there; checked again
+ // here so that nothing in this file can reach BAR5 past them either.
+ static long MmioAzRead(void* Context, unsigned long Offset, unsigned long* Value)
+ {
+-    const BC250_DEVICE* device = (const BC250_DEVICE*)Context;
++    DPAUDIO_AZ_CTX* ctx = (DPAUDIO_AZ_CTX*)Context;
++    const BC250_DEVICE* device = ctx->Device;
+ 
+     *Value = 0;
+     if (device->Mmio == NULL) return STATUS_DEVICE_NOT_READY;
+     if (!Bc250AzReadAllowed(Offset)) return STATUS_ACCESS_DENIED;
+     *Value = READ_REGISTER_ULONG((PULONG)&device->Mmio[Offset / 4]);
++    // GitHub #117: on PS5 Pro (Viola, 1002:13DA/13DC) the CLK4_0_CLK4_CLK2_CURRENT_CNT counter reads 0;
++    // substitute the nominal 600.0 MHz (6000 * 100 kHz) DP reference clock so DP/HDMI audio can start.
++    if (ctx->IsPs5Pro && Offset == BC250_REG_CLK_CLK4_0_CLK4_CLK2_CURRENT_CNT && *Value == 0) {
++        *Value = 6000ul;
++        ctx->RefClkFallback = TRUE;
++    }
+     return STATUS_SUCCESS;
+ }
+ 
+ static long MmioAzWrite(void* Context, unsigned long Offset, unsigned long Value)
+ {
+-    const BC250_DEVICE* device = (const BC250_DEVICE*)Context;
++    const DPAUDIO_AZ_CTX* ctx = (const DPAUDIO_AZ_CTX*)Context;
++    const BC250_DEVICE* device = ctx->Device;
+ 
+     if (device->Mmio == NULL) return STATUS_DEVICE_NOT_READY;
+     if (!Bc250AzWriteAllowed(Offset)) return STATUS_ACCESS_DENIED;
+@@ -76,10 +104,13 @@
+     return STATUS_SUCCESS;
+ }
+ 
+-static void IoOpen(_In_ BC250_DEVICE* Device, _Out_ BC250_AZ_IO* Io)
++static void IoOpen(_In_ BC250_DEVICE* Device, _Out_ DPAUDIO_AZ_CTX* Ctx, _Out_ BC250_AZ_IO* Io, BOOLEAN CheckPro)
+ {
++    RtlZeroMemory(Ctx, sizeof(*Ctx));
++    Ctx->Device = Device;
++    Ctx->IsPs5Pro = CheckPro ? DpAudioIsPs5Pro(Device) : FALSE;
+     RtlZeroMemory(Io, sizeof(*Io));
+-    Io->Context = Device;
++    Io->Context = Ctx;
+     Io->Read = MmioAzRead;
+     Io->Write = MmioAzWrite;
+ }
+@@ -270,6 +301,7 @@
+ {
+     BC250_DPAUDIO* audio = &Device->DpAudio;
+     DPAUDIO_START* start;
++    DPAUDIO_AZ_CTX azCtx;
+     BC250_AZ_IO io;
+     ULONG enable = GuardReadSetting(DPAUDIO_SETTING_ENABLE, 1);
+     ULONG endpointSwitch = GuardReadSetting(DPAUDIO_SETTING_ENDPOINT, 1);
+@@ -292,7 +324,7 @@
+         GuardLog("dpaudio: %s skipped: no memory for the record; nothing read or written", Resume ? "resume" : "start");
+         return;
+     }
+-    IoOpen(Device, &io);
++    IoOpen(Device, &azCtx, &io, TRUE);
+     if (dynamic) {
+         ConnectorOperationAcquire(Device);
+         snapshot=ConnectorSnapshotAcquire(Device);
+@@ -387,6 +419,8 @@
+     }
+     IoClose(audio, &io);
+     KeReleaseSpinLock(&audio->Lock, irql);
++    if (azCtx.RefClkFallback)
++        GuardLog("dpaudio: PS5 Pro Viola refclk counter read 0, using nominal 600.0 MHz (6000)");
+     LogStart(start, Resume ? "resume" : "start", tmds,
+              tmds ? HdmiStartReason(start, hdmiSink, hdmiClock) :
+              Bc250DpAudioReasonText(start->Gate != BC250_DPAUDIO_REASON_OK ? start->Gate : start->Reason));
+@@ -466,12 +500,13 @@
+ {
+     BC250_DPAUDIO* audio = &Device->DpAudio;
+     BC250_DPAUDIO_STOP stop;
++    DPAUDIO_AZ_CTX azCtx;
+     BC250_AZ_IO io;
+     BOOLEAN ran, streamWritten, endpointWritten;
+     ULONG stream, endpoint, state;
+     KIRQL irql;
+ 
+-    IoOpen(Device, &io);
++    IoOpen(Device, &azCtx, &io, FALSE);
+     KeAcquireSpinLock(&audio->Lock, &irql);
+     audio->Stops++;
+     stream = audio->Stream;
+@@ -490,12 +525,13 @@
+ {
+     BC250_DPAUDIO* audio = &Device->DpAudio;
+     BC250_DPAUDIO_STOP stop;
++    DPAUDIO_AZ_CTX azCtx;
+     BC250_AZ_IO io;
+     BOOLEAN ran = FALSE, retry, again, streamWritten = FALSE, endpointWritten = FALSE;
+     ULONG stream, endpoint;
+     KIRQL irql;
+ 
+-    IoOpen(Device, &io);
++    IoOpen(Device, &azCtx, &io, FALSE);
+     KeAcquireSpinLock(&audio->Lock, &irql);
+     stream = audio->Stream;
+     endpoint = audio->Endpoint;
+@@ -529,6 +565,7 @@
+ {
+     BC250_DPAUDIO* audio = &Device->DpAudio;
+     BC250_DPAUDIO_PORTID refresh;
++    DPAUDIO_AZ_CTX azCtx;
+     BC250_AZ_IO io;
+     ULONG containerSwitch = GuardReadSetting(DPAUDIO_SETTING_CONTAINER, 1);
+     ULONG endpoint, calls;
+@@ -537,7 +574,7 @@
+     KIRQL irql;
+ 
+     RtlZeroMemory(&refresh, sizeof(refresh));
+-    IoOpen(Device, &io);
++    IoOpen(Device, &azCtx, &io, FALSE);
+     KeAcquireSpinLock(&audio->Lock, &irql);
+     audio->ContainerCalls++;
+     calls = audio->ContainerCalls;
+@@ -591,6 +628,7 @@
+     const BOOLEAN abi3 = abi == BC250_DPAUDIO_ABI && Size == sizeof(BC250_ESCAPE_DPAUDIO);
+     const BOOLEAN abi2 = abi == BC250_DPAUDIO_ABI_2 && Size == BC250_DPAUDIO_ABI2_SIZE;
+     const BOOLEAN abi1 = abi == BC250_DPAUDIO_ABI_1 && Size == BC250_DPAUDIO_ABI1_SIZE;
++    DPAUDIO_AZ_CTX azCtx;
+     BC250_AZ_IO io;
+     long status = STATUS_SUCCESS;
+     KIRQL irql;
+@@ -623,7 +661,7 @@
+             if (obs == NULL) status = STATUS_INSUFFICIENT_RESOURCES;
+         }
+     }
+-    IoOpen(Device, &io);
++    IoOpen(Device, &azCtx, &io, TRUE);
+     KeAcquireSpinLock(&audio->Lock, &irql);
+     if (obs != NULL) Bc250DpAudioObserve(&io, obs);
+     IoClose(audio, &io);

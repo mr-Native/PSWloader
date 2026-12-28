@@ -1,0 +1,14 @@
+{
+  "name": "PSWloader",
+  "filename": "PSWloader.elf",
+  "url": "https://github.com/itsPLK/ps5-payloads-mirror/releases/download/payloads-mirror/PSWloader_v1.4.3.2.elf",
+  "source": "https://github.com/mr-Native/PSWloader/releases",
+  "source_direct": "https://github.com/mr-Native/PSWloader/releases/download/v1.4.3.2/PSWloader.elf",
+  "description": "Boots a custom UEFI to run Windows 11 natively on PS5 (v1.4.3.2, r6.2.78, 2026-12-28)",
+  "last_update": "2026-12-28",
+  "version": "v1.4.3.2",
+  "sha256": "3b18c9b33d3f8c52ba98669314423c1be944eecd43032ebf934c644e608f7705",
+  "size": 9051920,
+  "type": "elf",
+  "category": "system"
+}

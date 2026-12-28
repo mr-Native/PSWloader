@@ -1,0 +1,44 @@
+--- a/src/driver/kmd/dcn_cursor.c	2026-12-09 22:15:25.727685181 +0100
++++ b/src/driver/kmd/dcn_cursor.c	2026-12-09 22:15:34.119675686 +0100
+@@ -476,8 +476,10 @@
+     setting = GuardHardwarePointerSetting() & BC250_CURSOR_SETTING_MASK;
+     if (!(setting & BC250_CURSOR_SETTING_ON)) status = STATUS_NOT_SUPPORTED;
+     // Before WddmStart, which sets Device->FullWddm from the same selection.
+-    else if (!WddmFullTableSelected() || !Device->DcnWriteEnabled || !Device->RuntimeFramebuffer ||
+-             (!ps5 && !Device->DisplayReservationEnd) ||
++    // 0.7.216.1257 (#99): on PS5 split-pipe mirror, ConnectorBufferPrepare intentionally fails (Post sits near top of VRAM)
++    // leaving RuntimeFramebuffer NULL, and DcnCursorPrepare carves below Post.Gate only on VramEnabled for PS5.
++    else if (!WddmFullTableSelected() || !Device->DcnWriteEnabled || !Device->VramEnabled ||
++             (!ps5 && (!Device->RuntimeFramebuffer || !Device->DisplayReservationEnd)) ||
+              Device->VramLength <= BC250_VRAM_TOP_RESERVED) status = STATUS_DEVICE_NOT_READY;
+     if (!NT_SUCCESS(status)) goto done;
+     limit = Device->VramLength - BC250_VRAM_TOP_RESERVED;
+--- a/src/driver/kmd/wddm.c	2026-12-09 22:15:25.727685181 +0100
++++ b/src/driver/kmd/wddm.c	2026-12-09 22:15:34.147675654 +0100
+@@ -12414,6 +12414,13 @@
+             const NTSTATUS ret = DcnFlipToFirmwareSurface(Device);
+             if (!NT_SUCCESS(ret))
+                 GuardLog("wddm: PS5 DestroyAllocation firmware restore status 0x%08X", (ULONG)ret);
++            // 0.7.216.1257 (#99): invalidate cached PrimaryAddress/Pitch and arm PrimaryNeedsRestore so the
++            // next compositor flip (e.g. exiting Exclusive Fullscreen -> Windowed) mirrors onto HUBP0/3 even if
++            // DWM reuses a prior primary allocation address.
++            Wddm->PrimaryNeedsRestore = TRUE;
++            InterlockedExchange64(&Wddm->PrimaryAddress.QuadPart, 0);
++            Wddm->PrimaryPitch = 0;
++            InterlockedExchange64(&Wddm->ScanoutObject, 0);
+         }
+ #endif
+         status = WddmSection(Device, WddmDestroyTakeLocked, &d);
+@@ -12707,7 +12714,12 @@
+         }
+ #endif
+         WddmFlipPublish(wddm, args, pitch, bytes, planeFormat);
++#if defined(BC250_PS5)
++        if (!device->Ps5SplitMirror || ps5MirroredOk || args->hAllocation == NULL)
++            wddm->PrimaryNeedsRestore = FALSE;
++#else
+         wddm->PrimaryNeedsRestore = FALSE;
++#endif
+         wddm->DesiredOwed = immediate ? FALSE : TRUE;
+         if (changed) {
+             InterlockedIncrement(&wddm->Flips);

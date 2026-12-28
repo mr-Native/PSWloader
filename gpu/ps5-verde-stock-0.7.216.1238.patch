@@ -1,0 +1,192 @@
+diff -ru a/src/driver/kmd/bc250kmd.h b/src/driver/kmd/bc250kmd.h
+--- a/src/driver/kmd/bc250kmd.h	2026-11-30 23:03:12.372626045 +0100
++++ b/src/driver/kmd/bc250kmd.h	2026-12-01 17:09:13.642618043 +0100
+@@ -711,7 +711,9 @@
+ void GuardMarkStopUnconfirmed(void);        // a remove after an unconfirmed GPU stop: refuse starts until reboot
+ BOOLEAN GuardStopUnconfirmedThisBoot(void);  // TRUE when an earlier image of this boot left that mark
+ void GuardReleaseStart(void);       // orderly stop of a started device: give the count back in a confirmed boot (BD-090)
+-void GuardLog(_In_z_ const char* Format, ...);                  // DbgPrintEx and the log ring; IRQL <= DISPATCH_LEVEL
++void GuardLog(_In_z_ const char* Format, ...);
++void GuardTrailFlush(void);                                      // 0.7.216.1238: display trail -> Ps5Modes\DisplayTrail (PASSIVE)
++extern UCHAR g_Ps5HdmiBridge;                                    // 0.7.216.1238: Ps5HdmiBridge (2 FLAVA3, 3 VERDE, 0 unknown)                  // DbgPrintEx and the log ring; IRQL <= DISPATCH_LEVEL
+ ULONG GuardReadSetting(_In_z_ PCWSTR Name, ULONG Default);     // REG_DWORD under Parameters, PASSIVE_LEVEL
+ ULONG GuardConsumeSetting(_In_z_ PCWSTR Name, ULONG Default);  // the same, and a value of 1 is written back as 0
+ // EnableHardwarePointer (REG_DWORD under Parameters, read only in DriverEntry, both flavours, absent = 1): the
+diff -ru a/src/driver/kmd/guard.c b/src/driver/kmd/guard.c
+--- a/src/driver/kmd/guard.c	2026-11-17 04:48:04.678190839 +0100
++++ b/src/driver/kmd/guard.c	2026-12-01 17:09:13.642618043 +0100
+@@ -163,6 +163,63 @@
+     ZwClose(key);
+ }
+ 
++// 0.7.216.1238 (support): the display lines of the log ring (hotplug, mode change, mode list, bridge) also go into a small
++// trail that GuardTrailFlush writes to Ps5Modes\DisplayTrail (REG_MULTI_SZ) - the ring is gone after the power cycle a
++// black screen ends with, the trail is in the next selfcheck. Lines under the ring's lock, the write at PASSIVE_LEVEL.
++#define TRAIL_LINES 48u
++#define TRAIL_TEXT 128u
++static char g_Trail[TRAIL_LINES][TRAIL_TEXT];
++static ULONG g_TrailNext;
++static volatile LONG g_TrailDirty;
++static BOOLEAN TrailWanted(const char* L)
++{
++    return strncmp(L, "ps5 hotplug", 11) == 0 || strncmp(L, "ps5 hpmode", 10) == 0 || strncmp(L, "ps5 genmode", 11) == 0 ||
++           strncmp(L, "ps5 realmode", 12) == 0 || strncmp(L, "dpaudio: bridge", 15) == 0;
++}
++static void TrailAdd(const char* Line, ULONG Ms)   // caller holds g_LogLock
++{
++    RtlStringCbPrintfA(g_Trail[g_TrailNext % TRAIL_LINES], TRAIL_TEXT, "%lu.%03lu %s", Ms / 1000ul, Ms % 1000ul, Line);
++    g_TrailNext++;
++    InterlockedExchange(&g_TrailDirty, 1);
++}
++void GuardTrailFlush(void)
++{
++    static char snap[TRAIL_LINES][TRAIL_TEXT];
++    static FAST_MUTEX lock; static volatile LONG lockInit;
++    HANDLE parameters, key;
++    UNICODE_STRING name;
++    OBJECT_ATTRIBUTES attributes;
++    KIRQL irql;
++    ULONG n, first, i, chars = 1, at = 0;
++    WCHAR* multi;
++    if (KeGetCurrentIrql() != PASSIVE_LEVEL || !g_LogReady || !DriverStateReady()) return;
++    if (InterlockedCompareExchange(&lockInit, 1, 0) == 0) ExInitializeFastMutex(&lock);
++    if (InterlockedExchange(&g_TrailDirty, 0) == 0) return;
++    ExAcquireFastMutex(&lock);
++    KeAcquireSpinLock(&g_LogLock, &irql);
++    n = g_TrailNext < TRAIL_LINES ? g_TrailNext : TRAIL_LINES;
++    first = g_TrailNext - n;
++    for (i = 0; i < n; i++) RtlCopyMemory(snap[i], g_Trail[(first + i) % TRAIL_LINES], TRAIL_TEXT);
++    KeReleaseSpinLock(&g_LogLock, irql);
++    for (i = 0; i < n; i++) { snap[i][TRAIL_TEXT - 1] = 0; chars += (ULONG)strlen(snap[i]) + 1; }
++    multi = ExAllocatePool2(POOL_FLAG_PAGED, chars * sizeof(WCHAR), 'lTrP');
++    if (multi != NULL) {
++        for (i = 0; i < n; i++) { const char* c = snap[i]; while (*c) multi[at++] = (WCHAR)(UCHAR)*c++; multi[at++] = 0; }
++        multi[at++] = 0;
++        if (NT_SUCCESS(OpenParameters(&parameters))) {
++            RtlInitUnicodeString(&name, L"Ps5Modes");
++            InitializeObjectAttributes(&attributes, &name, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, parameters, NULL);
++            if (NT_SUCCESS(ZwCreateKey(&key, KEY_WRITE, &attributes, 0, NULL, REG_OPTION_NON_VOLATILE, NULL))) {
++                RtlInitUnicodeString(&name, L"DisplayTrail");
++                (void)ZwSetValueKey(key, &name, 0, REG_MULTI_SZ, multi, at * sizeof(WCHAR));
++                ZwClose(key);
++            }
++            ZwClose(parameters);
++        }
++        ExFreePoolWithTag(multi, 'lTrP');
++    }
++    ExReleaseFastMutex(&lock);
++}
+ NTSTATUS GuardInit(_In_ PDRIVER_OBJECT DriverObject)
+ {
+     NTSTATUS status;
+@@ -808,6 +865,7 @@
+ 
+     KeAcquireSpinLock(&g_LogLock, &irql);
+     now = KeQueryInterruptTime();       // inside the lock, so that the times rise with the sequence numbers
++    if (TrailWanted(line)) TrailAdd(line, (ULONG)((now - g_LogStart) / 10000ull));   // 0.7.216.1238
+     // BD-097: a summary's own lines go beside the ring, for the thread that claimed the diversion and for no
+     // other. Their sequence numbers are the summary space's, so a reader can tell them from a ring line. A DPC
+     // of that same thread's processor is not that thread's work: its line stays in the ring (see the claim above).
+diff -ru a/src/driver/kmd/modeset.c b/src/driver/kmd/modeset.c
+--- a/src/driver/kmd/modeset.c	2026-11-30 09:55:39.823044797 +0100
++++ b/src/driver/kmd/modeset.c	2026-12-01 17:09:37.970771219 +0100
+@@ -17,6 +17,7 @@
+ #include "../shim/bc250_dp_train.h"
+ #include "dcn_2_0_1_sh_mask.h"
+ #include <ntstrsafe.h>
++UCHAR g_Ps5HdmiBridge;   // 0.7.216.1238: Ps5HdmiBridge as read at the modeset start (2 FLAVA3, 3 VERDE, 0 unknown)
+ #if defined(BC250_PS5) && defined(BC250_PS5_STAGE) && BC250_PS5_STAGE >= 5
+ #include "../shim/bc250_dml201.h"
+ #include "../shim/bc250_dcn201_pipe.h"
+@@ -719,6 +720,7 @@
+         RtlInitUnicodeString(&bname, L"Ps5HdmiBridge");
+         NTSTATUS bst = ExGetFirmwareEnvironmentVariable(&bname, (LPGUID)&g_Ps5EdidGuid, &bridge, &blen, &battr);
+         g_Bc250DpAudioN = (NT_SUCCESS(bst) && blen == 1 && bridge == 2) ? 0x80000ul : 0x8000ul;
++        g_Ps5HdmiBridge = (NT_SUCCESS(bst) && blen == 1) ? bridge : 0;   // 0.7.216.1238: VERDE drives the stock timings only
+         GuardLog("dpaudio: bridge %u (Ps5HdmiBridge 0x%08lX), DP audio N 0x%lX", (UINT)bridge, (ULONG)bst, g_Bc250DpAudioN);
+     }
+     // The HDMI audio path (dpaudio.c) builds its ELD from ModesetEdidForAudio. It was tested with the fixed 2ch set
+diff -ru a/src/driver/kmd/ps5_hpmode.c b/src/driver/kmd/ps5_hpmode.c
+--- a/src/driver/kmd/ps5_hpmode.c	2026-12-01 15:45:56.076717085 +0100
++++ b/src/driver/kmd/ps5_hpmode.c	2026-12-01 17:09:47.950833973 +0100
+@@ -136,6 +136,16 @@
+ // TV instead of DIG0 (black picture after the first mode change, e.g. Windows' recommended mode after the OOBE).
+ // The instance is read once from the hardware the firmware left running: the DP stream that is on, else the DIG_BE
+ // whose FE source select is set. Consoles on PHY 0 (every console so far) keep instance 0 = the previous behaviour.
++// 0.7.216.1238 (PS5 Slim): behind VERDE PS5 Linux drives only the stock timings (isHdmiModeStock - VIC 16, 63, 97,
++// 2560x1440 at 241.5/241.7 MHz; getHdmiExtendedModes() is 0 there). Windows could pick any timing of the monitor (4K30,
++// 1440p120, ultrawide): the Slim flickered, and on the way back the picture stayed black. Same rule as firmware r6.2.8
++// (ps5_hdmi_mode_stock) and ps5pwr 1.30, which refuses the program anyway.
++static BOOLEAN HpVerde(void) { return g_Ps5HdmiBridge == 3; }
++static BOOLEAN HpStock(const struct ps5_timing* T)
++{
++    UCHAR vic = ps5_cea_vic_of(T);
++    return (T->h == 2560 && T->v == 1440 && (T->clock_khz == 241500u || T->clock_khz == 241700u)) || vic == 16 || vic == 63 || vic == 97;
++}
+ static volatile LONG g_HpDig = -1;
+ static uint32_t HpDigMap(uint32_t Off)
+ {
+@@ -352,6 +362,10 @@
+     if (KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
+     HpDigDetect(Device);                                    // 0.7.216.1237: before the first write of any mode change
+     if (!HpResolve(ModeId, &target, &g_HpTarget)) { GuardLog("ps5 hpmode: mode %lu has no replay in this build", ModeId); return STATUS_NOT_SUPPORTED; }
++    if (HpVerde() && !HpStock(&target.T)) {                 // 0.7.216.1238: VERDE drives the stock timings only (PS5 Linux)
++        GuardLog("ps5 hpmode: %s refused: no stock timing, VERDE drives only those", target.Name);
++        return STATUS_NOT_SUPPORTED;
++    }
+     R = target.R;
+     {
+         const struct ps5_timing* t = &target.T;
+@@ -442,6 +456,11 @@
+         for (id = 0; id < PS5_MODE_COUNT && !dup; id++) dup = Ps5HpReplay(id) != NULL && SameTiming(&ps5_display_modes[id].t, &c[k].t);
+         for (id = 0; id < used && !dup; id++) dup = SameTiming(&g_Gen[id].T, &c[k].t);
+         if (dup) continue;
++        if (HpVerde() && !HpStock(&c[k].t)) {                    // 0.7.216.1238
++            refused++; GuardLog("ps5 genmode: %ux%u@%u %lu kHz not offered: no stock timing, VERDE drives only those (PS5 Linux)",
++                                c[k].t.h, c[k].t.v, c[k].refresh_hz, c[k].t.clock_khz);
++            continue;
++        }
+         rc = ps5_dcn201_generic_build(&c[k].t, work, Bc250Dml201WorkspaceSize(), &g_Gen[used].G);
+         if (rc) { refused++; GuardLog("ps5 genmode: %ux%u@%u %lu kHz refused by the pipe (%d)", c[k].t.h, c[k].t.v, c[k].refresh_hz, c[k].t.clock_khz, rc); continue; }
+         g_Gen[used].G.replay.rows = g_Gen[used].G.rows;
+@@ -492,6 +511,7 @@
+         const struct ps5_timing* t = &ps5_display_modes[id].t;
+         ULONG pitch;
+         if (id == cur || R == NULL || ps5_display_offered(&info, (enum ps5_mode_id)id) != 1) continue;
++        if (HpVerde() && !HpStock(t)) { if (changed) GuardLog("ps5 realmode: mode %lu %ux%u not offered: VERDE drives the stock timings only", id, t->h, t->v); continue; }
+         pitch = R->pitch_pixels * 4u;
+         if (R->width != t->h || R->height != t->v || pitch != DcnPrimaryPitch(R->width) ||
+             PS5_DCN201_REPLAY_SURFACE + (ULONGLONG)pitch * R->height > 0x46E000000ull) continue;
+@@ -533,6 +553,7 @@
+         if (c <= 40 || (c % 200) == 0) GuardLog("ps5 realmode: call %ld -> %lu mode(s), preferred %lux%lu (id %lu)", c, n,
+                                                Out[best].Width, Out[best].Height, Out[best].Id);
+     }
++    if (changed) GuardTrailFlush();                              // 0.7.216.1238 (no-op above PASSIVE_LEVEL)
+     return n;
+ }
+ #else
+diff -ru a/src/driver/kmd/wddm.c b/src/driver/kmd/wddm.c
+--- a/src/driver/kmd/wddm.c	2026-12-01 10:21:36.745685052 +0100
++++ b/src/driver/kmd/wddm.c	2026-12-01 17:09:37.974771244 +0100
+@@ -6172,7 +6172,7 @@
+                 if (Ps5ViolaReportPending()) Ps5ViolaReport(device);   /* 0.7.216.1233: ps5pwr may have come after the start */
+                 retry.QuadPart = -50000000ll;
+                 w = KeWaitForMultipleObjects(2, objects, WaitAny, Executive, KernelMode, FALSE, &retry, NULL);
+-                if (w == STATUS_WAIT_1) Ps5HpOnRequest(device);
++                if (w == STATUS_WAIT_1) { Ps5HpOnRequest(device); GuardTrailFlush(); }
+                 else if (w != STATUS_TIMEOUT) break;
+                 continue;
+             }
+@@ -6182,10 +6182,11 @@
+         {
+             PVOID objects[3] = { &g_Ps5Hp.Stop, ev, &g_Ps5Hp.ModeRequest };
+             NTSTATUS w = KeWaitForMultipleObjects(3, objects, WaitAny, Executive, KernelMode, FALSE, NULL, NULL);
+-            if (w == STATUS_WAIT_2) { Ps5HpOnRequest(device); continue; }
++            if (w == STATUS_WAIT_2) { Ps5HpOnRequest(device); GuardTrailFlush(); continue; }
+             if (w != STATUS_WAIT_1) break;          /* stop (or a failed wait): leave */
+         }
+         Ps5HpOnPick(device, &lastSeq);
++        GuardTrailFlush();                          /* 0.7.216.1238: the display trail outlives a black-screen power cycle */
+     }
+     if (ev) ObDereferenceObject(ev);
+     PsTerminateSystemThread(STATUS_SUCCESS);
