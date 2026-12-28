@@ -1,0 +1,135 @@
+--- a/driver/kmd/psp.c	2026-11-28 18:55:13.524521777 +0100
++++ b/driver/kmd/psp.c	2026-12-08 01:43:51.038533158 +0100
+@@ -120,9 +120,10 @@
+     return (devId == 0x13DA || devId == 0x13DC);
+ }
+ 
+-static NTSTATUS ReadOneFileNamed(_In_z_ const char* Name, _Outptr_ PUCHAR* Data, _Out_ ULONG* Size)
++static NTSTATUS ReadOneFileNamedEx(_In_z_ const char* Name, BOOLEAN AllowSystemDrivers, _Outptr_ PUCHAR* Data, _Out_ ULONG* Size, _Out_opt_ BOOLEAN* FromSystemDrivers)
+ {
+     WCHAR path[64];
++    WCHAR sysPath[128];
+     UNICODE_STRING unicode;
+     OBJECT_ATTRIBUTES attributes;
+     IO_STATUS_BLOCK io;
+@@ -135,6 +136,7 @@
+ 
+     *Data = NULL;
+     *Size = 0;
++    if (FromSystemDrivers != NULL) *FromSystemDrivers = FALSE;
+     if (KeGetCurrentIrql() != PASSIVE_LEVEL || g_FirmwareDirectory == NULL)
+         return STATUS_INVALID_DEVICE_STATE;
+     for (i = 0; Name[i] != 0; i++) {
+@@ -150,6 +152,20 @@
+     // FileAttributeTagInformation requires FILE_READ_ATTRIBUTES (WDK contract).
+     status = ZwCreateFile(&file, FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE, &attributes, &io, NULL, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ,
+                           FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT, NULL, 0);
++    if (!NT_SUCCESS(status) && AllowSystemDrivers) {
++        static const WCHAR prefix[] = L"\\SystemRoot\\System32\\drivers\\";
++        ULONG pLen = (ULONG)(RTL_NUMBER_OF(prefix) - 1);
++        if (pLen + i + 1 < RTL_NUMBER_OF(sysPath)) {
++            RtlCopyMemory(sysPath, prefix, pLen * sizeof(WCHAR));
++            RtlCopyMemory(sysPath + pLen, path, (i + 1) * sizeof(WCHAR));
++            RtlInitUnicodeString(&unicode, sysPath);
++            InitializeObjectAttributes(&attributes, &unicode, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE,
++                                       NULL, NULL);
++            status = ZwCreateFile(&file, FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE, &attributes, &io, NULL, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ,
++                                  FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT, NULL, 0);
++            if (NT_SUCCESS(status) && FromSystemDrivers != NULL) *FromSystemDrivers = TRUE;
++        }
++    }
+     if (!NT_SUCCESS(status)) return status;
+     status = ZwQueryInformationFile(file, &io, &tag, sizeof(tag), FileAttributeTagInformation);
+     if (NT_SUCCESS(status) && (tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) status = STATUS_REPARSE_POINT_ENCOUNTERED;
+@@ -186,24 +202,32 @@
+     Device->Ps5ViolaFw = FALSE;
+     if (IsViolaGpu(Device)) {
+         BOOLEAN allViola = TRUE;
++        ULONG fromSysDrv = 0;
++        ULONG failedIdx = 0;
++        NTSTATUS failStatus = STATUS_SUCCESS;
+         for (i = 0; i < BC250_FILE_COUNT; i++) {
+-            status = ReadOneFileNamed(g_ViolaFileNames[i], &Files->Data[i], &Files->Size[i]);
++            BOOLEAN usedSys = FALSE;
++            status = ReadOneFileNamedEx(g_ViolaFileNames[i], TRUE, &Files->Data[i], &Files->Size[i], &usedSys);
+             if (!NT_SUCCESS(status)) {
+                 allViola = FALSE;
++                failedIdx = i;
++                failStatus = status;
+                 break;
+             }
++            if (usedSys) fromSysDrv++;
+         }
+         if (allViola) {
+             Device->Ps5ViolaFw = TRUE;
+-            GuardLog("psp: PS5 Pro native Viola firmware loaded (8/8 viola_*.bin)");
++            GuardLog("psp: PS5 Pro native Viola firmware loaded (8/8 viola_*.bin, %lu from System32\\drivers)", fromSysDrv);
+             return STATUS_SUCCESS;
+         }
+         FreeFiles(Files);
+-        GuardLog("psp: PS5 Pro viola_*.bin incomplete/absent, falling back to cyan_skillfish2_*.bin");
++        GuardLog("psp: PS5 Pro viola_*.bin incomplete/absent (%s: 0x%08X), falling back to cyan_skillfish2_*.bin",
++                 g_ViolaFileNames[failedIdx], (ULONG)failStatus);
+     }
+     for (i = 0; i < BC250_FILE_COUNT; i++)
+     {
+-        status = ReadOneFileNamed(bc250_fw_file_name((enum bc250_fw_file)i), &Files->Data[i], &Files->Size[i]);
++        status = ReadOneFileNamedEx(bc250_fw_file_name((enum bc250_fw_file)i), FALSE, &Files->Data[i], &Files->Size[i], NULL);
+         if (!NT_SUCCESS(status))
+         {
+             GuardLog("psp: firmware file %s: 0x%08X", bc250_fw_file_name((enum bc250_fw_file)i), status);
+--- a/driver/kmd/ps5_post.c	2026-11-17 23:58:57.410715051 +0100
++++ b/driver/kmd/ps5_post.c	2026-12-08 01:43:51.050533269 +0100
+@@ -99,6 +99,34 @@
+     return 0;
+ }
+ 
++/* 0.7.216.1252: Base/Slim PS5 VBIOS carries PCIR 1002:13E9; PS5 Pro (Viola, 53760-byte ROM) may carry its
++ * own PCI device ID (13DA/13DC) or another PS5 13xx ID. Try 13E9 first, then the adapter's PCI Device ID
++ * and known PS5/Pro GPU IDs while still enforcing full 55AA/ATOM/checksum/vendor 0x1002 validation. */
++static BC250_ATOM_STATUS Ps5OpenVbios(_In_ const BC250_DEVICE* Device, _Out_ BC250_ATOM_IMAGE* Image)
++{
++    BC250_ATOM_STATUS s = Bc250AtomImageOpen(g_Ps5Vbios, g_Ps5VbiosLength, 0x1002, PS5_VBIOS_DEVICE, Image);
++    if (s == BC250_ATOM_IDENTITY_MISMATCH) {
++        UCHAR pci[2] = { 0 };
++        ULONG got = 0;
++        USHORT devId = 0;
++        if (Device && Device->Dxgk.DxgkCbReadDeviceSpace &&
++            NT_SUCCESS(Device->Dxgk.DxgkCbReadDeviceSpace(Device->Dxgk.DeviceHandle,
++                DXGK_WHICHSPACE_CONFIG, pci, 2, 2, &got)) && got == 2) {
++            devId = (USHORT)pci[0] | ((USHORT)pci[1] << 8);
++            if (devId != 0 && devId != PS5_VBIOS_DEVICE)
++                s = Bc250AtomImageOpen(g_Ps5Vbios, g_Ps5VbiosLength, 0x1002, devId, Image);
++        }
++        if (s == BC250_ATOM_IDENTITY_MISMATCH) {
++            static const USHORT kAltIds[] = { 0x13DAu, 0x13DCu, 0x13DBu, 0x13FCu, 0x13FEu, 0x13E8u };
++            for (ULONG i = 0; i < RTL_NUMBER_OF(kAltIds); i++) {
++                s = Bc250AtomImageOpen(g_Ps5Vbios, g_Ps5VbiosLength, 0x1002, kAltIds[i], Image);
++                if (s != BC250_ATOM_IDENTITY_MISMATCH) break;
++            }
++        }
++    }
++    return s;
++}
++
+ NTSTATUS Ps5PostAsic(_Inout_ BC250_DEVICE* Device)
+ {
+     BC250_ATOM_IMAGE image;
+@@ -118,7 +146,7 @@
+     if (Device->Mmio == NULL) { GuardLog("ps5post: skipped, no BAR5"); return BC250_PS5_STAGE >= 5 ? STATUS_DEVICE_NOT_READY : STATUS_SUCCESS; }
+     if (g_Ps5Vbios == NULL) { GuardLog("ps5post: skipped, no VBIOS image"); return BC250_PS5_STAGE >= 5 ? STATUS_INVALID_IMAGE_FORMAT : STATUS_SUCCESS; }
+     RtlZeroMemory(&result, sizeof(result));
+-    s = Bc250AtomImageOpen(g_Ps5Vbios, g_Ps5VbiosLength, 0x1002, PS5_VBIOS_DEVICE, &image);
++    s = Ps5OpenVbios(Device, &image);
+     if (s != BC250_ATOM_OK) {
+         /* v10.15: name the reason; the image check covers only the declared ROM length (byte 2 x 512), bytes behind it are ignored */
+         static const char* const names[] = { "ok", "argument", "bounds (ROM length/PCIR/ATOM header)", "signature (no 55AA/ATOM)",
+@@ -184,7 +212,7 @@
+     if (KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
+     if (Device->Mmio == NULL || g_Ps5Vbios == NULL) return STATUS_DEVICE_NOT_READY;
+     RtlZeroMemory(&result, sizeof(result));
+-    if (Bc250AtomImageOpen(g_Ps5Vbios, g_Ps5VbiosLength, 0x1002, PS5_VBIOS_DEVICE, &image) != BC250_ATOM_OK) return STATUS_INVALID_IMAGE_FORMAT;
++    if (Ps5OpenVbios(Device, &image) != BC250_ATOM_OK) return STATUS_INVALID_IMAGE_FORMAT;
+     plan = ExAllocatePool2(POOL_FLAG_PAGED, sizeof(*plan), PS5_POST_TAG);
+     workspace = ExAllocatePool2(POOL_FLAG_NON_PAGED, Bc250AtomContextSize(), PS5_POST_TAG);
+     if (plan == NULL || workspace == NULL) { status = STATUS_INSUFFICIENT_RESOURCES; goto done; }

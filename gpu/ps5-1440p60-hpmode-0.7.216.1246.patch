@@ -1,0 +1,11 @@
+--- a/src/driver/kmd/ps5_hpmode.c
++++ b/src/driver/kmd/ps5_hpmode.c
+@@ -68,6 +68,7 @@
+ static const struct ps5_dcn201_mode_replay* Ps5HpReplay(ULONG Id)
+ {
+     switch (Id) {
+     case PS5_MODE_1080P60: return &ps5_dcn201_replay_1080p60_fw;
++    case PS5_MODE_1440P60: return &ps5_dcn201_replay_ugreen1440p60;
+     case PS5_MODE_3440P60: return &ps5_dcn201_replay_3440p60;
+     case PS5_MODE_3440P100: return &ps5_dcn201_replay_3440p100;
+     case PS5_MODE_UGREEN1440P60: return &ps5_dcn201_replay_ugreen1440p60;

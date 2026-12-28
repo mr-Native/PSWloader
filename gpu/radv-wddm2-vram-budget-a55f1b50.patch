@@ -1,0 +1,213 @@
+diff --git a/src/amd/vulkan/radv_physical_device.c b/src/amd/vulkan/radv_physical_device.c
+index 0e44a426..a916af03 100644
+--- a/src/amd/vulkan/radv_physical_device.c
++++ b/src/amd/vulkan/radv_physical_device.c
+@@ -465,6 +465,21 @@ radv_get_vram_size(struct radv_physical_device *pdev)
+    return total_size - MIN2(total_size, (uint64_t)pdev->info.vram_vis_size_kb * 1024);
+ }
+ 
++#ifdef _WIN32
++/* On Windows WDDM2, APUs with a large dedicated VRAM carveout (>= 2 GiB, e.g. PS5 Oberon)
++ * have distinct OS-enforced LOCAL (VRAM) and NON_LOCAL (GTT) VidMm segment budgets.
++ * Applying the Linux small-carveout APU heuristic (2/3 combined heap size, combined budget,
++ * INTEGRATED_GPU deviceType) hides LOCAL VRAM exhaustion from Vulkan/DXVK/VKD3D and disables
++ * DXVK budget eviction and VKD3D sysmem fallback, leading to DXGI_ERROR_DEVICE_REMOVED. */
++static inline bool
++radv_wddm2_has_separate_vram(struct radv_physical_device *pdev)
++{
++   return !pdev->info.has_dedicated_vram &&
++          !pdev->drirc.performance.enable_unified_heap_on_apu &&
++          radv_get_visible_vram_size(pdev) >= (2ull << 30);
++}
++#endif
++
+ static void
+ radv_physical_device_init_mem_types(struct radv_physical_device *pdev)
+ {
+@@ -483,6 +498,10 @@ radv_physical_device_init_mem_types(struct radv_physical_device *pdev)
+          /* Some applications seem better when the driver exposes only one heap of VRAM on APUs. */
+          visible_vram_size = total_size;
+          gtt_size = 0;
++#ifdef _WIN32
++      } else if (radv_wddm2_has_separate_vram(pdev)) {
++         /* Keep real WDDM2 LOCAL (VRAM) and NON_LOCAL (GTT) heap sizes. */
++#endif
+       } else {
+          /* On APUs, the carveout is usually too small for games that request a minimum VRAM size
+           * greater than it. To workaround this, we compute the total available memory size (GTT +
+@@ -551,7 +570,14 @@ radv_physical_device_init_mem_types(struct radv_physical_device *pdev)
+ 
+    if (gart_index >= 0) {
+       pdev->memory_domains[type_count] = RADEON_DOMAIN_GTT;
++#ifdef _WIN32
++      /* On WDDM2 unified-memory SoCs (PS5 Oberon), RADEON_FLAG_GTT_WC clears
++       * AMDGPU_PTE_SNOOPED in bc250kmd, causing GPU texture/buffer uploads from
++       * staging/spill buffers to read stale CPU cache lines. */
++      pdev->memory_flags[type_count] = RADEON_FLAG_CPU_ACCESS;
++#else
+       pdev->memory_flags[type_count] = RADEON_FLAG_GTT_WC | RADEON_FLAG_CPU_ACCESS;
++#endif
+       pdev->memory_properties.memoryTypes[type_count++] = (VkMemoryType){
+          .propertyFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+          .heapIndex = gart_index,
+@@ -1831,7 +1857,11 @@ radv_get_physical_device_properties(struct radv_physical_device *pdev)
+    size_t max_descriptor_set_size = radv_max_descriptor_set_size();
+ 
+    VkPhysicalDeviceType device_type;
+-   if (pdev->info.has_dedicated_vram) {
++   if (pdev->info.has_dedicated_vram
++#ifdef _WIN32
++       || radv_wddm2_has_separate_vram(pdev)
++#endif
++   ) {
+       device_type = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+    } else {
+       device_type = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+@@ -2657,7 +2687,8 @@ radv_init_dri_options(struct radv_physical_device *pdev)
+    const struct radv_drirc_defaults defaults = {
+       /* Explicit drirc wins; environment options follow the lab/release policy. */
+ #ifdef _WIN32
+-      .enable_unified_heap_on_apu = !pdev->info.has_dedicated_vram,
++      .enable_unified_heap_on_apu =
++         !pdev->info.has_dedicated_vram && ((uint64_t)pdev->info.vram_vis_size_kb * 1024 < (2ull << 30)),
+ #else
+       .enable_unified_heap_on_apu = false,
+ #endif
+@@ -3465,30 +3496,50 @@ radv_get_memory_budget_properties(VkPhysicalDevice physicalDevice,
+          uint64_t vram_vis_internal_usage = heap_info.allocated_vram_vis + heap_info.allocated_vram;
+          uint64_t gtt_internal_usage = heap_info.allocated_gtt;
+ 
+-         /* Compute the total heap size, internal and system usage. */
+-         uint64_t total_heap_size = vram_vis_heap_size + gtt_heap_size;
+-         uint64_t total_internal_usage = vram_vis_internal_usage + gtt_internal_usage;
+-         uint64_t total_system_usage = heap_info.vram_vis_usage + heap_info.gtt_usage;
++#ifdef _WIN32
++         if (radv_wddm2_has_separate_vram(pdev)) {
++            uint64_t local_budget = 0, local_usage = 0;
++            uint64_t nonlocal_budget = 0, nonlocal_usage = 0;
++            bool has_local = radv_wddm2_query_local(pdev->ws, &local_budget, &local_usage);
++            bool has_nonlocal = radv_wddm2_query_non_local(pdev->ws, &nonlocal_budget, &nonlocal_usage);
++
++            memoryBudget->heapBudget[vram_vis_heap_idx] =
++               has_local ? MIN2(vram_vis_heap_size, local_budget) : vram_vis_heap_size;
++            memoryBudget->heapUsage[vram_vis_heap_idx] =
++               MAX2(vram_vis_internal_usage, has_local ? local_usage : heap_info.vram_vis_usage);
++            /* Report gtt_heap_size (OS SharedSystemMemorySize) so DXVK/VKD3D can cleanly
++             * spill overflow resources into GTT when the 6 GiB LOCAL VRAM heap fills up. */
++            memoryBudget->heapBudget[gtt_heap_idx] = gtt_heap_size;
++            memoryBudget->heapUsage[gtt_heap_idx] =
++               MAX2(gtt_internal_usage, has_nonlocal ? nonlocal_usage : heap_info.gtt_usage);
++         } else
++#endif
++         {
++            /* Compute the total heap size, internal and system usage. */
++            uint64_t total_heap_size = vram_vis_heap_size + gtt_heap_size;
++            uint64_t total_internal_usage = vram_vis_internal_usage + gtt_internal_usage;
++            uint64_t total_system_usage = heap_info.vram_vis_usage + heap_info.gtt_usage;
+ 
+-         uint64_t total_usage = MAX2(total_internal_usage, total_system_usage);
++            uint64_t total_usage = MAX2(total_internal_usage, total_system_usage);
+ 
+-         /* Compute the total free space that can be allocated for this process across all heaps. */
+-         uint64_t total_free_space = total_heap_size - MIN2(total_heap_size, total_usage);
+-
+-         /* Compute the remaining visible VRAM size for this process. */
+-         uint64_t vram_vis_free_space = vram_vis_heap_size - MIN2(vram_vis_heap_size, vram_vis_internal_usage);
++            /* Compute the total free space that can be allocated for this process across all heaps. */
++            uint64_t total_free_space = total_heap_size - MIN2(total_heap_size, total_usage);
+ 
+-         /* Distribute the total free space (2/3rd as VRAM and 1/3rd as GTT) to match the heap
+-          * sizes, and align down to the page size to be conservative.
+-          */
+-         vram_vis_free_space =
+-            ROUND_DOWN_TO(MIN2((total_free_space * 2) / 3, vram_vis_free_space), pdev->info.gart_page_size);
+-         uint64_t gtt_free_space = total_free_space - vram_vis_free_space;
++            /* Compute the remaining visible VRAM size for this process. */
++            uint64_t vram_vis_free_space = vram_vis_heap_size - MIN2(vram_vis_heap_size, vram_vis_internal_usage);
+ 
+-         memoryBudget->heapBudget[vram_vis_heap_idx] = vram_vis_free_space + vram_vis_internal_usage;
+-         memoryBudget->heapUsage[vram_vis_heap_idx] = vram_vis_internal_usage;
+-         memoryBudget->heapBudget[gtt_heap_idx] = gtt_free_space + gtt_internal_usage;
+-         memoryBudget->heapUsage[gtt_heap_idx] = gtt_internal_usage;
++            /* Distribute the total free space (2/3rd as VRAM and 1/3rd as GTT) to match the heap
++             * sizes, and align down to the page size to be conservative.
++             */
++            vram_vis_free_space =
++               ROUND_DOWN_TO(MIN2((total_free_space * 2) / 3, vram_vis_free_space), pdev->info.gart_page_size);
++            uint64_t gtt_free_space = total_free_space - vram_vis_free_space;
++
++            memoryBudget->heapBudget[vram_vis_heap_idx] = vram_vis_free_space + vram_vis_internal_usage;
++            memoryBudget->heapUsage[vram_vis_heap_idx] = vram_vis_internal_usage;
++            memoryBudget->heapBudget[gtt_heap_idx] = gtt_free_space + gtt_internal_usage;
++            memoryBudget->heapUsage[gtt_heap_idx] = gtt_internal_usage;
++         }
+       }
+    } else {
+       if (pdev->info.all_vram_visible && pdev->drirc.debug.hide_rebar_on_dgpu) {
+diff --git a/src/amd/vulkan/winsys/wddm2/radv_wddm2_winsys.c b/src/amd/vulkan/winsys/wddm2/radv_wddm2_winsys.c
+index 98791181..0a14e914 100644
+--- a/src/amd/vulkan/winsys/wddm2/radv_wddm2_winsys.c
++++ b/src/amd/vulkan/winsys/wddm2/radv_wddm2_winsys.c
+@@ -684,6 +684,38 @@ radv_wddm2_query_allocated(struct radeon_winsys *base, uint64_t *vram,
+    simple_mtx_unlock(&winsys_creation_mutex);
+ }
+ 
++bool
++radv_wddm2_query_local(struct radeon_winsys *base, uint64_t *budget, uint64_t *usage)
++{
++   struct radv_wddm2_winsys *ws = radv_wddm2_winsys(base);
++   D3DKMT_QUERYVIDEOMEMORYINFO mem_info = {
++      .hAdapter = ws->adapter_h,
++      .MemorySegmentGroup = D3DKMT_MEMORY_SEGMENT_GROUP_LOCAL,
++   };
++   *budget = *usage = 0;
++   if (!NT_SUCCESS(WDDM2_DISPATCH(QueryVideoMemoryInfo(&mem_info))))
++      return false;
++   *budget = mem_info.Budget;
++   *usage = mem_info.CurrentUsage;
++   return true;
++}
++
++bool
++radv_wddm2_query_non_local(struct radeon_winsys *base, uint64_t *budget, uint64_t *usage)
++{
++   struct radv_wddm2_winsys *ws = radv_wddm2_winsys(base);
++   D3DKMT_QUERYVIDEOMEMORYINFO mem_info = {
++      .hAdapter = ws->adapter_h,
++      .MemorySegmentGroup = D3DKMT_MEMORY_SEGMENT_GROUP_NON_LOCAL,
++   };
++   *budget = *usage = 0;
++   if (!NT_SUCCESS(WDDM2_DISPATCH(QueryVideoMemoryInfo(&mem_info))))
++      return false;
++   *budget = mem_info.Budget;
++   *usage = mem_info.CurrentUsage;
++   return true;
++}
++
+ static void
+ radv_wddm2_winsys_destroy(struct radeon_winsys *_ws)
+ {
+diff --git a/src/amd/vulkan/winsys/wddm2/radv_wddm2_winsys_public.h b/src/amd/vulkan/winsys/wddm2/radv_wddm2_winsys_public.h
+index 96795908..ea8f747b 100644
+--- a/src/amd/vulkan/winsys/wddm2/radv_wddm2_winsys_public.h
++++ b/src/amd/vulkan/winsys/wddm2/radv_wddm2_winsys_public.h
+@@ -41,4 +41,7 @@ VkResult radv_wddm2_winsys_create(const struct vk_dx_adapter_info *adapter_info,
+ void radv_wddm2_query_allocated(struct radeon_winsys *ws, uint64_t *vram,
+                                 uint64_t *vram_vis, uint64_t *gtt);
+ 
++bool radv_wddm2_query_local(struct radeon_winsys *ws, uint64_t *budget, uint64_t *usage);
++bool radv_wddm2_query_non_local(struct radeon_winsys *ws, uint64_t *budget, uint64_t *usage);
++
+ #endif /* RADV_WDDM2_WINSYS_PUBLIC_H */
+diff --git a/src/util/u_driconf_file.c b/src/util/u_driconf_file.c
+index 74bbaa60..3f44f287 100644
+--- a/src/util/u_driconf_file.c
++++ b/src/util/u_driconf_file.c
+@@ -12,6 +12,7 @@
+ #include <string.h>
+ 
+ #ifdef _WIN32
++#undef DATADIR
+ #include <windows.h>
+ #include <aclapi.h>
+ #include <sddl.h>

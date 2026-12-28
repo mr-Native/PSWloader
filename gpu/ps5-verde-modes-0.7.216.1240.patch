@@ -1,0 +1,168 @@
+diff -ru a/src/driver/kmd/ps5hp/ps5-display-mode.c b/src/driver/kmd/ps5hp/ps5-display-mode.c
+--- a/src/driver/kmd/ps5hp/ps5-display-mode.c	2026-11-30 23:03:24.756703176 +0100
++++ b/src/driver/kmd/ps5hp/ps5-display-mode.c	2026-12-02 02:39:04.598308661 +0100
+@@ -38,8 +38,11 @@
+ /* ---- EDID ---------------------------------------------------------------------------- */
+ /* The sink's sync polarity is not compared: the firmware drives the entry's own, PS5-Linux-proven timing and polarity,
+  * and HDMI sinks lock to either polarity (e.g. a 2560x1440 monitor that lists the CVT-RB timings as -H/+V). */
++/* r6.2.10: the clock may differ by one EDID step - a DTD stores it in 10 kHz units, some table entries were measured at
++ * 1 kHz (e.g. a monitor's 2560x1440@120 at 497.76 MHz against the table's 497.75 MHz). */
+ static int same_timing(const struct ps5_timing *a, const struct ps5_timing *b) {
+-    return a->clock_khz == b->clock_khz && a->h == b->h && a->hs == b->hs && a->he == b->he &&
++    uint32_t d = a->clock_khz > b->clock_khz ? a->clock_khz - b->clock_khz : b->clock_khz - a->clock_khz;
++    return d <= 10u && a->h == b->h && a->hs == b->hs && a->he == b->he &&
+            a->ht == b->ht && a->v == b->v && a->vs == b->vs && a->ve == b->ve && a->vt == b->vt;
+ }
+ 
+@@ -385,6 +388,15 @@
+     return vic == 16 || vic == 63 || vic == 97 || stock_1440(t);
+ }
+ 
++int ps5_hdmi_mode_stock(const struct ps5_timing *t) { return t && stock_recipe(t); }
++
++uint32_t ps5_display_stock_mask(void) {
++    uint32_t m = 1u << PS5_MODE_1080P60;
++    for (unsigned id = 0; id < PS5_MODE_COUNT; id++)
++        if (stock_recipe(&ps5_display_modes[id].t)) m |= 1u << id;
++    return m;
++}
++
+ void ps5_drive_timing(const struct ps5_timing *t, struct ps5_timing *d) {
+     *d = *t;
+     if (!stock_recipe(t)) { d->hpos = 1; d->vpos = 0; }
+@@ -428,7 +440,7 @@
+     return khz <= limit && (khz <= 340000u || (e->hf_vsdb && e->scdc));
+ }
+ 
+-unsigned ps5_edid_candidates(const struct ps5_edid_info *e, struct ps5_mode_candidate *out, unsigned max) {
++unsigned ps5_edid_candidates_for(const struct ps5_edid_info *e, struct ps5_mode_candidate *out, unsigned max, unsigned bridge) {
+     struct ps5_timing src[PS5_EDID_INFO_MAX_DTD + 3];
+     unsigned ns = 0, n = 0, best = 0;
+     if (!e || !e->valid || !out) return 0;
+@@ -443,7 +455,7 @@
+         const struct ps5_timing *t = &src[i];
+         if ((t->h & 1u) || t->clock_khz == 0 || t->clock_khz >= 600000u || t->ht > 0x8000u || t->vt > 0x8000u) continue;
+         if ((unsigned long long)((t->h + 63u) / 64u * 64u) * 4ull * t->v > 0x2000000ull) continue;
+-        if (!sink_allows(e, t->clock_khz) || ps5_flava3_modex_for_timing(t, &fx)) continue;
++        if (!sink_allows(e, t->clock_khz) || (bridge != PS5_BRIDGE_VERDE && ps5_flava3_modex_for_timing(t, &fx))) continue;
+         ps5_drive_timing(t, &d);
+         for (unsigned k = 0; k < n && !dup; k++) dup = same_timing(&out[k].t, &d) && out[k].t.hpos == d.hpos && out[k].t.vpos == d.vpos;
+         if (dup) continue;
+@@ -468,3 +480,6 @@
+     return n;
+ }
+ 
++unsigned ps5_edid_candidates(const struct ps5_edid_info *e, struct ps5_mode_candidate *out, unsigned max) {
++    return ps5_edid_candidates_for(e, out, max, 0);
++}
+diff -ru a/src/driver/kmd/ps5hp/ps5-display-mode.h b/src/driver/kmd/ps5hp/ps5-display-mode.h
+--- a/src/driver/kmd/ps5hp/ps5-display-mode.h	2026-11-30 23:03:24.756703176 +0100
++++ b/src/driver/kmd/ps5hp/ps5-display-mode.h	2026-12-02 02:39:04.598308661 +0100
+@@ -143,6 +143,11 @@
+  * the manual timing for every other non-CEA timing up to 297 MHz, and above that the 1440-line geometry path
+  * (0x7227 = 5 + stage-14 geometry, as 2560x1440@120 and 3440x1440@60/100). Other CEA timings are not driven. */
+ uint8_t ps5_cea_vic_of(const struct ps5_timing *t);                 /* 0 = not a CEA timing PS5 Linux knows */
++/* r6.2.8 (PS5 Slim): PS5 Linux isHdmiModeStock - the only timings it drives behind VERDE (getHdmiExtendedModes() is 0
++ * there): VIC 16 (1080p60), VIC 63 (1080p120), VIC 97 (2160p60), 2560x1440 at 241.5/241.7 MHz. 1 = stock. */
++int ps5_hdmi_mode_stock(const struct ps5_timing *t);
++uint32_t ps5_display_stock_mask(void);                               /* mode ids whose timing is stock (1080p60 always) */
++#define PS5_BRIDGE_VERDE 3u                                         /* ICC hdmi config converter / Ps5HdmiBridge */
+ /* the timing the pipe and the bridge drive for t: the manual and geometry recipes take +H/-V (isManualTiming) */
+ void ps5_drive_timing(const struct ps5_timing *t, struct ps5_timing *drive);
+ int ps5_flava3_modex_for_timing(const struct ps5_timing *t, struct ps5_flava3_mode_x *out);   /* 0 = the bridge can drive t */
+@@ -152,4 +157,7 @@
+  * caller (floating point). preferred = 1 on the panel's native resolution at its highest refresh (without one: the
+  * largest area at its highest refresh). Returns the count (<= max). */
+ unsigned ps5_edid_candidates(const struct ps5_edid_info *edid, struct ps5_mode_candidate *out, unsigned max);
++/* r6.2.10: the same for a bridge; behind VERDE (PS5_BRIDGE_VERDE) without the FLAVA3 recipe rule - VERDE passes the DP timing
++ * through, so every timing within the sink's TMDS limit up to 600 MHz is a candidate (e.g. 1080p240). */
++unsigned ps5_edid_candidates_for(const struct ps5_edid_info *edid, struct ps5_mode_candidate *out, unsigned max, unsigned bridge);
+ #endif
+diff -ru a/src/driver/kmd/ps5hp/SOURCES.sha256 b/src/driver/kmd/ps5hp/SOURCES.sha256
+--- a/src/driver/kmd/ps5hp/SOURCES.sha256	2026-11-17 23:58:20.846365351 +0100
++++ b/src/driver/kmd/ps5hp/SOURCES.sha256	2026-12-02 02:39:04.610308725 +0100
+@@ -15,5 +15,5 @@
+ 121d2e5d923db08cf028209de3ac0538c6a1eaf1bb5029254bfc7e65fe037e17  flava3-manual.h
+ 3958f1b2d3a1c21b1101a3c0bac6965c3ed1fa10745147a06b33f602a70517f1  flava3-mode.h
+ 563755928a6f5a18c553e4ef2ba40df0e771bd831be2e9c3c03d47192faa3f26  icc-power.h
+-44eae5ac53d13180a1d6d761e58086a0e037e0a10af9dda1a5a3992ec75d902b  ps5-display-mode.c
+-9abcd9c1d3cbde6f1124f0f971e718631fb0858197e03e7a508dca73e01d66c1  ps5-display-mode.h
++e87bcaf13d91189230102ecbf3072c180ff733bef30c9969f87213f91edacc80  ps5-display-mode.c
++0b4b6ec0b195b2e7c7fa7c458011a038330cc341be616b2abe004f916d539a0b  ps5-display-mode.h
+diff -ru a/src/driver/kmd/ps5hp/SOURCE.txt b/src/driver/kmd/ps5hp/SOURCE.txt
+--- a/src/driver/kmd/ps5hp/SOURCE.txt	2026-11-17 23:58:20.846365351 +0100
++++ b/src/driver/kmd/ps5hp/SOURCE.txt	2026-12-02 02:39:04.618308767 +0100
+@@ -1 +1 @@
+-copied from windows-native/firmware at repo fbf28aca9
++copied from windows-native/firmware at repo fbf28aca9; ps5-display-mode.c/.h refreshed for 0.7.216.1240 from firmware r6.2.10 (stock helpers, one-step EDID clock tolerance, ps5_edid_candidates_for)
+diff -ru a/src/driver/kmd/ps5_hpmode.c b/src/driver/kmd/ps5_hpmode.c
+--- a/src/driver/kmd/ps5_hpmode.c	2026-12-01 23:05:58.315889150 +0100
++++ b/src/driver/kmd/ps5_hpmode.c	2026-12-02 02:39:04.618308767 +0100
+@@ -140,12 +140,13 @@
+ // 2560x1440 at 241.5/241.7 MHz; getHdmiExtendedModes() is 0 there). Windows could pick any timing of the monitor (4K30,
+ // 1440p120, ultrawide): the Slim flickered, and on the way back the picture stayed black. Same rule as firmware r6.2.8
+ // (ps5_hdmi_mode_stock) and ps5pwr 1.30, which refuses the program anyway.
++// 0.7.216.1240 (PS5 Slim): VERDE passes the DP stream timing through - its stages write only the AVI VIC (verde-video.c) -
++// up to 600 MHz TMDS with scrambling as for 4K60; PS5 Linux ran 1080p240 (594.27 MHz) behind VERDE with only isHdmiModeValid
++// relaxed. So every timing the monitor's EDID offers within its TMDS limit (ps5-display-mode.c) is offered up to 600 MHz;
++// a display that drops a mode gets the previous one back and is not offered it again (0.7.216.1239 verdict). ps5pwr 1.32
++// programs these timings; the firmware's automatic choice stays on the stock timings.
+ static BOOLEAN HpVerde(void) { return g_Ps5HdmiBridge == 3; }
+-static BOOLEAN HpStock(const struct ps5_timing* T)
+-{
+-    UCHAR vic = ps5_cea_vic_of(T);
+-    return (T->h == 2560 && T->v == 1440 && (T->clock_khz == 241500u || T->clock_khz == 241700u)) || vic == 16 || vic == 63 || vic == 97;
+-}
++static BOOLEAN HpVerdeDrives(const struct ps5_timing* T) { return T->clock_khz <= 600000u; }
+ static volatile LONG g_HpDig = -1;
+ static uint32_t HpDigMap(uint32_t Off)
+ {
+@@ -300,7 +301,7 @@
+             in.V = M->t.v; in.Vs = M->t.vs; in.Ve = M->t.ve; in.Vt = M->t.vt; in.Hpos = M->t.hpos; in.Vpos = M->t.vpos;
+             st = Ps5PwrIoctl(PS5PWR_IOCTL_HP_PROGRAM_TIMING, &in, sizeof(in), &prog, sizeof(prog));
+         } else st = Ps5PwrIoctl(PS5PWR_IOCTL_HP_PROGRAM, &prog, sizeof(prog), &prog, sizeof(prog));
+-        GuardLog("ps5 hpmode: %s FLAVA3 through ps5pwr 0x%08X result %ld, %lu stages, last %lu", M->name, (ULONG)st, prog.Result,
++        GuardLog("ps5 hpmode: %s %s bridge through ps5pwr 0x%08X result %ld, %lu stages, last %lu", M->name, HpVerde() ? "VERDE" : "FLAVA3", (ULONG)st, prog.Result,
+                  prog.Count, prog.LastStage);
+         if (!NT_SUCCESS(st) || prog.Result != 0) { *Detail = NT_SUCCESS(st) ? prog.Result : (LONG)st; return HP_STEP_FLAVA3; }
+     }
+@@ -366,8 +367,8 @@
+     if (KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
+     HpDigDetect(Device);                                    // 0.7.216.1237: before the first write of any mode change
+     if (!HpResolve(ModeId, &target, &g_HpTarget)) { GuardLog("ps5 hpmode: mode %lu has no replay in this build", ModeId); return STATUS_NOT_SUPPORTED; }
+-    if (HpVerde() && !HpStock(&target.T)) {                 // 0.7.216.1238: VERDE drives the stock timings only (PS5 Linux)
+-        GuardLog("ps5 hpmode: %s refused: no stock timing, VERDE drives only those", target.Name);
++    if (HpVerde() && !HpVerdeDrives(&target.T)) {           // 0.7.216.1240: VERDE up to 600 MHz (was: stock timings only)
++        GuardLog("ps5 hpmode: %s refused: above the VERDE TMDS limit", target.Name);
+         return STATUS_NOT_SUPPORTED;
+     }
+     if (RejectedFor(Device, &target.T)) {                    // 0.7.216.1239: this display dropped the mode before
+@@ -529,7 +530,7 @@
+             (ULONGLONG)g_Gen[k].T.clock_khz * 1000ull == Device->InheritedSignal.PixelRate) { keep = g_Gen[k]; haveKeep = TRUE; }
+     RtlZeroMemory(g_Gen, sizeof(g_Gen));
+     if (haveKeep) { g_Gen[0] = keep; g_Gen[0].G.replay.rows = g_Gen[0].G.rows; used = kept = 1; }
+-    n = ps5_edid_candidates(Info, c, 24);
++    n = ps5_edid_candidates_for(Info, c, 24, HpVerde() ? PS5_BRIDGE_VERDE : 0u);   // 0.7.216.1240: VERDE without the FLAVA3 recipe rule
+     work = ExAllocatePool2(POOL_FLAG_NON_PAGED, Bc250Dml201WorkspaceSize(), PS5_GEN_TAG);
+     if (work == NULL) { GuardLog("ps5 genmode: no memory for the DML workspace"); return; }
+     if (!NT_SUCCESS(KeSaveExtendedProcessorState(XSTATE_MASK_LEGACY, &xs))) { ExFreePoolWithTag(work, PS5_GEN_TAG); return; }
+@@ -539,8 +540,8 @@
+         for (id = 0; id < PS5_MODE_COUNT && !dup; id++) dup = Ps5HpReplay(id) != NULL && SameTiming(&ps5_display_modes[id].t, &c[k].t);
+         for (id = 0; id < used && !dup; id++) dup = SameTiming(&g_Gen[id].T, &c[k].t);
+         if (dup) continue;
+-        if (HpVerde() && !HpStock(&c[k].t)) {                    // 0.7.216.1238
+-            refused++; GuardLog("ps5 genmode: %ux%u@%u %lu kHz not offered: no stock timing, VERDE drives only those (PS5 Linux)",
++        if (HpVerde() && !HpVerdeDrives(&c[k].t)) {              // 0.7.216.1240
++            refused++; GuardLog("ps5 genmode: %ux%u@%u %lu kHz not offered: above the VERDE TMDS limit",
+                                 c[k].t.h, c[k].t.v, c[k].refresh_hz, c[k].t.clock_khz);
+             continue;
+         }
+@@ -594,7 +595,7 @@
+         const struct ps5_timing* t = &ps5_display_modes[id].t;
+         ULONG pitch;
+         if (id == cur || R == NULL || ps5_display_offered(&info, (enum ps5_mode_id)id) != 1) continue;
+-        if (HpVerde() && !HpStock(t)) { if (changed) GuardLog("ps5 realmode: mode %lu %ux%u not offered: VERDE drives the stock timings only", id, t->h, t->v); continue; }
++        if (HpVerde() && !HpVerdeDrives(t)) { if (changed) GuardLog("ps5 realmode: mode %lu %ux%u not offered: above the VERDE TMDS limit", id, t->h, t->v); continue; }   // 0.7.216.1240
+         if (RejectedFor(Device, t)) { if (changed) GuardLog("ps5 realmode: mode %lu %ux%u not offered: this display rejected it", id, t->h, t->v); continue; }   // 0.7.216.1239
+         pitch = R->pitch_pixels * 4u;
+         if (R->width != t->h || R->height != t->v || pitch != DcnPrimaryPitch(R->width) ||
