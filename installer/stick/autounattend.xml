@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- autounattend.xml v2.2 (PSWloader v1.1; v2.2: oobeSystem HideOnlineAccountScreens - no Microsoft account page, Windows asks
+     for a local account name right away (BypassNRO alone only helped without a network, and the network driver is installed
+     before the setup screens); v2.1: specialize pass runs %WINDIR%\Setup\Scripts\psw-specialize.cmd - certificate,
+     network driver ps5gbe and BypassNRO before the Windows setup screens, so the network page finds a network and a Microsoft
+     account is optional) - prepares Windows Setup on the PS5 in the background, then the normal
+     Windows 11 Setup screens follow (language, disk, edition, ...), as on any PC. No window opens. It only:
+     1-4. sets the official Windows Setup switches LabConfig\Bypass* (TPM, Secure Boot, CPU, RAM), because the PS5 has no
+          TPM 2.0 for Windows and the PSWloader drivers need test mode (Secure Boot off);
+     5.   runs PSW\psw-drivers.cmd from this stick: trusts the public PSWloader certificate and loads the PS5 storage
+          drivers in Windows Setup, so the internal M.2 is listed.
+     specialize: psw-specialize.cmd (copied by sources\$OEM$) trusts the PSWloader certificate, installs the network driver and
+     sets OOBE\BypassNRO.
+     oobeSystem: HideOnlineAccountScreens - the Microsoft account sign-in is skipped and the local account page (account name,
+     password) comes instead.
+     It contains no disk, image, product key, account or password settings. -->
+<unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
+  <settings pass="windowsPE">
+    <component name="Microsoft-Windows-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+      <RunSynchronous>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>1</Order>
+          <Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassTPMCheck /t REG_DWORD /d 1 /f</Path>
+          <Description>PSWloader: the console has no TPM 2.0 that Windows Setup can see</Description>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>2</Order>
+          <Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassSecureBootCheck /t REG_DWORD /d 1 /f</Path>
+          <Description>PSWloader: Secure Boot stays off (PSWloader-signed drivers need test mode)</Description>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>3</Order>
+          <Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassCPUCheck /t REG_DWORD /d 1 /f</Path>
+          <Description>PSWloader: the PS5 CPU is not on the Windows 11 list</Description>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>4</Order>
+          <Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassRAMCheck /t REG_DWORD /d 1 /f</Path>
+          <Description>PSWloader: part of the 16 GB is graphics memory</Description>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>5</Order>
+          <Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassStorageCheck /t REG_DWORD /d 1 /f</Path>
+          <Description>PSWloader: bypass Windows 11 minimum storage check during Setup</Description>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>6</Order>
+          <Path>reg add HKLM\SYSTEM\Setup\MoSetup /v AllowUpgradesWithUnsupportedTPMOrCPU /t REG_DWORD /d 1 /f</Path>
+          <Description>PSWloader: allow setup with 1-CPU WinPE MADT clamp or unsupported CPU</Description>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>7</Order>
+          <Path>reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\HwReqChk" /v HwReqChkVars /t REG_MULTI_SZ /d SQ_CpuCoreCount=8\0SQ_CpuMhz=3500\0SQ_RamMB=8192\0SQ_SecureBootCapable=TRUE\0SQ_SecureBootEnabled=TRUE\0SQ_TpmVersion=2 /f</Path>
+          <Description>PSWloader: override hwreqchk.dll inventory so 24H2/26H2 Setup passes core check during 1-CPU Pro WinPE</Description>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>8</Order>
+          <Path>cmd /c "del /q X:\psw-drv.ran 2&gt;nul &amp; if not exist X:\PSW md X:\PSW 2&gt;nul"</Path>
+          <Description>PSWloader: prepare RAM staging directory X:\PSW</Description>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>9</Order>
+          <Path>cmd /c "for /l %w in (1,1,30) do @if not exist X:\psw-drv.ran (for %i in (C D E F G H I J K L M N O P Q R S T U V W Y Z) do @if exist %i:\PSW\psw-drivers.cmd echo %i:&gt;X:\psw-drv.ran)&amp;ping -n 2 127.0.0.1&gt;nul"</Path>
+          <Description>PSWloader: wait up to 30s for the USB stick volume</Description>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>10</Order>
+          <Path>cmd /c "if exist X:\psw-drv.ran for /f %s in (X:\psw-drv.ran) do @(copy /y %s\PSW\psw-drivers.cmd X:\PSW\psw-drivers.cmd&gt;nul&amp;call X:\PSW\psw-drivers.cmd %s)"</Path>
+          <Description>PSWloader: stage psw-drivers.cmd to RAM (X:\PSW), trust certificate and load PS5 storage drivers</Description>
+        </RunSynchronousCommand>
+      </RunSynchronous>
+    </component>
+  </settings>
+  <settings pass="specialize">
+    <component name="Microsoft-Windows-Deployment" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+      <RunSynchronous>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>1</Order>
+          <Path>cmd /c "%WINDIR%\Setup\Scripts\psw-specialize.cmd"</Path>
+          <Description>PSWloader: certificate and network driver before the Windows setup screens</Description>
+        </RunSynchronousCommand>
+      </RunSynchronous>
+    </component>
+  </settings>
+  <settings pass="oobeSystem">
+    <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+      <OOBE>
+        <HideOnlineAccountScreens>true</HideOnlineAccountScreens>
+        <ProtectYourPC>3</ProtectYourPC>
+      </OOBE>
+    </component>
+  </settings>
+</unattend>

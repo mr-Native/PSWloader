@@ -1,0 +1,12 @@
+diff --git a/src/dxvk/dxvk_memory.cpp b/src/dxvk/dxvk_memory.cpp
+index da8a313c..6d8654a5 100644
+--- a/src/dxvk/dxvk_memory.cpp
++++ b/src/dxvk/dxvk_memory.cpp
+@@ -794,6 +794,7 @@ namespace dxvk {
+       heap.memoryBudget = memInfo.memoryHeaps[i].size;
+       heap.properties = memInfo.memoryHeaps[i];
+       heap.enforceBudget = !m_device->isUnifiedMemoryArchitecture()
++        && (heap.properties.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+         && m_device->properties().core.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+     }
+ 

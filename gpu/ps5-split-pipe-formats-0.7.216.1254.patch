@@ -1,0 +1,41 @@
+PS5 Split-Pipe Plane Formats + Exclusive Fullscreen Flip Fix (0.7.216.1254, GitHub #99)
+=======================================================================================
+
+Root Cause:
+  On PS5 (path A, !VidPnFlipEnabled, Ps5SplitMirror=TRUE, Modeset.InheritedFixed=TRUE):
+  1. OfferSourceMode/DisplayRealModeMatch offered and committed R8G8B8A8 (ABGR8888) and
+     R10G10B10A2 (ABGR2101010) source modes, and CommitVidPn ran Ps5HpModeChange which
+     set DPG_CONTROL bit 0 = 1 (black test pattern ON) until the first mirrored flip.
+  2. DcnFlipSourceAddressShaped refused every PlaneFormat != ARGB8888 (dcn.c:2066 and
+     dcn.c:2087) and Pitch != Post.Pitch on InheritedFixed, because DcnFlipWriteSequence
+     only wrote Pipe 0's format registers (CNVC_CFG0, HUBPRET0, HUBP0) and not Pipe 3's.
+  3. 0.7.216.1253 tried to refuse non-ARGB8888/non-Post.Pitch flips in WddmFlipTransaction
+     with STATUS_INVALID_PARAMETER — which works for DWM DirectFlip, but breaks true DXGI
+     exclusive fullscreen (where DWM is not composing), causing CS2 black screen / instant
+     1440p <-> 2160p bounce and Project Zomboid display desync.
+
+Fix:
+  1. regs.generated.h:
+     - Add Pipe 3 format registers 0x0F6F8 (HUBPRET3_HUBPRET_CONTROL) and 0x11740
+       (CNVC_CFG3_CNVC_SURFACE_PIXEL_FORMAT) to g_MmioDcnAllow (count 129 -> 131, sorted).
+     - Add 0x0F4E4 (HUBP3_DCSURF_SURFACE_CONFIG), 0x0F6F8, and 0x11740 to
+       g_MmioDcnWriteAllow (count 32 -> 35, sorted).
+  2. dcn.c:
+     - DcnFlipWriteSequence: mirror Format->CnvcFormat, Format->HubpretControl, and
+       Format->SurfaceConfig to Pipe 3 (0x11740, 0x0F6F8, 0x0F4E4) inside the same OTG0
+       lock when Device->Ps5SplitPipe && Format != NULL.
+     - DcnFlipSourceAddressShaped: allow all 32-bit 4bpp plane encodings (ARGB8888,
+       ABGR8888, ABGR2101010; identical dm_444_32 bandwidth) and valid linear pitches
+       on PS5 split-pipe mirror (!VidPnFlipEnabled && Ps5SplitMirror && Shape == NULL).
+  3. modeset.c:
+     - ModesetPs5ModeEnd: reset Device->DcnPlaneFormat = BC250_PLANE_FORMAT_ARGB8888
+       after Ps5HpModeChange replays both pipes back to ARGB8888.
+  4. wddm.c:
+     - Remove the 0.7.216.1253 STATUS_INVALID_PARAMETER refusal in WddmFlipTransaction
+       so exclusive fullscreen games flip natively across Pipe 0 + Pipe 3.
+     - Allow NULL-hAllocation flips with address != 0 while Ps5HpBlackPending() to
+       mirror and clear DPG_CONTROL bit 0.
+     - Retain Ps5HpAfterFlip(device) in WddmWriterEndLocked on deposited flips.
+  5. display_inherited_vidpn.h:
+     - Normalize NT_SUCCESS(status) from Ps5HpModeChange (e.g. STATUS_ALREADY_COMPLETE)
+       to STATUS_SUCCESS before returning from DxgkDdiCommitVidPn.

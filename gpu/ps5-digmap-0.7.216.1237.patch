@@ -1,0 +1,56 @@
+--- a/src/driver/kmd/ps5_hpmode.c	2026-11-30 23:05:07.153331323 +0100
++++ b/src/driver/kmd/ps5_hpmode.c	2026-12-01 15:45:56.076717085 +0100
+@@ -129,10 +129,37 @@
+ // ---- BAR5 access for this sequence only ----------------------------------------------------------------------
+ static BOOLEAN HpWritable(uint32_t Off) { return (Off & 3u) == 0 && ((Off >= 0x480u && Off < 0x600u) || (Off >= 0xE000u && Off < 0x18000u)); }
+ static BOOLEAN HpReadable(uint32_t Off) { return HpWritable(Off) || ((Off & 3u) == 0 && Off >= 0x6C800u && Off < 0x6CA00u); }
++// 0.7.216.1237 (PSWloader issue #33, PS5 Slim): the display link is not always on PHY 0. Firmware r6.2.5+ drives the
++// DIG/DP block of the sink's PHY (Ps5DigMap in windows-native/firmware/ps5-native-dp-video.h: DIGn/DPn = DIG0/DP0 +
++// n * 0x400 bytes, OTG 0 for every instance); the shared stream helpers (ps5hp/dcn201-stream.c, a byte copy of the
++// firmware file) address DIG0/DP0. Same remap here, so a mode change on such a console uses the block that drives the
++// TV instead of DIG0 (black picture after the first mode change, e.g. Windows' recommended mode after the OOBE).
++// The instance is read once from the hardware the firmware left running: the DP stream that is on, else the DIG_BE
++// whose FE source select is set. Consoles on PHY 0 (every console so far) keep instance 0 = the previous behaviour.
++static volatile LONG g_HpDig = -1;
++static uint32_t HpDigMap(uint32_t Off)
++{
++    LONG i = g_HpDig;
++    return (i > 0 && Off >= 0x154A0u && Off < 0x158A0u) ? Off + 0x400u * (uint32_t)i : Off;
++}
++static void HpDigDetect(BC250_DEVICE* d)
++{
++    ULONG s0, s1, b0, b1;
++    LONG inst;
++    if (InterlockedCompareExchange(&g_HpDig, 0, 0) >= 0 || d->Mmio == NULL) return;
++    s0 = READ_REGISTER_ULONG((PULONG)&d->Mmio[0x15730u / 4u]);   // DP0_DP_VID_STREAM_CNTL
++    s1 = READ_REGISTER_ULONG((PULONG)&d->Mmio[0x15B30u / 4u]);   // DP1_DP_VID_STREAM_CNTL
++    b0 = READ_REGISTER_ULONG((PULONG)&d->Mmio[0x155BCu / 4u]);   // DIG0_DIG_BE_CNTL
++    b1 = READ_REGISTER_ULONG((PULONG)&d->Mmio[0x159BCu / 4u]);   // DIG1_DIG_BE_CNTL
++    inst = ((s1 & 1u) && !(s0 & 1u)) ? 1 : (!(s0 & 1u) && !(s1 & 1u) && (b1 & 0x7F00u) && !(b0 & 0x7F00u)) ? 1 : 0;
++    InterlockedExchange(&g_HpDig, inst);
++    GuardLog("ps5 hpmode: sink on DIG/DP %ld (DP stream %08lX/%08lX, DIG_BE %08lX/%08lX)", inst, s0, s1, b0, b1);
++}
+ static int HpRead(void* Context, uint32_t Off, uint32_t* Value)
+ {
+     BC250_DEVICE* d = (BC250_DEVICE*)Context;
+     *Value = 0;
++    Off = HpDigMap(Off);
+     if (d->Mmio == NULL || !HpReadable(Off)) return -1;
+     *Value = READ_REGISTER_ULONG((PULONG)&d->Mmio[Off / 4u]);
+     return 0;
+@@ -140,6 +167,7 @@
+ static int HpWrite(void* Context, uint32_t Off, uint32_t Value)
+ {
+     BC250_DEVICE* d = (BC250_DEVICE*)Context;
++    Off = HpDigMap(Off);
+     if (d->Mmio == NULL || !d->DcnWriteEnabled || !HpWritable(Off)) return -1;
+     WRITE_REGISTER_ULONG((PULONG)&d->Mmio[Off / 4u], Value);
+     return 0;
+@@ -322,6 +350,7 @@
+     D3DKMDT_VIDEO_SIGNAL_INFO signal;
+     NTSTATUS status;
+     if (KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
++    HpDigDetect(Device);                                    // 0.7.216.1237: before the first write of any mode change
+     if (!HpResolve(ModeId, &target, &g_HpTarget)) { GuardLog("ps5 hpmode: mode %lu has no replay in this build", ModeId); return STATUS_NOT_SUPPORTED; }
+     R = target.R;
+     {

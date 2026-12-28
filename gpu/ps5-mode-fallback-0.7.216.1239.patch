@@ -1,0 +1,216 @@
+diff -ru a/src/driver/kmd/bc250kmd.h b/src/driver/kmd/bc250kmd.h
+--- a/src/driver/kmd/bc250kmd.h	2026-12-01 17:09:13.642618043 +0100
++++ b/src/driver/kmd/bc250kmd.h	2026-12-01 22:54:52.190522170 +0100
+@@ -808,7 +808,9 @@
+ // that the monitor's EDID offers. Count 1 (only the running mode) when the feature is off or nothing else fits.
+ #define PS5_REAL_MODE_MAX 24   // 0.7.216.1235: + the generic modes of the EDID
+ typedef struct { ULONG Id, Width, Height, Pitch; D3DKMDT_VIDEO_SIGNAL_INFO Signal; BOOLEAN Preferred; } PS5_REAL_MODE;
+-BOOLEAN Ps5HpModeTiming(ULONG Id, ULONG* ClockKhz, USHORT* H, USHORT* V);   // 0.7.216.1235: the timing of a real-mode id
++BOOLEAN Ps5HpModeTiming(ULONG Id, ULONG* ClockKhz, USHORT* H, USHORT* V);
++ULONG Ps5HpLastFrom(void);                                       // 0.7.216.1239: the mode before the last successful mode change
++void Ps5HpReject(_In_ const BC250_DEVICE* Device, ULONG ModeId); // 0.7.216.1239: the display rejected this mode - not offered again for it   // 0.7.216.1235: the timing of a real-mode id
+ ULONG Ps5RealModes(_In_ const BC250_DEVICE* Device, _Out_writes_(PS5_REAL_MODE_MAX) PS5_REAL_MODE* Out);
+ BOOLEAN Ps5HpRealModesOn(void);                       // wddm.c: waiter thread runs with EnableHotplugModeSet bit 4
+ NTSTATUS Ps5HpRequestMode(ULONG ModeId);              // wddm.c: queue a mode change for the waiter thread (any IRQL <= DISPATCH)
+diff -ru a/src/driver/kmd/ps5_hpmode.c b/src/driver/kmd/ps5_hpmode.c
+--- a/src/driver/kmd/ps5_hpmode.c	2026-12-01 17:09:47.950833973 +0100
++++ b/src/driver/kmd/ps5_hpmode.c	2026-12-01 23:05:58.315889150 +0100
+@@ -351,6 +351,10 @@
+     s->ScanLineOrdering = D3DDDI_VSSLO_PROGRESSIVE;
+ }
+ 
++static ULONG GenEdidKey(const UCHAR* E, ULONG Len);
++static BOOLEAN RejectedFor(const BC250_DEVICE* Device, const struct ps5_timing* T);
++static volatile LONG g_HpLastFrom = -1;                      // 0.7.216.1239: the way back of the verdict (wddm.c Ps5HpCheckTaken)
++ULONG Ps5HpLastFrom(void) { return (ULONG)InterlockedCompareExchange(&g_HpLastFrom, 0, 0); }
+ NTSTATUS Ps5HpModeChange(_Inout_ BC250_DEVICE* Device, ULONG ModeId, ULONG ClockKhz, USHORT H, USHORT V)
+ {
+     HP_MODE target, current;
+@@ -366,6 +370,10 @@
+         GuardLog("ps5 hpmode: %s refused: no stock timing, VERDE drives only those", target.Name);
+         return STATUS_NOT_SUPPORTED;
+     }
++    if (RejectedFor(Device, &target.T)) {                    // 0.7.216.1239: this display dropped the mode before
++        GuardLog("ps5 hpmode: %s refused: this display rejected it before", target.Name);
++        return STATUS_NOT_SUPPORTED;
++    }
+     R = target.R;
+     {
+         const struct ps5_timing* t = &target.T;
+@@ -397,6 +405,7 @@
+     if (!NT_SUCCESS(status)) return status;
+     GuardLog("ps5 hpmode: %s -> %s", current.Name, target.Name);
+     GuardPs5Note(L"HotplugModeFrom", cur);
++    InterlockedExchange(&g_HpLastFrom, (LONG)cur);
+     step = HpProgram(Device, &target, TRUE, &detail);
+     GuardPs5Note(L"HotplugModeStep", step);
+     if (step == 0) {
+@@ -433,6 +442,80 @@
+     for (i = 0; i < Len; i++) { h ^= E[i]; h *= 16777619u; }
+     return h ^ Len;
+ }
++// 0.7.216.1239 (tester, PS5 Slim + Hisense: the TV dropped 4K60 250 ms after every bridge start, three times, then the picture
++// stayed black): modes a display rejected. ps5pwr 1.31 reports the sink's unplug answers after our last program (verdict);
++// wddm.c Ps5HpCheckTaken goes back to the previous mode and calls Ps5HpReject. Kept per display (GenEdidKey of the served EDID)
++// as timing hashes in Parameters\Ps5RejectedModes (REG_BINARY, the driver's service key - survives restarts and updates), so
++// the mode is neither offered to Windows (Ps5RealModes) nor switched to again (Ps5HpModeChange). Another display is not affected.
++#define PS5_REJ_MAX 8u
++#define PS5_REJ_PER 4u
++typedef struct { ULONG Disp; ULONG T[PS5_REJ_PER]; } PS5_REJ;
++static PS5_REJ g_Rej[PS5_REJ_MAX];
++static volatile LONG g_RejLoaded;
++static const WCHAR g_RejPath[] = L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\bc250kmd\\Parameters";
++static ULONG RejHash(const struct ps5_timing* T) { return (T->clock_khz * 2654435761u) ^ ((ULONG)T->h << 16 | T->v) ^ 0x50533552u; }
++static void RejLoad(void)                                    // once, at PASSIVE_LEVEL
++{
++    union { KEY_VALUE_PARTIAL_INFORMATION Info; UCHAR Bytes[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(g_Rej)]; } buffer;
++    UNICODE_STRING keyName, valueName;
++    OBJECT_ATTRIBUTES attributes;
++    HANDLE key;
++    ULONG length = 0;
++    if (InterlockedCompareExchange(&g_RejLoaded, 0, 0) || KeGetCurrentIrql() != PASSIVE_LEVEL) return;
++    RtlInitUnicodeString(&keyName, g_RejPath);
++    InitializeObjectAttributes(&attributes, &keyName, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
++    if (NT_SUCCESS(ZwOpenKey(&key, KEY_QUERY_VALUE, &attributes))) {
++        RtlInitUnicodeString(&valueName, L"Ps5RejectedModes");
++        if (NT_SUCCESS(ZwQueryValueKey(key, &valueName, KeyValuePartialInformation, &buffer.Info, sizeof(buffer), &length)) &&
++            buffer.Info.Type == REG_BINARY)
++            RtlCopyMemory(g_Rej, buffer.Info.Data, min(buffer.Info.DataLength, (ULONG)sizeof(g_Rej)));
++        ZwClose(key);
++    }
++    InterlockedExchange(&g_RejLoaded, 1);
++}
++static ULONG RejKey(const BC250_DEVICE* Device)
++{
++    return (Device->Modeset.DescriptorServed && Device->Modeset.EdidLength >= 128) ? GenEdidKey(Device->Modeset.Edid, Device->Modeset.EdidLength) : 0;
++}
++static BOOLEAN RejectedFor(const BC250_DEVICE* Device, const struct ps5_timing* T)
++{
++    ULONG key = RejKey(Device), h, i, k;
++    RejLoad();
++    if (key == 0) return FALSE;
++    h = RejHash(T);
++    for (i = 0; i < PS5_REJ_MAX; i++) if (g_Rej[i].Disp == key) for (k = 0; k < PS5_REJ_PER; k++) if (g_Rej[i].T[k] == h) return TRUE;
++    return FALSE;
++}
++void Ps5HpReject(_In_ const BC250_DEVICE* Device, ULONG ModeId)
++{
++    static struct ps5_dcn201_generic_mode scratch;
++    UNICODE_STRING keyName, valueName;
++    OBJECT_ATTRIBUTES attributes;
++    HANDLE key;
++    HP_MODE m;
++    ULONG dk = RejKey(Device), h, i, k, slot = PS5_REJ_MAX;
++    if (KeGetCurrentIrql() != PASSIVE_LEVEL || dk == 0 || !HpResolve(ModeId, &m, &scratch)) return;
++    RejLoad();
++    h = RejHash(&m.T);
++    for (i = 0; i < PS5_REJ_MAX && slot == PS5_REJ_MAX; i++) if (g_Rej[i].Disp == dk) slot = i;
++    if (slot == PS5_REJ_MAX) {                               // a new display: a free slot, else the oldest goes (slot 0, the rest moves up)
++        for (i = 0; i < PS5_REJ_MAX && slot == PS5_REJ_MAX; i++) if (g_Rej[i].Disp == 0) slot = i;
++        if (slot == PS5_REJ_MAX) { RtlMoveMemory(&g_Rej[0], &g_Rej[1], sizeof(PS5_REJ) * (PS5_REJ_MAX - 1)); slot = PS5_REJ_MAX - 1; }
++        RtlZeroMemory(&g_Rej[slot], sizeof(PS5_REJ)); g_Rej[slot].Disp = dk;
++    }
++    for (k = 0; k < PS5_REJ_PER; k++) if (g_Rej[slot].T[k] == h) return;     // already there
++    for (k = 0; k < PS5_REJ_PER && g_Rej[slot].T[k] != 0; k++) {}
++    if (k == PS5_REJ_PER) { RtlMoveMemory(&g_Rej[slot].T[0], &g_Rej[slot].T[1], sizeof(ULONG) * (PS5_REJ_PER - 1)); k = PS5_REJ_PER - 1; }
++    g_Rej[slot].T[k] = h;
++    GuardLog("ps5 hpmode: %s rejected by display %08lX - not offered again for it", m.Name, dk);
++    RtlInitUnicodeString(&keyName, g_RejPath);
++    InitializeObjectAttributes(&attributes, &keyName, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
++    if (NT_SUCCESS(ZwOpenKey(&key, KEY_SET_VALUE, &attributes))) {
++        RtlInitUnicodeString(&valueName, L"Ps5RejectedModes");
++        (void)ZwSetValueKey(key, &valueName, 0, REG_BINARY, g_Rej, sizeof(g_Rej));
++        ZwClose(key);
++    }
++}
+ static void GenRebuild(const BC250_DEVICE* Device, const struct ps5_edid_info* Info)
+ {
+     static struct ps5_mode_candidate c[24];
+@@ -512,6 +595,7 @@
+         ULONG pitch;
+         if (id == cur || R == NULL || ps5_display_offered(&info, (enum ps5_mode_id)id) != 1) continue;
+         if (HpVerde() && !HpStock(t)) { if (changed) GuardLog("ps5 realmode: mode %lu %ux%u not offered: VERDE drives the stock timings only", id, t->h, t->v); continue; }
++        if (RejectedFor(Device, t)) { if (changed) GuardLog("ps5 realmode: mode %lu %ux%u not offered: this display rejected it", id, t->h, t->v); continue; }   // 0.7.216.1239
+         pitch = R->pitch_pixels * 4u;
+         if (R->width != t->h || R->height != t->v || pitch != DcnPrimaryPitch(R->width) ||
+             PS5_DCN201_REPLAY_SURFACE + (ULONGLONG)pitch * R->height > 0x46E000000ull) continue;
+@@ -528,6 +612,7 @@
+             const PS5_GEN_SLOT* s = &g_Gen[k];
+             ULONG pitch = s->G.replay.pitch_pixels * 4u;
+             if (!s->Used || PS5_GEN_BASE + k == cur || pitch != DcnPrimaryPitch(s->T.h)) continue;
++            if (RejectedFor(Device, &s->T)) { if (changed) GuardLog("ps5 realmode: %ux%u %lu kHz not offered: this display rejected it", s->T.h, s->T.v, s->T.clock_khz); continue; }   // 0.7.216.1239
+             Out[n].Id = PS5_GEN_BASE + k; Out[n].Width = s->T.h; Out[n].Height = s->T.v; Out[n].Pitch = pitch;
+             HpSignal(&s->T, &Out[n].Signal);
+             n++;
+@@ -563,4 +648,6 @@
+ BOOLEAN Ps5HpBlackPending(void) { return FALSE; }
+ ULONG Ps5RealModes(const BC250_DEVICE* Device, PS5_REAL_MODE* Out) { UNREFERENCED_PARAMETER(Device); UNREFERENCED_PARAMETER(Out); return 0; }
+ BOOLEAN Ps5HpModeTiming(ULONG Id, ULONG* ClockKhz, USHORT* H, USHORT* V) { UNREFERENCED_PARAMETER(Id); UNREFERENCED_PARAMETER(ClockKhz); UNREFERENCED_PARAMETER(H); UNREFERENCED_PARAMETER(V); return FALSE; }
++ULONG Ps5HpLastFrom(void) { return ~0ul; }
++void Ps5HpReject(const BC250_DEVICE* Device, ULONG ModeId) { UNREFERENCED_PARAMETER(Device); UNREFERENCED_PARAMETER(ModeId); }
+ #endif
+diff -ru a/src/driver/kmd/wddm.c b/src/driver/kmd/wddm.c
+--- a/src/driver/kmd/wddm.c	2026-12-01 17:09:37.974771244 +0100
++++ b/src/driver/kmd/wddm.c	2026-12-01 22:55:20.462764081 +0100
+@@ -6087,6 +6087,45 @@
+     ZwClose(h);
+     return ev;
+ }
++/* 0.7.216.1239 (tester, PS5 Slim + Hisense: Windows took the TV's 4K60, the TV dropped it 250 ms after every bridge start, three
++ * times, then the picture stayed black until a restart): after a mode change, ask ps5pwr (1.31+, IOCTL_PS5PWR_HP_VERDICT) whether
++ * the display took it. prog_echoes = the sink's unplug answers since our program; 2 or more (or the echo hold) = rejected: the
++ * previous mode comes back, the mode is not offered for this display again (Ps5HpReject), and a replug makes Windows take the
++ * running mode. One answer is no rejection - many displays re-handshake once after a mode change. Older ps5pwr: no check. */
++#define PS5PWR_IOCTL_HP_VERDICT 0x80026448u
++typedef struct _PS5_HP_VERDICT { ULONG Size, Version, ProgSeq, ProgEchoes, Held, ModeId; } PS5_HP_VERDICT;
++C_ASSERT(sizeof(PS5_HP_VERDICT) == 24);
++static BOOLEAN Ps5HpVerdict(PS5_HP_VERDICT* V)
++{
++    RtlZeroMemory(V, sizeof(*V));
++    return NT_SUCCESS(Ps5PwrCall(PS5PWR_IOCTL_HP_VERDICT, NULL, 0, V, sizeof(*V))) && V->Size >= sizeof(*V);
++}
++static void Ps5HpCheckTaken(BC250_DEVICE* Device, ULONG NewId)
++{
++    PS5_HP_VERDICT a, b;
++    LARGE_INTEGER wait;
++    ULONG from = Ps5HpLastFrom(), clk;
++    USHORT h, v;
++    NTSTATUS st, off, on;
++    if (from == ~0ul || from == NewId || !Ps5HpVerdict(&a)) return;
++    wait.QuadPart = -80000000ll;                    /* 8 s: three answers with the replays in between take about 6 s */
++    if (KeWaitForSingleObject(&g_Ps5Hp.Stop, Executive, KernelMode, FALSE, &wait) != STATUS_TIMEOUT) return;
++    if (!Ps5HpVerdict(&b) || b.ProgSeq != a.ProgSeq) return;   /* another program came in between: not ours to judge */
++    GuardPs5Note(L"VerdictEchoes", b.ProgEchoes);
++    if (b.ProgEchoes < 2 && !b.Held) return;
++    GuardLog("ps5 hpmode: the display dropped mode %lu %lu time(s) after the change%s - back to mode %lu", NewId, b.ProgEchoes,
++             b.Held ? " (ps5pwr holds)" : "", from);
++    Ps5HpReject(Device, NewId);
++    if (!Ps5HpModeTiming(from, &clk, &h, &v)) { GuardLog("ps5 hpmode: mode %lu has no timing - no way back", from); return; }
++    st = Ps5HpModeChange(Device, from, clk, h, v);
++    GuardPs5Note(L"RejectBackStatus", (ULONG)st);
++    if (NT_SUCCESS(st)) Ps5HpAfterFlip(Device);
++    off = ConnectorPs5Indicate(Device, FALSE);
++    wait.QuadPart = -5000000ll;
++    if (KeWaitForSingleObject(&g_Ps5Hp.Stop, Executive, KernelMode, FALSE, &wait) != STATUS_TIMEOUT) return;
++    on = ConnectorPs5Indicate(Device, TRUE);
++    GuardLog("ps5 hpmode: back to mode %lu 0x%08X, replug %08lX/%08lX", from, (ULONG)st, (ULONG)off, (ULONG)on);
++}
+ static void Ps5HpOnPick(BC250_DEVICE* Device, ULONG* LastSeq)
+ {
+     static PS5_HP_PICK pick;                        /* one consumer thread: static instead of 560 bytes of stack */
+@@ -6125,6 +6164,7 @@
+             on = ConnectorPs5Indicate(Device, TRUE);
+             GuardPs5Note(L"HotplugIndicateStatus", (ULONG)(NT_SUCCESS(off) ? on : off));
+             GuardLog("ps5 hotplug: mode change 0x%08X (edid ok %lu), replug %08lX/%08lX", (ULONG)status, pick.EdidOk, (ULONG)off, (ULONG)on);
++            if (status == STATUS_SUCCESS) Ps5HpCheckTaken(Device, pick.ModeId);   /* 0.7.216.1239 */
+         }
+     }
+ }
+@@ -6146,6 +6186,7 @@
+          * and undoes the change. Its primary is already at the new size; the black pattern goes at once, not at the next flip. */
+         Ps5HpAfterFlip(Device);
+         GuardLog("ps5 realmode: mode change 0x%08X, picture on", (ULONG)status);
++        if (status == STATUS_SUCCESS) Ps5HpCheckTaken(Device, (ULONG)id);   /* 0.7.216.1239 */
+         return;
+     }
+     /* failed: the old mode runs again (K6) - the replug makes Windows take the running tuple back */

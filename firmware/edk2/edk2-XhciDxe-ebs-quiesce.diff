@@ -1,0 +1,75 @@
+diff --git a/MdeModulePkg/Bus/Pci/XhciDxe/Xhci.c b/MdeModulePkg/Bus/Pci/XhciDxe/Xhci.c
+index c337f15..4e84ca6 100644
+--- a/MdeModulePkg/Bus/Pci/XhciDxe/Xhci.c
++++ b/MdeModulePkg/Bus/Pci/XhciDxe/Xhci.c
+@@ -1932,6 +1932,70 @@ XhcExitBootService (
+   //
+   gBS->SetTimer (Xhc->PollTimer, TimerCancel, 0);
+   XhcHaltHC (Xhc, XHC_GENERIC_TIMEOUT);
++  //
++  // PSWloader (#147 + USB3 warm-handoff): capture connected SS ports, reset xHCI (HCRST) + CNR=0,
++  // issue USB 3.0 Warm Port Reset (PORTSC.WPR) on those SS ports (keeping PP=1) so active UEFI
++  // USB3 links retrain cleanly in Windows USBXHCI.SYS instead of dropping to USB 2.0 (~38 MB/s) or 0x7B.
++  //
++  {
++    UINT32  SsMask   = 0;
++    UINT8   MaxPorts = (UINT8)(Xhc->HcSParams1.Data.MaxPorts);
++    UINT8   PIdx;
++
++    if (MaxPorts > 32) {
++      MaxPorts = 32;
++    }
++
++    for (PIdx = 0; PIdx < MaxPorts; PIdx++) {
++      UINT32  Ps = XhcReadOpReg (Xhc, XHC_PORTSC_OFFSET + (PIdx * 0x10U));
++      if (((Ps & XHC_PORTSC_CCS) != 0) && (((Ps & XHC_PORTSC_PS) >> 10) >= 4U)) {
++        SsMask |= (1U << PIdx);
++      }
++    }
++
++    XhcResetHC (Xhc, XHC_RESET_TIMEOUT);
++    XhcWaitOpRegBit (Xhc, XHC_USBSTS_OFFSET, XHC_USBSTS_CNR, FALSE, XHC_RESET_TIMEOUT);
++    if (SsMask != 0) {
++      for (PIdx = 0; PIdx < MaxPorts; PIdx++) {
++        if ((SsMask & (1U << PIdx)) != 0) {
++          UINT32  Off = XHC_PORTSC_OFFSET + (PIdx * 0x10U);
++          UINT32  Ps  = XhcReadOpReg (Xhc, Off);
++          if ((Ps & XHC_PORTSC_PP) != 0) {
++            XhcWriteOpReg (Xhc, Off, (Ps & 0x4E00FFE9U) | BIT31);
++          }
++        }
++      }
++
++      gBS->Stall (120000);
++      for (PIdx = 0; PIdx < MaxPorts; PIdx++) {
++        if ((SsMask & (1U << PIdx)) != 0) {
++          UINT32  Off = XHC_PORTSC_OFFSET + (PIdx * 0x10U);
++          UINT32  Ps  = XhcReadOpReg (Xhc, Off);
++          XhcWriteOpReg (Xhc, Off, (Ps & 0x4E00FFE9U) | XHC_PORTSC_CSC | XHC_PORTSC_PEC | XHC_PORTSC_WRC | XHC_PORTSC_PRC | XHC_PORTSC_PLC);
++        }
++      }
++    }
++  }
++  //
++  // PSWloader (#147): quiesce interrupt enables and pending W1C status bits without
++  // cutting port power so a Low-Speed HID dongle sharing xhci 0 with a USB boot SSD
++  // cannot raise stale hand-off events across ExitBootServices.
++  //
++  XhcClearOpRegBit (Xhc, XHC_USBCMD_OFFSET, XHC_USBCMD_INTE | XHC_USBCMD_HSEE);
++  XhcWriteOpReg (Xhc, XHC_USBSTS_OFFSET, XHC_USBSTS_HSE | XHC_USBSTS_EINT | XHC_USBSTS_PCD);
++  if (Xhc->RTSOff != 0) {
++    UINT16  MaxIntrs;
++    UINT16  Index;
++
++    MaxIntrs = (UINT16)(Xhc->HcSParams1.Data.MaxIntrs);
++    for (Index = 0; Index < MaxIntrs; Index++) {
++      UINT32  Iman;
++
++      Iman = XhcReadRuntimeReg (Xhc, XHC_IMAN_OFFSET + (Index * 32));
++      Iman = (Iman & ~XHC_IMAN_IE) | XHC_IMAN_IP;
++      XhcWriteRuntimeReg (Xhc, XHC_IMAN_OFFSET + (Index * 32), Iman);
++    }
++  }
+ 
+   if (Xhc->PollTimer != NULL) {
+     gBS->CloseEvent (Xhc->PollTimer);

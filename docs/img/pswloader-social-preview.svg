@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-labelledby="title desc">
+  <title id="title">PSWloader - Native Windows 11 on PS5</title>
+  <desc id="desc">Bare-metal UEFI boot for PlayStation 5, Slim and Pro with Secure Boot and TPM 2.0 on.</desc>
+
+  <rect x="0.5" y="0.5" width="1279" height="639" rx="0" fill="#0D1117" stroke="#21262D" stroke-width="1"/>
+  <rect x="0" y="0" width="1280" height="8" fill="#3A86E0"/>
+
+  <!-- Brand row -->
+  <g transform="translate(88, 92)">
+    <g transform="scale(2.4)">
+      <circle cx="15" cy="15" r="15" fill="#3A86E0"/>
+      <path d="M10,9 L15.5,15 L10,21 M16,9 L21.5,15 L16,21" fill="none" stroke="#151515" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+    <text x="94" y="54" font-family="Inter, 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="50" font-weight="700" letter-spacing="-0.8" fill="#F2F2F0">PSW<tspan fill="#3A86E0">loader</tspan></text>
+  </g>
+
+  <!-- Main copy -->
+  <text x="88" y="302" font-family="Inter Display, Inter, 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="82" font-weight="800" letter-spacing="-2.4" fill="#F2F2F0">Native Windows 11</text>
+  <text x="88" y="392" font-family="Inter Display, Inter, 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="82" font-weight="800" letter-spacing="-2.4" fill="#F2F2F0">on the <tspan fill="#3A86E0">PS5</tspan></text>
+  <text x="90" y="454" font-family="Inter, 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="27" fill="#9DA7B3">Bare-metal UEFI boot for PS5, Slim &amp; Pro - Secure Boot &amp; TPM 2.0 on, no VM.</text>
+
+  <!-- Bottom rule & capability pills -->
+  <line x1="88" y1="504" x2="1192" y2="504" stroke="#21262D" stroke-width="1"/>
+
+  <g transform="translate(88, 534)" font-family="Inter, 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="19" font-weight="500" fill="#C9D1D9">
+    <rect x="0" y="0" width="218" height="44" rx="8" fill="#161B22" stroke="#30363D"/>
+    <text x="109" y="29" text-anchor="middle">DX12 Ultimate</text>
+
+    <rect x="234" y="0" width="194" height="44" rx="8" fill="#161B22" stroke="#30363D"/>
+    <text x="331" y="29" text-anchor="middle">HDMI 2.1 4K120</text>
+
+    <rect x="444" y="0" width="168" height="44" rx="8" fill="#161B22" stroke="#30363D"/>
+    <text x="528" y="29" text-anchor="middle">DualSense BT</text>
+
+    <rect x="628" y="0" width="174" height="44" rx="8" fill="#161B22" stroke="#30363D"/>
+    <text x="715" y="29" text-anchor="middle">PS5 Pro 60 CU</text>
+  </g>
+
+  <text x="1192" y="564" text-anchor="end" font-family="'DejaVu Sans Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" fill="#6E7681">mr-Native/PSWloader</text>
+</svg>
