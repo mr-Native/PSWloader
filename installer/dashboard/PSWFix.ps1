@@ -842,6 +842,14 @@ function Ensure-ProxyWifiNetMsi([switch]$RestartDevs) {
       Set-ItemProperty -LiteralPath $mk -Name MessageNumberLimit -Value 1 -Type DWord; $changed = $true; $needReboot = $true
     }
     if ($RestartDevs) {
+      try {
+        $vk = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey('SYSTEM\CurrentControlSet\Services\ps5nvmsi\Parameters\Volatile', $true, [Microsoft.Win32.RegistryOptions]::Volatile)
+        if ($vk) { $vk.SetValue('MtkWifiAllowStart', 1, [Microsoft.Win32.RegistryValueKind]::DWord); $vk.Close() }
+      } catch { }
+      if (Test-Path -LiteralPath 'C:\ps5-work\ps5-wifiguard.exe') {
+        [void](Invoke-Tool 'C:\ps5-work\ps5-wifiguard.exe' @('--install') 30)
+      }
+      [void](Invoke-Tool 'pnputil.exe' @('/enable-device', $it.InstId) 60)
       $rr = Invoke-Tool 'pnputil.exe' @('/restart-device', $it.InstId) 90
       if ($rr.Code -eq 3010) { $needReboot = $true }
     }

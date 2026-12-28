@@ -186,6 +186,11 @@ STATIC UINTN mPs5ScreenWaitW, mPs5ScreenWaitH, mPs5ScreenWaitLy;
 STATIC CHAR16 mPs5ScreenWaitLastLine[128];
 STATIC CHAR16 mPs5ScreenWaitLastSub[128];
 STATIC UINTN mPs5ScreenWaitLastPerm = (UINTN)-1;
+STATIC UINTN mPs5ScreenWaitLastStatusW;
+STATIC UINTN mPs5ScreenWaitLastSubW;
+STATIC UINTN mPs5ScreenWaitLastBarFill = (UINTN)-1;
+STATIC BOOLEAN mPs5ScreenWaitBarTrackDrawn;
+STATIC BOOLEAN mPs5ScreenWaitSubDrawn;
 
 /* Pixel-exact partial restore of the ambient blush background (zero flicker, zero box seams). */
 STATIC VOID Ps5ScreenRestoreBlushRect(EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop, UINTN Rx, UINTN Ry, UINTN Rw, UINTN Rh, UINTN W, UINTN H) {
@@ -262,6 +267,11 @@ STATIC VOID Ps5BootScreenResetWait(VOID) {
   mPs5ScreenWaitLastLine[0] = 0;
   mPs5ScreenWaitLastSub[0] = 0;
   mPs5ScreenWaitLastPerm = (UINTN)-1;
+  mPs5ScreenWaitLastStatusW = 0;
+  mPs5ScreenWaitLastSubW = 0;
+  mPs5ScreenWaitLastBarFill = (UINTN)-1;
+  mPs5ScreenWaitBarTrackDrawn = FALSE;
+  mPs5ScreenWaitSubDrawn = FALSE;
 }
 
 STATIC BOOLEAN Ps5BootScreenIsWaiting(VOID) {
@@ -275,6 +285,7 @@ STATIC VOID Ps5BootScreenWait(EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop, CONST CHAR16 *S
   if (StatusLine == NULL || StatusLine[0] == 0) return;
   if (SubLine == NULL) SubLine = L"";
   UINTN Permille = (TotalSec > 0) ? ((ElapsedSec >= TotalSec) ? 1000 : (ElapsedSec * 1000) / TotalSec) : (UINTN)-2;
+  BOOLEAN FirstFrame = FALSE;
 
   if (!mPs5ScreenWaitActive) {
     UINTN W = 0, H = 0, Ly = 0;
@@ -286,6 +297,12 @@ STATIC VOID Ps5BootScreenWait(EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop, CONST CHAR16 *S
     mPs5ScreenWaitLastLine[0] = 0;
     mPs5ScreenWaitLastSub[0] = 0;
     mPs5ScreenWaitLastPerm = (UINTN)-1;
+    mPs5ScreenWaitLastStatusW = 0;
+    mPs5ScreenWaitLastSubW = 0;
+    mPs5ScreenWaitLastBarFill = (UINTN)-1;
+    mPs5ScreenWaitBarTrackDrawn = FALSE;
+    mPs5ScreenWaitSubDrawn = FALSE;
+    FirstFrame = TRUE;
   } else {
     if (Ps5ScreenStrEq(StatusLine, mPs5ScreenWaitLastLine) &&
         Ps5ScreenStrEq(SubLine, mPs5ScreenWaitLastSub) &&
@@ -296,6 +313,9 @@ STATIC VOID Ps5BootScreenWait(EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop, CONST CHAR16 *S
     if (EFI_ERROR(gBS->LocateProtocol(&mPs5HiiFontGuid, NULL, (VOID **)&Font))) Font = NULL;
   }
 
+  BOOLEAN StatusChanged = FirstFrame || !Ps5ScreenStrEq(StatusLine, mPs5ScreenWaitLastLine);
+  BOOLEAN SubChanged = FirstFrame || !Ps5ScreenStrEq(SubLine, mPs5ScreenWaitLastSub);
+
   UINTN W = mPs5ScreenWaitW;
   UINTN H = mPs5ScreenWaitH;
   UINTN Ly = mPs5ScreenWaitLy;
@@ -304,32 +324,62 @@ STATIC VOID Ps5BootScreenWait(EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop, CONST CHAR16 *S
   UINTN BandY = Ly + PS5_LOGO_H + ((H >= 1080) ? 68 : 42);
   UINTN BarY = BandY + EFI_GLYPH_HEIGHT * Scale + 18;
   UINTN SubY = BarY + 20;
-  UINTN BandEnd = SubY + EFI_GLYPH_HEIGHT * SubScale + 10;
-  if (BandEnd > H) BandEnd = H;
-  if (BandY < H) {
-    Ps5ScreenRestoreBlushRect(Gop, 0, BandY, W, BandEnd - BandY, W, H);
+
+  /* 1. Redraw only the narrow centered status label rect when text actually changed. */
+  if (StatusChanged && BandY < H) {
+    UINTN NewStatusW = (Font != NULL) ? Ps5ScreenTextWidth(StatusLine, Scale) : 0;
+    if (!FirstFrame) {
+      UINTN MaxW = (NewStatusW > mPs5ScreenWaitLastStatusW) ? NewStatusW : mPs5ScreenWaitLastStatusW;
+      UINTN Rw = MaxW + 16;
+      if (Rw > W) Rw = W;
+      UINTN Rx = (W > Rw) ? (W - Rw) / 2 : 0;
+      UINTN Rh = EFI_GLYPH_HEIGHT * Scale + 4;
+      if (BandY + Rh > H) Rh = H - BandY;
+      Ps5ScreenRestoreBlushRect(Gop, Rx, BandY, Rw, Rh, W, H);
+    }
+    if (Font != NULL) {
+      Ps5ScreenText(Gop, Font, StatusLine, (W > NewStatusW ? (W - NewStatusW) / 2 : 0), BandY, Scale, 0xE8, 0xEE, 0xF8);
+    }
+    mPs5ScreenWaitLastStatusW = NewStatusW;
   }
 
-  if (Font != NULL) {
-    UINTN WStatus = Ps5ScreenTextWidth(StatusLine, Scale);
-    Ps5ScreenText(Gop, Font, StatusLine, (W > WStatus ? (W - WStatus) / 2 : 0), BandY, Scale, 0xE8, 0xEE, 0xF8);
-  }
-
+  /* 2. Draw progress bar track once (or on backwards reset) and fill only when width changes. */
   if (TotalSec > 0 && BarY + 5 < H) {
     UINTN BarW = (W >= 1200) ? 380 : (W / 3);
     UINTN BarX = (W > BarW) ? (W - BarW) / 2 : 0;
     UINTN WFill = (BarW * Permille) / 1000;
-    Ps5ScreenRoundedRect(Gop, 0x1F, 0x28, 0x38, BarX, BarY, BarW, 5, 2);
-    if (WFill >= 5) {
-      Ps5ScreenRoundedRect(Gop, 0x3A, 0x86, 0xE0, BarX, BarY, WFill, 5, 2);
-    } else if (WFill > 0) {
-      Ps5ScreenFill(Gop, 0x3A, 0x86, 0xE0, BarX, BarY, WFill, 5);
+    BOOLEAN RedrawTrack = !mPs5ScreenWaitBarTrackDrawn || Permille < mPs5ScreenWaitLastPerm || WFill < mPs5ScreenWaitLastBarFill;
+    if (RedrawTrack) {
+      Ps5ScreenRoundedRect(Gop, 0x1F, 0x28, 0x38, BarX, BarY, BarW, 5, 2);
+      mPs5ScreenWaitBarTrackDrawn = TRUE;
+    }
+    if (RedrawTrack || WFill != mPs5ScreenWaitLastBarFill) {
+      if (WFill >= 5) {
+        Ps5ScreenRoundedRect(Gop, 0x3A, 0x86, 0xE0, BarX, BarY, WFill, 5, 2);
+      } else if (WFill > 0) {
+        Ps5ScreenFill(Gop, 0x3A, 0x86, 0xE0, BarX, BarY, WFill, 5);
+      }
+      mPs5ScreenWaitLastBarFill = WFill;
     }
   }
 
-  if (Font != NULL && SubLine[0] != 0 && SubY + EFI_GLYPH_HEIGHT * SubScale < H) {
-    UINTN WSub = Ps5ScreenTextWidth(SubLine, SubScale);
-    Ps5ScreenText(Gop, Font, SubLine, (W > WSub ? (W - WSub) / 2 : 0), SubY, SubScale, 0x8A, 0x98, 0xB0);
+  /* 3. Draw subtitle once, or restore only its narrow centered rect when it actually changes. */
+  if ((!mPs5ScreenWaitSubDrawn || SubChanged) && SubY < H) {
+    UINTN NewSubW = (Font != NULL && SubLine[0] != 0) ? Ps5ScreenTextWidth(SubLine, SubScale) : 0;
+    if (!FirstFrame && mPs5ScreenWaitSubDrawn) {
+      UINTN MaxSubW = (NewSubW > mPs5ScreenWaitLastSubW) ? NewSubW : mPs5ScreenWaitLastSubW;
+      UINTN Rw = MaxSubW + 16;
+      if (Rw > W) Rw = W;
+      UINTN Rx = (W > Rw) ? (W - Rw) / 2 : 0;
+      UINTN Rh = EFI_GLYPH_HEIGHT * SubScale + 4;
+      if (SubY + Rh > H) Rh = H - SubY;
+      Ps5ScreenRestoreBlushRect(Gop, Rx, SubY, Rw, Rh, W, H);
+    }
+    if (Font != NULL && SubLine[0] != 0 && SubY + EFI_GLYPH_HEIGHT * SubScale < H) {
+      Ps5ScreenText(Gop, Font, SubLine, (W > NewSubW ? (W - NewSubW) / 2 : 0), SubY, SubScale, 0x8A, 0x98, 0xB0);
+    }
+    mPs5ScreenWaitLastSubW = NewSubW;
+    mPs5ScreenWaitSubDrawn = TRUE;
   }
 
   Ps5ScreenStrCopy(mPs5ScreenWaitLastLine, sizeof(mPs5ScreenWaitLastLine) / sizeof(CHAR16), StatusLine);

@@ -125,7 +125,7 @@ function Set-DisplayState([string]$To, [string]$Who) {
                Reset-GpuBootLoopGuard; Set-GpuEnabled $true }
     'keep'   { Set-RegDword $KmdKey 'EnableHotplugModeSet' 0; Set-RegDword $PwrKey 'HotplugMode' 0; Pause-UsbcDpForRescue; Reset-GpuBootLoopGuard; Set-GpuEnabled $true }
     'basic'  { Set-RegDword $KmdKey 'EnableHotplugModeSet' 0; Set-RegDword $PwrKey 'HotplugMode' 0; Pause-UsbcDpForRescue; Set-GpuEnabled $false }
-    'test'   { Set-RegDword $KmdKey 'EnableHotplugModeSet' 15; Set-RegDword $PwrKey 'HotplugMode' 4; Reset-GpuBootLoopGuard; Set-GpuEnabled $true }
+    'test'   { Set-RegDword $KmdKey 'EnableHotplugModeSet' 15; Set-RegDword $PwrKey 'HotplugMode' 4; Restore-UsbcDpFromRescue; Reset-GpuBootLoopGuard; Set-GpuEnabled $true }
   }
   if (-not (Test-Path -LiteralPath $OwnKey)) { New-Item -Path $OwnKey -Force | Out-Null }
   if ($To -eq 'test' -and $Confirm) {

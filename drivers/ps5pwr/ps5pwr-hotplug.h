@@ -174,6 +174,11 @@ struct ps5_hp {
     uint64_t audio_refresh_due_ms;
     uint64_t hdcp_abort_until_ms;
     uint8_t hdcp_unmute_pending;
+    /* v1.36.40: physical HDMI unplug debounce -> KMD disconnect (EdidBytes=0) + same-sink replay reconnect */
+    uint64_t unplug_notify_due_ms;
+    uint8_t kmd_disconnected;
+    uint8_t reconnect_pick_pending;
+    uint8_t arm_probe;
     void (*sleep_ms)(void *ctx, unsigned ms);
     void *sleep_ctx;
 };
@@ -219,7 +224,8 @@ static inline int ps5_hp_converter_redetects(unsigned converter) { return conver
  * FLAVA3: lab and field. VERDE: every field report of a replay or a mode change ended without a picture, while consoles
  * that never reprogram keep the firmware's picture (v1.0/v1.1, GitHub #40) - so a missing HotplugMode keeps the firmware
  * picture there; HotplugMode 4 set explicitly tests the runtime path with the re-detection rule above. */
-static inline int ps5_hp_converter_confirmed(unsigned converter) { return converter == PS5_HP_CONVERTER_FLAVA3; }
+static inline int ps5_hp_converter_confirmed(unsigned converter)
+{ return converter == PS5_HP_CONVERTER_FLAVA3 || converter == PS5_HP_CONVERTER_VERDE; }
 void ps5_hp_edid_fix(uint8_t *edid);           /* Linux fix_edid(): byte 0 = 0, block-0 checksum */
 /* v1.13: pick the mode for an EDID (already fixed); never fails: unparsable EDID -> 1080p60, edid_ok 0. seq untouched. */
 void ps5_hp_pick_from_edid(const uint8_t *edid, unsigned bytes, uint32_t mask, struct ps5_hp_pick *out);
@@ -245,4 +251,5 @@ int ps5_hp_audio_refresh_due(const struct ps5_hp *hp, uint64_t now_ms);
 int ps5_hp_hdcp_unmute_due(const struct ps5_hp *hp);
 int ps5_hp_hdcp_unmute(struct ps5_hp *hp, const struct ps5_icc_io *io, struct ps5_hdmi_commands *packet,
                        ps5_hp_gate gate, void *ctx);
+int ps5_hp_unplug_notify_due(struct ps5_hp *hp, uint64_t now_ms);
 #endif

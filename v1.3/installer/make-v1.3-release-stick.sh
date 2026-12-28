@@ -139,7 +139,7 @@ fi
 # v1.3 shipped the build of gpu-realmodes-1233 (0.7.216.1233: Viola report, first EDID by hotplug). v1.3.1: KMD_SYS =
 # 0.7.216.1234 (1233 + the firmware's mode matcher, gpu/ps5-modematch-0.7.216.1234.patch), DriverVer stamped from
 # KMD_DRIVERVER - PSWUpdate only replaces the GPU driver when the INF DriverVer differs from the installed one.
-KMD_SYS="${KMD_SYS:-/root/ps5-v1.4-out/bc250kmd-1341/out/bc250kmd.sys}"
+KMD_SYS="${KMD_SYS:-/root/ps5-v1.4-out/bc250kmd-1352/out/bc250kmd.sys}"
 [ -f "$KMD_SYS" ] || { echo "KMD GATE FAILED: missing KMD_SYS=$KMD_SYS (refusing silent fallback to legacy template)" >&2; exit 1; }
 psw_check_kmd_not_blacklisted "$KMD_SYS"
 # Hard gate: never ship a bc250kmd.sys built without /DBC250_PS5_DPAUDIO=1 (which pins EnableDpAudio=0 in guard.obj)
@@ -463,7 +463,7 @@ from pathlib import Path
 out = Path(sys.argv[1])
 rel  = os.environ.get("RELEASE_VERSION", "v1.4")
 fw   = os.environ.get("RELEASE_FWREV", "r6.2.61")
-kmd  = os.environ.get("KMD_DRIVERVER", "40.7.216.1341")
+kmd  = os.environ.get("KMD_DRIVERVER", "40.7.216.1342")
 pwr  = os.environ.get("PS5PWR_DRIVERVER", "1.36.24.0")
 gbe  = os.environ.get("PS5GBE_VER", "1.0.15.0")
 wifi = os.environ.get("PS5WIFI_VER", "1.0.34.0")
@@ -569,6 +569,12 @@ PYSTAMP
   cp "$REPO/installer/launcher/PSWSetup.exe" "$SETUP_DST"
   sign_pe "$SETUP_DST"
   echo "  Built & signed PSWSetup/PSWSetup.exe ($(stat -c%s "$SETUP_DST") bytes) OK"
+  # Compile & sign native Win32 PSW-WifiGuard service + CLI helper (MediaTek PCIe Wi-Fi warm-reboot guard)
+  WIFIGUARD_DST="$OUT_DIR/sources/\$OEM\$/\$1/PSWSetup/payload/scripts/ps5-wifiguard.exe"
+  ( cd "$REPO/wifiguard" && sh build.sh >/dev/null )
+  cp "$REPO/wifiguard/out/ps5-wifiguard.unsigned.exe" "$WIFIGUARD_DST"
+  sign_pe "$WIFIGUARD_DST"
+  echo "  Built & signed payload/scripts/ps5-wifiguard.exe ($(stat -c%s "$WIFIGUARD_DST") bytes) OK"
 
 # Safety gate: refuse any active 'testsigning on' or 'SecureBootOff' left in the v1.3-beta stick!
 # (allowed: the stick's own BCD in psw-drivers.cmd for WinPE, and PSWFix.ps1's SecureBoot-OFF compatibility fallback)
@@ -637,6 +643,12 @@ if "scripts/PSWBluetoothSync.ps1" not in have:
         sys.exit("MISSING payload/scripts/PSWBluetoothSync.ps1 (PSWSetup component Tasks)")
     data.setdefault("files", []).append({"component": "Tasks", "path": "scripts/PSWBluetoothSync.ps1"})
     have.add("scripts/PSWBluetoothSync.ps1")
+# v1.4.3: PSW-WifiGuard service + CLI helper for PS5 MediaTek PCIe Wi-Fi warm-reboot protection (component NetMsi)
+if "scripts/ps5-wifiguard.exe" not in have:
+    if not (pdir / "scripts/ps5-wifiguard.exe").is_file():
+        sys.exit("MISSING payload/scripts/ps5-wifiguard.exe (PSWSetup component NetMsi)")
+    data.setdefault("files", []).append({"component": "NetMsi", "path": "scripts/ps5-wifiguard.exe"})
+    have.add("scripts/ps5-wifiguard.exe")
 # v1.3.3-r2 (fixes #64/#45): auto-include every file under drivers/bc250kmd/ (e.g. mft/, adl/, wow64/adl/) so
 # PSWSetup.ps1 Install-DriverPackage always stages every source file referenced by ps5gpu.inf.
 gpu_dir = pdir / "drivers" / "bc250kmd"

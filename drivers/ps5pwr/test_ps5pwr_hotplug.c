@@ -882,13 +882,17 @@ static void test_verde_redetect(void)
 {
     uint8_t raw[256], other[256]; raw_edid(EDID_A, raw); raw_edid(EDID_B, other);
     unsigned st[PS5_HP_MAX_STAGES], n; int res[PS5_HP_MAX_STAGES];
-    /* 1. the trace: events-on, then the GPU driver's 4K60 program */
+    /* 1. v1.36.40: events-on(1) on VERDE with boot EDID runs one clean boot restore replay (no false KMD unplug),
+     *    absorbs its own post-replay report via redetect_open, and then handles the GPU driver's 4K60 program */
     mock_reset(); verde_arm(PS5_HP_PICK, 7110);
     queue_unplug(); tick(7376);
+    CHECK(!ps5_hp_unplug_notify_due(&HP, 8200) && !HP.kmd_disconnected);   /* boot arm_probe must not disconnect KMD */
     queue_edid(raw, 256, 256); tick(7626);
-    CHECK(!HP.pending && !HP.unplugged && HP.c.redetect == 2 && HP.c.unplug == 1 && HP.c.edid == 1 && HP.c.scheduled == 0);
-    for (uint64_t t = 7876; t < 10000; t += 250) { tick(t); CHECK(!run_due(t)); }
-    CHECK(HP.c.replays == 0);                                    /* the firmware's picture is not restarted */
+    CHECK(HP.pending && HP.c.unplug == 1 && HP.c.edid == 1 && HP.c.scheduled == 1);
+    CHECK(run_due(8126) && HP.c.replays == 1 && HP.c.replay_ok == 1);
+    queue_unplug(); tick(8376); queue_edid(raw, 256, 256); tick(8626);     /* post-replay report absorbed */
+    for (uint64_t t = 8876; t < 10000; t += 250) { tick(t); CHECK(!run_due(t)); }
+    CHECK(HP.c.replays == 1 && HP.c.redetect == 2);
     rd_gate_stage = 12;                                          /* the report comes in while the audio stage runs */
     CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &ps5_display_modes[PS5_MODE_2160P60].t, rd_gate, 0, st, res, &n) == 0);
     rd_gate_stage = 99;
@@ -898,15 +902,30 @@ static void test_verde_redetect(void)
     queue_edid(raw, 256, 256); tick(12892);
     CHECK(!HP.pending && !HP.held && HP.echo_n == 0 && HP.c.echoes == 0 && HP.prog_echoes == 0 && HP.c.redetect == 4);
     for (uint64_t t = 13142; t < 60000; t += 250) { tick(t); CHECK(!run_due(t)); }
-    CHECK(HP.c.replays == 0 && HP.prog_seq == 1 && HP.prog_echoes == 0 && HP.source == PS5_HP_SRC_PROGRAM);
-    /* 2. a real replug later (TV off/on): one full replay, and its own report is not answered either */
+    CHECK(HP.c.replays == 1 && HP.prog_seq == 1 && HP.prog_echoes == 0 && HP.source == PS5_HP_SRC_PROGRAM);
+    /* 2. a real cable unplug >= 800 ms notifies KMD (EdidBytes=0); replugging the same sink queues an immediate reconnect
+     *    pick (so KMD runs a full synchronized DCN DP0 + VERDE HpProgram) and arms the 6000 ms fallback replay */
     queue_unplug(); tick(60000);
-    CHECK(HP.unplugged && HP.c.redetect == 4);
+    CHECK(HP.unplugged && HP.c.redetect == 4 && !ps5_hp_unplug_notify_due(&HP, 60500));
+    CHECK(ps5_hp_unplug_notify_due(&HP, 60800) == 1 && HP.kmd_disconnected == 1 && HP.pick_new == 1 && HP.pick.edid_bytes == 0);
+    HP.pick_new = 0;
     queue_edid(raw, 256, 256); tick(63000);
-    CHECK(HP.pending && ps5_hp_stage_list(&HP, st) == 9 && st[0] == 6 && st[1] == 7);
-    CHECK(run_due(63500) && HP.c.replay_ok == 1 && HP.c.short_replays == 0);
-    queue_unplug(); tick(63750); queue_edid(raw, 256, 256); tick(64000);
+    CHECK(HP.pending && HP.pick_new == 1 && HP.pick.edid_bytes == 256 && !HP.kmd_disconnected && !HP.reconnect_pick_pending);
+    CHECK(HP.due_ms == 63000 + PS5_HP_PICK_GRACE_MS && !ps5_hp_due(&HP, 63500));
+    HP.pick_new = 0;
+    /* KMD takes ownership via ps5_hp_program_timing (cancelling the fallback replay) and clears unplugged/kmd_disconnected */
+    rd_gate_stage = 12;
+    CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &ps5_display_modes[PS5_MODE_2160P60].t, rd_gate, 0, st, res, &n) == 0);
+    rd_gate_stage = 99;
+    ps5_hp_program_done(&HP, 0, 63600);
+    CHECK(!HP.pending && !HP.unplugged && !HP.kmd_disconnected && !HP.reconnect_pick_pending);
+    tick(63750); queue_edid(raw, 256, 256); tick(64000);
     CHECK(!HP.pending && !HP.held && HP.c.redetect == 6);
+    rd_gate_stage = 12;
+    CHECK(ps5_hp_audio_refresh(&HP, &IO, &PKT, rd_gate, 0) == 0);
+    rd_gate_stage = 99;
+    ps5_hp_program_done(&HP, 0, 64100);
+    tick(64150);
     for (uint64_t t = 64250; t < 120000; t += 250) { tick(t); CHECK(!run_due(t)); }
     CHECK(HP.c.replays == 1 && HP.c.echoes == 0);
     /* 3. the report during a replay does not abort it (v1.30 log: "replay aborted (-21) at stage 13") */
@@ -931,7 +950,8 @@ static void test_verde_redetect(void)
     queue_unplug(); tick(21000);                                 /* the user pulls the cable 1 s after the mode change */
     CHECK(HP.unplugged && HP.c.redetect == 2);
     queue_edid(raw, 256, 256); tick(22000);
-    CHECK(HP.pending && run_due(22500) && HP.c.replays == 1);
+    CHECK(HP.pending && HP.pick_new == 1 && HP.due_ms == 22000 + PS5_HP_PICK_GRACE_MS);
+    CHECK(run_due(22000 + PS5_HP_PICK_GRACE_MS) && HP.c.replays == 1);
     /* 5. another sink's EDID inside the window is a change of sink, not the report */
     mock_reset(); verde_arm(PS5_HP_PICK, 1000);
     CHECK(ps5_hp_program_mode(&HP, &IO, &PKT, PS5_MODE_1080P60, 0, 0, st, res, &n) == 0);
@@ -946,7 +966,7 @@ static void test_verde_redetect(void)
     CHECK(HP.unplugged && HP.c.redetect == 0 && HP.c.echoes == 0);
     /* 7. which converter does what */
     CHECK(ps5_hp_converter_redetects(PS5_HP_CONVERTER_VERDE) && !ps5_hp_converter_redetects(PS5_HP_CONVERTER_FLAVA3));
-    CHECK(ps5_hp_converter_confirmed(PS5_HP_CONVERTER_FLAVA3) && !ps5_hp_converter_confirmed(PS5_HP_CONVERTER_VERDE));
+    CHECK(ps5_hp_converter_confirmed(PS5_HP_CONVERTER_FLAVA3) && ps5_hp_converter_confirmed(PS5_HP_CONVERTER_VERDE));
 }
 
 static void test_flava3_scdc_clear(void)
@@ -1040,7 +1060,7 @@ static void test_verde_hotplug_storm_guard(void)
     queue_unplug(); tick(310000);
     CHECK(HP.verde_same_edids == 0);
     queue_edid(raw, 256, 256); tick(311000);
-    CHECK(HP.pending && run_due(311500) && HP.c.replay_ok == 5);
+    CHECK(HP.pending && HP.pick_new == 1 && run_due(311000 + PS5_HP_PICK_GRACE_MS) && HP.c.replay_ok == 5);
 
     /* 2. Different sink EDID resets latch too */
     mock_reset(); verde_arm(PS5_HP_PICK, 1000);

@@ -89,8 +89,8 @@ class GameOsTableOnEspTests(unittest.TestCase):
     def test_quiet_table_carries_the_preset_target_from_the_settings_on(self):   # r5.28.10
         src = (HERE / 'Ps5BootWindows.c').read_text()
         calls = [l.strip() for l in src.splitlines() if 'Ps5ApplyFanTarget("' in l]
-        self.assertEqual(len(calls), 4, calls)
-        for when in ('"settings loaded"', '"no medium setup"', '"before bootmgr"', '"boot menu"'):
+        self.assertEqual(len(calls), 5, calls)
+        for when in ('"before usb settle"', '"settings loaded"', '"no medium setup"', '"before bootmgr"', '"boot menu"'):
             self.assertTrue(any(when in c for c in calls), when)
         body = src[src.index('STATIC VOID Ps5ApplyFanTarget(CONST CHAR8 *When,EFI_HANDLE Esp) {'):src.index('STATIC VOID Ps5InstallPStateSsdt(VOID) {')]
         self.assertIn('ps5_fan_target_for_preset(mPs5Set.preset)', body)
