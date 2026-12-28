@@ -474,11 +474,11 @@ Step 'pswloader check' {
   $need = if ($vj -and $vj.minFirmware) { & $rev ([string]$vj.minFirmware) } else { $null }; $have = & $rev $bios
   if ($bios -notlike 'PSWloader*') { Chk 2 'Firmware' "Windows was not started by PSWloader (BIOS: $bios)." }
   elseif ($need -and (-not $have -or $have -lt $need)) { Chk 2 'Firmware' "PSWloader.elf is outdated ($bios). Replace it in the Payload Manager with the one from the $($vj.version) release." }
-  elseif ($have -and $have -lt (& $rev 'r6.2.70')) {
-    if ($script:RestartPending) { Chk 1 'Firmware' "$bios still runs - the update put r6.2.70 on the EFI partition, it starts after the restart." }
-    else { Chk 1 'Firmware' "$bios - older than in PSWloader v1.4.3 (r6.2.70). Run Troubleshoot to stage the firmware onto the EFI partition, or replace PSWloader.elf if it stays old after a restart." 'espboot' } }
-  elseif ($have -and $have -gt (& $rev 'r6.2.70')) {
-    Chk 0 'Firmware' "$bios (testing - newer than v1.4.3 r6.2.70)" }
+  elseif ($have -and $have -lt (& $rev 'r6.2.78')) {
+    if ($script:RestartPending) { Chk 1 'Firmware' "$bios still runs - the update put r6.2.78 on the EFI partition, it starts after the restart." }
+    else { Chk 1 'Firmware' "$bios - older than in PSWloader v1.4.3 (r6.2.78). Run Troubleshoot to stage the firmware onto the EFI partition, or replace PSWloader.elf if it stays old after a restart." 'espboot' } }
+  elseif ($have -and $have -gt (& $rev 'r6.2.78')) {
+    Chk 0 'Firmware' "$bios (testing - newer than v1.4.3 r6.2.78)" }
   else { Chk 0 'Firmware' "$bios" }
   try {
     $cPart = Get-Partition -DriveLetter ($env:SystemDrive.TrimEnd(':')) -ErrorAction SilentlyContinue
@@ -725,7 +725,7 @@ Step 'pswloader check' {
   } catch { }
   # PS5 drivers by service; expected versions for PSWloader v1.4.3 (older = note, newer = recognized as testing)
   $relVer = 'v1.4.3'
-  $expect = @{ bc250kmd = '40.7.216.1341'; ps5pwr = '1.36.35.0'; ps5gbe = '1.0.16.0'; ps5wifi = '1.0.38.0'; mtkwlex = '3.6.0.1435'; mtkwecx = '26.40.3.70'; ps5btx = '0.10.16.0' }
+  $expect = @{ bc250kmd = '40.7.216.1353'; ps5pwr = '1.36.43.0'; ps5gbe = '1.0.16.0'; ps5wifi = '1.0.38.0'; mtkwlex = '3.6.0.1435'; mtkwecx = '26.40.3.70'; ps5btx = '0.10.16.0' }
   foreach ($d in @(@('bc250kmd', 'Graphics driver'), @('ps5pwr', 'Power and fan driver'), @('ps5gbe', 'Ethernet driver'), @('ps5wifi', 'Wi-Fi driver'), @('ps5btx', 'Bluetooth driver'))) {
     $svc = $d[0]
     $e = @(Get-CimInstance Win32_PnPEntity -Filter "Service='$svc'" -ErrorAction SilentlyContinue)
@@ -771,7 +771,11 @@ Step 'pswloader check' {
         $pc0 = (Get-PnpDeviceProperty -InstanceId $err[0].PNPDeviceID -KeyName DEVPKEY_Device_ProblemCode -ErrorAction SilentlyContinue).Data
         if ($null -ne $pc0 -and [int]::TryParse("$pc0", [ref]$errNum)) { "$errNum" } else { "$($err[0].ConfigManagerErrorCode)" }
       }
-      Chk 2 $d[1] "The device reports a problem (code $errStr)." "device:$svc"
+      if (($svc -in 'mtkwlex', 'mtkwecx') -and ($errNum -in 10, 22) -and ([Environment]::TickCount64 -lt 45000) -and (Get-Service -Name 'PSW-WifiGuard' -ErrorAction SilentlyContinue)) {
+        Chk 0 $d[1] 'Starting (post-boot warm-reboot guard settle)...'
+      } else {
+        Chk 2 $d[1] "The device reports a problem (code $errStr)." "device:$svc"
+      }
     }
     elseif ($ver -and $expect[$svc] -and ([version]$ver -lt [version]$expect[$svc])) {
       if ($script:RestartPending) { Chk 1 $d[1] "Version $ver still loaded - $($expect[$svc]) is installed and loads after the restart." }
@@ -1046,7 +1050,7 @@ public static class PswVkProbe {
       Chk 1 'Display mode' 'Monitor EDID mode setting (Ps5EdidDescriptor) is missing - run Troubleshoot to restore native monitor resolutions.' 'displaymode'
     } elseif ($pwrP -and [int]$pwrP.HdmiConverter -eq 3 -and [int]$pwrP.HotplugKept -eq 1) {
       Chk 0 'Display mode' "Safe boot resolution kept on PS5 Slim VERDE HDMI chip$resTxt - Windows resolution switching is off by default. Enable PS5 Slim display modes (VERDE) in Dashboard > Tools to unlock up to 4K@60Hz TMDS (15 s auto-fallback and 3x power button rescue)."
-    } elseif ($pwrP -and [int]$pwrP.HdmiConverter -eq 3 -and [int]$pwrP.HotplugKept -eq 0 -and $hmsVal -and ($hmsVal -band 8) -and $hmVal -eq 4) {
+    } elseif ($pwrP -and [int]$pwrP.HdmiConverter -eq 3 -and $null -ne $pwrP.HotplugKept -and [int]$pwrP.HotplugKept -eq 0) {
       Chk 0 'Display mode' "PS5 Slim VERDE display mode active$resTxt (monitor resolutions enabled, up to 4K@60Hz TMDS)."
     } else {
       Chk 0 'Display mode' 'Normal display mode (monitor resolutions enabled).'

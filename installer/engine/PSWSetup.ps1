@@ -828,12 +828,24 @@ function Get-ProxyNetInstanceKeys {
 $Comp.NetMsi = @{ Default = $true; Phase = 2
   Detect = {
     $inst = @(Get-ProxyNetInstanceKeys)
+    $wgEntry = Get-PayloadEntry 'scripts/ps5-wifiguard.exe'
     # 0.7.2: ps5nvmsi exactly once and no entry with a space (an update before 0.7.2 joined the list into one name)
     [ordered]@{ Filter = ($inst.Count -eq 0) -or (@($inst | Where-Object { $v = [string[]](Get-RegValue $_ 'LowerFilters')
                     @($v | Where-Object { $_ -ieq 'ps5nvmsi' }).Count -ne 1 -or @($v | Where-Object { $_ -match '\s' }).Count }).Count -eq 0)
                 MsiLimit1 = ($inst.Count -eq 0) -or (@($inst | Where-Object { (Get-RegValue "$_\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties" 'MessageNumberLimit') -ne 1 }).Count -eq 0)
-                DriverCurrent = ($inst.Count -eq 0) -or (Test-FileHashIs "$env:SystemRoot\System32\drivers\ps5nvmsi.sys" (Get-PayloadEntry 'drivers/ps5nvmsi/ps5nvmsi.sys').sha256) } }
+                DriverCurrent = ($inst.Count -eq 0) -or (Test-FileHashIs "$env:SystemRoot\System32\drivers\ps5nvmsi.sys" (Get-PayloadEntry 'drivers/ps5nvmsi/ps5nvmsi.sys').sha256)
+                WifiGuardExe = (-not $wgEntry) -or (Test-FileHashIs 'C:\ps5-work\ps5-wifiguard.exe' $wgEntry.sha256)
+                WifiGuardSvc = ($inst.Count -eq 0) -or (-not $wgEntry) -or ((Get-RegValue "$CS\Services\PSW-WifiGuard" 'Start') -eq 2) } }
   Install = {
+    $wgEntry = Get-PayloadEntry 'scripts/ps5-wifiguard.exe'
+    if ($wgEntry -and $PSCmdlet.ShouldProcess('PSW-WifiGuard', 'stage MediaTek Wi-Fi warm-reboot guard binary')) {
+      if (-not (Test-FileHashIs 'C:\ps5-work\ps5-wifiguard.exe' $wgEntry.sha256)) {
+        try { Stop-Service -Name 'PSW-WifiGuard' -Force -ErrorAction SilentlyContinue } catch { }
+        Get-Process -Name 'ps5-wifiguard' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 300
+      }
+      Install-PayloadFile NetMsi 'scripts/ps5-wifiguard.exe' 'C:\ps5-work\ps5-wifiguard.exe' | Out-Null
+    }
     $inst = @(Get-ProxyNetInstanceKeys)
     if ($inst.Count -eq 0) { Log '  no third-party network controller behind the proxy - nothing to do'; return }
     if (Install-PayloadFile NetMsi 'drivers/ps5nvmsi/ps5nvmsi.sys' "$env:SystemRoot\System32\drivers\ps5nvmsi.sys") { $script:RebootNeeded = $true }
@@ -853,6 +865,10 @@ $Comp.NetMsi = @{ Default = $true; Phase = 2
       $msi = "$k\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties"
       if (Set-RegValue NetMsi $msi 'MSISupported' 1 DWord) { $script:RebootNeeded = $true }
       if (Set-RegValue NetMsi $msi 'MessageNumberLimit' 1 DWord) { $script:RebootNeeded = $true } }
+    if ($wgEntry -and $PSCmdlet.ShouldProcess('PSW-WifiGuard', 'install MediaTek Wi-Fi warm-reboot guard service')) {
+      $wgo = Invoke-Tool 'C:\ps5-work\ps5-wifiguard.exe' @('--install')
+      Log "  PSW-WifiGuard service install: exit $($wgo[0])"
+    }
   }
 }
 # v0.7.3: USB 3 host controllers (PCI class 0C/03/30, service USBXHCI - not the Salina xHCI of ps5btx) that offer more than one

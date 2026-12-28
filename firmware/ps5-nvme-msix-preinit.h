@@ -211,11 +211,100 @@ STATIC BOOLEAN Ps5NvmeFuncIsNvme (UINT32 BaseAddr)
   if (Real == 0 || Real == 0xFFFFFFFFU || Real != MmioRead32 ((UINTN)(PS5_NVME_ECAM + BaseAddr))) return FALSE;
   return (PciExpressRead32 (BaseAddr + 8) >> 8) == 0x010802U;
 }
+/* r6.2.76: identify Sony ARI proxy network controllers (e.g. 40:00.7 MT7961 14C3:7961 / MT7925 14C3:7925).
+ * Native Salina functions (such as 104D:9104 ps5gbe) have RID@0x150 == 0 and are intentionally excluded. */
+STATIC BOOLEAN Ps5ProxyFuncIsAriNet (UINT32 BaseAddr)
+{
+  UINT16 Rid = MmioRead16 ((UINTN)(PS5_NVME_ECAM + BaseAddr + 0x150));
+  if (Rid == 0 || Rid == 0xFFFF) return FALSE;
+  UINT32 Real = PciExpressRead32 (BaseAddr);
+  if (Real == 0 || Real == 0xFFFFFFFFU || Real != MmioRead32 ((UINTN)(PS5_NVME_ECAM + BaseAddr))) return FALSE;
+  return (PciExpressRead32 (BaseAddr + 8) >> 24) == 0x02U;
+}
+
+STATIC VOID Ps5ProxyNetQuiesceHandover (UINT32 Addr, UINT32 Dev, UINT32 Fn, CONST CHAR8 *Stage)
+{
+  UINTN Fixed = 0;
+  /* Real device via Salina SFC: wake D3hot->D0 so capability writes stick, then clear BME, INTx disable, MSI, MSI-X. */
+  UINT8 RPm = Ps5NvmeFindCapAt (Addr, 0x01, FALSE);
+  if (RPm) {
+    UINT16 Pm = PciExpressRead16 (Addr + RPm + 4);
+    if (Pm != 0xFFFF && (Pm & 3U) != 0) {
+      PciExpressWrite16 (Addr + RPm + 4, (UINT16)(Pm & ~3U));
+      gBS->Stall (10000);
+      Fixed |= 0x10;
+    }
+  }
+  UINT16 RCmd = PciExpressRead16 (Addr + PCI_COMMAND_OFFSET);
+  if (RCmd != 0xFFFF && (RCmd & (EFI_PCI_COMMAND_BUS_MASTER | BIT10))) {
+    PciExpressWrite16 (Addr + PCI_COMMAND_OFFSET, (UINT16)(RCmd & ~(EFI_PCI_COMMAND_BUS_MASTER | BIT10)));
+    Fixed |= 0x20;
+  }
+  UINT8 RMsi = Ps5NvmeFindCapAt (Addr, 0x05, FALSE);
+  if (RMsi) {
+    UINT16 Mc = PciExpressRead16 (Addr + RMsi + 2);
+    if (Mc != 0xFFFF && (Mc & 0x71U)) {
+      PciExpressWrite16 (Addr + RMsi + 2, (UINT16)(Mc & ~0x71U));
+      Fixed |= 0x40;
+    }
+  }
+  UINT8 RMsix = Ps5NvmeFindCapAt (Addr, 0x11, FALSE);
+  if (RMsix) {
+    UINT16 Xc = PciExpressRead16 (Addr + RMsix + 2);
+    if (Xc != 0xFFFF && (Xc & (BIT15 | BIT14))) {
+      PciExpressWrite16 (Addr + RMsix + 2, (UINT16)(Xc & ~(BIT15 | BIT14)));
+      Fixed |= 0x80;
+    }
+  }
+  /* Shadow ECAM view: restore BME when MSE is set (cold-boot state expected by pci.sys / ps5nvmsi), clear INTx/MSI/MSI-X. */
+  UINT16 SCmd = MmioRead16 ((UINTN)(PS5_NVME_ECAM + Addr + PCI_COMMAND_OFFSET));
+  UINT16 WantSCmd = (UINT16)((SCmd & ~BIT10) | ((SCmd & EFI_PCI_COMMAND_MEMORY_SPACE) ? EFI_PCI_COMMAND_BUS_MASTER : 0));
+  if (WantSCmd != SCmd) {
+    MmioWrite16 ((UINTN)(PS5_NVME_ECAM + Addr + PCI_COMMAND_OFFSET), WantSCmd);
+    Fixed |= 1;
+  }
+  UINT8 SMsi = Ps5NvmeFindCapAt (Addr, 0x05, TRUE);
+  if (SMsi) {
+    UINT16 SMc = MmioRead16 ((UINTN)(PS5_NVME_ECAM + Addr + SMsi + 2));
+    if (SMc != 0xFFFF && (SMc & 0x71U)) {
+      MmioWrite16 ((UINTN)(PS5_NVME_ECAM + Addr + SMsi + 2), (UINT16)(SMc & ~0x71U));
+      Fixed |= 2;
+    }
+  }
+  UINT8 SMsix = Ps5NvmeFindCapAt (Addr, 0x11, TRUE);
+  if (SMsix) {
+    UINT16 SXc = MmioRead16 ((UINTN)(PS5_NVME_ECAM + Addr + SMsix + 2));
+    if (SXc != 0xFFFF && (SXc & (BIT15 | BIT14))) {
+      MmioWrite16 ((UINTN)(PS5_NVME_ECAM + Addr + SMsix + 2), (UINT16)(SXc & ~(BIT15 | BIT14)));
+      Fixed |= 4;
+    }
+  }
+  if (Fixed) {
+    DEBUG ((DEBUG_ERROR, "PS5 proxy NIC warm hand-over %a (0x%02x:%02x.%x id %08x): mask %x\n",
+            Stage, PS5_NVME_BUS, Dev, Fn, PciExpressRead32 (Addr), (UINT32)Fixed));
+  }
+}
+
+STATIC VOID Ps5ProxyNetWarmHandoverAll (CONST CHAR8 *Stage)
+{
+  for (UINT32 Dev = 0; Dev < 32; Dev++) {
+    for (UINT32 Fn = 0; Fn < 8; Fn++) {
+      UINT32 Addr = PCI_EXPRESS_LIB_ADDRESS (PS5_NVME_BUS, Dev, Fn, 0);
+      if (!Ps5ProxyFuncIsAriNet (Addr)) continue;
+      Ps5ProxyNetQuiesceHandover (Addr, Dev, Fn, Stage);
+    }
+  }
+}
+
 STATIC VOID Ps5NvmeWarmHandover (VOID)
 {
   for (UINT32 Dev = 0; Dev < 32; Dev++) {
     for (UINT32 Fn = 0; Fn < 8; Fn++) {
       UINT32 Addr = PCI_EXPRESS_LIB_ADDRESS (PS5_NVME_BUS, Dev, Fn, 0);
+      if (Ps5ProxyFuncIsAriNet (Addr)) {
+        Ps5ProxyNetQuiesceHandover (Addr, Dev, Fn, "bds");
+        continue;
+      }
       if (!Ps5NvmeFuncIsNvme (Addr)) continue;
       UINTN Fixed = 0;
       UINT16 SCmd = MmioRead16 ((UINTN)(PS5_NVME_ECAM + Addr + PCI_COMMAND_OFFSET));

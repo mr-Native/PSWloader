@@ -317,7 +317,7 @@ typedef struct { ULONG size, major, minor, patch, caps; } PS5PWR_VERSION_OUT;
 #include "../common/ps5-salina-spcie.h"
 #define PS5PWR_VER_MAJOR 1u
 #define PS5PWR_VER_MINOR 36u
-#define PS5PWR_VER_PATCH 35u
+#define PS5PWR_VER_PATCH 43u
 #define PS5PWR_CAPS (0x40000000u | 0x20000000u | 0x10000000u | 0x8000000u | 0x4000000u | 0x2000000u | 0x1000000u | 0x800000u | 0x400000u | 0x200000u | 0x100000u | 0x08u | 0x10u | 0x20u | 0x40u | 0x80u | 0x100u | 0x200u | 0x400u | 0x800u | 0x1000u | 0x2000u | 0x4000u | 0x8000u | 0x10000u | 0x20000u | 0x40000u | 0x80000u)   /* v1.36.25: 0x40000000 USB-C DP policy & status */   /* v1.36.21: 0x20000000 HP_AUDIO_REFRESH */   /* v1.36.0: 0x1000000 per-core MP1 CPU P-states 0x0B/0x0C, 0x2000000 read-only PS5 hardware RTC, 0x4000000 VERDE HDR EDID strip, 0x8000000 PS5 hardware buzzer IOCTL, 0x10000000 VERDE hotplug storm guard */   /* v1.35.0: 0x800000 FLAVA3 native FRL 4K100/120 + high-refresh TMDS */   /* v1.27.0: 0x80000 GPU_FW (Viola WGPs / SMU block) */   /* v1.24.0: 0x40000 own LED mix (Led\Mix) */   /* v1.23.0: 0x20000 LED colour + brightness */   /* v1.22.0: 0x10000 CPU clock bridge */   /* v1.21.0: 0x8000 CpbDis cleared at start */   /* v1.18.0: 0x4000 hotplug FLAVA3+VERDE, on by default */   /* v1.17.0: 0x2000 PS5 Linux fan curve in the driver */   /* v1.16.0: 0x1000 warm restart left to the firmware */   /* v1.15.0: 0x400 op 21 boost window ceiling, 0x800 BAPM op 3 GFX CAC scale */   /* v1.14.0: 0x200 OC ops 7..20 */   /* v1.13: 0x100 hotplug pick + program */
 #define IOCTL_PS5PWR_RTC_READ     CTL_CODE(0x8002, 0x913, METHOD_BUFFERED, FILE_READ_ACCESS)  /* v1.36.0: read-only PS5 hardware RTC = 0x8002644c */
 #define IOCTL_PS5PWR_CORE_PSTATE  CTL_CODE(0x8002, 0x914, METHOD_BUFFERED, FILE_READ_ACCESS)  /* v1.36.0: live per-core MP1 P-state query = 0x80026450 */
@@ -1400,6 +1400,7 @@ static void hp_sleep_ms(void *ctx, unsigned ms)
     (void)KeDelayExecutionThread(KernelMode, FALSE, &dt);
 }
 
+static NTSTATUS pick_event_create(PEXT e);
 /* boot EDID + current mode, HDMI config, HDMI events on. Returns HP_ARMED, HP_ARM_FAILED (retry) or HP_INACTIVE. */
 static ULONG hp_arm(PEXT e, ULONG cfg)
 {
@@ -1456,6 +1457,7 @@ static ULONG hp_arm(PEXT e, ULONG cfg)
     }
     icc_release(e);
     ULONG state = cfg_r ? HP_ARM_FAILED : (kept || !ps5_hp_converter_ok(hp->cfg.converter)) ? HP_INACTIVE : ev_r ? HP_ARM_FAILED : HP_ARMED;
+    if (state == HP_ARMED && cfg == PS5_HP_PICK) (void)pick_event_create(e);
     if (!cfg_r) {                                    /* v1.33: for user mode (Dashboard, selfcheck) */
         ULONG v = hp->cfg.converter; reg_set(L"HdmiConverter", REG_DWORD, &v, sizeof(v));
         v = (ULONG)kept; reg_set(L"HotplugKept", REG_DWORD, &v, sizeof(v));
@@ -1475,7 +1477,10 @@ static void hp_disarm(PEXT e)
 {
     struct ps5_icc_io io; int r = 1;
     icc_acquire(e);
-    if (!e->hp_stop && e->mbox) { icc_io(e, &io, 12000); io.relax = icc_relax_yield; r = ps5_hp_events(&e->hp, &io, &g_hp_packet, 0); }
+    if (!e->hp_stop && e->mbox) {
+        icc_io(e, &io, 12000); io.relax = icc_relax_yield;
+        r = ps5_hp_events(&e->hp, &io, &g_hp_packet, 0);
+    }
     e->hp.pending = 0; e->hp.mode = 0;
     icc_release(e);
     ps5_hp_log(e, "hotplug: off, HDMI events off result %d", r);
@@ -1540,9 +1545,11 @@ static void hp_publish(PEXT e)
 static void hp_tick(PEXT e)
 {
     struct ps5_icc_io io; ULONGLONG now = now_ms(); int r;
+    if (!e->hp_stop && !e->pick_event && e->hp.mode == PS5_HP_PICK) (void)pick_event_create(e);
     icc_acquire(e);
     if (!e->hp_stop && e->mbox) { icc_io(e, &io, 200); ps5_hp_poll(&e->hp, &io, now); }
     ps5_hp_process(&e->hp, now);
+    (void)ps5_hp_unplug_notify_due(&e->hp, now);
     icc_release(e);
     hp_publish(e);
     if (!e->hp_stop && ps5_hp_hdcp_unmute_due(&e->hp)) {
@@ -2011,7 +2018,7 @@ static void fc_stop_locked(PEXT e, const char *why, int keep_quiet)
 {
     if (e->fc_phase != FC_RUNNING) return;
     e->fc_phase = FC_IDLE;
-    /* v1.36.5 (#94) / v1.4-PRE1: keep active profile's quiet backup table + AUTO across warm re-entry,
+    /* v1.36.5 (#94) / v1.4-PRE1 / v1.36.38: keep active profile's quiet backup table + AUTO across warm re-entry,
      * and restore GameOS 4-zone table + AUTO on power-off / GameOS reboot / unload. */
     const UCHAR *restore = e->fc_original_ok ? e->fc_original : e->fc_board_table;
     NTSTATUS st = keep_quiet ? fc_upload(e, e->fc_backup) : restore ? fc_upload(e, restore) : STATUS_SUCCESS;
@@ -2751,7 +2758,11 @@ static void s5_quiesce(PEXT e)
         icc_release(e);
         ps5_hp_log(e, "hotplug: S5 FLAVA3 FRL cleanup result %d", cr);
     }
-    if (InterlockedExchange(&g_br_open, 0)) { (void)br_send(0, 0, 0); g_br_cur_p3 = g_br_cur_p2 = 0; }
+    if (!ps5_smu_blocked() && (!g_is_viola || g_viola_fw_ready)) {
+        (void)InterlockedExchange(&g_br_open, 0);
+        (void)br_send(0, 0, 0);
+        g_br_cur_p3 = g_br_cur_p2 = 0;
+    }
     br_cores_reset_p0();
 }
 /* ---------------------------------------------------------------- power: S5 -> ICC off / reboot */

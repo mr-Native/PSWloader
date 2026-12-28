@@ -3545,16 +3545,17 @@ function Fill-Tools {
       }
     } $false $true))
   } else {
-    $pwrConv = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters' -Name HdmiConverter -ErrorAction SilentlyContinue).HdmiConverter
+    $pwrPrm  = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters' -ErrorAction SilentlyContinue
+    $pwrConv = if ($pwrPrm) { $pwrPrm.HdmiConverter } else { $null }
     if ($pwrConv -eq 3) {
-      $verdeTestOn = ($null -ne $kmdHms -and ([int]$kmdHms -band 8) -and $pwrHm -eq 4)
+      $verdeTestOn = ($pwrPrm -and $null -ne $pwrPrm.HotplugKept -and [int]$pwrPrm.HotplugKept -eq 0) -or ($null -ne $kmdHms -and ([int]$kmdHms -band 8) -and $pwrHm -eq 4)
       if (-not $verdeTestOn) {
         [void]$u.ToolsHelp.Children.Add((Row 'PS5 Slim display modes (VERDE)' 'Unlock 4K and monitor resolutions on the PS5 Slim VERDE HDMI chip. After restart you have 15 seconds to confirm the picture, otherwise PSWloader automatically falls back to safe mode. Note: selecting 3840x2160@60 in Display or the UEFI boot menu (written as resolution=3840x2160@60 in PS5UEFI.CFG with CRC32) also works as a static safe boot mode.' 'Enable & restart' {
           if (Ask 'PS5 Slim display modes (VERDE)' ((L 'Unlock 4K and monitor resolutions on the PS5 Slim VERDE HDMI chip (up to 4K@60Hz TMDS).') + "`n`n" + (L 'After restart you have 15 seconds to confirm the desktop is visible; otherwise PSWloader automatically reverts to safe mode and restarts.') + "`n`n" + (L 'Open programs are closed - save your work first.')) 'Enable & restart') {
             try {
               $reqDir = "$Data\power-req"; $reqFile = "$reqDir\request.json"
               if (-not (Test-Path -LiteralPath $reqDir)) { New-Item -ItemType Directory -Force $reqDir | Out-Null }
-              ([ordered]@{ displayState = 'test'; displayConfirm = $true; displayRestart = $true; displayOnly = $true } | ConvertTo-Json -Compress) | Set-Content -LiteralPath $reqFile -Encoding UTF8
+              ([ordered]@{ displayState = 'normal'; displayRestart = $true; displayOnly = $true } | ConvertTo-Json -Compress) | Set-Content -LiteralPath $reqFile -Encoding UTF8
               if (-not (Start-UserTask 'PSWloader Power')) { Say 'Task missing' 'The PSWloader Power task is missing - use Health > Troubleshoot or run the updater once.' }
             } catch { Say 'Could not switch display mode' $_.Exception.Message }
           }
@@ -3565,7 +3566,7 @@ function Fill-Tools {
             try {
               $reqDir = "$Data\power-req"; $reqFile = "$reqDir\request.json"
               if (-not (Test-Path -LiteralPath $reqDir)) { New-Item -ItemType Directory -Force $reqDir | Out-Null }
-              ([ordered]@{ displayState = 'normal'; displayRestart = $true; displayOnly = $true } | ConvertTo-Json -Compress) | Set-Content -LiteralPath $reqFile -Encoding UTF8
+              ([ordered]@{ displayState = 'keep'; displayRestart = $true; displayOnly = $true } | ConvertTo-Json -Compress) | Set-Content -LiteralPath $reqFile -Encoding UTF8
               if (-not (Start-UserTask 'PSWloader Power')) { Say 'Task missing' 'The PSWloader Power task is missing - use Health > Troubleshoot or run the updater once.' }
             } catch { Say 'Could not switch display mode' $_.Exception.Message }
           }
@@ -5499,10 +5500,10 @@ $script:ActiveFanProfileId = 'default'
 $script:LastCustomProfileId = ''
 $script:LiveSoC = $null; $script:LiveFan = $null
 $script:FanCurvePresets = @{
-  0 = @{ t = @(55,72,79,84,88,91,94,96); d = @(10,10,14,20,26,33,48,100) }   # Default (whisper-quiet GameOS-like smooth curve)
+  0 = @{ t = @(55,72,79,84,88,91,93,95); d = @(10,14,19,25,33,47,70,100) }   # Default (Lab-tuned smoothed GameOS-quiet curve)
 }
-$script:FanTemps  = [System.Collections.Generic.List[int]]::new([int[]]@(55,72,79,84,88,91,94,96))
-$script:FanDuties = [System.Collections.Generic.List[int]]::new([int[]]@(10,10,14,20,26,33,48,100))
+$script:FanTemps  = [System.Collections.Generic.List[int]]::new([int[]]@(55,72,79,84,88,91,93,95))
+$script:FanDuties = [System.Collections.Generic.List[int]]::new([int[]]@(10,14,19,25,33,47,70,100))
 $script:FanDragIdx = -1
 $script:FanHoverIdx = -1
 $script:FanDirty = $false

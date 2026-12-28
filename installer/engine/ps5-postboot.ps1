@@ -874,9 +874,27 @@ try {
   }
 } catch { }
 
-# v1.4.1: one-shot per-boot Wi-Fi Code 10 (CM_PROB_FAILED_START) recovery guard for all PS5 Wi-Fi adapters
-# (MediaTek MT7921/MT7922/MT7925 on Fat C/Slim/Pro and IW620 on Fat A/B), e.g. on upgrade boot from pre-v1.4.1.
+# v1.4.1 / v1.4.3: post-boot MediaTek Wi-Fi deferred-start unlock (MtkWifiAllowStart=1) + one-shot Code 10 recovery guard
+# for all PS5 Wi-Fi adapters (MediaTek MT7961/MT7922/MT7925 on Fat C/Slim/Pro and IW620 on Fat A/B).
 try {
+  $nvBase = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Services\ps5nvmsi\Parameters', $true)
+  if ($nvBase) {
+    $nvVol = $nvBase.CreateSubKey('Volatile', $true, [Microsoft.Win32.RegistryOptions]::Volatile)
+    if ($nvVol) {
+      $nvVol.SetValue('MtkWifiAllowStart', 1, [Microsoft.Win32.RegistryValueKind]::DWord)
+      $nvVol.Close()
+    }
+    $nvBase.Close()
+  }
+  if (Test-Path -LiteralPath 'C:\ps5-work\ps5-wifiguard.exe') {
+    $mtkPend = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object {
+      $_.Status -ne 'OK' -and $_.InstanceId -match '^PCI\\VEN_14C3&DEV_(7961|7921|7922|7925|0608|0616)'
+    })
+    if ($mtkPend.Count -gt 0) {
+      & 'C:\ps5-work\ps5-wifiguard.exe' --once *>$null
+      L "wifiguard-postboot: triggered --once for $($mtkPend.Count) deferred/disabled MediaTek Wi-Fi adapter(s)"
+    }
+  }
   $wfHealKey = 'HKLM:\SOFTWARE\PSWloader\PendingWifiHeal'
   $bootId = (Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue).LastBootUpTime
   $bootTag = if ($bootId) { $bootId.ToString('yyyyMMddHHmmss') } else { 'boot' }
