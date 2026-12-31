@@ -99,6 +99,7 @@ static int parse_ver(const wchar_t *s, long n[4], const wchar_t **pre)
     }
     if (i == 3 && n[0] == 1 && n[1] == 3 && n[2] == 31) { n[2] = 3; n[3] = 1; } /* historical hotfix 1.3.3.1 */
     if (i == 3 && n[0] == 1 && n[1] == 4 && n[2] >= 11 && n[2] <= 19) { long h = n[2] - 10; n[2] = 1; n[3] = h; } /* historical hotfixes 1.4.1.x */
+    if (i == 3 && n[0] == 1 && n[1] == 4 && n[2] >= 21 && n[2] <= 29) { long h = n[2] - 20; n[2] = 2; n[3] = h; } /* hotfixes 1.4.2.x (so v1.4.3 > v1.4.23) */
     if (*s == L'-' && s[1]) { *pre = s + 1; return 1; }
     while (*s == L' ') s++;
     return *s == 0;
@@ -562,13 +563,58 @@ static void persist_diag_choice_elevated(int enabled)
     RegSetKeyValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\PSWloader", L"DiagnosticsPrompted", REG_DWORD, &pr, sizeof(pr));
 }
 
+/* v1.4.4: optional fursonek/smooth lightweight Windows 11 shell one-time prompt & persistence */
+static int smooth_already_prompted(void)
+{
+    DWORD prompted = 0;
+    if (reg_read_dword(HKEY_LOCAL_MACHINE, L"SOFTWARE\\PSWloader", L"SmoothPrompted", &prompted) && prompted != 0)
+        return 1;
+    if (reg_read_dword(HKEY_CURRENT_USER, L"Software\\PSWloader", L"SmoothPrompted", &prompted) && prompted != 0)
+        return 1;
+    if (GetFileAttributesW(L"C:\\ProgramData\\PSWloader\\smooth.txt") != INVALID_FILE_ATTRIBUTES)
+        return 1;
+    return 0;
+}
+
+static int prompt_smooth_once(const wchar_t *title)
+{
+    int rc = pswdlg(
+        title,
+        L"Use Smooth as your desktop shell?",
+        L"Smooth is an open-source desktop shell that replaces the Windows 11 taskbar and disables Widgets and taskbar search to free up RAM for games.\n\n"
+        L"Project & source code:\n"
+        L"https://github.com/fursonek/smooth\n\n"
+        L"You can turn Smooth on or off at any time under PSWloader Dashboard > Tools > Windows Tweaks to return to the normal Windows taskbar.",
+        L"Enable Smooth",
+        L"Keep Windows taskbar",
+        MB_YESNO | MB_ICONQUESTION);
+    return (rc == 1) ? 1 : 0;
+}
+
+static void persist_smooth_choice_elevated(int enabled)
+{
+    if (enabled != 0 && enabled != 1) return;
+    CreateDirectoryW(L"C:\\ProgramData\\PSWloader", NULL);
+    FILE *f = _wfopen(L"C:\\ProgramData\\PSWloader\\smooth.txt", L"wb");
+    if (f) {
+        const char *s = enabled ? "1\n" : "0\n";
+        fwrite(s, 1, strlen(s), f);
+        fclose(f);
+    }
+    DWORD en = (DWORD)(enabled ? 1 : 0), pr = 1;
+    RegSetKeyValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\PSWloader", L"SmoothEnabled", REG_DWORD, &en, sizeof(en));
+    RegSetKeyValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\PSWloader", L"SmoothPrompted", REG_DWORD, &pr, sizeof(pr));
+}
+
 /* v1.6: stage a local/unpublished updater folder into C:\ProgramData\PSWloader\update\pkg + status.json (phase=ready)
  * so the Dashboard runs the exact same native update + full-screen cover flow as a public GitHub release.
  * Requires Administrator rights (enforced by C:\ProgramData\PSWloader\update ACL). Returns 1 on success. */
-static int stage_local_for_dashboard(const wchar_t *src_dir, const wchar_t *target_ver, int payload_changed, const wchar_t *elf_req_rev, int diag_choice)
+static int stage_local_for_dashboard(const wchar_t *src_dir, const wchar_t *target_ver, int payload_changed, const wchar_t *elf_req_rev, int diag_choice, int smooth_choice)
 {
     if (diag_choice == 0 || diag_choice == 1)
         persist_diag_choice_elevated(diag_choice);
+    if (smooth_choice == 0 || smooth_choice == 1)
+        persist_smooth_choice_elevated(smooth_choice);
     const wchar_t *upd = L"C:\\ProgramData\\PSWloader\\update";
     const wchar_t *pkg = L"C:\\ProgramData\\PSWloader\\update\\pkg";
     CreateDirectoryW(L"C:\\ProgramData\\PSWloader", NULL);
@@ -606,7 +652,7 @@ int wmain(int argc, wchar_t **argv)
 {
     wchar_t dir[MAX_PATH], engine[MAX_PATH], pkg_ver_path[MAX_PATH];
     wchar_t ps[MAX_PATH], cmd[8192], extra[4096] = L"";
-    int quiet = 0, no_reboot = 0, legacy = 0, stage_only = 0, diag_choice = -1;
+    int quiet = 0, no_reboot = 0, legacy = 0, stage_only = 0, diag_choice = -1, smooth_choice = -1;
 
     DWORD n = GetModuleFileNameW(NULL, dir, MAX_PATH);
     if (!n || n >= MAX_PATH) return 1;
@@ -630,6 +676,8 @@ int wmain(int argc, wchar_t **argv)
         else if (!_wcsicmp(argv[i], L"/stage-only")) { stage_only = 1; }
         else if (!_wcsicmp(argv[i], L"/diag:1")) { diag_choice = 1; }
         else if (!_wcsicmp(argv[i], L"/diag:0")) { diag_choice = 0; }
+        else if (!_wcsicmp(argv[i], L"/smooth:1")) { smooth_choice = 1; }
+        else if (!_wcsicmp(argv[i], L"/smooth:0")) { smooth_choice = 0; }
         else if (!_wcsicmp(argv[i], L"/stage-dashboard")) { /* v1.6 compat from older Dashboard */ }
         else if (wcslen(extra) + wcslen(argv[i]) + 4 < 4096) {
             wcscat(extra, L" \""); wcscat(extra, argv[i]); wcscat(extra, L"\"");
@@ -718,18 +766,22 @@ int wmain(int argc, wchar_t **argv)
         wchar_t dash[MAX_PATH], self[MAX_PATH];
         if (stage_only) {
             if (!is_elevated()) return 5;
-            return stage_local_for_dashboard(dir, target_ver, payload_changed, elf_req_rev, diag_choice) ? 0 : 1;
+            return stage_local_for_dashboard(dir, target_ver, payload_changed, elf_req_rev, diag_choice, smooth_choice) ? 0 : 1;
         }
         if (dashboard_ready(dash, MAX_PATH)) {
             if (diag_choice < 0 && !diag_already_prompted())
                 diag_choice = prompt_diag_once(title);
+            if (smooth_choice < 0 && !smooth_already_prompted())
+                smooth_choice = prompt_smooth_once(title);
             GetModuleFileNameW(NULL, self, MAX_PATH);
             if (!is_elevated()) {
                 /* Single UAC prompt upfront to stage the local package into C:\ProgramData\PSWloader\update\pkg,
                  * then immediately open/focus the non-elevated Dashboard Updates page where "Start update" runs cleanly. */
-                wchar_t stage_params[64] = L"/stage-only";
+                wchar_t stage_params[128] = L"/stage-only";
                 if (diag_choice == 0) wcscat(stage_params, L" /diag:0");
                 else if (diag_choice == 1) wcscat(stage_params, L" /diag:1");
+                if (smooth_choice == 0) wcscat(stage_params, L" /smooth:0");
+                else if (smooth_choice == 1) wcscat(stage_params, L" /smooth:1");
                 SHELLEXECUTEINFOW sei; ZeroMemory(&sei, sizeof(sei));
                 sei.cbSize = sizeof(sei);
                 sei.fMask = SEE_MASK_NOCLOSEPROCESS;
@@ -755,7 +807,7 @@ int wmain(int argc, wchar_t **argv)
                 hkcu_delete(L"UpdLocalExe");
                 if (open_dashboard_updates(dash)) return 0;
             } else {
-                if (stage_local_for_dashboard(dir, target_ver, payload_changed, elf_req_rev, diag_choice)) {
+                if (stage_local_for_dashboard(dir, target_ver, payload_changed, elf_req_rev, diag_choice, smooth_choice)) {
                     hkcu_delete(L"UpdLocalVersion");
                     hkcu_delete(L"UpdLocalExe");
                     if (open_dashboard_updates(dash)) return 0;
@@ -822,10 +874,14 @@ int wmain(int argc, wchar_t **argv)
 
         if (diag_choice < 0 && !diag_already_prompted())
             diag_choice = prompt_diag_once(title);
+        if (smooth_choice < 0 && !smooth_already_prompted())
+            smooth_choice = prompt_smooth_once(title);
     }
 
     if (diag_choice == 0 || diag_choice == 1)
         persist_diag_choice_elevated(diag_choice);
+    if (smooth_choice == 0 || smooth_choice == 1)
+        persist_smooth_choice_elevated(smooth_choice);
 
     GetSystemDirectoryW(ps, MAX_PATH);
     wcscat(ps, L"\\WindowsPowerShell\\v1.0\\powershell.exe");

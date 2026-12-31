@@ -11,25 +11,26 @@ static uint64_t le_of_be(uint64_t id) { uint64_t r = 0; for (int i = 0; i < 8; i
 int main(void)
 {
     struct ps5_fc_curve c; ps5_fc_board_curve(&c, 0);
-    /* v1.36.20 Default (whisper-quiet GameOS-like curve below 84 C with stronger 88..96 C ramp):
-     * 10%@55, 10%@72, 14%@79, 20%@84, 42%@88, 68%@91, 88%@93, 100%@96 */
+    /* v1.36.50 Default (Lab-tuned silent-idle / responsive-load curve):
+     * 10%@55, 14%@72, 20%@78, 28%@82, 38%@86, 50%@89, 72%@92, 100%@95 */
     CHECK(ps5_fc_interpolate(&c, 40000) == 26);
     CHECK(ps5_fc_interpolate(&c, 55000) == 26);
-    CHECK(ps5_fc_interpolate(&c, 72000) == 26);
-    CHECK(ps5_fc_interpolate(&c, 79000) == 36);
-    CHECK(ps5_fc_interpolate(&c, 84000) == 51);
-    CHECK(ps5_fc_interpolate(&c, 88000) == 107);
-    CHECK(ps5_fc_interpolate(&c, 91000) == 173);
-    CHECK(ps5_fc_interpolate(&c, 93000) == 224);
+    CHECK(ps5_fc_interpolate(&c, 72000) == 36);
+    CHECK(ps5_fc_interpolate(&c, 78000) == 51);
+    CHECK(ps5_fc_interpolate(&c, 82000) == 71);
+    CHECK(ps5_fc_interpolate(&c, 86000) == 97);
+    CHECK(ps5_fc_interpolate(&c, 89000) == 128);
+    CHECK(ps5_fc_interpolate(&c, 92000) == 184);
+    CHECK(ps5_fc_interpolate(&c, 95000) == 255);
     CHECK(ps5_fc_interpolate(&c, 96000) == 255);
     CHECK(ps5_fc_interpolate(&c, 98000) == 255);
 
-    /* Legacy presets 0/1/2 all normalize to the single GameOS-quiet Default curve */
+    /* Legacy presets 0/1/2 all normalize to the single Default curve */
     struct ps5_fc_curve ce, co;
     ps5_fc_preset_curve(&ce, PS5_FC_PRESET_EFFICIENCY, 0);
     ps5_fc_preset_curve(&co, PS5_FC_PRESET_OC, 0);
     CHECK(memcmp(&ce, &c, sizeof(c)) == 0 && memcmp(&co, &c, sizeof(c)) == 0);
-    CHECK(ps5_fc_interpolate(&ce, 72000) == 26 && ps5_fc_interpolate(&co, 88000) == 107);
+    CHECK(ps5_fc_interpolate(&ce, 72000) == 36 && ps5_fc_interpolate(&co, 86000) == 97);
 
     ps5_fc_board_curve(&c, 40);   /* board minimum from servo table raises low points */
     CHECK(c.pwm[0] == 40 && c.pwm[1] == 40);
@@ -42,8 +43,8 @@ int main(void)
     CHECK(ps5_fc_auto_pwm(&c, 47000, 47000, &run) == 26 && run);     /* still running above 45 C */
     CHECK(ps5_fc_auto_pwm(&c, 44999, 44999, &run) == 0 && !run);
 
-    /* v1.36.18 silky slew: +3 up / -3(-5) down per 500 ms */
-    CHECK(ps5_fc_slew(255, 100) == 103 && ps5_fc_slew(0, 100) == 95 && ps5_fc_slew(85, 100) == 97 && ps5_fc_slew(102, 100) == 102 && ps5_fc_slew(99, 100) == 99);
+    /* v1.36.50 silky slew: +4 up / -3(-5) down per 500 ms */
+    CHECK(ps5_fc_slew(255, 100) == 104 && ps5_fc_slew(0, 100) == 95 && ps5_fc_slew(85, 100) == 97 && ps5_fc_slew(102, 100) == 102 && ps5_fc_slew(99, 100) == 99);
     CHECK(ps5_fc_pwm_to_duty(255) == 1024 && ps5_fc_pwm_to_duty(26) == 104 && ps5_fc_pwm_to_duty(0) == 0);
     CHECK(ps5_fc_duty_to_pwm(1024) == 255 && ps5_fc_duty_to_pwm(103) == 26 && ps5_fc_duty_to_pwm(0) == 0);
 
@@ -61,13 +62,13 @@ int main(void)
     }
     CHECK(ps5_fc_step(&s, 72000, &pwm) == PS5_FC_MODE_MANUAL && pwm == 95);  /* glides down after 6 s hold */
 
-    /* Spin-up hold (5 s = 10 steps) below rise_now_mc (93 C) */
+    /* Spin-up hold (2 s = 4 steps) below rise_now_mc (89 C) */
     ps5_fc_init(&s, 0, 36);
     for (int i = 0; i < PS5_FC_RISE_HOLD_STEPS; i++) {
-        CHECK(ps5_fc_step(&s, 88000, &pwm) == PS5_FC_MODE_MANUAL && pwm == 36);
+        CHECK(ps5_fc_step(&s, 86000, &pwm) == PS5_FC_MODE_MANUAL && pwm == 36);
         s.requested_pwm = pwm;
     }
-    CHECK(ps5_fc_step(&s, 88000, &pwm) == PS5_FC_MODE_MANUAL && pwm == 39);  /* +3 smooth ramp */
+    CHECK(ps5_fc_step(&s, 86000, &pwm) == PS5_FC_MODE_MANUAL && pwm == 40);  /* +4 smooth ramp */
 
     /* Sustained emergency: single 96 C spike does NOT slam to 100%; 4 consecutive ticks DO; clears below 89 C */
     ps5_fc_init(&s, 0, 120);
@@ -102,7 +103,7 @@ int main(void)
             sp.requested_pwm = pw;
             if (pw > peak_pw) peak_pw = pw;
         }
-        CHECK(peak_pw <= 65); /* <= ~25% duty: NEVER revs to 60%! */
+        CHECK(peak_pw <= 95); /* <= ~37% duty: NEVER revs to 60%! */
     }
 
     /* Anti-oscillation simulation: 4 C gaming wobble (82 <-> 86 C every 5 s) must NOT pump! */

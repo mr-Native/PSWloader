@@ -38,7 +38,7 @@ function Set-PswDarkTitle($Window) {
       $b = New-Object System.Windows.Controls.Border; $b.Width = 44; $b.Height = 30; $b.Background = [System.Windows.Media.Brushes]::Transparent; $b.Tag = $d[0]
       $t = New-Object System.Windows.Controls.TextBlock; $t.Text = [string][char]$d[1]; $t.FontFamily = 'Segoe MDL2 Assets'; $t.FontSize = 10
       $t.Foreground = (New-Object System.Windows.Media.BrushConverter).ConvertFromString('#C8CFD9'); $t.HorizontalAlignment = 'Center'; $t.VerticalAlignment = 'Center'; $b.Child = $t
-      $b.Add_MouseEnter({ $this.Background = (New-Object System.Windows.Media.BrushConverter).ConvertFromString($(if ($this.Tag -eq 'close') { '#C42B1C' } else { '#2E2E2E' })) })
+      $b.Add_MouseEnter({ $this.Background = (New-Object System.Windows.Media.BrushConverter).ConvertFromString($(if ($this.Tag -eq 'close') { '#C42B1C' } else { '#282B33' })) })
       $b.Add_MouseLeave({ $this.Background = [System.Windows.Media.Brushes]::Transparent })
       $b.Add_MouseLeftButtonDown({ $_.Handled = $true })
       $b.Add_MouseLeftButtonUp({ $pw = [System.Windows.Window]::GetWindow($this); if ($this.Tag -eq 'min') { $pw.WindowState = 'Minimized' } else { $pw.Close() } })
@@ -48,7 +48,7 @@ function Set-PswDarkTitle($Window) {
     $h = (New-Object System.Windows.Interop.WindowInteropHelper $Window).EnsureHandle()
     $v = 1; [void][PswDwm.Native]::DwmSetWindowAttribute($h, 20, [ref]$v, 4)
     $v = 2; [void][PswDwm.Native]::DwmSetWindowAttribute($h, 33, [ref]$v, 4)
-    $v = 0x002C2C2C; [void][PswDwm.Native]::DwmSetWindowAttribute($h, 34, [ref]$v, 4)
+    $v = 0x00352E2B; [void][PswDwm.Native]::DwmSetWindowAttribute($h, 34, [ref]$v, 4)
   } catch { }
   $Window.Add_ContentRendered({
     try { $h = (New-Object System.Windows.Interop.WindowInteropHelper $this).Handle
@@ -58,42 +58,59 @@ function Set-PswDarkTitle($Window) {
 }
 $head = if ($Version) { L "Updating PSWloader to $Version" } else { L 'Updating PSWloader' }
 $root = [Windows.Markup.XamlReader]::Parse(@"
-<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Background="#1E1E1E" Width="740" TextOptions.TextFormattingMode="Display" UseLayoutRounding="True" SnapsToDevicePixels="True">
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Background="#1A1C20" Width="740" TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="Grayscale" UseLayoutRounding="True" SnapsToDevicePixels="True">
+  <Grid.Resources>
+    <Style x:Key="SecBtn" TargetType="Button">
+      <Setter Property="FontFamily" Value="Segoe UI Semibold, Microsoft YaHei UI"/><Setter Property="FontSize" Value="12.5"/>
+      <Setter Property="Height" Value="34"/><Setter Property="Cursor" Value="Hand"/><Setter Property="Padding" Value="16,0"/>
+      <Setter Property="Background" Value="#272A31"/><Setter Property="Foreground" Value="#E8ECF2"/>
+      <Setter Property="BorderBrush" Value="#343842"/><Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="B" CornerRadius="6" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="#30343D"/><Setter TargetName="B" Property="BorderBrush" Value="#424754"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="B" Property="Background" Value="#22252B"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="B" Property="Opacity" Value="0.45"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Grid.Resources>
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-  <StackPanel Grid.Row="0" Margin="34,28,34,24">
-    <StackPanel Orientation="Horizontal" Margin="0,0,0,16"><Grid Width="28" Height="28"><Border CornerRadius="14" Background="#3B86E0"/><Path Data="M9.2,8.4 L14.5,14 L9.2,19.6 M15.0,8.4 L20.3,14 L15.0,19.6" Stroke="#1E1E1E" StrokeThickness="2.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/></Grid><TextBlock Margin="10,0,0,0" VerticalAlignment="Center" FontFamily="Segoe UI, Microsoft YaHei UI" FontWeight="SemiBold" FontSize="18"><Run Text="PSW" Foreground="#F3F3F3"/><Run Text="loader" Foreground="#3B86E0"/></TextBlock></StackPanel>
-    <TextBlock Text="$([Security.SecurityElement]::Escape($head))" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="22" Foreground="#F3F3F3" Margin="0,0,0,6"/>
-    <TextBlock x:Name="Sub" Text="Please wait, this takes a few minutes. Do not switch off the console." FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="14" Foreground="#9A9A9A" Margin="0,0,0,20"/>
+  <StackPanel Grid.Row="0" Margin="30,26,30,22">
+    <StackPanel Orientation="Horizontal" Margin="0,0,0,16"><Grid Width="28" Height="28"><Border CornerRadius="14" Background="#3478D6"/><Path Data="M9.2,8.4 L14.5,14 L9.2,19.6 M15.0,8.4 L20.3,14 L15.0,19.6" Stroke="#1A1C20" StrokeThickness="2.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/></Grid><TextBlock Margin="10,0,0,0" VerticalAlignment="Center" FontFamily="Segoe UI, Microsoft YaHei UI" FontWeight="SemiBold" FontSize="18"><Run Text="PSW" Foreground="#F2F4F7"/><Run Text="loader" Foreground="#3478D6"/></TextBlock></StackPanel>
+    <TextBlock Text="$([Security.SecurityElement]::Escape($head))" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="20" Foreground="#F2F4F7" Margin="0,0,0,6"/>
+    <TextBlock x:Name="Sub" Text="Please wait, this takes a few minutes. Do not switch off the console." FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="13.5" Foreground="#868D9A" Margin="0,0,0,20"/>
     <Grid Margin="0,0,0,10">
       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="64"/></Grid.ColumnDefinitions>
-      <Border Height="5" CornerRadius="2.5" Background="#2C2C2C" VerticalAlignment="Center">
+      <Border Height="5" CornerRadius="2.5" Background="#262930" VerticalAlignment="Center">
         <Grid x:Name="Track" ClipToBounds="True">
-          <Border x:Name="Bar" HorizontalAlignment="Left" Width="0" CornerRadius="2.5" Background="#3B86E0"/>
+          <Border x:Name="Bar" HorizontalAlignment="Left" Width="0" CornerRadius="2.5" Background="#3478D6"/>
         </Grid>
       </Border>
-      <TextBlock x:Name="Pct" Grid.Column="1" Text="0 %" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="14.5" Foreground="#E5E5E5" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+      <TextBlock x:Name="Pct" Grid.Column="1" Text="0 %" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="14" Foreground="#E8ECF2" HorizontalAlignment="Right" VerticalAlignment="Center"/>
     </Grid>
-    <Grid Margin="0,0,0,10">
+    <Grid Margin="0,0,0,12">
       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-      <TextBlock x:Name="DetailLine" Text="" FontFamily="Consolas, Segoe UI, Microsoft YaHei UI" FontSize="11.5" Foreground="#8E96A4" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
-      <TextBlock x:Name="TimerText" Grid.Column="1" Text="00:00" FontFamily="Consolas, Segoe UI" FontSize="12" Foreground="#9A9A9A" Margin="14,0,0,0" VerticalAlignment="Center"/>
+      <TextBlock x:Name="DetailLine" Text="" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="12" Foreground="#7E8591" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+      <TextBlock x:Name="TimerText" Grid.Column="1" Text="00:00" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="12" Foreground="#868D9A" Margin="14,0,0,0" VerticalAlignment="Center"/>
     </Grid>
-    <Border x:Name="SlowBanner" Visibility="Collapsed" Background="#2A2418" BorderBrush="#6B5326" BorderThickness="1" CornerRadius="6" Padding="10,7" Margin="0,0,0,10">
-      <TextBlock x:Name="SlowText" Text="Slow storage detected - this step can take longer, please wait." FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="12" Foreground="#F0C46D" TextWrapping="Wrap"/>
-    </Border>
-    <Border Height="1" Background="#2A2A2A" Margin="0,0,0,12"/>
+    <Border Height="1" Background="#282B33" Margin="0,0,0,12"/>
     <ScrollViewer x:Name="Scroll" Height="224" VerticalScrollBarVisibility="Hidden">
       <StackPanel x:Name="Steps"/>
     </ScrollViewer>
   </StackPanel>
-  <Border Grid.Row="1" Background="#171717" BorderBrush="#2A2A2A" BorderThickness="0,1,0,0" Padding="34,12,34,14">
+  <Border Grid.Row="1" Background="#141518" BorderBrush="#282B33" BorderThickness="0,1,0,0" Padding="30,13,30,15">
     <Grid>
       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-      <TextBlock x:Name="Foot" Text="The log is written to C:\PSWSetup\Update." FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="12" Foreground="#888888" VerticalAlignment="Center"/>
-      <StackPanel Grid.Column="1" Orientation="Horizontal">
-        <Button x:Name="DetailToggleBtn" Content="Details" Padding="10,4" Margin="0,0,8,0" Background="#262626" Foreground="#D0D0D0" BorderBrush="#3A3A3A" BorderThickness="1" Cursor="Hand" FontSize="12"/>
-        <Button x:Name="CancelBtn" Content="Cancel &amp; Rollback" Padding="12,4" Background="#2B1F1E" Foreground="#F1928B" BorderBrush="#6B322E" BorderThickness="1" Cursor="Hand" FontSize="12"/>
-      </StackPanel>
+      <TextBlock x:Name="Foot" Text="The log is written to C:\PSWSetup\Update." FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="12" Foreground="#7E8591" VerticalAlignment="Center"/>
+      <Button x:Name="CancelBtn" Grid.Column="1" Style="{StaticResource SecBtn}" Content="Cancel update" VerticalAlignment="Center"/>
     </Grid>
   </Border>
 </Grid>
@@ -101,23 +118,17 @@ $root = [Windows.Markup.XamlReader]::Parse(@"
 $steps = $root.FindName('Steps'); $bar = $root.FindName('Bar'); $track = $root.FindName('Track'); $pctText = $root.FindName('Pct')
 $scroll = $root.FindName('Scroll'); $sub = $root.FindName('Sub')
 $detailLine = $root.FindName('DetailLine'); $timerText = $root.FindName('TimerText')
-$slowBanner = $root.FindName('SlowBanner'); $slowText = $root.FindName('SlowText')
-$detailToggleBtn = $root.FindName('DetailToggleBtn'); $cancelBtn = $root.FindName('CancelBtn')
+$cancelBtn = $root.FindName('CancelBtn')
 $DetailPath = Join-Path (Split-Path -Parent $Path) 'progress-detail.json'
 $CancelFlagPath = Join-Path (Split-Path -Parent $Path) 'cancel.flag'
-$script:showDetail = $true; $script:startAt = Get-Date; $script:stepStartAt = Get-Date; $script:cancelSent = $false
+$script:startAt = Get-Date; $script:cancelSent = $false
 Translate-PswTree $root
 $script:shown = 0; $script:pct = 0; $script:ended = $false
-$detailToggleBtn.Add_Click({
-  $script:showDetail = -not $script:showDetail
-  $detailLine.Visibility = if ($script:showDetail) { 'Visible' } else { 'Collapsed' }
-  $detailToggleBtn.Content = if ($script:showDetail) { L 'Hide details' } else { L 'Details' }
-})
 $cancelBtn.Add_Click({
   if ($script:cancelSent) { return }
   $script:cancelSent = $true
   $cancelBtn.IsEnabled = $false
-  $cancelBtn.Content = L 'Rolling back...'
+  $cancelBtn.Content = L 'Cancelling ...'
   $sub.Text = L 'Cancelling update and restoring your previous version...'
   try { Set-Content -LiteralPath $CancelFlagPath -Value (Get-Date -Format 'o') -Encoding ASCII -Force } catch { }
 })
@@ -136,9 +147,9 @@ function New-Line([string]$Text, [bool]$Current) {
 function Set-Line($g, [bool]$Current, [string]$Text) {
   $icon = $g.Children[0]; $t = $g.Children[1]
   $bad = $Text -match 'failed|warnings'
-  if ($Current) { $icon.Text = [char]0xE91F; $icon.Foreground = '#3B86E0'; $t.FontFamily = 'Segoe UI Semibold, Microsoft YaHei UI'; $t.Foreground = '#F3F3F3' }
-  elseif ($bad) { $icon.Text = [char]0xE7BA; $icon.Foreground = '#E0A346'; $t.FontFamily = 'Segoe UI Semibold, Microsoft YaHei UI'; $t.Foreground = '#F3F3F3' }
-  else { $icon.Text = [char]0xE73E; $icon.Foreground = '#6CC27A'; $t.FontFamily = 'Segoe UI, Microsoft YaHei UI'; $t.Foreground = '#9A9A9A' }
+  if ($Current) { $icon.Text = [char]0xE91F; $icon.Foreground = '#3478D6'; $t.FontFamily = 'Segoe UI Semibold, Microsoft YaHei UI'; $t.Foreground = '#F2F4F7' }
+  elseif ($bad) { $icon.Text = [char]0xE7BA; $icon.Foreground = '#DFA34A'; $t.FontFamily = 'Segoe UI Semibold, Microsoft YaHei UI'; $t.Foreground = '#F2F4F7' }
+  else { $icon.Text = [char]0xE73E; $icon.Foreground = '#4CC37A'; $t.FontFamily = 'Segoe UI, Microsoft YaHei UI'; $t.Foreground = '#868D9A' }
 }
 function Set-Pct([int]$p) {
   $p = [Math]::Max(0, [Math]::Min(100, $p)); $script:pct = $p
@@ -163,6 +174,7 @@ if ($Preview) {
   Update-FromLines @("3`tChecking the installation", "8`tInstalling the PSWloader certificate", "12`tPreparing the graphics driver settings",
                      "16`tInstalling the Visual C++ runtime", "20`tInstalling the graphics driver", "27`tInstalling the Bluetooth driver",
                      "34`tInstalling the Ethernet driver", "41`tInstalling the M.2 storage driver")
+  $detailLine.Text = 'ps5nvmsi.inf'; $timerText.Text = '00:38'
   $root.Measure([System.Windows.Size]::new([double]::PositiveInfinity, [double]::PositiveInfinity))
   $root.Arrange([System.Windows.Rect]::new($root.DesiredSize)); $root.UpdateLayout(); Set-Pct $script:pct; $root.UpdateLayout()
   $bmp = [System.Windows.Media.Imaging.RenderTargetBitmap]::new([int]($root.ActualWidth * 2), [int]($root.ActualHeight * 2), 192, 192, [System.Windows.Media.PixelFormats]::Pbgra32)
@@ -177,27 +189,19 @@ $timer = New-Object System.Windows.Threading.DispatcherTimer; $timer.Interval = 
 $timer.Add_Tick({
   try {
     $el = (Get-Date) - $script:startAt
-    $stEl = (Get-Date) - $script:stepStartAt
-    $timerText.Text = ('{0:00}:{1:00}' -f [int][Math]::Floor($el.TotalMinutes), $el.Seconds) + (' (step {0:00}:{1:00})' -f [int][Math]::Floor($stEl.TotalMinutes), $stEl.Seconds)
+    $timerText.Text = ('{0:00}:{1:00}' -f [int][Math]::Floor($el.TotalMinutes), $el.Seconds)
     if (Test-Path -LiteralPath $DetailPath) {
       $pd = Get-Content -LiteralPath $DetailPath -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
       if ($pd) {
         if ($null -ne $pd.percent -and ([int]$pd.percent -gt $script:pct -or $pd.phase -in 'rolling_back','cancelled')) {
           Set-Pct ([int]$pd.percent)
         }
-        if ($pd.stepStartedAt) {
-          try { $script:stepStartAt = ([datetime]$pd.stepStartedAt).ToLocalTime() } catch { }
-        }
         $detParts = @()
         if ($pd.step) { $detParts += (L ([string]$pd.step)) }
         if ($pd.detail -and ([string]$pd.detail -ne [string]$pd.step)) { $detParts += [string]$pd.detail }
         $detailLine.Text = ($detParts -join ' · ')
-        if ($pd.slowDisk) {
-          $slowBanner.Visibility = 'Visible'
-          $slowText.Text = if ($pd.slowReason) { [string]$pd.slowReason } else { L 'Slow storage detected - this step can take longer, please wait.' }
-        }
         if ($pd.phase -eq 'rolling_back') {
-          $cancelBtn.IsEnabled = $false; $cancelBtn.Content = L 'Rolling back...'
+          $cancelBtn.IsEnabled = $false; $cancelBtn.Content = L 'Cancelling ...'
           $sub.Text = L 'Cancelling update and restoring your previous version...'
         } elseif ($pd.phase -eq 'cancelled') {
           $cancelBtn.Visibility = 'Collapsed'
@@ -211,7 +215,7 @@ $timer.Add_Tick({
   try {
     $fs = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite'); $sr = New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8)
     $all = @(($sr.ReadToEnd() -split "`r?`n") | Where-Object { $_ -ne '' }); $sr.Close()
-    if ($all.Count -gt $script:shown) { Update-FromLines $all[$script:shown..($all.Count - 1)]; $script:shown = $all.Count; $script:stepStartAt = Get-Date }
+    if ($all.Count -gt $script:shown) { Update-FromLines $all[$script:shown..($all.Count - 1)]; $script:shown = $all.Count }
   } catch { }
   if ($script:ended) { $timer.Stop(); $w.Close() }
 })

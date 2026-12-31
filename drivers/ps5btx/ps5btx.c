@@ -40,10 +40,11 @@ static RING gCmd, gEv, gEp0, gIntIn, gBulkIn, gBulkOut;
 static ULONGLONG gErstPa, gDcbaaPa, gOutPa, gInPa, gBufPa; static ULONGLONG *gDcbaa; static UCHAR *gOutCtx, *gInCtx, *gBuf;
 static UCHAR gEpInt, gEpBin, gEpBout, gIvInt, gCfgVal; static USHORT gMpsInt, gMpsBin, gMpsBout;
 static ULONG gDciInt, gDciBin, gDciBout;
-static PVOID gPages[64]; static ULONG gNPages; static BOOLEAN gRunning;
+static PVOID gPages[64]; static SIZE_T gPageSizes[64]; static ULONG gNPages; static BOOLEAN gRunning;
 static HANDLE gLog; static ULONG gLogged;
 static ULONG gNEv, gNAclIn, gNAclOut, gNCmd, gNDrop, gNErr;
 static struct ps5_iw620_bt_quirks gIwQuirks;
+static struct ps5_mtk_bt_quirks gMtkQuirks;
 static struct ps5_enc_gate gEncGate;
 static struct ps5_ds_led_policy gDsLed;
 static HANDLE gDsLedKey;
@@ -80,24 +81,26 @@ static ULONG RegReadDword(PCWSTR name, ULONG defVal)
 }
 typedef struct { ULONG code, major, outLen, inLen; LONG st; } IOTR; static IOTR gIoTr[32]; static volatile LONG gIoTrN, gIoTrShown;   /* v0.3 */
 static volatile LONG gIoN[6], gIoOther; static volatile LONG gIoLastCode, gIoLastSt, gIoLastOut, gIoLastIn;   /* v0.2: IOCTL counters (any IRQL) */
-/* buffers: gBuf control data, gEvBuf 8x512B interrupt IN (event) slots, gAclBuf 8x512B bulk IN (ACL) slots */
+/* buffers: gBuf control data, gEvBuf 8x512B interrupt IN (event) slots, gAclBuf 16x512B bulk IN (ACL) slots (2 pages) */
 #define RX_SLOTS 8
+#define RX_ACL_SLOTS 16
 #define RX_SLOT_STRIDE 512
+#define ACL_BUF_BYTES (2 * PAGE_SIZE)
 static UCHAR *gEvBuf;  static ULONGLONG gEvPa;       /* dedicated page for interrupt IN (event) RX ring */
-static UCHAR *gAclBuf; static ULONGLONG gAclPa;      /* separate page for ACL IN (up to 4096) */
+static UCHAR *gAclBuf; static ULONGLONG gAclPa;      /* 2 contiguous pages for ACL IN (up to 8192) */
 static UCHAR *gOutBuf; static ULONGLONG gOutBufPa;   /* separate page for ACL OUT / command data */
 #define ACL_IN_MAX 1028
 static ULONG gEvArmedMask, gAclArmedMask;
-static ULONGLONG gEvTrbPa[RX_SLOTS], gAclTrbPa[RX_SLOTS];
+static ULONGLONG gEvTrbPa[RX_SLOTS], gAclTrbPa[RX_ACL_SLOTS];
 static UCHAR gEvAsm[260]; static ULONG gEvAsmLen;    /* event reassembly across interrupt transfers (one packet each) */
 static UCHAR gAclAsm[ACL_IN_MAX + 512]; static ULONG gAclAsmLen;   /* ACL reassembly across bulk packets */
 
 static WDFDEVICE gFdo, gPdo; static WDFQUEUE gReadEvQ, gReadAclQ, gWriteQ;   /* v0.4: BthMini reads per packet type */
 static PKTHREAD gThread; static KEVENT gWake; static volatile LONG gStop;
 static KSPIN_LOCK gFifoLock;
-#define FIFO_N 64
+#define FIFO_N 128
 typedef struct { ULONG len; UCHAR type; UCHAR data[ACL_IN_MAX]; } PKT;
-typedef struct { PKT p[FIFO_N]; ULONG head, count; } FIFO; static FIFO gFifoEv, gFifoAcl;   /* static, ~130 KB .bss */
+typedef struct { PKT p[FIFO_N]; ULONG head, count; } FIFO; static FIFO gFifoEv, gFifoAcl;   /* static, ~260 KB .bss */
 #define gFifoCount (gFifoEv.count + gFifoAcl.count)
 #define DEFER_ACL_N 8
 typedef struct { ULONG len; USHORT handle; USHORT psm; ULONGLONG holdMs; UCHAR data[ACL_IN_MAX]; } DEFER_PKT;
@@ -308,14 +311,18 @@ static int Wait(ULONG off, ULONG mask, ULONG want, ULONG ms)
     for (ULONG i = 0; i < ms * 10; i++) { if ((XR(off) & mask) == want) return 0; KeStallExecutionProcessor(100); }
     return -1;
 }
-static PVOID Page(ULONGLONG *pa)
+static PVOID AllocContig(SIZE_T bytes, ULONGLONG *pa)
 {
     PHYSICAL_ADDRESS lo = { 0 }, hi, b = { 0 }; hi.QuadPart = 0xFFFFFFFF;
-    PVOID v = MmAllocateContiguousMemorySpecifyCache(PAGE_SIZE, lo, hi, b, MmNonCached);
+    PVOID v = MmAllocateContiguousMemorySpecifyCache(bytes, lo, hi, b, MmNonCached);
     if (!v) return NULL;
-    RtlZeroMemory(v, PAGE_SIZE); *pa = (ULONGLONG)MmGetPhysicalAddress(v).QuadPart;
-    if (gNPages < 64) gPages[gNPages++] = v;
+    RtlZeroMemory(v, bytes); *pa = (ULONGLONG)MmGetPhysicalAddress(v).QuadPart;
+    if (gNPages < 64) { gPages[gNPages] = v; gPageSizes[gNPages] = bytes; gNPages++; }
     return v;
+}
+static PVOID Page(ULONGLONG *pa)
+{
+    return AllocContig(PAGE_SIZE, pa);
 }
 static int RingInit(RING *r)
 {
@@ -345,7 +352,8 @@ static void Dispatch(TRB *e);
 /* waits for a command completion / a transfer event on dci; other transfer events are dispatched meanwhile */
 static int WaitEvent(ULONG type, ULONG dci, ULONG ms, TRB *out)
 {
-    for (ULONG i = 0; i < ms * 10; i++) {
+    ULONG elapsedUs = 0, limitUs = ms * 1000u, iter = 0;
+    while (elapsedUs < limitUs) {
         if (gStop) return -1;
         TRB e;
         while (EvPeek(&e)) {
@@ -353,7 +361,11 @@ static int WaitEvent(ULONG type, ULONG dci, ULONG ms, TRB *out)
             if (t == type && (type != 32 || ((e.d[3] >> 16) & 0x1F) == dci)) { if (out) *out = e; return 0; }
             Dispatch(&e);
         }
-        KeStallExecutionProcessor(100);
+        ULONG stepUs = (iter < 50u) ? 10u : (iter < 200u) ? 50u : 100u;
+        if (elapsedUs + stepUs > limitUs) stepUs = limitUs - elapsedUs;
+        KeStallExecutionProcessor(stepUs);
+        elapsedUs += stepUs;
+        iter++;
     }
     return -1;
 }
@@ -431,6 +443,7 @@ static int XhciStart(void)
     if (gChip == 0x110000) XClr(0x100000, 2);
     OPW(0, 2); Sleep(1000);
     if (Wait(gOp, 2, 0, 5) || Wait(gOp + 4, 1UL << 11, 0, 5)) { LogF("xhci: reset did not finish (cmd %08x sts %08x)", OPR(0), OPR(4)); return -1; }
+    OPW(4, OPR(4) & 0x041CUL); /* v0.10.16 (#159): clear stale EINT|PCD|HSE W1C bits after HCRST */
     if (gChip == 0x110000) { XTog(0x100000, 1); XTog(0x100000, 17); XTog(0x100000, 25); Sleep(30000); }
     XClr(0x100000, 1); Sleep(20000);
     if (gChip == 0x110000) { XSet(0x100000, 2); Sleep(20000); }
@@ -446,7 +459,7 @@ static int XhciStart(void)
     ULONGLONG *erst = (ULONGLONG *)Page(&gErstPa); if (!erst) return -1;
     erst[0] = gEv.p; erst[1] = 256;
     OPW(0x38, 1); W64(gOp + 0x30, gDcbaaPa); W64(gOp + 0x18, gCmd.p | 1);
-    XW(gRt + 0x28, 1); W64(gRt + 0x38, gEv.p); W64(gRt + 0x30, gErstPa); XW(gRt + 0x20, 0);
+    XW(gRt + 0x28, 1); W64(gRt + 0x38, gEv.p); W64(gRt + 0x30, gErstPa); XW(gRt + 0x20, 1); /* clear IP pending bit */
     OPW(0, 1);
     if (Wait(gOp + 4, 1, 0, 50)) { LogF("xhci: does not run (sts %08x)", OPR(4)); return -1; }
     gRunning = TRUE;
@@ -465,7 +478,7 @@ static int DeviceUp(int powerCyclePort)
             ULONG pr = 0x400 + 0x10 * (p - 1), s = OPR(pr);
             OPW(pr, (s & 0x0E00C1E0UL) | (1UL << 9)); /* set PP (bit 9) */
         }
-        Sleep(100000);
+        Sleep(400000); /* v0.10.16 (#159): extra settle after long-uptime Salina port power-cycle */
     }
     gPort = 0;
     for (int w = 0; w < 20 && !gPort; w++) {          /* the BT function shows up once the combo firmware runs (ps5wifi) */
@@ -482,7 +495,7 @@ static int DeviceUp(int powerCyclePort)
     Sleep(20000);
     TRB e; if (Command(0, 0, 0, 9 << 10, &e)) return -1; gSlot = e.d[3] >> 24;
     gOutCtx = (UCHAR *)Page(&gOutPa); gInCtx = (UCHAR *)Page(&gInPa); gBuf = (UCHAR *)Page(&gBufPa);
-    gEvBuf = (UCHAR *)Page(&gEvPa); gAclBuf = (UCHAR *)Page(&gAclPa); gOutBuf = (UCHAR *)Page(&gOutBufPa);
+    gEvBuf = (UCHAR *)Page(&gEvPa); gAclBuf = (UCHAR *)AllocContig(ACL_BUF_BYTES, &gAclPa); gOutBuf = (UCHAR *)Page(&gOutBufPa);
     if (!gOutCtx || !gInCtx || !gBuf || !gEvBuf || !gAclBuf || !gOutBuf || RingInit(&gEp0)) return -1;
     gDcbaa[gSlot] = gOutPa;
     gMps0 = gSpeed == 3 ? 64 : gSpeed == 2 ? 8 : 64;
@@ -739,7 +752,7 @@ static void MtkBtInit(int allowReset)
                     }
                     LogF("mtk: section %u downloaded (%u bytes)", i, dlSize);
                 }
-                Sleep(100000);
+                Sleep(400000); /* v0.10.16 (#159): extra settle after long-uptime Salina port power-cycle */
             }
             ExFreePoolWithTag(fw, TAG);
         } else {
@@ -813,7 +826,7 @@ static ULONG FindRxSlot(const ULONGLONG *trbPa, ULONG mask, ULONG count, ULONGLO
     return count;
 }
 static ULONG AclSlotStride(void) { return (gMpsBin > RX_SLOT_STRIDE) ? 1024u : RX_SLOT_STRIDE; }
-static ULONG AclSlotCount(void) { ULONG st = AclSlotStride(); ULONG n = PAGE_SIZE / st; return n > RX_SLOTS ? RX_SLOTS : n; }
+static ULONG AclSlotCount(void) { ULONG st = AclSlotStride(); ULONG n = ACL_BUF_BYTES / st; return n > RX_ACL_SLOTS ? RX_ACL_SLOTS : n; }
 static void ArmEvent(void)
 {
     int armed = 0;
@@ -1001,6 +1014,7 @@ static void Dispatch(TRB *e)
                     EnsureHidBthVirtuallyCabled(pairedHidMsb);
                 }
                 ps5_enc_gate_on_event(&gEncGate, gEvAsm, len, nowMs);
+                ps5_mtk_bt_on_event(&gMtkQuirks, gEvAsm, len);
                 if (gEvAsm[0] == PS5_HCI_EV_DISCONN_COMPLETE && len >= 6u && gEvAsm[2] == 0u) {
                     USHORT dh = (USHORT)((gEvAsm[3] | ((USHORT)gEvAsm[4] << 8)) & 0x0FFFu);
                     DropDeferredAclForHandle(dh);
@@ -1055,8 +1069,9 @@ static void FreeRings(void)
     Halt();
     for (ULONG i = 0; i < gNPages; i++) {
         if (gPages[i]) {
-            MmFreeContiguousMemorySpecifyCache(gPages[i], PAGE_SIZE, MmNonCached);
+            MmFreeContiguousMemorySpecifyCache(gPages[i], gPageSizes[i] ? gPageSizes[i] : PAGE_SIZE, MmNonCached);
             gPages[i] = NULL;
+            gPageSizes[i] = 0;
         }
     }
     gNPages = 0;
@@ -1080,6 +1095,7 @@ static int RecoverController(const char *why)
     if (gStop || !gXhci) return -1;
     LogF("recover: %s - reinitializing Salina xHCI", why);
     for (ULONG w = 0; w < 20 && !gStop && !SalinaXhciReady(); w++) Sleep(100000);
+    if (!gStop && !SalinaXhciReady()) SalinaInitXhciFallback();
     if (gStop) return -1;
     EnsurePci9108();
     FreeRings();
@@ -1095,6 +1111,7 @@ static int RecoverController(const char *why)
         return -1;
     }
     ps5_iw620_bt_clear_key(&gIwQuirks);
+    ps5_mtk_bt_clear_conns(&gMtkQuirks);
     ps5_enc_gate_init(&gEncGate);
     ps5_bt_hid_cache_init(&gHidPeers);
     ClearDeferredAcl();
@@ -1222,12 +1239,19 @@ static NTSTATUS DoWrite(WDFREQUEST r)
     LogHex("out", w->Type, w->Data, w->DataLen);
     if (w->Type == HciPacketCommand) {
         if (!gEp0.v || !gBuf) return STATUS_DEVICE_NOT_READY;
-        ps5_enc_gate_on_cmd(&gEncGate, w->Data, w->DataLen);
+        UCHAR cmdCopy[260];
+        const UCHAR *txCmd = w->Data;
+        if (gMtkQuirks.enabled && w->DataLen <= sizeof(cmdCopy)) {
+            RtlCopyMemory(cmdCopy, w->Data, w->DataLen);
+            if (ps5_mtk_bt_filter_cmd(&gMtkQuirks, cmdCopy, w->DataLen))
+                txCmd = cmdCopy;
+        }
+        ps5_enc_gate_on_cmd(&gEncGate, txCmd, w->DataLen);
         gNCmd++;
-        if (Control(0x20, 0, 0, 0, (USHORT)w->DataLen, 0, w->Data, NULL)) {
+        if (Control(0x20, 0, 0, 0, (USHORT)w->DataLen, 0, txCmd, NULL)) {
             if (gStop) return STATUS_CANCELLED;
-            if (Control(0x20, 0, 0, 0, (USHORT)w->DataLen, 0, w->Data, NULL) &&
-                (gStop || RecoverController("ep0 timeout") || Control(0x20, 0, 0, 0, (USHORT)w->DataLen, 0, w->Data, NULL))) {
+            if (Control(0x20, 0, 0, 0, (USHORT)w->DataLen, 0, txCmd, NULL) &&
+                (gStop || RecoverController("ep0 timeout") || Control(0x20, 0, 0, 0, (USHORT)w->DataLen, 0, txCmd, NULL))) {
                 return gStop ? STATUS_CANCELLED : STATUS_IO_DEVICE_ERROR;
             }
         }
@@ -1240,7 +1264,7 @@ static NTSTATUS DoWrite(WDFREQUEST r)
         RtlCopyMemory(gOutBuf, w->Data, w->DataLen);
         if (ps5_ds_bt_is_led_acl(gOutBuf, w->DataLen)) {
             ULONGLONG nowMs = KeQueryInterruptTime() / 10000ULL;
-            DsLedRefreshFromReg(nowMs);
+            if (gDsLedKey && (nowMs - gDsLedLastReadMs >= 250ULL)) DsLedRefreshFromReg(nowMs);
             USHORT ah = (USHORT)((gOutBuf[0] | ((USHORT)gOutBuf[1] << 8)) & 0x0FFFu);
             struct ps5_enc_slot *es = ps5_enc_find_handle(&gEncGate, ah, 0);
             int inGrace = (es && nowMs >= es->conn_ms && (nowMs - es->conn_ms) < PS5_DS_CONNECT_GRACE_MS) ? 1 : 0;
@@ -1278,10 +1302,13 @@ static int DeferredBringUp(void);
 static VOID PollThread(PVOID ctx)
 {
     UNREFERENCED_PARAMETER(ctx);
-    LARGE_INTEGER ms1; ms1.QuadPart = -10000; ULONG tick = 0, recFail = 0, lastDrop = 0, lastErr = 0;
+    LARGE_INTEGER waitInt; waitInt.QuadPart = -10000; ULONG tick = 0, recFail = 0, healthyTicks = 0, lastDrop = 0, lastErr = 0;
+    ULONGLONG lastActiveMs = 0;
+    static const ULONG recBackoffMs[5] = { 1000, 2000, 4000, 8000, 15000 };
+    KeSetPriorityThread(KeGetCurrentThread(), LOW_REALTIME_PRIORITY);
     ExSetTimerResolution(10000, TRUE);
     if (!gHwReady) {
-        if (!gLog) { LogOpen(); if (gLog) LogF("==== ps5btx v0.10.15 log opened late (boot start: C: was not ready)"); }
+        if (!gLog) { LogOpen(); if (gLog) LogF("==== ps5btx v0.10.18 log opened late (boot start: C: was not ready)"); }
         if (DeferredBringUp() != 0) {
             DrainWriteQueue(gStop ? STATUS_CANCELLED : STATUS_DEVICE_NOT_READY);
             LogF("poll: deferred bring-up did not complete (stop=%ld)", gStop);
@@ -1291,21 +1318,39 @@ static VOID PollThread(PVOID ctx)
         }
     }
     while (!gStop) {
-        if (!gLog && tick % 1000 == 0) { LogOpen(); if (gLog) LogF("==== ps5btx v0.10.15 log opened late (boot start: C: was not ready)"); }
+        if (!gLog && tick % 1000 == 0) { LogOpen(); if (gLog) LogF("==== ps5btx v0.10.18 log opened late (boot start: C: was not ready)"); }
         if (!gXhci) { DrainWriteQueue(STATUS_DEVICE_NOT_READY); break; }
         if (!gRunning || !gSlot || !gOutBuf || !gBulkOut.v) {
             DrainWriteQueue(STATUS_DEVICE_NOT_READY);
-            LogF("poll: controller/rings not active (run=%u slot=%u)", (unsigned)gRunning, gSlot);
-            if (recFail < 3 && RecoverController("controller down") == 0) { recFail++; continue; }
+            LogF("poll: controller/rings not active (run=%u slot=%u recFail=%u)", (unsigned)gRunning, gSlot, recFail);
+            healthyTicks = 0;
+            if (recFail < 5) {
+                ULONG waitUs = recBackoffMs[recFail] * 1000UL;
+                recFail++;
+                if (RecoverController("controller down") == 0) continue;
+                LogF("poll: recovery attempt %u/5 failed - backing off %u ms", recFail, waitUs / 1000UL);
+                for (ULONG d = 0; d < waitUs / 100000UL && !gStop; d++) Sleep(100000);
+                continue;
+            }
             LogF("poll: recovery exhausted - stopping"); break;
         }
         WDFREQUEST r;
+        TRB e;
+        BOOLEAN didActivity = FALSE;
         while (NT_SUCCESS(WdfIoQueueRetrieveNextRequest(gWriteQ, &r))) {   /* v0.4: Information = sizeof(ULONG) (bytes written in the output) */
-            NTSTATUS ws = DoWrite(r); WdfRequestCompleteWithInformation(r, ws, NT_SUCCESS(ws) ? sizeof(ULONG) : 0); }
+            while (EvPeek(&e)) Dispatch(&e);
+            ArmEvent(); ArmAcl();
+            NTSTATUS ws = DoWrite(r);
+            WdfRequestCompleteWithInformation(r, ws, NT_SUCCESS(ws) ? sizeof(ULONG) : 0);
+            while (EvPeek(&e)) Dispatch(&e);
+            ArmEvent(); ArmAcl();
+            didActivity = TRUE;
+        }
         ArmEvent(); ArmAcl();
-        TRB e; while (EvPeek(&e)) Dispatch(&e);
+        while (EvPeek(&e)) { Dispatch(&e); didActivity = TRUE; }
+        ULONGLONG nowMs = KeQueryInterruptTime() / 10000ULL;
+        if (didActivity) lastActiveMs = nowMs;
         {
-            ULONGLONG nowMs = KeQueryInterruptTime() / 10000ULL;
             FlushDeferredAcl(nowMs);
             if (!gDsLedKey && (tick % 1000 == 0)) DsLedEnsureKey();
             if (gDsLedKey && (nowMs - gDsLedLastReadMs >= 250ULL)) DsLedRefreshFromReg(nowMs);
@@ -1315,12 +1360,21 @@ static VOID PollThread(PVOID ctx)
         ULONG st = OPR(4);
         ULONG psc = gPort ? OPR(0x400 + 0x10 * (gPort - 1)) : 0;
         if ((st & ((1 << 2) | (1 << 12))) || st == 0xFFFFFFFF || (gPort && (psc & 3) != 3)) {
-            LogF("poll: controller/port fault (usbsts=%08x portsc=%08x)", st, psc);
-            if (recFail < 3 && RecoverController("poll fault") == 0) { recFail++; continue; }
+            LogF("poll: controller/port fault (usbsts=%08x portsc=%08x recFail=%u)", st, psc, recFail);
+            healthyTicks = 0;
+            if (recFail < 5) {
+                ULONG waitUs = recBackoffMs[recFail] * 1000UL;
+                recFail++;
+                if (RecoverController("poll fault") == 0) continue;
+                DrainWriteQueue(STATUS_DEVICE_NOT_READY);
+                LogF("poll: recovery attempt %u/5 failed - backing off %u ms", recFail, waitUs / 1000UL);
+                for (ULONG d = 0; d < waitUs / 100000UL && !gStop; d++) Sleep(100000);
+                continue;
+            }
             DrainWriteQueue(STATUS_DEVICE_NOT_READY);
             LogF("poll: recovery exhausted - stopping"); break;
         }
-        recFail = 0;
+        if (recFail > 0 && ++healthyTicks >= 30000) { recFail = 0; healthyTicks = 0; }
         while (gIoTrShown < gIoTrN && gIoTrShown < 32) { IOTR *t = &gIoTr[gIoTrShown];
             LogF("ioctl #%d: code %08x (fn %03x) major %u out %u in %u", gIoTrShown, t->code, (t->code >> 2) & 0xFFF, t->major, t->outLen, t->inLen); gIoTrShown++; }
         ++tick;
@@ -1328,14 +1382,16 @@ static VOID PollThread(PVOID ctx)
             (tick % 60000 == 0 && (gNDrop != lastDrop || gNErr != lastErr))) {
             lastDrop = gNDrop;
             lastErr = gNErr;
-            LogF("stats: events %u acl in %u acl out %u cmds %u dropped %u errors %u | iw620 le_feat %u le_cmd %u lk_fix %u lk_cc %u | encgate held %u rel %u to %u q %u | dsled ovr %u game %u | ioctl ver %d setver %d caps %d write %d read %d other %d last %08x major %d out %d in %d | fifo %u",
+            LogF("stats: events %u acl in %u acl out %u cmds %u dropped %u errors %u | iw620 le_feat %u le_cmd %u lk_fix %u lk_cc %u | mtk conns %u inq %u lescan %u | encgate held %u rel %u to %u q %u | dsled ovr %u game %u | ioctl ver %d setver %d caps %d write %d read %d other %d last %08x major %d out %d in %d | fifo %u",
                  gNEv, gNAclIn, gNAclOut, gNCmd, gNDrop, gNErr,
                  gIwQuirks.masked_le_features, gIwQuirks.masked_le_cmds, gIwQuirks.lk_replied, gIwQuirks.lk_cc_absorbed,
+                 gMtkQuirks.active_conns, gMtkQuirks.clamped_inquiries, gMtkQuirks.throttled_le_scans,
                  gEncGate.held_count, gEncGate.released_count, gEncGate.timeout_count, gDeferAclCount,
                  gDsLed.overridden_count, gDsLed.game_led_count,
                  gIoN[0], gIoN[1], gIoN[2], gIoN[3], gIoN[4], gIoOther, gIoLastCode, gIoLastSt, gIoLastOut, gIoLastIn, gFifoCount);
         }
-        KeWaitForSingleObject(&gWake, Executive, KernelMode, FALSE, &ms1);
+        waitInt.QuadPart = (lastActiveMs > 0ULL && nowMs >= lastActiveMs && (nowMs - lastActiveMs) < 2000ULL) ? -5000 : -10000;
+        KeWaitForSingleObject(&gWake, Executive, KernelMode, FALSE, &waitInt);
     }
     DrainWriteQueue(gStop ? STATUS_CANCELLED : STATUS_DEVICE_NOT_READY);
     ExSetTimerResolution(0, FALSE);
@@ -1818,6 +1874,9 @@ static int BringUpController(void)
         ULONG leFix = RegReadDword(L"Iw620LeFix", 1u);
         ULONG lkFix = RegReadDword(L"Iw620LinkKeyFix", 1u);
         ps5_iw620_bt_init(&gIwQuirks, gVid, gPid, leFix != 0, lkFix != 0);
+        ps5_mtk_bt_init(&gMtkQuirks, gVid, RegReadDword(L"MtkSearchGuard", 1u) != 0);
+        if (gMtkQuirks.enabled)
+            LogF("mtk search/coex guard enabled (vid=%04x pid=%04x)", gVid, gPid);
         ps5_enc_gate_init(&gEncGate);
         ps5_bt_hid_cache_init(&gHidPeers);
         gLocalBtMacValid = FALSE;
@@ -1843,7 +1902,7 @@ static int DeferredBringUp(void)
     while (!gStop && elapsed < 20000u) {
         if (!gLog && (elapsed % 1000u) == 0u) {
             LogOpen();
-            if (gLog) LogF("==== ps5btx v0.10.15 log opened late (deferred bring-up at %u ms)", elapsed);
+            if (gLog) LogF("==== ps5btx v0.10.18 log opened late (deferred bring-up at %u ms)", elapsed);
         }
         if (!SalinaXhciReady()) {
             if (elapsed >= 15000u && !didFallback) {
@@ -1853,7 +1912,7 @@ static int DeferredBringUp(void)
                 elapsed += 50u;
                 continue;
             }
-            Sleep(100000);
+            Sleep(100000); /* v0.10.17: match elapsed += 100u (was 400 ms stretching 20s wait to 80s) */
             elapsed += 100u;
             continue;
         }
@@ -1893,7 +1952,7 @@ static int DeferredBringUp(void)
 static NTSTATUS PrepareHw(WDFDEVICE dev, WDFCMRESLIST raw, WDFCMRESLIST tr)
 {
     UNREFERENCED_PARAMETER(raw);
-    LogOpen(); LogF("==== ps5btx v0.10.15 start");
+    LogOpen(); LogF("==== ps5btx v0.10.18 start");
     gHwReady = FALSE;
     for (ULONG i = 0; i < WdfCmResourceListGetCount(tr); i++) {
         PCM_PARTIAL_RESOURCE_DESCRIPTOR d = WdfCmResourceListGetDescriptor(tr, i);
@@ -1940,6 +1999,7 @@ static NTSTATUS ReleaseHw(WDFDEVICE dev, WDFCMRESLIST tr)
     if (gThread) { gStop = 1; KeSetEvent(&gWake, 0, FALSE); KeWaitForSingleObject(gThread, Executive, KernelMode, FALSE, NULL); ObDereferenceObject(gThread); gThread = NULL; }
     gHwReady = FALSE;
     ps5_iw620_bt_clear_key(&gIwQuirks);
+    ps5_mtk_bt_clear_conns(&gMtkQuirks);
     ps5_enc_gate_init(&gEncGate);
     ps5_bt_hid_cache_init(&gHidPeers);
     ClearDeferredAcl();
@@ -1977,6 +2037,7 @@ static NTSTATUS D0Exit(WDFDEVICE dev, WDF_POWER_DEVICE_STATE target)
     LogF("d0exit: entering D%d", (int)(target - WdfPowerDeviceD0));
     if (gThread) { gStop = 1; KeSetEvent(&gWake, 0, FALSE); KeWaitForSingleObject(gThread, Executive, KernelMode, FALSE, NULL); ObDereferenceObject(gThread); gThread = NULL; }
     ps5_iw620_bt_clear_key(&gIwQuirks);
+    ps5_mtk_bt_clear_conns(&gMtkQuirks);
     ps5_enc_gate_init(&gEncGate);
     ps5_bt_hid_cache_init(&gHidPeers);
     ClearDeferredAcl();

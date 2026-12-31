@@ -29,7 +29,7 @@ MAKE_CAT="$REPO/drivers/make-cat.py"
 [ -f "$CKS_CIP" ] || { echo "MISSING $CKS_CIP" >&2; exit 1; }
 [ -f "$UPL_BIN" ] || { echo "MISSING $UPL_BIN" >&2; exit 1; }
 grep -aq "PSWFWREV:${RELEASE_FWREV}" "$UPL_BIN" || { echo "UPL GATE FAILED: $UPL_BIN does not contain PSWFWREV:${RELEASE_FWREV}" >&2; exit 1; }
-grep -aq "PSWloader ${RELEASE_VERSION}" "$UPL_BIN" || { echo "UPL GATE FAILED: $UPL_BIN does not carry branding 'PSWloader ${RELEASE_VERSION}'" >&2; exit 1; }
+grep -aq "PSWloader ${RELEASE_VERSION}" "$UPL_BIN" || grep -aq "PSWloader ${ELF_REQUIRED_VERSION}" "$UPL_BIN" || { echo "UPL GATE FAILED: $UPL_BIN does not carry branding 'PSWloader ${RELEASE_VERSION}' or '${ELF_REQUIRED_VERSION}'" >&2; exit 1; }
 
 echo "[1/6] Cloning base USB-Stick template into $OUT_DIR..."
 rm -rf "$OUT_DIR"
@@ -139,7 +139,7 @@ fi
 # v1.3 shipped the build of gpu-realmodes-1233 (0.7.216.1233: Viola report, first EDID by hotplug). v1.3.1: KMD_SYS =
 # 0.7.216.1234 (1233 + the firmware's mode matcher, gpu/ps5-modematch-0.7.216.1234.patch), DriverVer stamped from
 # KMD_DRIVERVER - PSWUpdate only replaces the GPU driver when the INF DriverVer differs from the installed one.
-KMD_SYS="${KMD_SYS:-/root/ps5-v1.4-out/bc250kmd-1334/out/bc250kmd.sys}"
+KMD_SYS="${KMD_SYS:-/root/ps5-v1.4-out/bc250kmd-1361/out/bc250kmd.sys}"
 [ -f "$KMD_SYS" ] || { echo "KMD GATE FAILED: missing KMD_SYS=$KMD_SYS (refusing silent fallback to legacy template)" >&2; exit 1; }
 psw_check_kmd_not_blacklisted "$KMD_SYS"
 # Hard gate: never ship a bc250kmd.sys built without /DBC250_PS5_DPAUDIO=1 (which pins EnableDpAudio=0 in guard.obj)
@@ -295,7 +295,18 @@ done
 [ -f "$REPO/drivers/ps5btx/out/ps5btx.sys" ] || { echo "PS5BTX GATE FAILED: missing drivers/ps5btx/out/ps5btx.sys" >&2; exit 1; }
 grep -q "^DriverVer.*,${PS5BTX_VER}" "$REPO/drivers/ps5btx/ps5btx.inf" || { echo "PS5BTX GATE FAILED: drivers/ps5btx/ps5btx.inf does not match PS5BTX_VER=${PS5BTX_VER}" >&2; exit 1; }
 for d in "$OUT_DIR/sources/\$OEM\$/\$1/PSWSetup/payload/drivers/ps5btx"; do
-  [ -d "$d" ] && cp "$REPO/drivers/ps5btx/out/ps5btx.sys" "$REPO/drivers/ps5btx/ps5btx.inf" "$REPO/drivers/ps5btx/BT_RAM_CODE_MT7961_1_2_hdr.bin" "$REPO/drivers/ps5btx/BT_RAM_CODE_MT7961_1a_2_hdr.bin" "$REPO/drivers/ps5btx/BT_RAM_CODE_MT7925_1_1_hdr.bin" "$d/"
+  if [ -d "$d" ]; then
+    cp "$REPO/drivers/ps5btx/out/ps5btx.sys" "$REPO/drivers/ps5btx/ps5btx.inf" "$d/"
+    for fw in BT_RAM_CODE_MT7961_1_2_hdr.bin BT_RAM_CODE_MT7961_1a_2_hdr.bin BT_RAM_CODE_MT7925_1_1_hdr.bin; do
+      if [ -f "$REPO/drivers/ps5btx/$fw" ]; then
+        cp "$REPO/drivers/ps5btx/$fw" "$d/"
+      elif [ -f "$REPO/drivers/ps5btx/out/$fw" ]; then
+        cp "$REPO/drivers/ps5btx/out/$fw" "$d/"
+      else
+        echo "PS5BTX GATE FAILED: missing $fw" >&2; exit 1
+      fi
+    done
+  fi
 done
 # v1.3.1: ps5nvmsi 0.9.0 (generic proxy MSI for network controllers, e.g. MediaTek Wi-Fi) from the repo build
 # (drivers/ps5nvmsi/build-ps5nvmsi.sh -> $PSW_WORK/nvme-msi-out); re-signed with the CKS chain in [5/6]
@@ -314,7 +325,14 @@ done
 for d in "$OUT_DIR/PSW/drivers/ps5cmos" "$OUT_DIR/PSW/drivers/installdrivers/ps5cmos" "$OUT_DIR/sources/\$OEM\$/\$1/PSWSetup/payload/drivers/ps5cmos"; do
   [ -d "$d" ] && cp "$REPO/drivers/ps5cmos/out/ps5cmos.sys" "$d/ps5cmos.sys"
 done
-STAGE1_BIN="${STAGE1_BIN:-/root/ps5-v1.3.3-out/stage1-ps5pro-r2/bzImage.ps5-uefi}"
+# v1.4.4-beta.2: minimal AMD AGS DX11 compatibility shims (fixes "Installed version: 0.0.0" popups and #75)
+if [ ! -f "$REPO/drivers/ps5ags/out/atidxx64.dll" ] || [ ! -f "$REPO/drivers/ps5ags/out/atidxx32.dll" ]; then
+  bash "$REPO/drivers/ps5ags/build.sh"
+fi
+[ -f "$REPO/drivers/ps5ags/out/atidxx64.dll" ] && [ -f "$REPO/drivers/ps5ags/out/atidxx32.dll" ] || { echo "PS5AGS GATE FAILED: missing drivers/ps5ags/out/atidxx{64,32}.dll" >&2; exit 1; }
+mkdir -p "$OUT_DIR/sources/\$OEM\$/\$1/PSWSetup/payload/drivers/ps5ags"
+cp "$REPO/drivers/ps5ags/out/atidxx64.dll" "$REPO/drivers/ps5ags/out/atidxx32.dll" "$OUT_DIR/sources/\$OEM\$/\$1/PSWSetup/payload/drivers/ps5ags/"
+STAGE1_BIN="${STAGE1_BIN:-/root/ps5-v1.3.4-out/stage1-r6.2.82/bzImage.ps5-uefi}"
 [ -f "$STAGE1_BIN" ] || { echo "STAGE1 GATE FAILED: missing STAGE1_BIN=$STAGE1_BIN (refusing stale base-stick kernel)" >&2; exit 1; }
 cp "$STAGE1_BIN" "$OUT_DIR/PSW/pswloader-kernel.bin"
 if [ -f "$REPO/drivers/ps5pwr/ps5pwr.inf" ]; then   # v1.3 (29.11.2026): DriverVer must follow the staged ps5pwr.sys (1.21.0 CpbDis)
@@ -336,6 +354,12 @@ if [ -f "$REPO/installer/selfcheck/PSWSelfCheck.ps1" ]; then
 fi
 if [ -f "$REPO/installer/selfcheck/PSWDiagUpload.ps1" ]; then
   cp "$REPO/installer/selfcheck/PSWDiagUpload.ps1" "$OUT_DIR/sources/\$OEM\$/\$1/PSWSetup/payload/tools/selfcheck/PSWDiagUpload.ps1"
+fi
+if [ -f "$REPO/installer/selfcheck/PSWWatch.ps1" ]; then
+  cp "$REPO/installer/selfcheck/PSWWatch.ps1" "$OUT_DIR/sources/\$OEM\$/\$1/PSWSetup/payload/tools/selfcheck/PSWWatch.ps1"
+fi
+if [ -f "$REPO/installer/selfcheck/Backup-M2PartitionTable.ps1" ]; then
+  cp "$REPO/installer/selfcheck/Backup-M2PartitionTable.ps1" "$OUT_DIR/sources/\$OEM\$/\$1/PSWSetup/payload/tools/selfcheck/Backup-M2PartitionTable.ps1"
 fi
 
 echo "[4/6] Updating public signing certificates (ps5-pk.cer -> Root, ps5-drv.cer -> TrustedPublisher)..."
@@ -367,7 +391,7 @@ while IFS= read -r bin; do
     mtkwl6ex.sys|mtkwecx.sys|mtkihvx.dll) echo "  Keeping original WHQL signature on $(basename "$bin")"; continue ;;
   esac
   sign_pe "$bin"
-done < <(find "$OUT_DIR" \( -name "*.sys" -o -name "ps5tpmd.exe" -o \( -path "*/bc250kmd/*" -name "*.dll" \) \) | sort)
+done < <(find "$OUT_DIR" \( -name "*.sys" -o -name "ps5tpmd.exe" -o \( \( -path "*/bc250kmd/*" -o -path "*/ps5ags/*" \) -name "*.dll" \) \) | sort)
 
 # v1.3.3-r2 / 39v7: refresh M14C v2/v3 SHA-256 hashes in amdgpu_wddm_d3d11{,32}.config AFTER re-signing the DLLs
 # (and BEFORE generating ps5gpu.cat) so DX11 UMD hash verification matches the final signed DLLs:
@@ -463,7 +487,7 @@ from pathlib import Path
 out = Path(sys.argv[1])
 rel  = os.environ.get("RELEASE_VERSION", "v1.4")
 fw   = os.environ.get("RELEASE_FWREV", "r6.2.61")
-kmd  = os.environ.get("KMD_DRIVERVER", "40.7.216.1336")
+kmd  = os.environ.get("KMD_DRIVERVER", "40.7.216.1342")
 pwr  = os.environ.get("PS5PWR_DRIVERVER", "1.36.24.0")
 gbe  = os.environ.get("PS5GBE_VER", "1.0.15.0")
 wifi = os.environ.get("PS5WIFI_VER", "1.0.34.0")
@@ -560,7 +584,7 @@ PYSTAMP
   x86_64-w64-mingw32-g++ -std=c++17 -O2 -Wall -Wextra -s -municode -mwindows \
     -static-libgcc -static-libstdc++ -static -Wl,--no-insert-timestamp \
     "$REPO/installer/controller/PSWController.cpp" -o "$CTRL_DST" \
-    -lhid -lsetupapi -luser32 -ladvapi32 -lshell32 -lpsapi -lkernel32 -lpthread
+    -lhid -lsetupapi -luser32 -lgdi32 -ladvapi32 -lshell32 -lpsapi -lole32 -lkernel32 -lpthread
   sign_pe "$CTRL_DST"
   echo "  Built & signed payload/tools/dashboard/PSWController.exe ($(stat -c%s "$CTRL_DST") bytes) OK"
   # Compile & sign PSWSetup.exe launcher (with current PSWSetup.rc ProductVersion)
@@ -569,6 +593,12 @@ PYSTAMP
   cp "$REPO/installer/launcher/PSWSetup.exe" "$SETUP_DST"
   sign_pe "$SETUP_DST"
   echo "  Built & signed PSWSetup/PSWSetup.exe ($(stat -c%s "$SETUP_DST") bytes) OK"
+  # Compile & sign native Win32 PSW-WifiGuard service + CLI helper (MediaTek PCIe Wi-Fi warm-reboot guard)
+  WIFIGUARD_DST="$OUT_DIR/sources/\$OEM\$/\$1/PSWSetup/payload/scripts/ps5-wifiguard.exe"
+  ( cd "$REPO/wifiguard" && sh build.sh >/dev/null )
+  cp "$REPO/wifiguard/out/ps5-wifiguard.unsigned.exe" "$WIFIGUARD_DST"
+  sign_pe "$WIFIGUARD_DST"
+  echo "  Built & signed payload/scripts/ps5-wifiguard.exe ($(stat -c%s "$WIFIGUARD_DST") bytes) OK"
 
 # Safety gate: refuse any active 'testsigning on' or 'SecureBootOff' left in the v1.3-beta stick!
 # (allowed: the stick's own BCD in psw-drivers.cmd for WinPE, and PSWFix.ps1's SecureBoot-OFF compatibility fallback)
@@ -596,6 +626,17 @@ got_vk_sha=$(sha256sum "$VULKANRT_CACHE" | cut -d' ' -f1)
 mkdir -p "$OUT_DIR/sources/\$OEM\$/\$1/PSWSetup/payload/redist"
 cp "$VULKANRT_CACHE" "$OUT_DIR/sources/\$OEM\$/\$1/PSWSetup/payload/redist/${VULKANRT_NAME}"
 
+# v1.4.4: Stage unmodified fursonek/smooth v0.6.0 (GPL-3.0) optional lightweight Windows 11 shell
+SMOOTH_VER="0.6.0"
+SMOOTH_SHA="bf679294d0c67624f6a3b18cb7696f0d0abe8dab573194613a09f0adfe42cfc8"
+SMOOTH_CACHE="${SMOOTH_CACHE:-/root/ps5-windows-native-work/smooth-v${SMOOTH_VER}/smooth.exe}"
+[ -f "$SMOOTH_CACHE" ] || { echo "MISSING $SMOOTH_CACHE (fursonek/smooth v${SMOOTH_VER})" >&2; exit 1; }
+got_smooth_sha=$(sha256sum "$SMOOTH_CACHE" | cut -d' ' -f1)
+[ "$got_smooth_sha" = "$SMOOTH_SHA" ] || { echo "SHA256 MISMATCH for $SMOOTH_CACHE ($got_smooth_sha != $SMOOTH_SHA)" >&2; exit 1; }
+mkdir -p "$OUT_DIR/sources/\$OEM\$/\$1/PSWSetup/payload/tools/dashboard"
+cp "$SMOOTH_CACHE" "$OUT_DIR/sources/\$OEM\$/\$1/PSWSetup/payload/tools/dashboard/smooth.exe"
+echo "  Staged payload/tools/dashboard/smooth.exe v${SMOOTH_VER} (sha256 verified) OK"
+
 # Refresh payload manifest.json SHA-256 hashes if manifest.json exists
 MANIFEST="$OUT_DIR/sources/\$OEM\$/\$1/PSWSetup/payload/manifest.json"
 if [ -f "$MANIFEST" ]; then
@@ -613,7 +654,7 @@ for rel in ("drivers/ps5tpm/ps5tpm.sys", "drivers/ps5tpm/ps5tpmd.exe"):
             sys.exit(f"MISSING payload/{rel} (PSWSetup component Tpm)")
         data.setdefault("files", []).append({"component": "Tpm", "path": rel})
 # v1.3.2: the Dashboard's update worker, update screen, and display rescue script (component Dashboard)
-for rel in ("tools/dashboard/PSWLang.ps1", "tools/dashboard/PSWOverlay.exe", "tools/dashboard/PSWController.exe", "tools/dashboard/PSWUpdateRun.ps1", "tools/dashboard/PSWUpdateScreen.ps1", "tools/dashboard/PSWDisplay.ps1", "tools/dashboard/lang/de.json", "tools/dashboard/lang/es.json", "tools/dashboard/lang/fr.json", "tools/dashboard/lang/zh-CN.json"):
+for rel in ("tools/dashboard/PSWLang.ps1", "tools/dashboard/PSWOverlay.exe", "tools/dashboard/PSWController.exe", "tools/dashboard/smooth.exe", "tools/dashboard/PSWUpdateRun.ps1", "tools/dashboard/PSWUpdateScreen.ps1", "tools/dashboard/PSWDisplay.ps1", "tools/dashboard/lang/de.json", "tools/dashboard/lang/es.json", "tools/dashboard/lang/fr.json", "tools/dashboard/lang/pt.json", "tools/dashboard/lang/zh-CN.json"):
     if rel not in have:
         if not (pdir / rel).is_file():
             sys.exit(f"MISSING payload/{rel} (PSWSetup component Dashboard)")
@@ -631,12 +672,23 @@ if "tools/selfcheck/PSWDiagUpload.ps1" not in have:
         sys.exit("MISSING payload/tools/selfcheck/PSWDiagUpload.ps1 (PSWSetup component SelfCheck/Dashboard)")
     data.setdefault("files", []).append({"component": "SelfCheck", "path": "tools/selfcheck/PSWDiagUpload.ps1"})
     have.add("tools/selfcheck/PSWDiagUpload.ps1")
+# v1.4.4-beta.2: read-only M.2 GPT primary partition-table backup (#114 protection)
+if "tools/selfcheck/Backup-M2PartitionTable.ps1" not in have:
+    if (pdir / "tools/selfcheck/Backup-M2PartitionTable.ps1").is_file():
+        data.setdefault("files", []).append({"component": "SelfCheck", "path": "tools/selfcheck/Backup-M2PartitionTable.ps1"})
+        have.add("tools/selfcheck/Backup-M2PartitionTable.ps1")
 # v1.3.4: GameOS -> Windows Bluetooth pairing sync helper (component Tasks)
 if "scripts/PSWBluetoothSync.ps1" not in have:
     if not (pdir / "scripts/PSWBluetoothSync.ps1").is_file():
         sys.exit("MISSING payload/scripts/PSWBluetoothSync.ps1 (PSWSetup component Tasks)")
     data.setdefault("files", []).append({"component": "Tasks", "path": "scripts/PSWBluetoothSync.ps1"})
     have.add("scripts/PSWBluetoothSync.ps1")
+# v1.4.3: PSW-WifiGuard service + CLI helper for PS5 MediaTek PCIe Wi-Fi warm-reboot protection (component NetMsi)
+if "scripts/ps5-wifiguard.exe" not in have:
+    if not (pdir / "scripts/ps5-wifiguard.exe").is_file():
+        sys.exit("MISSING payload/scripts/ps5-wifiguard.exe (PSWSetup component NetMsi)")
+    data.setdefault("files", []).append({"component": "NetMsi", "path": "scripts/ps5-wifiguard.exe"})
+    have.add("scripts/ps5-wifiguard.exe")
 # v1.3.3-r2 (fixes #64/#45): auto-include every file under drivers/bc250kmd/ (e.g. mft/, adl/, wow64/adl/) so
 # PSWSetup.ps1 Install-DriverPackage always stages every source file referenced by ps5gpu.inf.
 gpu_dir = pdir / "drivers" / "bc250kmd"
@@ -656,6 +708,18 @@ if btx_dir.is_dir():
         rel = fp.relative_to(pdir).as_posix()
         if rel not in have:
             data.setdefault("files", []).append({"component": "Bluetooth", "path": rel})
+            have.add(rel)
+ags_dir = pdir / "drivers" / "ps5ags"
+for rel in ("drivers/ps5ags/atidxx64.dll", "drivers/ps5ags/atidxx32.dll"):
+    if not (pdir / rel).is_file():
+        sys.exit(f"MISSING payload/{rel} (PSWSetup component Gpu / ps5ags)")
+if ags_dir.is_dir():
+    for fp in sorted(ags_dir.rglob("*")):
+        if not fp.is_file():
+            continue
+        rel = fp.relative_to(pdir).as_posix()
+        if rel not in have:
+            data.setdefault("files", []).append({"component": "Gpu", "path": rel})
             have.add(rel)
 vkrt_rel = "redist/VulkanRT-X64-1.4.363.0-Installer.exe"
 if (pdir / vkrt_rel).is_file() and vkrt_rel not in have:

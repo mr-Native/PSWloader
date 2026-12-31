@@ -279,6 +279,61 @@ int main(void)
         CHECK(pol.game_led_count == 2);
     }
 
+    /* MediaTek (0E8D:3603/3605) inquiry & LE scan coexistence guard (#167 / #265) */
+    {
+        struct ps5_mtk_bt_quirks m;
+        ps5_mtk_bt_init(&m, PS5_IW620_USB_VID, 1);
+        CHECK(!m.enabled);
+
+        ps5_mtk_bt_init(&m, PS5_MTK_USB_VID, 1);
+        CHECK(m.enabled && m.active_conns == 0);
+
+        /* Without active connections, commands pass untouched */
+        unsigned char inq[8] = { 0x01, 0x04, 0x05, 0x33, 0x8B, 0x9E, 0x04, 0x00 };
+        CHECK(ps5_mtk_bt_filter_cmd(&m, inq, sizeof(inq)) == 0 && inq[6] == 0x04);
+
+        /* BR/EDR Connection Complete (status=0, handle=0x0032) */
+        unsigned char cc[13] = { 0x03, 0x0B, 0x00, 0x32, 0x00, 1,2,3,4,5,6, 0x01, 0x00 };
+        ps5_mtk_bt_on_event(&m, cc, sizeof(cc));
+        CHECK(m.active_conns == 1);
+
+        /* Inquiry clamped 0x04 -> 0x03 (3.84 s) */
+        CHECK(ps5_mtk_bt_filter_cmd(&m, inq, sizeof(inq)) == 1 && inq[6] == 0x03);
+        CHECK(m.clamped_inquiries == 1);
+        CHECK(ps5_mtk_bt_filter_cmd(&m, inq, sizeof(inq)) == 0);
+
+        /* LE Set Scan Parameters: interval=0x0010 == window=0x0010 -> interval doubled to 0x0020 */
+        unsigned char lsc[10] = { 0x0B, 0x20, 0x07, 0x01, 0x10, 0x00, 0x10, 0x00, 0x00, 0x00 };
+        CHECK(ps5_mtk_bt_filter_cmd(&m, lsc, sizeof(lsc)) == 1);
+        CHECK((lsc[4] | ((unsigned int)lsc[5] << 8)) == 0x0020u && m.throttled_le_scans == 1);
+
+        /* LE Set Extended Scan Parameters (1M + Coded PHYs): both throttled */
+        unsigned char les[16] = {
+            0x41, 0x20, 0x0D, 0x00, 0x00, 0x05,
+            0x01, 0x20, 0x00, 0x18, 0x00,   /* 1M: int 0x20 < 2*0x18=0x30 -> 0x30 */
+            0x01, 0x40, 0x00, 0x20, 0x00    /* Coded: int 0x40 == 2*0x20 -> untouched */
+        };
+        CHECK(ps5_mtk_bt_filter_cmd(&m, les, sizeof(les)) == 1);
+        CHECK((les[7] | ((unsigned int)les[8] << 8)) == 0x0030u);
+        CHECK((les[12] | ((unsigned int)les[13] << 8)) == 0x0040u);
+
+        /* LE Connection Complete adds second handle; Disconn removes both cleanly */
+        unsigned char lecc[21];
+        memset(lecc, 0, sizeof(lecc));
+        lecc[0] = 0x3E; lecc[1] = 19; lecc[2] = 0x01; lecc[3] = 0x00; lecc[4] = 0x41; lecc[5] = 0x00;
+        ps5_mtk_bt_on_event(&m, lecc, sizeof(lecc));
+        CHECK(m.active_conns == 2);
+
+        unsigned char disc[6] = { 0x05, 0x04, 0x00, 0x32, 0x00, 0x13 };
+        ps5_mtk_bt_on_event(&m, disc, sizeof(disc));
+        CHECK(m.active_conns == 1);
+
+        /* HCI Reset clears remaining connections */
+        unsigned char rst[6] = { 0x0E, 0x04, 0x01, 0x03, 0x0C, 0x00 };
+        ps5_mtk_bt_on_event(&m, rst, sizeof(rst));
+        CHECK(m.active_conns == 0);
+    }
+
     if (fails) { fprintf(stderr, "ps5btx_quirks: %d FAIL\n", fails); return 1; }
     printf("ps5btx_quirks: ALL PASS\n");
     return 0;

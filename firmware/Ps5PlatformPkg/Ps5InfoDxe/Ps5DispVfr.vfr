@@ -25,8 +25,11 @@ formset
       option text = STRING_TOKEN(STR_RES_4), value = 4, flags = 0;
       option text = STRING_TOKEN(STR_RES_5), value = 5, flags = 0;
       option text = STRING_TOKEN(STR_RES_6), value = 6, flags = 0;
+#ifdef PS5_REPLAY_2160P60
       option text = STRING_TOKEN(STR_RES_7), value = 7, flags = 0;
+#endif
       option text = STRING_TOKEN(STR_RES_8), value = 8, flags = 0;
+      option text = STRING_TOKEN(STR_RES_9), value = 9, flags = 0;
     endoneof;
     text help = STRING_TOKEN(STR_NULL), text = STRING_TOKEN(STR_DMODE_L), text = STRING_TOKEN(STR_DMODE_V);
   endform;

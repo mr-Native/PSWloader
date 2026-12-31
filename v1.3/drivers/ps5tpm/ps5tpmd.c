@@ -11,7 +11,9 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <winioctl.h>
+#include <cfgmgr32.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,6 +30,8 @@
 #define IOCTL_PS5TPM_EXCHANGE CTL_CODE(FILE_DEVICE_UNKNOWN, 0x801, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define CRB_BUF_MAX 0xF80
 #define PS5TPM_STATE_DIR "C:\\ProgramData\\PSWloader\\tpm2"
+#define PS5TPM_LOG_PATH  "C:\\ProgramData\\PSWloader\\tpm2\\ps5tpmd.log"
+#define PS5TPM_LOG_MAX   65536
 
 /* ms-tpm-20-ref platform & TPM entry points */
 extern int  _plat__NVEnable(void *platParameter, size_t paramSize);
@@ -43,8 +47,38 @@ extern int  TPM_Manufacture(int firstTime);
 extern void _TPM_Init(void);
 
 static volatile LONG gStopService = 0;
+static HANDLE gLoopDoneEvt = NULL;
 static SERVICE_STATUS_HANDLE gSvcStatusHandle = NULL;
 static SERVICE_STATUS gSvcStatus;
+static CRITICAL_SECTION gLogLock;
+static LONG gLogInit = 0;
+
+static void TpmLog(const char *fmt, ...) {
+    if (InterlockedCompareExchange(&gLogInit, 1, 0) == 0) {
+        InitializeCriticalSection(&gLogLock);
+    }
+    EnterCriticalSection(&gLogLock);
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    const char *mode = "a";
+    if (GetFileAttributesExA(PS5TPM_LOG_PATH, GetFileExInfoStandard, &fad) &&
+        fad.nFileSizeHigh == 0 && fad.nFileSizeLow > PS5TPM_LOG_MAX) {
+        mode = "w";
+    }
+    FILE *f = fopen(PS5TPM_LOG_PATH, mode);
+    if (f) {
+        SYSTEMTIME st;
+        GetLocalTime(&st);
+        fprintf(f, "[%04u-%02u-%02u %02u:%02u:%02u.%03u] ",
+                st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+        va_list ap;
+        va_start(ap, fmt);
+        vfprintf(f, fmt, ap);
+        va_end(ap);
+        fputc('\n', f);
+        fclose(f);
+    }
+    LeaveCriticalSection(&gLogLock);
+}
 
 static void PutBe16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)(v & 0xFF); }
 static void PutBe32(uint8_t *p, uint32_t v) {
@@ -207,11 +241,14 @@ static void ProvisionEkCertificate(void) {
         PutBe16(p, 14); p += 2;
         PutBe32(p, 0x01C00002); p += 4; /* nvIndex */
         PutBe16(p, 0x000B); p += 2;     /* SHA256 */
-        PutBe32(p, 0x02040002); p += 4; /* PPWRITE|OWNERREAD|AUTHREAD|NO_DA */
+        /* TPMA_NV_PLATFORMCREATE|NO_DA|AUTHREAD|OWNERREAD|PPREAD|PPWRITE (required for TPM_RH_PLATFORM) */
+        PutBe32(p, 0x42070001); p += 4;
         PutBe16(p, 0); p += 2;          /* authPolicy (0) */
         PutBe16(p, (uint16_t)derLen); p += 2;
         PutBe32(cmd + 2, (uint32_t)(p - cmd));
-        if (ExecTpm(cmd, (uint32_t)(p - cmd), rsp, &rLen) == 0) {
+        uint32_t defRc = ExecTpm(cmd, (uint32_t)(p - cmd), rsp, &rLen);
+        TpmLog("EK cert NV_DefineSpace(0x01C00002, %d B) rc=0x%08X", derLen, defRc);
+        if (defRc == 0) {
             /* 5. Write EK cert in 512-byte chunks via TPM2_NV_Write (0x00000137) */
             for (int off = 0; off < derLen; off += 512) {
                 int chunk = (derLen - off > 512) ? 512 : (derLen - off);
@@ -225,7 +262,10 @@ static void ProvisionEkCertificate(void) {
                 memcpy(p, der + off, chunk); p += chunk;
                 PutBe16(p, (uint16_t)off); p += 2;
                 PutBe32(cmd + 2, (uint32_t)(p - cmd));
-                ExecTpm(cmd, (uint32_t)(p - cmd), rsp, &rLen);
+                uint32_t wrRc = ExecTpm(cmd, (uint32_t)(p - cmd), rsp, &rLen);
+                if (wrRc != 0) {
+                    TpmLog("EK cert NV_Write(off=%d, len=%d) rc=0x%08X", off, chunk, wrRc);
+                }
             }
         }
     }
@@ -247,45 +287,109 @@ static int InitTpmEngine(void) {
     CreateDirectoryA(PS5TPM_STATE_DIR, NULL);
     _chdir(PS5TPM_STATE_DIR);
 
-    _plat__NVEnable(NULL, 0);
-    if (_plat__NVNeedsManufacture()) {
+    int nvEn = _plat__NVEnable(NULL, 0);
+    int needsMfg = _plat__NVNeedsManufacture();
+    TpmLog("InitTpmEngine: NVEnable=%d needsManufacture=%d", nvEn, needsMfg);
+    if (needsMfg) {
         int manuf = TPM_Manufacture(1); /* 0=OK, 1=ALREADY_DONE */
+        TpmLog("TPM_Manufacture(1) -> %d", manuf);
         if (manuf != 0 && manuf != 1) {
-            TPM_Manufacture(0);
+            manuf = TPM_Manufacture(0);
+            TpmLog("TPM_Manufacture(0) -> %d", manuf);
         }
     }
     _plat__Signal_PowerOn();
     _TPM_Init();
 
     /* Run initial TPM2_Startup(CLEAR) + SelfTest(YES) so TPM is immediately operational;
-     * if existing NVChip failed integrity/startup, self-heal with a clean manufacture. */
+     * if existing NVChip failed integrity/startup, back it up before any re-manufacture. */
     uint8_t su[12] = { 0x80, 0x01, 0x00, 0x00, 0x00, 0x0C, 0x00, 0x00, 0x01, 0x44, 0x00, 0x00 };
     uint8_t st[11] = { 0x80, 0x01, 0x00, 0x00, 0x00, 0x0B, 0x00, 0x00, 0x01, 0x43, 0x01 };
     uint8_t rsp[CRB_BUF_MAX]; uint32_t rLen = 0;
     uint32_t suRc = ExecTpm(su, sizeof(su), rsp, &rLen);
+    TpmLog("TPM2_Startup(CLEAR) #1 rc=0x%08X", suRc);
     if (suRc != 0 && suRc != 0x00000100u) {
         /* First retry non-destructively after reset before regenerating seeds via TPM_Manufacture */
         _plat__Signal_PowerOn();
         _TPM_Init();
         suRc = ExecTpm(su, sizeof(su), rsp, &rLen);
+        TpmLog("TPM2_Startup(CLEAR) #2 rc=0x%08X", suRc);
     }
     if (suRc != 0 && suRc != 0x00000100u) {
+        WIN32_FILE_ATTRIBUTE_DATA fad;
+        if (GetFileAttributesExA("NVChip", GetFileExInfoStandard, &fad) &&
+            (fad.nFileSizeHigh > 0 || fad.nFileSizeLow > 0)) {
+            BOOL bakOk = CopyFileA("NVChip", "NVChip.bak", FALSE);
+            TpmLog("CRITICAL: backing up NVChip -> NVChip.bak ok=%d before fallback TPM_Manufacture (suRc=0x%08X)", bakOk, suRc);
+        }
         int manuf = TPM_Manufacture(1);
-        if (manuf != 0 && manuf != 1) TPM_Manufacture(0);
+        if (manuf != 0 && manuf != 1) manuf = TPM_Manufacture(0);
+        TpmLog("Fallback TPM_Manufacture -> %d", manuf);
         _plat__Signal_PowerOn();
         _TPM_Init();
-        ExecTpm(su, sizeof(su), rsp, &rLen);
+        suRc = ExecTpm(su, sizeof(su), rsp, &rLen);
+        TpmLog("TPM2_Startup(CLEAR) #3 rc=0x%08X", suRc);
     }
-    ExecTpm(st, sizeof(st), rsp, &rLen);
+    uint32_t stRc = ExecTpm(st, sizeof(st), rsp, &rLen);
+    TpmLog("TPM2_SelfTest(YES) rc=0x%08X", stRc);
     ProvisionEkCertificate();
     return 0;
 }
 
 static DWORD WINAPI KickTpmDeviceThread(LPVOID lpParam) {
     (void)lpParam;
-    Sleep(1500);
-    /* Re-start ACPI\MSFT0101 so native Microsoft tpm.sys binds now that CRB + engine are ready */
-    WinExec("cmd.exe /c powershell -NoProfile -Command \"Get-PnpDevice | Where-Object { $_.InstanceId -like '*MSFT0101*' -and $_.Status -ne 'OK' -and $_.Problem -ne 'CM_PROB_PHANTOM' } | ForEach-Object { pnputil /restart-device $_.InstanceId }\"", SW_HIDE);
+    /* Immediately check ACPI\MSFT0101 via native CfgMgr32 (no PowerShell/1500ms sleep) */
+    ULONG listLen = 0;
+    CONFIGRET cr = CM_Get_Device_ID_List_SizeA(&listLen, "ACPI\\MSFT0101", CM_GETIDLIST_FILTER_ENUMERATOR);
+    if (cr != CR_SUCCESS || listLen <= 1) {
+        cr = CM_Get_Device_ID_List_SizeA(&listLen, NULL, CM_GETIDLIST_FILTER_PRESENT);
+        if (cr != CR_SUCCESS || listLen <= 1) {
+            TpmLog("CfgMgr32: no device list (cr=0x%X)", cr);
+            return 0;
+        }
+        char *buf = (char *)malloc(listLen);
+        if (!buf) return 0;
+        if (CM_Get_Device_ID_ListA(NULL, buf, listLen, CM_GETIDLIST_FILTER_PRESENT) == CR_SUCCESS) {
+            for (const char *id = buf; *id; id += strlen(id) + 1) {
+                if (strstr(id, "MSFT0101") == NULL) continue;
+                DEVINST dn = 0;
+                if (CM_Locate_DevNodeA(&dn, (DEVINSTID_A)id, CM_LOCATE_DEVNODE_NORMAL) == CR_SUCCESS) {
+                    ULONG st = 0, prob = 0;
+                    if (CM_Get_DevNode_Status(&st, &prob, dn, 0) == CR_SUCCESS) {
+                        TpmLog("DevNode %s status=0x%08X prob=%lu", id, st, prob);
+                        if ((st & DN_HAS_PROBLEM) || !(st & DN_STARTED)) {
+                            CONFIGRET d1 = CM_Disable_DevNode(dn, 0);
+                            Sleep(100);
+                            CONFIGRET d2 = CM_Enable_DevNode(dn, 0);
+                            TpmLog("Restarted %s via CfgMgr32 disable=0x%X enable=0x%X", id, d1, d2);
+                        }
+                    }
+                }
+            }
+        }
+        free(buf);
+        return 0;
+    }
+    char *buf = (char *)malloc(listLen);
+    if (!buf) return 0;
+    if (CM_Get_Device_ID_ListA("ACPI\\MSFT0101", buf, listLen, CM_GETIDLIST_FILTER_ENUMERATOR) == CR_SUCCESS) {
+        for (const char *id = buf; *id; id += strlen(id) + 1) {
+            DEVINST dn = 0;
+            if (CM_Locate_DevNodeA(&dn, (DEVINSTID_A)id, CM_LOCATE_DEVNODE_NORMAL) == CR_SUCCESS) {
+                ULONG st = 0, prob = 0;
+                if (CM_Get_DevNode_Status(&st, &prob, dn, 0) == CR_SUCCESS) {
+                    TpmLog("DevNode %s status=0x%08X prob=%lu", id, st, prob);
+                    if ((st & DN_HAS_PROBLEM) || !(st & DN_STARTED)) {
+                        CONFIGRET d1 = CM_Disable_DevNode(dn, 0);
+                        Sleep(100);
+                        CONFIGRET d2 = CM_Enable_DevNode(dn, 0);
+                        TpmLog("Restarted %s via CfgMgr32 disable=0x%X enable=0x%X", id, d1, d2);
+                    }
+                }
+            }
+        }
+    }
+    free(buf);
     return 0;
 }
 
@@ -359,15 +463,21 @@ static void RunBridgeLoop(void) {
     /* Commit orderly TPM state to NVChip on service stop/shutdown if not already shut down */
     {
         uint8_t sd[12] = { 0x80, 0x01, 0x00, 0x00, 0x00, 0x0C, 0x00, 0x00, 0x01, 0x45, 0x00, 0x00 };
-        ExecTpm(sd, sizeof(sd), NULL, NULL);
+        uint32_t sdRc = ExecTpm(sd, sizeof(sd), NULL, NULL);
+        TpmLog("Shutdown: TPM2_Shutdown(CLEAR) rc=0x%08X", sdRc);
     }
     _plat__Signal_PowerOff();
     _plat__NVDisable(NULL, 0);
+    TpmLog("Shutdown complete (NV committed & closed)");
+    if (gLoopDoneEvt) SetEvent(gLoopDoneEvt);
 }
 
 static VOID WINAPI SvcCtrlHandler(DWORD ctrl) {
     if (ctrl == SERVICE_CONTROL_STOP || ctrl == SERVICE_CONTROL_SHUTDOWN) {
+        TpmLog("SvcCtrlHandler ctrl=%lu", ctrl);
         gSvcStatus.dwCurrentState = SERVICE_STOP_PENDING;
+        gSvcStatus.dwWaitHint = 5000;
+        gSvcStatus.dwCheckPoint = 1;
         SetServiceStatus(gSvcStatusHandle, &gSvcStatus);
         InterlockedExchange(&gStopService, 1);
     }
@@ -375,6 +485,8 @@ static VOID WINAPI SvcCtrlHandler(DWORD ctrl) {
 
 static VOID WINAPI SvcMain(DWORD argc, LPSTR *argv) {
     (void)argc; (void)argv;
+    SetProcessShutdownParameters(0x100, 0); /* stop after KeyIso / NgcSvc */
+    gLoopDoneEvt = CreateEventA(NULL, TRUE, FALSE, NULL);
     gSvcStatusHandle = RegisterServiceCtrlHandlerA("Ps5TpmService", SvcCtrlHandler);
     if (!gSvcStatusHandle) return;
     memset(&gSvcStatus, 0, sizeof(gSvcStatus));
@@ -384,8 +496,15 @@ static VOID WINAPI SvcMain(DWORD argc, LPSTR *argv) {
     SetServiceStatus(gSvcStatusHandle, &gSvcStatus);
 
     RunBridgeLoop();
+    if (gLoopDoneEvt) {
+        WaitForSingleObject(gLoopDoneEvt, 5000);
+        CloseHandle(gLoopDoneEvt);
+        gLoopDoneEvt = NULL;
+    }
 
     gSvcStatus.dwCurrentState = SERVICE_STOPPED;
+    gSvcStatus.dwWaitHint = 0;
+    gSvcStatus.dwCheckPoint = 0;
     SetServiceStatus(gSvcStatusHandle, &gSvcStatus);
 }
 

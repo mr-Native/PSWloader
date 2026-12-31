@@ -177,7 +177,74 @@ function Test-PswDiagConfirmed {
   return $false
 }
 
-function Save-PswDiagConfirmedIdentity([string]$DeviceId, [byte[]]$RawKeyBlob) {
+function Get-PswHardwareIdentity {
+  $res = @{
+    Available        = $false
+    Source           = ''
+    HwDeviceId       = ''
+    HwReinstallProof = ''
+    InstallId        = ''
+  }
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  try {
+    $winInst = ''
+    $mGuid = ''
+    try { $winInst = [string](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name InstallDate -ErrorAction SilentlyContinue).InstallDate } catch { }
+    try { $mGuid = [string](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Cryptography' -Name MachineGuid -ErrorAction SilentlyContinue).MachineGuid } catch { }
+    if ($winInst -or $mGuid) {
+      $instBytes = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("PSW-INSTALL|$winInst|$mGuid"))
+      $res.InstallId = (-join ($instBytes[0..7] | ForEach-Object { '{0:x2}' -f $_ }))
+    }
+
+    $adapters = @()
+    try {
+      $adapters = @(Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetAdapter -ErrorAction Stop)
+    } catch {
+      try { $adapters = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue) } catch { $adapters = @() }
+    }
+    $permHex = ''
+    $srcTag = ''
+    # 1. Built-in PS5 Gigabit Ethernet (104D:9104) permanent MAC
+    foreach ($a in $adapters) {
+      $pnp = [string]$a.PnPDeviceID
+      if ($pnp -imatch 'PCI\\VEN_104D&DEV_9104') {
+        $cand = (([string]$a.PermanentAddress) -replace '[^0-9A-Fa-f]', '').ToUpperInvariant()
+        if ($cand -cmatch '^[0-9A-F]{12}$' -and $cand -notin @('000000000000', 'FFFFFFFFFFFF')) {
+          $permHex = $cand; $srcTag = 'ps5gbe'; break
+        }
+      }
+    }
+    # 2. Fallback: built-in PS5 Wi-Fi permanent MAC
+    if (-not $permHex) {
+      foreach ($a in $adapters) {
+        $pnp = [string]$a.PnPDeviceID
+        if ($pnp -imatch 'PCI\\VEN_(1B4B&DEV_2B56|14C3&DEV_7961|14C3&DEV_7925)') {
+          $cand = (([string]$a.PermanentAddress) -replace '[^0-9A-Fa-f]', '').ToUpperInvariant()
+          if ($cand -cmatch '^[0-9A-F]{12}$' -and $cand -notin @('000000000000', 'FFFFFFFFFFFF')) {
+            $permHex = $cand; $srcTag = 'ps5wifi'; break
+          }
+        }
+      }
+    }
+    if ($permHex) {
+      $alphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'
+      $idHash = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("PSWLOADER-HWID-V2|$srcTag|$permHex"))
+      $chars = New-Object char[] 16
+      for ($i = 0; $i -lt 16; $i++) { $chars[$i] = $alphabet[$idHash[$i] -band 0x1F] }
+      $proofHash = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("PSWLOADER-REINSTALL-V2|$srcTag|$permHex"))
+      $res.Available = $true
+      $res.Source = $srcTag
+      $res.HwDeviceId = (-join $chars)
+      $res.HwReinstallProof = (-join ($proofHash | ForEach-Object { '{0:x2}' -f $_ }))
+    }
+  } catch {
+  } finally {
+    $sha.Dispose()
+  }
+  return $res
+}
+
+function Save-PswDiagConfirmedIdentity([string]$DeviceId, [byte[]]$RawKeyBlob, [string]$LegacyDeviceId = '', [int]$IdVersion = 1) {
   if (-not (Test-ValidDeviceId $DeviceId)) { return }
   New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
   if (-not (Test-Path $RegKey)) { New-Item -Path $RegKey -Force | Out-Null }
@@ -187,15 +254,27 @@ function Save-PswDiagConfirmedIdentity([string]$DeviceId, [byte[]]$RawKeyBlob) {
 
   Set-ItemProperty -Path $RegKey -Name 'DiagnosticsId' -Value $DeviceId -Type String -Force
   Set-ItemProperty -Path $RegKey -Name 'DiagnosticsIdConfirmed' -Value 1 -Type DWord -Force
+  Set-ItemProperty -Path $RegKey -Name 'DiagnosticsIdVersion' -Value $IdVersion -Type DWord -Force
+  $prevLeg = if ($LegacyDeviceId -and $LegacyDeviceId -cne $DeviceId -and (Test-ValidDeviceId $LegacyDeviceId)) {
+    $LegacyDeviceId
+  } elseif ($rp -and (Test-ValidDeviceId ([string]$rp.LegacyDiagnosticsId))) {
+    [string]$rp.LegacyDiagnosticsId
+  } else { '' }
+  if ($prevLeg) {
+    Set-ItemProperty -Path $RegKey -Name 'LegacyDiagnosticsId' -Value $prevLeg -Type String -Force
+  }
 
-  Write-JsonAtomic $DiagJson ([ordered]@{
+  $djObj = [ordered]@{
     schema    = 2
     deviceId  = $DeviceId
+    idVersion = $IdVersion
     confirmed = $true
     enabled   = [bool]($en -ne 0)
     prompted  = [bool]($pr -ne 0)
     updatedAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-  })
+  }
+  if ($prevLeg) { $djObj.legacyDeviceId = $prevLeg }
+  Write-JsonAtomic $DiagJson $djObj
 
   # Mirror confirmed DiagnosticsId onto PSWloader ESP so reinstalls preserve it
   foreach ($er in @(Get-PswEspVolumeRoots)) {
@@ -321,27 +400,61 @@ function Ensure-PswDiagIdentity([int]$OverrideEnabled = -1, [int]$OverridePrompt
   Add-Type -AssemblyName System.Security
   [byte[]]$rawBlob = $null
   [byte[]]$pubBytes = $null
+  $loadedOldKey = $false
   $isNew = $false
+  $oldId = $devId
+  $legacyId = ''
+  $pendingMigration = $false
+  $idVer = 1
+  $hwProof = ''
+  $instId = ''
+
   if ($confirmed -and (Test-Path -LiteralPath $KeyFile)) {
     try {
-      $entropy = [Text.Encoding]::ASCII.GetBytes("PSWDIAG1-DEVICE-KEY:$devId")
+      $entropy = [Text.Encoding]::ASCII.GetBytes("PSWDIAG1-DEVICE-KEY:$oldId")
       $encBlob = [IO.File]::ReadAllBytes($KeyFile)
       $candBlob = [System.Security.Cryptography.ProtectedData]::Unprotect($encBlob, $entropy, [System.Security.Cryptography.DataProtectionScope]::LocalMachine)
       $pubBytes = [PswDiagCrypto]::ValidateAndGetP256PublicKey($candBlob)
       $rawBlob = $candBlob
+      $loadedOldKey = $true
     } catch {
       Write-DiagLog "Key load warning: $($_.Exception.Message)"
       $rawBlob = $null; $pubBytes = $null
     }
   }
+
+  $hw = Get-PswHardwareIdentity
+  $instId = $hw.InstallId
+  if ($hw.Available) {
+    $idVer = 2
+    $hwProof = $hw.HwReinstallProof
+    if ($confirmed -and $oldId -cne $hw.HwDeviceId) {
+      if ($loadedOldKey) {
+        # Keep old keypair to cryptographically prove ownership of oldId during silent server migration
+        $devId = $hw.HwDeviceId
+        $legacyId = $oldId
+        $pendingMigration = $true
+      } else {
+        # No existing keypair available -> adopt v2 hardware ID with fresh keypair (server uses hwReinstallProof if known)
+        $devId = $hw.HwDeviceId
+        $confirmed = $false
+      }
+    } elseif (-not $confirmed) {
+      $devId = $hw.HwDeviceId
+      $isNew = $true
+    } else {
+      $devId = $hw.HwDeviceId
+    }
+  }
+
   if (-not $rawBlob -or -not $pubBytes) {
-    if (-not $confirmed) {
+    if (-not $confirmed -and -not $hw.Available) {
       $devId = New-RandomDeviceId
       $isNew = $true
     }
     $rawBlob = [PswDiagCrypto]::GenerateP256PrivateBlob()
     $pubBytes = [PswDiagCrypto]::ValidateAndGetP256PublicKey($rawBlob)
-    if ($confirmed) {
+    if ($confirmed -and -not $pendingMigration) {
       # Existing confirmed ID whose DPAPI key was missing -> persist repaired key
       if (-not (Test-Path -LiteralPath $SecretDir)) { [void][IO.Directory]::CreateDirectory($SecretDir) }
       try { & "$env:SystemRoot\System32\icacls.exe" $SecretDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /Q | Out-Null } catch { }
@@ -352,13 +465,18 @@ function Ensure-PswDiagIdentity([int]$OverrideEnabled = -1, [int]$OverridePrompt
   }
 
   return @{
-    DeviceId    = $devId
-    Confirmed   = $confirmed
-    IsNew       = $isNew
-    Enabled     = [bool]($enabled -ne 0)
-    Prompted    = [bool]($prompted -ne 0)
-    KeyBlob     = $rawBlob
-    PubKeyBytes = $pubBytes
+    DeviceId         = $devId
+    LegacyDeviceId   = $legacyId
+    PendingMigration = $pendingMigration
+    IdVersion        = $idVer
+    HwReinstallProof = $hwProof
+    InstallId        = $instId
+    Confirmed        = $confirmed
+    IsNew            = $isNew
+    Enabled          = [bool]($enabled -ne 0)
+    Prompted         = [bool]($prompted -ne 0)
+    KeyBlob          = $rawBlob
+    PubKeyBytes      = $pubBytes
   }
 }
 
@@ -1107,6 +1225,10 @@ function Invoke-PswHeartbeatOnce($IdInfo, $HbObj) {
       }
     }
     $pubB64 = [Convert]::ToBase64String($IdInfo.PubKeyBytes)
+    if ($IdInfo.IdVersion -ge 2) { $HbObj.idVersion = [int]$IdInfo.IdVersion }
+    if ($IdInfo.InstallId) { $HbObj.installId = [string]$IdInfo.InstallId }
+    if ($IdInfo.HwReinstallProof) { $HbObj.hwReinstallProof = [string]$IdInfo.HwReinstallProof }
+    if ($IdInfo.PendingMigration -and $IdInfo.LegacyDeviceId) { $HbObj.legacyDeviceId = [string]$IdInfo.LegacyDeviceId }
     $hbJson = ($HbObj | ConvertTo-Json -Depth 6 -Compress)
     $metaBytes = [Text.Encoding]::UTF8.GetBytes($hbJson)
     if ($metaBytes.Length -gt 500000 -and $HbObj.Contains('pcie')) {
@@ -1157,7 +1279,7 @@ function Invoke-PswHeartbeatOnce($IdInfo, $HbObj) {
     $resObj = $respBody | ConvertFrom-Json
     if (-not $resObj -or -not $resObj.ok) { throw 'Server did not confirm heartbeat receipt' }
 
-    Save-PswDiagConfirmedIdentity -DeviceId $IdInfo.DeviceId -RawKeyBlob $IdInfo.KeyBlob
+    Save-PswDiagConfirmedIdentity -DeviceId $IdInfo.DeviceId -RawKeyBlob $IdInfo.KeyBlob -LegacyDeviceId $(if ($IdInfo.PendingMigration) { [string]$IdInfo.LegacyDeviceId } else { '' }) -IdVersion $(if ($IdInfo.IdVersion) { [int]$IdInfo.IdVersion } else { 1 })
     $nowIso = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     $prevSt = Read-JsonSafe $StatusJson
     $wantPull = $false
@@ -1188,7 +1310,7 @@ function Invoke-PswHeartbeatOnce($IdInfo, $HbObj) {
       $ov.lastPullStartedUtc = $nowIso
     }
     Write-DiagStatusMerged $ov
-    Write-DiagLog "Heartbeat ok severity=$($resObj.severity) country=$($resObj.country) bytes=$($envelope.Length)$(if ($wantPull) { " pull=$reqPullId" } else { '' })"
+    Write-DiagLog "Heartbeat ok severity=$($resObj.severity) country=$($resObj.country) bytes=$($envelope.Length)$(if ($resObj.migratedFrom) { " migratedFrom=$($resObj.migratedFrom)" } else { '' })$(if ($resObj.reinstalled) { ' reinstalled=1' } else { '' })$(if ($wantPull) { " pull=$reqPullId" } else { '' })"
     return @{ Ok = $true; PullId = $(if ($wantPull) { $reqPullId } else { '' }) }
   } catch {
     Write-DiagLog "Heartbeat failed: $($_.Exception.Message)"
@@ -1238,7 +1360,15 @@ if ($HeartbeatDaemon) {
         if ($dIdInfo.Enabled -and $dIdInfo.Prompted) {
           $chkFile = Join-Path $DataDir 'dashboard\checks.json'
           $curChkMtime = try { (Get-Item -LiteralPath $chkFile -ErrorAction Stop).LastWriteTimeUtc } catch { [datetime]::MinValue }
-          $needStatic = ($null -eq $staticCache) -or (((Get-Date).ToUniversalTime() - $staticCache.collectedUtc).TotalSeconds -ge 600.0) -or ($curChkMtime -ne $staticCache.checksMtimeUtc)
+          $inFsGame = $false
+          try {
+            if (-not ('PswDiagQuns.Native' -as [type])) {
+              Add-Type -Namespace PswDiagQuns -Name Native -MemberDefinition '[DllImport("shell32.dll")] public static extern int SHQueryUserNotificationState(out int state);'
+            }
+            [int]$dqs = 0
+            if ([PswDiagQuns.Native]::SHQueryUserNotificationState([ref]$dqs) -eq 0 -and ($dqs -eq 2 -or $dqs -eq 3)) { $inFsGame = $true }
+          } catch { }
+          $needStatic = ($null -eq $staticCache) -or ((-not $inFsGame) -and ((((Get-Date).ToUniversalTime() - $staticCache.collectedUtc).TotalSeconds -ge 600.0) -or ($curChkMtime -ne $staticCache.checksMtimeUtc)))
           if ($needStatic) {
             $staticCache = Collect-PswStaticHardwareCache
           }
@@ -1403,8 +1533,16 @@ try {
     }
 
     # 2. Solve SHA-256 Proof-of-Work & assemble inner plaintext frame (uint32_le metaLen + UTF8 triageJson + zipBytes)
+    # Keep hardware-derived reinstall proof & legacy migration ID ONLY in the outer E2EE meta (never inside zip triage.json)
     $powNonce = [PswDiagCrypto]::SolvePow($cid, $seed, $idInfo.DeviceId, $bits)
-    $metaBytes = [Text.Encoding]::UTF8.GetBytes($prep.TriageJson)
+    $submitMeta = [ordered]@{}
+    foreach ($mk in $prep.Triage.Keys) { $submitMeta[$mk] = $prep.Triage[$mk] }
+    if ($idInfo.IdVersion -ge 2) { $submitMeta.idVersion = [int]$idInfo.IdVersion }
+    if ($idInfo.InstallId) { $submitMeta.installId = [string]$idInfo.InstallId }
+    if ($idInfo.HwReinstallProof) { $submitMeta.hwReinstallProof = [string]$idInfo.HwReinstallProof }
+    if ($idInfo.PendingMigration -and $idInfo.LegacyDeviceId) { $submitMeta.legacyDeviceId = [string]$idInfo.LegacyDeviceId }
+    $submitMetaJson = ($submitMeta | ConvertTo-Json -Depth 5 -Compress)
+    $metaBytes = [Text.Encoding]::UTF8.GetBytes($submitMetaJson)
     $lenBytes = [BitConverter]::GetBytes([uint32]$metaBytes.Length)
     $inner = New-Object byte[] (4 + $metaBytes.Length + $zipBytes.Length)
     [Buffer]::BlockCopy($lenBytes, 0, $inner, 0, 4)
@@ -1459,7 +1597,7 @@ try {
 
     $resObj = $respBody | ConvertFrom-Json
     if (-not $resObj -or -not $resObj.ok) { throw 'Server did not confirm report receipt' }
-    Save-PswDiagConfirmedIdentity -DeviceId $idInfo.DeviceId -RawKeyBlob $idInfo.KeyBlob
+    Save-PswDiagConfirmedIdentity -DeviceId $idInfo.DeviceId -RawKeyBlob $idInfo.KeyBlob -LegacyDeviceId $(if ($idInfo.PendingMigration) { [string]$idInfo.LegacyDeviceId } else { '' }) -IdVersion $(if ($idInfo.IdVersion) { [int]$idInfo.IdVersion } else { 1 })
     $nowIso = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     $prevSt = Read-JsonSafe $StatusJson
     $lastPer = if ($Trigger -eq 'periodic') { $nowIso } elseif ($prevSt -and $prevSt.lastPeriodicUtc) { [string]$prevSt.lastPeriodicUtc } else { '' }

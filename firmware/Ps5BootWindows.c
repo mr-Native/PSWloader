@@ -427,7 +427,7 @@ STATIC BOOLEAN mPs5ForceCycle;     /* r5.25.23: warm USB target missing - cycle 
 STATIC BOOLEAN mPs5ChosenTop;      /* r5.27.3: the medium about to boot is the first entry of the boot list (not a fallback) */
 STATIC BOOLEAN mPs5FullCycleRan;   /* r5.26.6: a full port power cycle ran in this start (the pre-boot hook then does nothing) */
 STATIC UINT64 mPs5UsbCutTsc;       /* r5.28.0: TSC when the power came back to a USB disk port cut in this start (0 = none) */
-#define PS5_USB_SETTLE_S 45ULL      /* r5.28.0: RTL9210B bridge cold start 40-50 s (see PS5_BOOT_MEDIUM_PATIENT) */
+#define PS5_USB_SETTLE_S 60ULL      /* r6.2.75: full 60 s bridge cold-start settle (WD My Passport / RTL9210B) even with fastrestart=1 */
 /* r5.28.14 (a Windows behind an RTL9210B failed with INACCESSIBLE_BOOT_DEVICE on every cold start from GameOS, while
  * restarts worked): after a GameOS start the bridge is OFF the bus (PORTSC 2802A0, no BlockIo), so
  * its port counted as an empty port - power-cycled without the r5.28.0 settle, which only knew 0-byte bridges and the missing boot
@@ -536,9 +536,10 @@ STATIC VOID Ps5UsbRecover (BOOLEAN PowerCycle, EFI_HANDLE Keep)
             if (Pt && Pt<=32 && (!Bk->Media->MediaPresent || Bk->Media->LastBlock==0)) {   /* stuck bridge: 0 bytes */
               CHAR8 Mdl[64];
               Ps5DiskModel(Bh[K],Mdl,sizeof(Mdl));
-              if (AsciiStrStr(Mdl,"SD")||AsciiStrStr(Mdl,"MMC")||AsciiStrStr(Mdl,"Card")||AsciiStrStr(Mdl,"Reader")||AsciiStrStr(Mdl,"CF")) {
+              if (AsciiStrStr(Mdl,"SD")||AsciiStrStr(Mdl,"MMC")||AsciiStrStr(Mdl,"Card")||AsciiStrStr(Mdl,"Reader")||AsciiStrStr(Mdl,"CF")||
+                  !Bk->Media->MediaPresent) {
                 CardMask|=1U<<(Pt-1);
-                DEBUG((DEBUG_ERROR,"PS5 xHCI %u: port %u empty card reader '%a' - not a reason to cycle\n",Id,Pt,Mdl)); continue;
+                DEBUG((DEBUG_ERROR,"PS5 xHCI %u: port %u empty removable/card reader '%a' - not a reason to cycle\n",Id,Pt,Mdl)); continue;
               }
               ZeroMask|=1U<<(Pt-1);
               DEBUG((DEBUG_ERROR,"PS5 xHCI %u: port %u has a USB disk with 0 bytes - will be cycled\n",Id,Pt));
@@ -612,7 +613,7 @@ STATIC VOID Ps5UsbRecover (BOOLEAN PowerCycle, EFI_HANDLE Keep)
      * active USB mass-storage endpoints exist on the controller). Instead, power-cycle ONLY the
      * non-KeepAll peer ports (disconnected ports + stuck non-HID connected ports + their USB 2/3
      * companions + any ZeroMask ports) via PeerN (kept-hc), then settle 3 s and ConnectAll(). */
-    if (PowerCycle && !mPs5ForceCycle && (KeepAll || ZeroMask || (Keep != NULL && !Ps5HandleBehindUsb(Keep)))) {
+    if (PowerCycle && !mPs5ForceCycle && (KeepAll || ZeroMask || CardMask || (Keep != NULL && !Ps5HandleBehindUsb(Keep)))) {
       UINT32 Pmask = ZeroMask & ~KeepAll;
       for (UINT32 P=0; P<Np && P<32; P++) {
         UINT32 Reg=(Cap&0xffU)+0x400U+0x10U*P, V=0;
@@ -635,7 +636,7 @@ STATIC VOID Ps5UsbRecover (BOOLEAN PowerCycle, EFI_HANDLE Keep)
         DEBUG((DEBUG_ERROR,"PS5 xHCI %u: cycling peer port mask 0x%x (kept-hc, no HC stop)\n",Id,Pmask));
         PS5_RECOVER_PRINT(L"[xhci%u: peer ports 0x%x]\r\n",Id,Pmask);
       } else {
-        DEBUG((DEBUG_ERROR,"PS5 xHCI %u: carries a working USB disk - controller and its ports left alone\n",Id));
+        DEBUG((DEBUG_ERROR,"PS5 xHCI %u: carries a working USB disk/hub - controller and its ports left alone\n",Id));
         PS5_RECOVER_PRINT(L"[xhci%u: left alone]\r\n",Id);
       }
       continue;
@@ -791,15 +792,28 @@ STATIC VOID Ps5UsbSettle (EFI_HANDLE Boot, CONST CHAR8 *Where)
     DEBUG((DEBUG_ERROR,"PS5 usb settle (%a): USB boot disk power-cycled %u s ago - waiting %u s before Windows starts\n",
       Where,(UINT32)(Since/Hz),(UINT32)(PS5_USB_SETTLE_S-Since/Hz)));
     ConsoleSnapshot();
+    EFI_EVENT TimerEv=NULL;
+    EFI_STATUS TimerSt=gBS->CreateEvent(EVT_TIMER,TPL_CALLBACK,NULL,NULL,&TimerEv);
+    UINTN LastRem=(UINTN)-1;
     while (AsmReadTsc()-Cut<PS5_USB_SETTLE_S*Hz) {
       UINTN Rem=(UINTN)(PS5_USB_SETTLE_S-(AsmReadTsc()-Cut)/Hz);
-      PS5_SCREEN(L"\rStarting the USB drive: %u s   ",Rem);
-      Ps5ShowWaitStatus(L"Initializing USB drive",L"USB-Laufwerk wird initialisiert",
-                        L"Waiting for USB controller \x2014 please do not unplug",
-                        L"Warte auf USB-Controller \x2014 Laufwerk bitte nicht abziehen",
-                        Rem,PS5_USB_SETTLE_S,TRUE);
-      gBS->Stall(1000000);
+      if (Rem!=LastRem) {
+        LastRem=Rem;
+        PS5_SCREEN(L"\rStarting the USB drive: %u s   ",Rem);
+        Ps5ShowWaitStatus(L"Initializing USB drive",L"USB-Laufwerk wird initialisiert",
+                          L"Waiting for USB controller \x2014 please do not unplug",
+                          L"Warte auf USB-Controller \x2014 Laufwerk bitte nicht abziehen",
+                          Rem,PS5_USB_SETTLE_S,TRUE);
+      }
+      if (!EFI_ERROR(TimerSt) && TimerEv!=NULL) {
+        UINTN Idx=0;
+        gBS->SetTimer(TimerEv,TimerRelative,1000000ULL);   /* 100 ms poll for crisp 1 s countdown ticks */
+        gBS->WaitForEvent(1,&TimerEv,&Idx);
+      } else {
+        gBS->Stall(100000);
+      }
     }
+    if (!EFI_ERROR(TimerSt) && TimerEv!=NULL) gBS->CloseEvent(TimerEv);
     PS5_SCREEN(L"\r                                  \r");
     DEBUG((DEBUG_ERROR,"PS5 usb settle: done\n"));
   } else DEBUG((DEBUG_ERROR,"PS5 usb settle (%a): USB boot disk power-cycled %u s ago - settled\n",Where,(UINT32)(Since/Hz)));
@@ -1029,12 +1043,13 @@ STATIC VOID Ps5WarmReadRecord(VOID)
   Ps5WarmProbeOff();   /* diagnostic: like 2, but through the stand-alone ICC request (2 depends on the reset driver's device check) */
 #endif
   *(volatile UINT64 *)(UINTN)PS5_WARM_LOGCELL=0x31474F4C4D524157ULL;   /* "WARMLOG1" */
-  /* Ps5ResetSystemLib Pass 2 power-cycled PPC=1 xHCI root ports (HCRST + PP=0 + 2 s):
-   * arm the r5.28.0/r5.28.14 USB boot settle timer so a USB-installed Windows (e.g. RTL9210B)
-   * finishes bridge init before bootmgr. Internal NVMe boots skip Ps5UsbSettle immediately. */
-  mPs5UsbCutTsc = AsmReadTsc();
   UINT64 Flags=R[1];
   R[0]=0;
+  /* Ps5ResetSystemLib Pass 2 power-cycled PPC=1 xHCI root ports (HCRST + PP=0 + 2 s):
+   * arm the r5.28.0/r5.28.14 USB boot settle timer even on firmware self-update re-entries
+   * (Flags & 4) so a USB-installed Windows (e.g. WD My Passport / RTL9210B) finishes bridge
+   * init before bootmgr. Internal NVMe boots skip Ps5UsbSettle immediately. */
+  mPs5UsbCutTsc = AsmReadTsc();
   if(Flags&4) {   /* r5.25.13: started as a firmware update - behave like a start from GameOS (start screen, no direct boot) */
     Pe[0]=0;Pe[1]=0;mPs5PreEbsFails=0;
     mPs5UpdateRun=TRUE;
@@ -2029,6 +2044,9 @@ __attribute__((unused)) STATIC VOID Ps5WarmMsixUnmask(VOID)   /* unused only in 
     }
   }
   DEBUG((DEBUG_ERROR,"PS5 warm MSI-X: %u function(s) back to the fresh state\n",(UINT32)Fixed));
+#ifdef PS5_NVME_PREINIT
+  Ps5ProxyNetWarmHandoverAll("launch");
+#endif
 }
 STATIC EFI_STATUS Ps5LaunchWindows(EFI_HANDLE Selected)
 {
@@ -3207,6 +3225,8 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
        * Bulk-Only reads right after power-on but finishes its own start only after 40-50 s, and Windows' UAS driver gives
        * up on it in that window. A USB boot disk whose port was power-cycled in this start therefore gets 45 s from the
        * power-on before Windows starts. Starts without such a cycle (all normal starts and restarts) do not wait. */
+      Ps5PowerPresetLoad(mPs5ConfigEsp?mPs5ConfigEsp:Selected);   /* Load fan/preset settings BEFORE USB settle wait */
+      Ps5ApplyFanTarget("before usb settle",mPs5ConfigEsp?mPs5ConfigEsp:Selected);
       Ps5UsbSettle(Selected,"boot path");   /* r5.28.14: also when the port was cut as an empty one (bridge off the bus) */
       // Auto-create a Boot#### entry for EVERY medium with \EFI\Boot\bootx64.efi (USB installer +
       // internal NVMe/SSD) so the 30 s boot-manager menu lists them for manual selection.
@@ -3215,12 +3235,6 @@ EFI_STATUS Ps5BootPinnedWindows (VOID)
       Ps5PruneEmptyMedia();         /* r5.28.12 */
       /* r5.28.9: the r5.28.8 list of USB entries on the config ESP (usbdisks.bin) is gone again - every start into the
        * internal Windows hung on the blue screen once the file existed (reproducible on a cold start) */
-      Ps5PowerPresetLoad(mPs5ConfigEsp?mPs5ConfigEsp:Selected);   /* r5.7: \PS5UEFI.CFG -> PlatformLang, Ps5PowerPreset before the menu;
-                                                       r5.15.2: always the internal config ESP, also when USB boots */
-      /* r5.28.10 (the fan spun up loudly on the PSWloader screen, and with r5.28.7 at the Windows start):
-       * the quiet table's servo target was PS5 Linux' 50 C fallback - at the 60-75 C after a restart or a long wait it drove the
-       * fan up hard, wherever it went up (r5.28.7 only moved that to right before bootmgr). It now carries the preset's target
-       * (72/70/66 C, ThermalManager's FanTargetC) and goes up here again, so the fan regulates gently from the settings on. */
       Ps5ApplyFanTarget("settings loaded",mPs5ConfigEsp?mPs5ConfigEsp:Selected);
       { /* r5.11: read-only P-state MSRs of the BSP (AMD family 17h, architectural):
          * PStateCurLim C0010061, PStateCtl C0010062, PStateStat C0010063, PStateDef0..7 C0010064..6B, HwPstateStatus C0010293.

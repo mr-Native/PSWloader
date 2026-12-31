@@ -167,6 +167,7 @@ typedef struct _FDX {
   PUCHAR Bar0;                                /* BAR0 of the device (translated address) */
   ULONG Bar0Size;                             /* mapped length of BAR0 */
   ULONG Rid, MsixCap, Entries, TableOff;
+  ULONG RealId, PmCap;                        /* v0.9.9: real PCI ID + PM cap (0x01) for D3hot quiesce across warm reboot */
   BOOLEAN Touched;                            /* a write happened -> Restore must run */
   BOOLEAN Armed;                              /* fully armed: the D0 re-arm may run */
   BOOLEAN Gone;                               /* v0.4: surprise-removed - never touch SFC/MMIO again */
@@ -437,6 +438,201 @@ static NTSTATUS PairResources (PCM_RESOURCE_LIST Raw, PCM_RESOURCE_LIST Tr, ULON
   return STATUS_SUCCESS;
 }
 
+/* v0.9.11: MediaTek Connac2 (MT7961/MT7922/...) & Connac3 (MT7925) Linux mt76-equivalent hardware reset.
+ * These chips have no PCIe FLR and PS5 warm re-entry does not pulse PERST#. Resetting DRV_OWN -> WFDMA0 ->
+ * WFSYS_SW_RST_B at START (with MSE=1, BME=0, before ApplyArm enables BME/MSI and before mtkwlex initializes)
+ * guarantees zero stale DMA rings or running MCU even after a warm reboot or hard crash. */
+static BOOLEAN IsMtkWifiConnac2 (ULONG PciId)
+{
+  if ((PciId & 0xFFFFU) != 0x14C3U) return FALSE;
+  ULONG Dev = PciId >> 16;
+  return Dev == 0x7961U || Dev == 0x7922U || Dev == 0x0608U || Dev == 0x0616U || Dev == 0x7920U || Dev == 0x7902U;
+}
+static BOOLEAN IsMtkWifiConnac3 (ULONG PciId)
+{
+  return PciId == 0x792514C3U;
+}
+static BOOLEAN IsMtkWifi (ULONG PciId)
+{
+  return IsMtkWifiConnac2 (PciId) || IsMtkWifiConnac3 (PciId);
+}
+/* v0.9.12: PASSIVE_LEVEL registry helpers for crash-safe early-boot MediaTek Wi-Fi deferral.
+ * Holding MT7961/MT7922/MT7925 quiet (BME=0, MSI=0, STATUS_DEVICE_NOT_READY) during the Windows boot loader
+ * prevents mtkwl6ex.sys from colliding with ps5btx.sys & bc250kmd.sys on warm reboots (even after a hard crash).
+ * Once Windows reaches user-mode, PSW-WifiGuard / PSW-BootConfirm creates volatile Parameters\Volatile\MtkWifiAllowStart=1
+ * and restarts/enables the device, which then runs MtkWifiHardwareReset + ApplyArm cleanly. */
+static BOOLEAN RegKeyExists (PCWSTR AbsPath)
+{
+  UNICODE_STRING U;
+  OBJECT_ATTRIBUTES Oa;
+  HANDLE H = NULL;
+  RtlInitUnicodeString (&U, AbsPath);
+  InitializeObjectAttributes (&Oa, &U, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+  if (!NT_SUCCESS (ZwOpenKey (&H, KEY_READ, &Oa))) return FALSE;
+  ZwClose (H);
+  return TRUE;
+}
+static BOOLEAN QueryRegDword (PCWSTR AbsPath, PCWSTR ValueName, PULONG OutVal)
+{
+  UNICODE_STRING Uk, Uv;
+  OBJECT_ATTRIBUTES Oa;
+  HANDLE H = NULL;
+  UCHAR Buf[sizeof (KEY_VALUE_PARTIAL_INFORMATION) + sizeof (ULONG)];
+  ULONG ResLen = 0;
+  *OutVal = 0;
+  RtlInitUnicodeString (&Uk, AbsPath);
+  InitializeObjectAttributes (&Oa, &Uk, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+  if (!NT_SUCCESS (ZwOpenKey (&H, KEY_READ, &Oa))) return FALSE;
+  RtlInitUnicodeString (&Uv, ValueName);
+  NTSTATUS S = ZwQueryValueKey (H, &Uv, KeyValuePartialInformation, Buf, sizeof (Buf), &ResLen);
+  ZwClose (H);
+  if (!NT_SUCCESS (S)) return FALSE;
+  PKEY_VALUE_PARTIAL_INFORMATION Pi = (PKEY_VALUE_PARTIAL_INFORMATION)Buf;
+  if (Pi->Type != REG_DWORD || Pi->DataLength < sizeof (ULONG)) return FALSE;
+  RtlCopyMemory (OutVal, Pi->Data, sizeof (ULONG));
+  return TRUE;
+}
+static BOOLEAN ShouldDeferMtkWifiBoot (VOID)
+{
+  ULONG V = 0;
+  if (KeGetCurrentIrql () != PASSIVE_LEVEL) return FALSE;
+  if (RegKeyExists (L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Control\\MiniNT")) return FALSE;
+  if ((QueryRegDword (L"\\Registry\\Machine\\SYSTEM\\Setup", L"SystemSetupInProgress", &V) && V != 0) ||
+      (QueryRegDword (L"\\Registry\\Machine\\SYSTEM\\Setup", L"OOBEInProgress", &V) && V != 0)) {
+    if (!RegKeyExists (L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\PSW-WifiGuard")) return FALSE;
+  }
+  if (gParamPath[0] != 0) {
+    if (QueryRegDword (gParamPath, L"MtkWifiDeferBoot", &V) && V == 0) return FALSE;
+    WCHAR VolPath[288];
+    if (NT_SUCCESS (RtlStringCbPrintfW (VolPath, sizeof (VolPath), L"%ws\\Volatile", gParamPath))) {
+      if (QueryRegDword (VolPath, L"MtkWifiAllowStart", &V) && V != 0) return FALSE;
+    }
+  }
+  return TRUE;
+}
+#define MT_PCIE_MAC_INT_ENABLE     0x010188U
+#define MT_CONN2_HIF_REMAP_L1      0x0FE24CU
+#define MT_CONN2_WFSYS_L1_BASE     0x001800U
+#define MT_CONN2_WFSYS_REG         0x040140U
+#define MT_CONN3_WFSYS_REG         0x0F0140U
+#define MT_WFDMA0_RST              0x0D4100U
+#define MT_WFDMA0_RST_LOGIC        (1U << 4)
+#define MT_WFDMA0_RST_DMASHDL      (1U << 5)
+#define MT_WFDMA0_HOST_INT_ENA     0x0D4204U
+#define MT_WFDMA0_GLO_CFG          0x0D4208U
+#define MT_WFDMA0_GLO_CFG_DIS_MASK ((1U << 0) | (1U << 2) | (1U << 15) | (1U << 21) | (1U << 27) | (1U << 28))
+#define MT_WFDMA0_GLO_CFG_BUSY     ((1U << 1) | (1U << 3))
+#define MT_WFDMA0_GLO_CFG_EXT0     0x0D42B0U
+#define MT_WFDMA0_TX_DMASHDL_EN    (1U << 6)
+#define MT_DMASHDL_SW_CONTROL      0x0D6004U
+#define MT_DMASHDL_BYPASS          (1U << 28)
+#define MT_CONN_ON_LPCTL           0x0E0010U
+#define MT_LPCR_HOST_CLR_OWN       (1U << 1)
+#define MT_LPCR_HOST_OWN_SYNC      (1U << 2)
+#define MT_WFSYS_SW_RST_B          (1U << 0)
+#define MT_WFSYS_SW_INIT_DONE      (1U << 4)
+
+static VOID MtkDelayMs (ULONG Ms)
+{
+  LARGE_INTEGER D;
+  D.QuadPart = -(LONGLONG)Ms * 10000LL;
+  KeDelayExecutionThread (KernelMode, FALSE, &D);
+}
+static BOOLEAN MtkWifiHardwareReset (PFDX F, ULONG ShadowId)
+{
+  BOOLEAN Conn3 = IsMtkWifiConnac3 (ShadowId);
+  ULONG MinBar = Conn3 ? 0x160000U : 0x100000U;
+  if (!F->Bar0 || F->Bar0Size < MinBar) {
+    LOGP ("mtk-reset: skipped (Bar0=%p size=0x%lx < 0x%lx)\n", F->Bar0, F->Bar0Size, MinBar);
+    return FALSE;
+  }
+  if (RealRead32 (F, 0) != ShadowId) {
+    LOGP ("mtk-reset: skipped (real id mismatch)\n");
+    return FALSE;
+  }
+  ULONG PreLp = READ_REGISTER_ULONG ((PULONG)(F->Bar0 + MT_CONN_ON_LPCTL));
+  ULONG PreGlo = READ_REGISTER_ULONG ((PULONG)(F->Bar0 + MT_WFDMA0_GLO_CFG));
+  ULONG PreInt = READ_REGISTER_ULONG ((PULONG)(F->Bar0 + MT_WFDMA0_HOST_INT_ENA));
+  if (PreLp == 0xFFFFFFFFU && PreGlo == 0xFFFFFFFFU) {
+    LOGP ("mtk-reset: BAR0 reads all ones - aborted\n");
+    return FALSE;
+  }
+  LOGP ("mtk-reset pre (%s %04lx:%04lx): lpctl=%08lx glo=%08lx int=%08lx\n",
+        Conn3 ? "connac3" : "connac2", ShadowId & 0xFFFFU, ShadowId >> 16, PreLp, PreGlo, PreInt);
+
+  /* 1) __mt792xe_mcu_drv_pmctrl: claim DRV_OWN */
+  BOOLEAN DrvOwnOk = FALSE;
+  for (ULONG Try = 0; Try < 5 && !DrvOwnOk; Try++) {
+    WRITE_REGISTER_ULONG ((PULONG)(F->Bar0 + MT_CONN_ON_LPCTL), MT_LPCR_HOST_CLR_OWN);
+    for (ULONG W = 0; W < 50; W++) {
+      if ((READ_REGISTER_ULONG ((PULONG)(F->Bar0 + MT_CONN_ON_LPCTL)) & MT_LPCR_HOST_OWN_SYNC) == 0U) {
+        DrvOwnOk = TRUE;
+        break;
+      }
+      MtkDelayMs (1);
+    }
+  }
+  if (!DrvOwnOk)
+    LOGP ("mtk-reset: DRV_OWN timeout (lpctl=%08lx) - continuing with DMA/WFSYS reset\n",
+          READ_REGISTER_ULONG ((PULONG)(F->Bar0 + MT_CONN_ON_LPCTL)));
+
+  /* 2) Mask interrupts + mt792x_dma_disable(force=true) */
+  WRITE_REGISTER_ULONG ((PULONG)(F->Bar0 + MT_WFDMA0_HOST_INT_ENA), 0U);
+  WRITE_REGISTER_ULONG ((PULONG)(F->Bar0 + MT_PCIE_MAC_INT_ENABLE), 0U);
+  ULONG Glo = READ_REGISTER_ULONG ((PULONG)(F->Bar0 + MT_WFDMA0_GLO_CFG));
+  WRITE_REGISTER_ULONG ((PULONG)(F->Bar0 + MT_WFDMA0_GLO_CFG), Glo & ~MT_WFDMA0_GLO_CFG_DIS_MASK);
+  BOOLEAN DmaIdle = FALSE;
+  for (ULONG W = 0; W < 100; W++) {
+    if ((READ_REGISTER_ULONG ((PULONG)(F->Bar0 + MT_WFDMA0_GLO_CFG)) & MT_WFDMA0_GLO_CFG_BUSY) == 0U) {
+      DmaIdle = TRUE;
+      break;
+    }
+    MtkDelayMs (1);
+  }
+  ULONG Ext0 = READ_REGISTER_ULONG ((PULONG)(F->Bar0 + MT_WFDMA0_GLO_CFG_EXT0));
+  WRITE_REGISTER_ULONG ((PULONG)(F->Bar0 + MT_WFDMA0_GLO_CFG_EXT0), Ext0 & ~MT_WFDMA0_TX_DMASHDL_EN);
+  ULONG Shdl = READ_REGISTER_ULONG ((PULONG)(F->Bar0 + MT_DMASHDL_SW_CONTROL));
+  WRITE_REGISTER_ULONG ((PULONG)(F->Bar0 + MT_DMASHDL_SW_CONTROL), Shdl | MT_DMASHDL_BYPASS);
+  ULONG Rst = READ_REGISTER_ULONG ((PULONG)(F->Bar0 + MT_WFDMA0_RST));
+  WRITE_REGISTER_ULONG ((PULONG)(F->Bar0 + MT_WFDMA0_RST), Rst & ~(MT_WFDMA0_RST_LOGIC | MT_WFDMA0_RST_DMASHDL));
+  (VOID)READ_REGISTER_ULONG ((PULONG)(F->Bar0 + MT_WFDMA0_RST));
+  WRITE_REGISTER_ULONG ((PULONG)(F->Bar0 + MT_WFDMA0_RST), Rst | MT_WFDMA0_RST_LOGIC | MT_WFDMA0_RST_DMASHDL);
+
+  /* 3) mt792x_wfsys_reset */
+  ULONG OldL1 = 0;
+  ULONG WfsysOff = Conn3 ? MT_CONN3_WFSYS_REG : MT_CONN2_WFSYS_REG;
+  if (!Conn3) {
+    OldL1 = READ_REGISTER_ULONG ((PULONG)(F->Bar0 + MT_CONN2_HIF_REMAP_L1));
+    WRITE_REGISTER_ULONG ((PULONG)(F->Bar0 + MT_CONN2_HIF_REMAP_L1), (OldL1 & ~0xFFFFU) | MT_CONN2_WFSYS_L1_BASE);
+    (VOID)READ_REGISTER_ULONG ((PULONG)(F->Bar0 + MT_CONN2_HIF_REMAP_L1));
+  }
+  ULONG Wf = READ_REGISTER_ULONG ((PULONG)(F->Bar0 + WfsysOff));
+  WRITE_REGISTER_ULONG ((PULONG)(F->Bar0 + WfsysOff), Wf & ~MT_WFSYS_SW_RST_B);
+  MtkDelayMs (50);
+  Wf = READ_REGISTER_ULONG ((PULONG)(F->Bar0 + WfsysOff));
+  WRITE_REGISTER_ULONG ((PULONG)(F->Bar0 + WfsysOff), Wf | MT_WFSYS_SW_RST_B);
+  BOOLEAN InitDone = FALSE;
+  ULONG PostWf = 0;
+  for (ULONG W = 0; W < 500; W++) {
+    PostWf = READ_REGISTER_ULONG ((PULONG)(F->Bar0 + WfsysOff));
+    if ((PostWf & MT_WFSYS_SW_INIT_DONE) != 0U) {
+      InitDone = TRUE;
+      break;
+    }
+    MtkDelayMs (1);
+  }
+  if (!Conn3) {
+    WRITE_REGISTER_ULONG ((PULONG)(F->Bar0 + MT_CONN2_HIF_REMAP_L1), OldL1);
+    (VOID)READ_REGISTER_ULONG ((PULONG)(F->Bar0 + MT_CONN2_HIF_REMAP_L1));
+  }
+  ULONG PostId = RealRead32 (F, 0);
+  ULONG PostGlo = READ_REGISTER_ULONG ((PULONG)(F->Bar0 + MT_WFDMA0_GLO_CFG));
+  ULONG PostLp = READ_REGISTER_ULONG ((PULONG)(F->Bar0 + MT_CONN_ON_LPCTL));
+  LOGP ("mtk-reset post: drv_own=%u dma_idle=%u init_done=%u wf=%08lx lpctl=%08lx glo=%08lx id=%08lx\n",
+        (ULONG)DrvOwnOk, (ULONG)DmaIdle, (ULONG)InitDone, PostWf, PostLp, PostGlo, PostId);
+  return (PostId == ShadowId) && InitDone;
+}
+
 /* ---------- arm ---------- */
 #define FAIL(why) do { LOGP ("arm refused: %s\n", why); return STATUS_DEVICE_CONFIGURATION_ERROR; } while (0)
 /* the write sequence (START and D0 re-arm): all entries masked, entry 0 written, INTx off, MSI-X on, entry 0 unmasked
@@ -499,6 +695,22 @@ static NTSTATUS Arm (PFDX F, PCM_RESOURCE_LIST Raw, PCM_RESOURCE_LIST Translated
     FAIL ("real identity / not NVMe or a network controller");
   }
   LOGP ("real %s %04lx:%04lx class %06lx rid %04lx\n", F->Generic ? "network controller" : "NVMe", RealId & 0xFFFFU, RealId >> 16, RealClass, F->Rid);
+  F->RealId = RealId;
+  if (F->Generic && IsMtkWifi (ShadowId) && ShouldDeferMtkWifiBoot ()) {
+    ULONG Cap = RealRead32 (F, 0x34) & 0xFCU;
+    for (ULONG N = 0; N < 48 && Cap >= 0x40U && Cap <= 0xF4U; N++) {
+      ULONG H = RealRead32 (F, Cap);
+      ULONG Id = H & 0xFFU;
+      if (Id == 0x05U) RealWrite16 (F, Cap + 2, (USHORT)(RealRead16 (F, Cap + 2) & ~0x71U));
+      else if (Id == 0x11U) RealWrite16 (F, Cap + 2, (USHORT)(RealRead16 (F, Cap + 2) & ~0xC000U));
+      Cap = (H >> 8) & 0xFCU;
+    }
+    USHORT QCmd = (USHORT)((RealRead16 (F, 4) & ~4U) | 0x400U);
+    RealWrite16 (F, 4, QCmd);
+    LOGP ("mtk-defer: holding %04lx:%04lx quiet during boot loader (cmd=%04x, MtkWifiAllowStart=0)\n",
+          ShadowId & 0xFFFFU, ShadowId >> 16, QCmd);
+    return STATUS_DEVICE_NOT_READY;
+  }
   if (F->Generic) {
     /* v0.9.8: guarantee Salina glue IP clocks/power (104D:9107) are ready synchronously before
      * MediaTek/proxy Wi-Fi MiniportInitializeEx runs (prevents Event 5006 / Code 10 when ps5gbe starts late). */
@@ -550,17 +762,36 @@ static NTSTATUS Arm (PFDX F, PCM_RESOURCE_LIST Raw, PCM_RESOURCE_LIST Translated
     LOGP ("real command %04x, shadow command %04x\n", Cmd, ShadowCmd);
     if ((ShadowCmd & 6) != 6) FAIL ("memory decode / bus master off in the shadow too");
     Cmd = (USHORT)(Cmd | 6);                                /* written by ApplyArm (ArmCmd), restored on STOP/REMOVE */
-    if (!F->Generic) RealWrite16 (F, 4, (USHORT)(RealRead16 (F, 4) | 2));   /* memory decode ONLY, so the CC.EN=0 gate can reach
-                                                             * BAR0; bus mastering waits for ApplyArm, after the controller is
-                                                             * quiescent (an enabled controller with stale queues must not DMA) */
+    RealWrite16 (F, 4, (USHORT)(RealRead16 (F, 4) | 2));    /* memory decode ONLY, so quiesce/reset can reach BAR0;
+                                                             * bus mastering waits for ApplyArm, after the device is
+                                                             * quiescent (stale rings must never DMA) */
   }
-  ULONG Cap = RealRead32 (F, 0x34) & 0xFC; F->MsixCap = 0; F->MsiCap = 0;
+  ULONG Cap = RealRead32 (F, 0x34) & 0xFC; F->MsixCap = 0; F->MsiCap = 0; F->PmCap = 0;
   for (ULONG N = 0; N < 48 && Cap >= 0x40 && Cap <= 0xF4; N++) {
     ULONG H = RealRead32 (F, Cap);
     ULONG Id = H & 0xFF;
     if (Id == 0x11 && F->MsixCap == 0) F->MsixCap = Cap;
     else if (Id == 0x05 && F->MsiCap == 0) F->MsiCap = Cap;
+    else if (Id == 0x01 && F->PmCap == 0) F->PmCap = Cap;
     Cap = (H >> 8) & 0xFC;
+  }
+  if (F->Generic && F->PmCap) {
+    /* v0.9.9: wake real proxy NIC back to D0 if a previous shutdown quiesced it into D3hot */
+    USHORT Pmcsr = RealRead16 (F, F->PmCap + 4);
+    if ((Pmcsr & 3U) != 0U) {
+      USHORT OldD = (USHORT)(Pmcsr & 3U);
+      RealWrite16 (F, F->PmCap + 4, (USHORT)(Pmcsr & ~3U));
+      LARGE_INTEGER Wait15; Wait15.QuadPart = -15LL * 10000;
+      KeDelayExecutionThread (KernelMode, FALSE, &Wait15);
+      ULONG CheckId = RealRead32 (F, 0);
+      LOGP ("real PMCSR woken D%u -> D0 (id %08lx)\n", (ULONG)OldD, CheckId);
+      if (CheckId != ShadowId) FAIL ("real proxy NIC did not respond after D3hot -> D0 wake");
+    }
+  }
+  if (F->Generic && (RealRead16 (F, 4) & 4U)) {
+    /* v0.9.9: silence any stray DMA before MSI arming; Snap.Cmd is taken later after quiesce */
+    RealWrite16 (F, 4, (USHORT)(RealRead16 (F, 4) & ~4U));
+    LOGP ("real proxy NIC had BME=1 before arm - cleared\n");
   }
   {                                                                                /* v0.8.4: PCIe device control, real vs shadow */
     ULONG C = RealRead32 (F, 0x34) & 0xFC; F->PcieCap = 0; F->ArmDevCtl = 0;
@@ -648,6 +879,13 @@ static NTSTATUS Arm (PFDX F, PCM_RESOURCE_LIST Raw, PCM_RESOURCE_LIST Translated
   F->Bar0 = (PUCHAR)MmMapIoSpaceEx (Res.BarT, Res.BarLen, PAGE_READWRITE | PAGE_NOCACHE);
   if (F->Bar0 == NULL) FAIL ("BAR0 map");
   F->Bar0Size = Res.BarLen;
+  if (F->Generic && IsMtkWifi (ShadowId)) {
+    /* v0.9.11: ensure MSE=1 and BME=0 before BAR0 hardware reset */
+    USHORT CurCmd = RealRead16 (F, 4);
+    USHORT RstCmd = (USHORT)((CurCmd | 2U) & ~4U);
+    if (RstCmd != CurCmd) RealWrite16 (F, 4, RstCmd);
+    (VOID)MtkWifiHardwareReset (F, ShadowId);
+  }
   if (!F->Generic) {                                         /* v0.9.0: the NVMe quiescence gate, unchanged */
   /* quiescence gate (v0.3): CC.EN must be 0 - then no queue exists that could raise vector 0 before stornvme connects */
   ULONG Cc = READ_REGISTER_ULONG ((PULONG)(F->Bar0 + 0x14)), Csts = READ_REGISTER_ULONG ((PULONG)(F->Bar0 + 0x1C));
@@ -790,6 +1028,91 @@ static NTSTATUS PowerUpCompletion (PDEVICE_OBJECT D, PIRP Irp, PVOID Ctx)
   IoReleaseRemoveLock (&F->RemoveLock, Irp);
   return STATUS_CONTINUE_COMPLETION;
 }
+/* v0.9.10: quiesce real proxy device (esp. MT7961 14C3:7961 with no FLR) safely under StateLock.
+ * Called both on PowerSystemShutdown (because ndis.sys sends D3 BEFORE forwarding PowerSystemShutdown!)
+ * and on PowerDeviceD3 (pre-forward when ShuttingDown, and in PowerDownCompletion). */
+static VOID QuiesceRealForShutdownLocked (PFDX F, PBOOLEAN DidDisarm, PBOOLEAN RestoreOk, PBOOLEAN DidQuiesce,
+                                          PUSHORT OutCmd, PUSHORT OutPmBefore, PUSHORT OutPmAfter)
+{
+  *DidDisarm = FALSE;
+  *RestoreOk = FALSE;
+  *DidQuiesce = FALSE;
+  *OutCmd = 0;
+  *OutPmBefore = 0;
+  *OutPmAfter = 0;
+  if (F->Gone || !F->Sfc || F->Rid == 0 || F->Rid == 0xFFFF) return;
+  if (F->Armed && F->Bar0) {
+    F->Armed = FALSE;
+    BOOLEAN BarSafe = (F->Entries == 0) ||
+                      ((RealRead16 (F, 4) & 2U) != 0 &&
+                       (!F->PmCap || (RealRead16 (F, F->PmCap + 4) & 3U) == 0));
+    if (BarSafe) {
+      *RestoreOk = Restore (F);
+      if (*RestoreOk) F->Touched = FALSE;
+    } else {
+      if (F->MsiCap) RealWrite16 (F, F->MsiCap + 2, (USHORT)(RealRead16 (F, F->MsiCap + 2) & ~0x71U));
+      if (F->MsixCap) RealWrite16 (F, F->MsixCap + 2, (USHORT)(RealRead16 (F, F->MsixCap + 2) & ~0xC000U));
+      F->Touched = FALSE;
+      *RestoreOk = TRUE;
+    }
+    *DidDisarm = TRUE;
+  }
+  if (F->Generic) {
+    /* v0.9.11: stop MediaTek WFDMA0 & mask IRQs before clearing BME / entering D3hot (runs at <= DISPATCH_LEVEL). */
+    if (IsMtkWifi (F->RealId) && F->Bar0 && F->Bar0Size >= 0x100000U &&
+        (RealRead16 (F, 4) & 2U) != 0U && (!F->PmCap || (RealRead16 (F, F->PmCap + 4) & 3U) == 0U)) {
+      WRITE_REGISTER_ULONG ((PULONG)(F->Bar0 + MT_WFDMA0_HOST_INT_ENA), 0U);
+      WRITE_REGISTER_ULONG ((PULONG)(F->Bar0 + MT_PCIE_MAC_INT_ENABLE), 0U);
+      ULONG Glo = READ_REGISTER_ULONG ((PULONG)(F->Bar0 + MT_WFDMA0_GLO_CFG));
+      if (Glo != 0xFFFFFFFFU) {
+        WRITE_REGISTER_ULONG ((PULONG)(F->Bar0 + MT_WFDMA0_GLO_CFG), Glo & ~MT_WFDMA0_GLO_CFG_DIS_MASK);
+        for (ULONG W = 0; W < 20; W++) {
+          if ((READ_REGISTER_ULONG ((PULONG)(F->Bar0 + MT_WFDMA0_GLO_CFG)) & MT_WFDMA0_GLO_CFG_BUSY) == 0U) break;
+          KeStallExecutionProcessor (100);
+        }
+      }
+    }
+    if (F->MsiCap) RealWrite16 (F, F->MsiCap + 2, (USHORT)(RealRead16 (F, F->MsiCap + 2) & ~0x71U));
+    if (F->MsixCap) RealWrite16 (F, F->MsixCap + 2, (USHORT)(RealRead16 (F, F->MsixCap + 2) & ~0xC000U));
+    *OutCmd = (USHORT)((RealRead16 (F, 4) & ~4U) | 0x400U);
+    RealWrite16 (F, 4, *OutCmd);
+    if (F->PmCap) {
+      *OutPmBefore = RealRead16 (F, F->PmCap + 4);
+      *OutPmAfter = (USHORT)((*OutPmBefore & ~3U) | 3U);
+      if (*OutPmBefore != *OutPmAfter) RealWrite16 (F, F->PmCap + 4, *OutPmAfter);
+    }
+    *DidQuiesce = TRUE;
+  }
+}
+/* v0.9.10: after pci.sys completes a device D3 IRP, quiesce on shutdown or silence real MSI/MSI-X/BME on generic proxy NICs.
+ * For non-shutdown D3->D0 transitions, Armed stays TRUE and PMCSR stays in D0 so PowerUpCompletion re-arms synchronously. */
+static NTSTATUS PowerDownCompletion (PDEVICE_OBJECT D, PIRP Irp, PVOID Ctx)
+{
+  PFDX F = (PFDX)Ctx;
+  KIRQL Irql;
+  BOOLEAN DidDisarm = FALSE, Ok = FALSE, DidQuiesce = FALSE, Silenced = FALSE;
+  USHORT QCmd = 0, QPmBefore = 0, QPmAfter = 0;
+  UNREFERENCED_PARAMETER (D);
+  if (Irp->PendingReturned) IoMarkIrpPending (Irp);
+  KeAcquireSpinLock (&F->StateLock, &Irql);
+  if (F->ShuttingDown) {
+    QuiesceRealForShutdownLocked (F, &DidDisarm, &Ok, &DidQuiesce, &QCmd, &QPmBefore, &QPmAfter);
+  } else if (F->Generic && F->Armed && !F->Gone && F->Sfc && F->Rid != 0 && F->Rid != 0xFFFF) {
+    if (F->MsiCap) RealWrite16 (F, F->MsiCap + 2, (USHORT)(RealRead16 (F, F->MsiCap + 2) & ~0x71U));
+    if (F->MsixCap) RealWrite16 (F, F->MsixCap + 2, (USHORT)(RealRead16 (F, F->MsixCap + 2) & ~0xC000U));
+    QCmd = (USHORT)((RealRead16 (F, 4) & ~4U) | 0x400U);
+    RealWrite16 (F, 4, QCmd);
+    Silenced = TRUE;
+  }
+  KeReleaseSpinLock (&F->StateLock, Irql);
+  if (DidDisarm) LOGP ("D3-shutdown: disarmed real proxy MSI/MSI-X (%s)\n", Ok ? "verified" : "FAILED");
+  if (DidQuiesce) LOGP ("D3-shutdown: quiesced real proxy NIC %04lx:%04lx (cmd %04x, pm %04x->%04x)\n",
+                        F->RealId & 0xFFFFU, F->RealId >> 16, QCmd, QPmBefore, QPmAfter);
+  else if (Silenced) LOGP ("D3: silenced real proxy NIC %04lx:%04lx (cmd %04x, MSI/MSI-X off)\n",
+                           F->RealId & 0xFFFFU, F->RealId >> 16, QCmd);
+  IoReleaseRemoveLock (&F->RemoveLock, Irp);
+  return STATUS_CONTINUE_COMPLETION;
+}
 static NTSTATUS DispatchPower (PDEVICE_OBJECT D, PIRP Irp)
 {
   PFDX F = (PFDX)D->DeviceExtension;
@@ -801,10 +1124,19 @@ static NTSTATUS DispatchPower (PDEVICE_OBJECT D, PIRP Irp)
   if (Sp->MinorFunction == IRP_MN_SET_POWER) {
     if (Sp->Parameters.Power.Type == SystemPowerState) {
       KIRQL Irql;
+      BOOLEAN DidDisarm = FALSE, Ok = FALSE, DidQuiesce = FALSE;
+      USHORT QCmd = 0, QPmBefore = 0, QPmAfter = 0;
       KeAcquireSpinLock (&F->StateLock, &Irql);
-      if (Sp->Parameters.Power.State.SystemState == PowerSystemShutdown) F->ShuttingDown = TRUE;
-      else if (Sp->Parameters.Power.State.SystemState == PowerSystemWorking) F->ShuttingDown = FALSE;
+      if (Sp->Parameters.Power.State.SystemState == PowerSystemShutdown) {
+        F->ShuttingDown = TRUE;
+        QuiesceRealForShutdownLocked (F, &DidDisarm, &Ok, &DidQuiesce, &QCmd, &QPmBefore, &QPmAfter);
+      } else if (Sp->Parameters.Power.State.SystemState == PowerSystemWorking) {
+        F->ShuttingDown = FALSE;
+      }
       KeReleaseSpinLock (&F->StateLock, Irql);
+      if (DidDisarm) LOGP ("S5-shutdown: disarmed real proxy MSI/MSI-X (%s)\n", Ok ? "verified" : "FAILED");
+      if (DidQuiesce) LOGP ("S5-shutdown: quiesced real proxy NIC %04lx:%04lx (cmd %04x, pm %04x->%04x)\n",
+                            F->RealId & 0xFFFFU, F->RealId >> 16, QCmd, QPmBefore, QPmAfter);
     } else if (Sp->Parameters.Power.Type == DevicePowerState) {
       if (Sp->Parameters.Power.State.DeviceState == PowerDeviceD0) {
         IoCopyCurrentIrpStackLocationToNext (Irp);
@@ -812,16 +1144,19 @@ static NTSTATUS DispatchPower (PDEVICE_OBJECT D, PIRP Irp)
         return PoCallDriver (F->Lower, Irp);
       }
       KIRQL Irql;
-      BOOLEAN DidDisarm = FALSE, Ok = FALSE;
+      BOOLEAN DidDisarm = FALSE, Ok = FALSE, DidQuiesce = FALSE;
+      USHORT QCmd = 0, QPmBefore = 0, QPmAfter = 0;
       KeAcquireSpinLock (&F->StateLock, &Irql);
-      if (F->ShuttingDown && F->Armed && !F->Gone && F->Bar0 && F->Sfc) {
-        F->Armed = FALSE;
-        Ok = Restore (F);
-        if (Ok) F->Touched = FALSE;
-        DidDisarm = TRUE;
+      if (F->ShuttingDown) {
+        QuiesceRealForShutdownLocked (F, &DidDisarm, &Ok, &DidQuiesce, &QCmd, &QPmBefore, &QPmAfter);
       }
       KeReleaseSpinLock (&F->StateLock, Irql);
       if (DidDisarm) LOGP ("D3-shutdown: disarmed real proxy MSI/MSI-X (%s)\n", Ok ? "verified" : "FAILED");
+      if (DidQuiesce) LOGP ("D3-shutdown: quiesced real proxy NIC %04lx:%04lx (cmd %04x, pm %04x->%04x)\n",
+                            F->RealId & 0xFFFFU, F->RealId >> 16, QCmd, QPmBefore, QPmAfter);
+      IoCopyCurrentIrpStackLocationToNext (Irp);
+      IoSetCompletionRoutine (Irp, PowerDownCompletion, F, TRUE, TRUE, TRUE);
+      return PoCallDriver (F->Lower, Irp);
     }
   }
   return ForwardHeld (F, Irp, TRUE);
@@ -1078,9 +1413,15 @@ static NTSTATUS DispatchPnp (PDEVICE_OBJECT D, PIRP Irp)
         if (NT_SUCCESS (S)) S = Arm (F, Sp->Parameters.StartDevice.AllocatedResources, Sp->Parameters.StartDevice.AllocatedResourcesTranslated);
         if (!NT_SUCCESS (S)) {
           DisarmAll (F, FALSE);
-          /* v0.9.0: a network controller whose arm was refused starts as it would without this filter (restored) */
-          if (F->Generic && !F->Touched) { LOGP ("START: network controller not armed - passthrough\n"); S = Lower; }
-          else S = STATUS_DEVICE_CONFIGURATION_ERROR;
+          if (S == STATUS_DEVICE_NOT_READY) {
+            LOGP ("START: MediaTek Wi-Fi deferred until post-boot MtkWifiAllowStart=1\n");
+          } else if (F->Generic && !F->Touched) {
+            /* v0.9.0: a network controller whose arm was refused starts as it would without this filter (restored) */
+            LOGP ("START: network controller not armed - passthrough\n");
+            S = Lower;
+          } else {
+            S = STATUS_DEVICE_CONFIGURATION_ERROR;
+          }
         }
       }
     }
@@ -1213,7 +1554,7 @@ NTSTATUS DriverEntry (PDRIVER_OBJECT Drv, PUNICODE_STRING RegPath)
     if (gFormatOk) RtlQueryRegistryValues (RTL_REGISTRY_ABSOLUTE, Path, Q3, NULL, NULL);
     if (gDevCtlMode > 2) gDevCtlMode = 0;
   }
-  LOGP ("v0.9.8 msi-mode %lu, format %s (addr %08lx data %08lx kind %lu)\n", gUseMsi, gFormatOk ? "ok" : "MISSING/INCONSISTENT - will not arm", gAddrTemplate, gDataTemplate, gDestKind);
+  LOGP ("v0.9.12 msi-mode %lu, format %s (addr %08lx data %08lx kind %lu)\n", gUseMsi, gFormatOk ? "ok" : "MISSING/INCONSISTENT - will not arm", gAddrTemplate, gDataTemplate, gDestKind);
   for (ULONG I = 0; I <= IRP_MJ_MAXIMUM_FUNCTION; I++) Drv->MajorFunction[I] = PassThrough;
   Drv->MajorFunction[IRP_MJ_PNP] = DispatchPnp;
   Drv->MajorFunction[IRP_MJ_POWER] = DispatchPower;

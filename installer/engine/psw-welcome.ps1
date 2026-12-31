@@ -16,7 +16,7 @@ if (-not (Get-Command L -ErrorAction SilentlyContinue)) { function L([string]$s)
 if (-not (Get-Command Translate-PswTree -ErrorAction SilentlyContinue)) { function Translate-PswTree($e) { } }
 if (-not (Get-Command Test-PswLangChosen -ErrorAction SilentlyContinue)) { function Test-PswLangChosen { $true } }
 if (-not (Get-Command Set-PswLangCode -ErrorAction SilentlyContinue)) { function Set-PswLangCode([string]$c) { } }
-$Version = 'v1.4.22'   # v1.10: fallback only - the installed version (version.json, written by the installer and the updater) wins
+$Version = 'v1.4.3'   # v1.10: fallback only - the installed version (version.json, written by the installer and the updater) wins
 try { $vjNow = Get-Content "$env:ProgramData\PSWloader\version.json" -Raw -ErrorAction Stop | ConvertFrom-Json; if ($vjNow.version) { $Version = [string]$vjNow.version } } catch { }
 $PreRelease = $Version -match '-'                   # v1.10: v1.3.1-beta and the like
 $Url = 'https://buymeacoffee.com/mrnative'
@@ -166,7 +166,7 @@ function Set-PswDarkTitle($Window) {   # v1.2: PSWloader windows have no Windows
       $b = New-Object System.Windows.Controls.Border; $b.Width = 44; $b.Height = 30; $b.Background = [System.Windows.Media.Brushes]::Transparent; $b.Tag = $d[0]
       $t = New-Object System.Windows.Controls.TextBlock; $t.Text = [string][char]$d[1]; $t.FontFamily = 'Segoe MDL2 Assets'; $t.FontSize = 10
       $t.Foreground = (New-Object System.Windows.Media.BrushConverter).ConvertFromString('#C8CFD9'); $t.HorizontalAlignment = 'Center'; $t.VerticalAlignment = 'Center'; $b.Child = $t
-      $b.Add_MouseEnter({ $this.Background = (New-Object System.Windows.Media.BrushConverter).ConvertFromString($(if ($this.Tag -eq 'close') { '#C42B1C' } else { '#262B36' })) })
+      $b.Add_MouseEnter({ $this.Background = (New-Object System.Windows.Media.BrushConverter).ConvertFromString($(if ($this.Tag -eq 'close') { '#C42B1C' } else { '#282B33' })) })
       $b.Add_MouseLeave({ $this.Background = [System.Windows.Media.Brushes]::Transparent })
       $b.Add_MouseLeftButtonDown({ $_.Handled = $true })
       $b.Add_MouseLeftButtonUp({ $pw = [System.Windows.Window]::GetWindow($this); if ($this.Tag -eq 'min') { $pw.WindowState = 'Minimized' } else { $pw.Close() } })
@@ -176,7 +176,7 @@ function Set-PswDarkTitle($Window) {   # v1.2: PSWloader windows have no Windows
     $h = (New-Object System.Windows.Interop.WindowInteropHelper $Window).EnsureHandle()
     $v = 1; [void][PswDwm.Native]::DwmSetWindowAttribute($h, 20, [ref]$v, 4)            # dark frame
     $v = 2; [void][PswDwm.Native]::DwmSetWindowAttribute($h, 33, [ref]$v, 4)            # Windows 11: rounded corners (with its shadow)
-    $v = 0x00342923; [void][PswDwm.Native]::DwmSetWindowAttribute($h, 34, [ref]$v, 4)   # Windows 11: subtle graphite border (#232934)
+    $v = 0x00352E2B; [void][PswDwm.Native]::DwmSetWindowAttribute($h, 34, [ref]$v, 4)   # Windows 11: subtle graphite border (#2B2E35)
   } catch { }
   $Window.Add_ContentRendered({
     try { $h = (New-Object System.Windows.Interop.WindowInteropHelper $this).Handle
@@ -192,8 +192,8 @@ $qrPng = 'iVBORw0KGgoAAAANSUhEUgAAASIAAAEiAQMAAABncE31AAAABlBMVEUAAAD///+l2Z/dAA
 $style = @'
   <Grid.Resources>
     <Style x:Key="Btn" TargetType="Button">
-      <Setter Property="FontFamily" Value="Segoe UI Semibold, Microsoft YaHei UI"/><Setter Property="FontSize" Value="13.5"/>
-      <Setter Property="Height" Value="36"/><Setter Property="Cursor" Value="Hand"/><Setter Property="Padding" Value="20,0"/>
+      <Setter Property="FontFamily" Value="Segoe UI Semibold, Microsoft YaHei UI"/><Setter Property="FontSize" Value="13"/>
+      <Setter Property="Height" Value="34"/><Setter Property="Cursor" Value="Hand"/><Setter Property="Padding" Value="18,0"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Button">
@@ -202,9 +202,9 @@ $style = @'
               <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
             <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="#333333"/><Setter TargetName="B" Property="BorderBrush" Value="#444444"/></Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="#30343D"/><Setter TargetName="B" Property="BorderBrush" Value="#424754"/></Trigger>
               <Trigger Property="IsPressed" Value="True"><Setter TargetName="B" Property="Opacity" Value="0.82"/></Trigger>
-              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="B" Property="BorderBrush" Value="#F3F3F3"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="B" Property="BorderBrush" Value="#4A8FE7"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
@@ -219,39 +219,40 @@ $style = @'
               <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
             <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="#4D94E8"/></Trigger>
-              <Trigger Property="IsPressed" Value="True"><Setter TargetName="B" Property="Background" Value="#2F75CC"/></Trigger>
-              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="B" Property="BorderBrush" Value="#FFFFFF"/></Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="#4286E4"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="B" Property="Background" Value="#2A66BA"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="B" Property="BorderBrush" Value="#74ADF0"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
       </Setter>
     </Style>
-    <Style x:Key="Head" TargetType="TextBlock"><Setter Property="FontFamily" Value="Segoe UI Semibold, Microsoft YaHei UI"/><Setter Property="FontSize" Value="23"/>
-      <Setter Property="Foreground" Value="#F3F3F3"/><Setter Property="Margin" Value="0,0,0,16"/></Style>
-    <Style x:Key="Body" TargetType="TextBlock"><Setter Property="FontFamily" Value="Segoe UI, Microsoft YaHei UI"/><Setter Property="FontSize" Value="14"/>
-      <Setter Property="LineHeight" Value="21"/><Setter Property="Foreground" Value="#C6C6C6"/><Setter Property="TextWrapping" Value="Wrap"/></Style>
+    <Style x:Key="Head" TargetType="TextBlock"><Setter Property="FontFamily" Value="Segoe UI Semibold, Microsoft YaHei UI"/><Setter Property="FontSize" Value="21"/>
+      <Setter Property="Foreground" Value="#F2F4F7"/><Setter Property="Margin" Value="0,0,0,14"/></Style>
+    <Style x:Key="Body" TargetType="TextBlock"><Setter Property="FontFamily" Value="Segoe UI, Microsoft YaHei UI"/><Setter Property="FontSize" Value="13.5"/>
+      <Setter Property="LineHeight" Value="20.5"/><Setter Property="Foreground" Value="#B4BAC5"/><Setter Property="TextWrapping" Value="Wrap"/></Style>
   </Grid.Resources>
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
 '@
-$open = '<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Background="#1E1E1E" Width="760" TextOptions.TextFormattingMode="Display" UseLayoutRounding="True" SnapsToDevicePixels="True">'
+$open = '<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Background="#1A1C20" Width="740" TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="Grayscale" UseLayoutRounding="True" SnapsToDevicePixels="True">'
 $footer = @'
-  <Border Grid.Row="1" Background="#171717" BorderBrush="#2A2A2A" BorderThickness="0,1,0,0" Padding="34,15,34,17">
-    <StackPanel Orientation="Horizontal">BUTTONS</StackPanel>
+  <Border Grid.Row="1" Background="#141518" BorderBrush="#282B33" BorderThickness="0,1,0,0" Padding="30,14,30,16">
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">BUTTONS</StackPanel>
   </Border>
 </Grid>
 '@
 
 $welcomeXaml = $open + $style + @'
-  <StackPanel Grid.Row="0" Margin="34,28,34,26">
-    <StackPanel Orientation="Horizontal" Margin="0,0,0,16"><Grid Width="28" Height="28"><Border CornerRadius="14" Background="#3B86E0"/><Path Data="M9.2,8.4 L14.5,14 L9.2,19.6 M15.0,8.4 L20.3,14 L15.0,19.6" Stroke="#1E1E1E" StrokeThickness="2.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/></Grid><TextBlock Margin="10,0,0,0" VerticalAlignment="Center" FontFamily="Segoe UI, Microsoft YaHei UI" FontWeight="SemiBold" FontSize="18"><Run Text="PSW" Foreground="#F3F3F3"/><Run Text="loader" Foreground="#3B86E0"/></TextBlock></StackPanel>
+  <StackPanel Grid.Row="0" Margin="30,26,30,24">
+    <StackPanel Orientation="Horizontal" Margin="0,0,0,16"><Grid Width="28" Height="28"><Border CornerRadius="14" Background="#3478D6"/><Path Data="M9.2,8.4 L14.5,14 L9.2,19.6 M15.0,8.4 L20.3,14 L15.0,19.6" Stroke="#1A1C20" StrokeThickness="2.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/></Grid><TextBlock Margin="10,0,0,0" VerticalAlignment="Center" FontFamily="Segoe UI, Microsoft YaHei UI" FontWeight="SemiBold" FontSize="18"><Run Text="PSW" Foreground="#F2F4F7"/><Run Text="loader" Foreground="#3478D6"/></TextBlock></StackPanel>
     <TextBlock Style="{StaticResource Head}" Text="Welcome to PSWloader!"/>
-    <Border Background="#26221B" BorderBrush="#3D3425" BorderThickness="1" CornerRadius="8" Padding="18,15,20,15" Margin="0,0,0,22">
+    <Border Background="#221D15" BorderBrush="#3E3220" BorderThickness="1" CornerRadius="6" Margin="0,0,0,20" ClipToBounds="True">
       <Grid>
-        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-        <Border Width="24" Height="24" CornerRadius="12" Background="#E0A346" VerticalAlignment="Top" Margin="0,2,14,0"><TextBlock Text="!" FontFamily="Segoe UI" FontWeight="Bold" FontSize="14.5" Foreground="#1A150D" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,0,0,1"/></Border>
-        <StackPanel Grid.Column="1">
-          <TextBlock FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="15" Foreground="#F3F3F3" TextWrapping="Wrap" Margin="0,1,0,8" Text="Secure, signed and verified &#x2013; but most anti-cheat games still won&#x2019;t start"/>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="3"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+        <Border Background="#DFA34A"/>
+        <Border Grid.Column="1" Width="24" Height="24" CornerRadius="12" Background="#2E2518" BorderBrush="#DFA34A" BorderThickness="1" VerticalAlignment="Top" Margin="16,15,12,0"><TextBlock Text="!" FontFamily="Segoe UI" FontWeight="Bold" FontSize="13.5" Foreground="#DFA34A" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,0,0,1"/></Border>
+        <StackPanel Grid.Column="2" Margin="0,14,18,14">
+          <TextBlock FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="14.5" Foreground="#F2F4F7" TextWrapping="Wrap" Margin="0,1,0,8" Text="Secure, signed and verified &#x2013; but most anti-cheat games still won&#x2019;t start"/>
           <TextBlock Style="{StaticResource Body}">
             <Run Text="PSWloader now runs Windows the way it is meant to run: with Secure Boot, TPM 2.0 and its own signed drivers (Custom Kernel Signers, CKS) &#x2013; no more test mode."/>
             <LineBreak/><LineBreak/>
@@ -264,7 +265,7 @@ $welcomeXaml = $open + $style + @'
     </Border>
     <Grid>
       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-      <TextBlock Grid.Column="0" Style="{StaticResource Body}" Margin="0,0,30,0">
+      <TextBlock Grid.Column="0" Style="{StaticResource Body}" Margin="0,0,28,0">
         <Run Text="This project started out of personal interest and has no commercial purpose. However, if you enjoy using PSWloader, I would really appreciate your support on Buy Me a Coffee. Your contribution helps me continue expanding, improving and updating the project in the long run."/>
         <LineBreak/><LineBreak/>
         <Run Text="You can support me with the button below, or scan the code with your phone."/>
@@ -272,19 +273,19 @@ $welcomeXaml = $open + $style + @'
         <Run Text="Regardless of whether you choose to support the project, this message will only be shown to you once."/>
         <Run x:Name="Smile" FontFamily="Segoe UI Emoji"/>
       </TextBlock>
-      <Border Grid.Column="1" VerticalAlignment="Top" Background="#242424" BorderBrush="#303030" BorderThickness="1" CornerRadius="8" Padding="14,14,14,10">
+      <Border Grid.Column="1" VerticalAlignment="Top" Background="#16181C" BorderBrush="#252830" BorderThickness="1" CornerRadius="8" Padding="12,12,12,10">
         <StackPanel>
-          <Border Background="White" CornerRadius="6" Padding="12">
-            <Image x:Name="Qr" Width="148" Height="148" RenderOptions.BitmapScalingMode="NearestNeighbor"/>
+          <Border Background="White" CornerRadius="6" Padding="10">
+            <Image x:Name="Qr" Width="144" Height="144" RenderOptions.BitmapScalingMode="NearestNeighbor"/>
           </Border>
-          <TextBlock Text="Scan with Phone" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="12" Foreground="#9A9A9A" HorizontalAlignment="Center" Margin="0,9,0,0"/>
+          <TextBlock Text="Scan with Phone" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="12" Foreground="#868D9A" HorizontalAlignment="Center" Margin="0,8,0,0"/>
         </StackPanel>
       </Border>
     </Grid>
   </StackPanel>
 '@ + $footer.Replace('BUTTONS', @'
-<Button x:Name="Coffee" Style="{StaticResource PrimBtn}" Content="Buy me a coffee" Background="#3B86E0" Foreground="#FFFFFF" BorderBrush="#3B86E0" BorderThickness="1" IsDefault="True"/>
-      <Button x:Name="Close" Style="{StaticResource Btn}" Content="Close" Background="#2B2B2B" Foreground="#F3F3F3" BorderBrush="#3A3A3A" BorderThickness="1" Margin="10,0,0,0" IsCancel="True" MinWidth="108"/>
+<Button x:Name="Close" Style="{StaticResource Btn}" Content="Close" Background="#272A31" Foreground="#E8ECF2" BorderBrush="#343842" BorderThickness="1" Margin="0,0,10,0" IsCancel="True" MinWidth="108"/>
+      <Button x:Name="Coffee" Style="{StaticResource PrimBtn}" Content="Buy me a coffee" Background="#3478D6" Foreground="#FFFFFF" BorderBrush="#3C82E2" BorderThickness="1" IsDefault="True"/>
 '@)
 
 # What's new history (newest first): when updating across multiple versions (e.g. v1.1 -> v1.2.2),
@@ -460,55 +461,48 @@ function Show-PswLangPicker([string]$PreviewPath = '') {
   $win.WindowState = $(if ($PreviewPath) { 'Normal' } else { 'Maximized' })
   if ($PreviewPath) { $win.Width = 1280; $win.Height = 720 }
   $win.Topmost = $true; $win.ShowInTaskbar = $false
-  $win.Background = $bc.ConvertFromString('#111317')
+  $win.Background = $bc.ConvertFromString('#141518')
 
   $xaml = @'
 <Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-      TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType" UseLayoutRounding="True" SnapsToDevicePixels="True">
-  <Grid.Background>
-    <RadialGradientBrush Center="0.5,0.32" GradientOrigin="0.5,0.28" RadiusX="0.78" RadiusY="0.78">
-      <GradientStop Color="#19202C" Offset="0"/>
-      <GradientStop Color="#111317" Offset="0.65"/>
-      <GradientStop Color="#0D0F13" Offset="1"/>
-    </RadialGradientBrush>
-  </Grid.Background>
+      Background="#141518" TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="Grayscale" UseLayoutRounding="True" SnapsToDevicePixels="True">
   <Grid.Resources>
     <Style x:Key="ContinueBtn" TargetType="Button">
-      <Setter Property="FontFamily" Value="Segoe UI Semibold, Microsoft YaHei UI"/><Setter Property="FontSize" Value="15.5"/>
-      <Setter Property="Height" Value="46"/><Setter Property="MinWidth" Value="216"/><Setter Property="Cursor" Value="Hand"/><Setter Property="Padding" Value="32,0"/>
-      <Setter Property="Background" Value="#3B82F6"/><Setter Property="Foreground" Value="#FFFFFF"/><Setter Property="BorderBrush" Value="#4E92F9"/><Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="FontFamily" Value="Segoe UI Semibold, Microsoft YaHei UI"/><Setter Property="FontSize" Value="14.5"/>
+      <Setter Property="Height" Value="42"/><Setter Property="MinWidth" Value="200"/><Setter Property="Cursor" Value="Hand"/><Setter Property="Padding" Value="28,0"/>
+      <Setter Property="Background" Value="#3478D6"/><Setter Property="Foreground" Value="#FFFFFF"/><Setter Property="BorderBrush" Value="#3C82E2"/><Setter Property="BorderThickness" Value="1"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Button">
-            <Border x:Name="B" CornerRadius="10" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}">
+            <Border x:Name="B" CornerRadius="6" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}">
               <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
             <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="#4B8FF7"/></Trigger>
-              <Trigger Property="IsPressed" Value="True"><Setter TargetName="B" Property="Background" Value="#2E6FD8"/></Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="#4286E4"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="B" Property="Background" Value="#2A66BA"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
       </Setter>
     </Style>
   </Grid.Resources>
-  <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Width="920">
+  <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Width="1080">
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,26">
-      <Grid Width="44" Height="44">
-        <Border CornerRadius="11" Background="#3B82F6"/>
-        <Path Data="M14.4,13.2 L22.8,22 L14.4,30.8 M23.5,13.2 L31.9,22 L23.5,30.8" Stroke="#FFFFFF" StrokeThickness="3.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+      <Grid Width="40" Height="40">
+        <Border CornerRadius="20" Background="#3478D6"/>
+        <Path Data="M13.2,12.0 L20.8,20 L13.2,28.0 M21.4,12.0 L29.0,20 L21.4,28.0" Stroke="#141518" StrokeThickness="3.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
       </Grid>
-      <TextBlock Margin="14,0,0,0" VerticalAlignment="Center" FontFamily="Segoe UI, Microsoft YaHei UI" FontWeight="Bold" FontSize="32">
-        <Run Text="PSW" Foreground="#F3F5F8"/><Run Text="loader" Foreground="#3B82F6"/>
+      <TextBlock Margin="13,0,0,0" VerticalAlignment="Center" FontFamily="Segoe UI, Microsoft YaHei UI" FontWeight="SemiBold" FontSize="29">
+        <Run Text="PSW" Foreground="#F2F4F7"/><Run Text="loader" Foreground="#3478D6"/>
       </TextBlock>
     </StackPanel>
-    <TextBlock x:Name="TitleTxt" Text="Choose your language" HorizontalAlignment="Center" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="29" Foreground="#F3F5F8" Margin="0,0,0,8"/>
-    <TextBlock Text="Select language  &#x00B7;  Sprache w&#x00E4;hlen  &#x00B7;  Elige tu idioma  &#x00B7;  Choisissez votre langue  &#x00B7;  &#x9009;&#x62E9;&#x8BED;&#x8A00;" HorizontalAlignment="Center" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="14.5" Foreground="#949DAB" Margin="0,0,0,36"/>
-    <UniformGrid x:Name="CardGrid" Columns="5" HorizontalAlignment="Center" Width="900"/>
-    <StackPanel HorizontalAlignment="Center" Margin="0,38,0,0">
+    <TextBlock x:Name="TitleTxt" Text="Choose your language" HorizontalAlignment="Center" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="27" Foreground="#F2F4F7" Margin="0,0,0,8"/>
+    <TextBlock Text="Select language  &#x00B7;  Sprache w&#x00E4;hlen  &#x00B7;  Elige tu idioma  &#x00B7;  Choisissez votre langue  &#x00B7;  Escolhe o teu idioma  &#x00B7;  &#x9009;&#x62E9;&#x8BED;&#x8A00;" HorizontalAlignment="Center" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="14" Foreground="#868D9A" Margin="0,0,0,34"/>
+    <UniformGrid x:Name="CardGrid" Columns="6" HorizontalAlignment="Center" Width="1060"/>
+    <StackPanel HorizontalAlignment="Center" Margin="0,36,0,0">
       <Button x:Name="ContinueBtn" Style="{StaticResource ContinueBtn}" Content="Continue" IsDefault="True"/>
-      <TextBlock x:Name="HintTxt" Text="You can change the language anytime in PSWloader Dashboard &#x203A; Tools." HorizontalAlignment="Center" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="12.5" Foreground="#7E8796" Margin="0,14,0,0"/>
-      <TextBlock x:Name="KeyHintTxt" Text="&#x2190; / &#x2192;  &#x00B7;  Enter" HorizontalAlignment="Center" FontFamily="Segoe UI" FontSize="11.5" Foreground="#646C7A" Margin="0,6,0,0"/>
+      <TextBlock x:Name="HintTxt" Text="You can change the language anytime in PSWloader Dashboard &#x203A; Tools." HorizontalAlignment="Center" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="12.5" Foreground="#7E8591" Margin="0,14,0,0"/>
+      <TextBlock x:Name="KeyHintTxt" Text="&#x2190; / &#x2192;  &#x00B7;  Enter" HorizontalAlignment="Center" FontFamily="Segoe UI" FontSize="11.5" Foreground="#5C6472" Margin="0,6,0,0"/>
     </StackPanel>
   </StackPanel>
 </Grid>
@@ -529,6 +523,7 @@ function Show-PswLangPicker([string]$PreviewPath = '') {
     @('de',    'Deutsch', 'DE'),
     @('es',    ('Espa' + [char]0x00F1 + 'ol'), 'ES'),
     @('fr',    ('Fran' + [char]0x00E7 + 'ais'), 'FR'),
+    @('pt',    ('Portugu' + [char]0x00EA + 's'), 'PT'),
     @('zh-CN', ([string][char]0x7B80 + [char]0x4F53 + [char]0x4E2D + [char]0x6587), 'ZH')
   )
 
@@ -595,9 +590,9 @@ function Show-PswLangPicker([string]$PreviewPath = '') {
       & $updateSelection $langs[(($curIdx + $langs.Count - 1) % $langs.Count)][0]; $e.Handled = $true
     } elseif ($k -eq 'Right' -or $k -eq 'Down') {
       & $updateSelection $langs[(($curIdx + 1) % $langs.Count)][0]; $e.Handled = $true
-    } elseif ($k -ge 'D1' -and $k -le 'D5') {
+    } elseif ($k -ge 'D1' -and $k -le 'D6') {
       & $updateSelection $langs[([int]$k - [int][System.Windows.Input.Key]::D1)][0]; $e.Handled = $true
-    } elseif ($k -ge 'NumPad1' -and $k -le 'NumPad5') {
+    } elseif ($k -ge 'NumPad1' -and $k -le 'NumPad6') {
       & $updateSelection $langs[([int]$k - [int][System.Windows.Input.Key]::NumPad1)][0]; $e.Handled = $true
     } elseif ($k -eq 'Return' -or $k -eq 'Space') {
       $script:PickerDone = $true; $win.Close(); $e.Handled = $true
@@ -691,7 +686,7 @@ function Set-PswDarkTitle($Window) {
       $b = New-Object System.Windows.Controls.Border; $b.Width = 44; $b.Height = 30; $b.Background = [System.Windows.Media.Brushes]::Transparent; $b.Tag = $d[0]
       $t = New-Object System.Windows.Controls.TextBlock; $t.Text = [string][char]$d[1]; $t.FontFamily = 'Segoe MDL2 Assets'; $t.FontSize = 10
       $t.Foreground = (New-Object System.Windows.Media.BrushConverter).ConvertFromString('#C8CFD9'); $t.HorizontalAlignment = 'Center'; $t.VerticalAlignment = 'Center'; $b.Child = $t
-      $b.Add_MouseEnter({ $this.Background = (New-Object System.Windows.Media.BrushConverter).ConvertFromString($(if ($this.Tag -eq 'close') { '#C42B1C' } else { '#2E2E2E' })) })
+      $b.Add_MouseEnter({ $this.Background = (New-Object System.Windows.Media.BrushConverter).ConvertFromString($(if ($this.Tag -eq 'close') { '#C42B1C' } else { '#282B33' })) })
       $b.Add_MouseLeave({ $this.Background = [System.Windows.Media.Brushes]::Transparent })
       $b.Add_MouseLeftButtonDown({ $_.Handled = $true })
       $b.Add_MouseLeftButtonUp({ $pw = [System.Windows.Window]::GetWindow($this); if ($this.Tag -eq 'min') { $pw.WindowState = 'Minimized' } else { $pw.Close() } })
@@ -701,7 +696,7 @@ function Set-PswDarkTitle($Window) {
     $h = (New-Object System.Windows.Interop.WindowInteropHelper $Window).EnsureHandle()
     $v = 1; [void][PswDwm.Native]::DwmSetWindowAttribute($h, 20, [ref]$v, 4)            # dark frame
     $v = 2; [void][PswDwm.Native]::DwmSetWindowAttribute($h, 33, [ref]$v, 4)            # Windows 11: rounded corners (with its shadow)
-    $v = 0x002C2C2C; [void][PswDwm.Native]::DwmSetWindowAttribute($h, 34, [ref]$v, 4)   # Windows 11: subtle neutral border (#2C2C2C)
+    $v = 0x00352E2B; [void][PswDwm.Native]::DwmSetWindowAttribute($h, 34, [ref]$v, 4)   # Windows 11: subtle graphite border (#2B2E35)
   } catch { }
   $Window.Add_ContentRendered({
     try { $h = (New-Object System.Windows.Interop.WindowInteropHelper $this).Handle
@@ -715,27 +710,27 @@ function New-PswUiRoot([string]$Head, [string]$Text, [string[]]$Buttons, [string
   $isClassic = [bool](Get-Variable ClassicDesign -Scope Script -ValueOnly -ErrorAction SilentlyContinue)
   $uVar = Get-Variable u -Scope Script -ValueOnly -ErrorAction SilentlyContinue
   $inModal = [bool]($uVar -and $uVar.ModalOverlay -and $uVar.ModalHost)
-  $bgMain  = if ($isClassic) { '#1B1B1B' } else { '#1E1E1E' }
-  $bgFoot  = if ($isClassic) { '#151515' } else { '#171717' }
-  $edFoot  = if ($isClassic) { '#2C2C2C' } else { '#2A2A2A' }
-  $acc     = if ($isClassic) { '#3A86E0' } else { '#3B86E0' }
-  $accEd   = if ($isClassic) { '#3A86E0' } else { '#3B86E0' }
-  $secBg   = if ($isClassic) { '#262626' } else { '#2B2B2B' }
-  $secEd   = if ($isClassic) { '#454545' } else { '#3A3A3A' }
-  $fgHead  = if ($isClassic) { '#F2F2F0' } else { '#F3F3F3' }
-  $fgBody  = if ($isClassic) { '#DADAD5' } else { '#C6C6C6' }
+  $bgMain  = if ($isClassic) { '#1B1B1B' } else { '#1A1C20' }
+  $bgFoot  = if ($isClassic) { '#151515' } else { '#141518' }
+  $edFoot  = if ($isClassic) { '#2C2C2C' } else { '#282B33' }
+  $acc     = if ($isClassic) { '#3A86E0' } else { '#3478D6' }
+  $accEd   = if ($isClassic) { '#3A86E0' } else { '#3C82E2' }
+  $secBg   = if ($isClassic) { '#262626' } else { '#272A31' }
+  $secEd   = if ($isClassic) { '#454545' } else { '#343842' }
+  $fgHead  = if ($isClassic) { '#F2F2F0' } else { '#F2F4F7' }
+  $fgBody  = if ($isClassic) { '#DADAD5' } else { '#B4BAC5' }
   $b = ''; for ($i = 0; $i -lt $Buttons.Count; $i++) {
     $style = if ($i -eq 0) { "Style=""{StaticResource PrimBtn}"" Background=""$acc"" Foreground=""#FFFFFF"" BorderBrush=""$accEd"" IsDefault=""True""" } else { "Style=""{StaticResource Btn}"" Background=""$secBg"" Foreground=""$fgHead"" BorderBrush=""$secEd"" Margin=""10,0,0,0"" MinWidth=""108""" }
     if ($i -eq $Buttons.Count - 1 -and $Buttons.Count -gt 1) { $style += ' IsCancel="True"' }
     $b += "<Button x:Name=""B$($i + 1)"" Content=""$(& $e $Buttons[$i])"" BorderThickness=""1"" $style/>"
   }
-  $wAttr = if ($inModal) { 'Width="600"' } else { 'Width="760"' }
+  $wAttr = if ($inModal) { 'Width="580"' } else { 'Width="740"' }
   [Windows.Markup.XamlReader]::Parse(@"
-<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Background="$bgMain" $wAttr TextOptions.TextFormattingMode="Display" UseLayoutRounding="True" SnapsToDevicePixels="True">
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Background="$bgMain" $wAttr TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="Grayscale" UseLayoutRounding="True" SnapsToDevicePixels="True">
   <Grid.Resources>
     <Style x:Key="Btn" TargetType="Button">
-      <Setter Property="FontFamily" Value="Segoe UI Semibold, Microsoft YaHei UI"/><Setter Property="FontSize" Value="13.5"/>
-      <Setter Property="Height" Value="38"/><Setter Property="Cursor" Value="Hand"/><Setter Property="Padding" Value="20,0"/>
+      <Setter Property="FontFamily" Value="Segoe UI Semibold, Microsoft YaHei UI"/><Setter Property="FontSize" Value="13"/>
+      <Setter Property="Height" Value="34"/><Setter Property="Cursor" Value="Hand"/><Setter Property="Padding" Value="18,0"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Button">
@@ -744,9 +739,9 @@ function New-PswUiRoot([string]$Head, [string]$Text, [string[]]$Buttons, [string
               <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
             <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="$(if ($isClassic) { '#303030' } else { '#333333' })"/><Setter TargetName="B" Property="BorderBrush" Value="$(if ($isClassic) { '#565656' } else { '#444444' })"/></Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="$(if ($isClassic) { '#303030' } else { '#30343D' })"/><Setter TargetName="B" Property="BorderBrush" Value="$(if ($isClassic) { '#565656' } else { '#424754' })"/></Trigger>
               <Trigger Property="IsPressed" Value="True"><Setter TargetName="B" Property="Opacity" Value="0.82"/></Trigger>
-              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="B" Property="BorderBrush" Value="$fgHead"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="B" Property="BorderBrush" Value="#4A8FE7"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
@@ -761,28 +756,28 @@ function New-PswUiRoot([string]$Head, [string]$Text, [string[]]$Buttons, [string
               <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
             <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="$(if ($isClassic) { '#4893EA' } else { '#4D94E8' })"/></Trigger>
-              <Trigger Property="IsPressed" Value="True"><Setter TargetName="B" Property="Background" Value="$(if ($isClassic) { '#2E74CA' } else { '#2F75CC' })"/></Trigger>
-              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="B" Property="BorderBrush" Value="#FFFFFF"/></Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="$(if ($isClassic) { '#4893EA' } else { '#4286E4' })"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="B" Property="Background" Value="$(if ($isClassic) { '#2E74CA' } else { '#2A66BA' })"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="B" Property="BorderBrush" Value="#74ADF0"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
       </Setter>
     </Style>
     <Style TargetType="RadioButton">
-      <Setter Property="FontFamily" Value="Segoe UI, Microsoft YaHei UI"/><Setter Property="FontSize" Value="14"/><Setter Property="Margin" Value="0,5,0,5"/>
+      <Setter Property="FontFamily" Value="Segoe UI, Microsoft YaHei UI"/><Setter Property="FontSize" Value="13.5"/><Setter Property="Margin" Value="0,5,0,5"/>
       <Setter Property="Foreground" Value="$fgHead"/><Setter Property="Cursor" Value="Hand"/><Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="Padding" Value="10,0,0,0"/>
     </Style>
   </Grid.Resources>
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-  <StackPanel Grid.Row="0" Margin="34,28,34,26">
+  <StackPanel Grid.Row="0" Margin="30,26,30,24">
     <StackPanel Orientation="Horizontal" Margin="0,0,0,16"><Grid Width="28" Height="28"><Border CornerRadius="14" Background="$acc"/><Path Data="M9.2,8.4 L14.5,14 L9.2,19.6 M15.0,8.4 L20.3,14 L15.0,19.6" Stroke="$bgMain" StrokeThickness="2.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/></Grid><TextBlock Margin="10,0,0,0" VerticalAlignment="Center" FontFamily="Segoe UI, Microsoft YaHei UI" FontWeight="SemiBold" FontSize="18"><Run Text="PSW" Foreground="$fgHead"/><Run Text="loader" Foreground="$acc"/></TextBlock></StackPanel>
-    <TextBlock Text="$(& $e $Head)" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="22" Foreground="$fgHead" Margin="0,0,0,12" TextWrapping="Wrap"/>
-    <TextBlock Text="$(& $e $Text)" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="14" LineHeight="21" Foreground="$fgBody" TextWrapping="Wrap"/>
+    <TextBlock Text="$(& $e $Head)" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="20" Foreground="$fgHead" Margin="0,0,0,10" TextWrapping="Wrap"/>
+    <TextBlock Text="$(& $e $Text)" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="13.5" LineHeight="20" Foreground="$fgBody" TextWrapping="Wrap"/>
     $Middle
   </StackPanel>
-  <Border Grid.Row="1" Background="$bgFoot" BorderBrush="$edFoot" BorderThickness="0,1,0,0" Padding="34,16,34,18">
-    <StackPanel Orientation="Horizontal">$b</StackPanel>
+  <Border Grid.Row="1" Background="$bgFoot" BorderBrush="$edFoot" BorderThickness="0,1,0,0" Padding="30,14,30,16">
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">$b</StackPanel>
   </Border>
 </Grid>
 "@)
@@ -845,11 +840,11 @@ function Show-PswChoice([string]$Bar, [string]$Head, [string]$Text, [string[]]$I
     $Bar = L $Bar; $Head = L $Head; $Text = L $Text; $One = L $One; if ($Two) { $Two = L $Two }
   }
   $isClassic = [bool](Get-Variable ClassicDesign -Scope Script -ValueOnly -ErrorAction SilentlyContinue)
-  $boxBg = if ($isClassic) { '#242424' } else { '#232323' }
-  $boxEd = if ($isClassic) { '#333333' } else { '#303030' }
+  $boxBg = if ($isClassic) { '#242424' } else { '#16181C' }
+  $boxEd = if ($isClassic) { '#333333' } else { '#252830' }
   $e = { param($t) [Security.SecurityElement]::Escape($t) }
   $rows = ''; for ($i = 0; $i -lt $Items.Count; $i++) { $rows += "<RadioButton x:Name=""R$i"" GroupName=""C"" Content=""$(& $e $Items[$i])""$(if ($i -eq $Selected) { ' IsChecked="True"' })/>" }
-  $mid = "<Border Background=""$boxBg"" BorderBrush=""$boxEd"" BorderThickness=""1"" CornerRadius=""9"" Padding=""18,10"" Margin=""0,16,0,0""><StackPanel>$rows</StackPanel></Border>"
+  $mid = "<Border Background=""$boxBg"" BorderBrush=""$boxEd"" BorderThickness=""1"" CornerRadius=""6"" Padding=""16,10"" Margin=""0,16,0,0""><StackPanel>$rows</StackPanel></Border>"
   $script:PswUiResult = 2; $script:PswUiStay = @{}
   $r = New-PswUiRoot $Head $Text @($One, $Two) $mid
   Show-PswUiRoot $r $Bar $Preview

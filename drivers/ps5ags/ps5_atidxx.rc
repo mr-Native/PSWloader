@@ -1,0 +1,35 @@
+#include <winver.h>
+
+#ifdef _WIN64
+#define PS5AGS_ORIG_NAME "atidxx64.dll"
+#else
+#define PS5AGS_ORIG_NAME "atidxx32.dll"
+#endif
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION    0,7,216,1
+ PRODUCTVERSION 0,7,216,1
+ FILEFLAGSMASK  VS_FFI_FILEFLAGSMASK
+ FILEFLAGS      0x0L
+ FILEOS         VOS_NT_WINDOWS32
+ FILETYPE       VFT_DLL
+ FILESUBTYPE    VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName",      "PSWloader"
+            VALUE "FileDescription",  "PSWloader AMD AGS DX11 compatibility shim"
+            VALUE "FileVersion",      "0.7.216.1"
+            VALUE "InternalName",     PS5AGS_ORIG_NAME
+            VALUE "OriginalFilename", PS5AGS_ORIG_NAME
+            VALUE "ProductName",      "PSWloader"
+            VALUE "ProductVersion",   "0.7.216.1"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

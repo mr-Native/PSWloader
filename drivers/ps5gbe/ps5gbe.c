@@ -25,6 +25,7 @@
  */
 #include <ndis.h>
 #include "ps5gbe-vlan.h"
+#include "ps5gbe-link.h"
 #include "../common/ps5-salina-spcie.h"
 
 #define PS5GBE_TAG 'ebg5'
@@ -120,9 +121,11 @@ typedef struct _ADAPTER {
     ULONG mc_count;
     ULONG packet_filter, lookahead;
     LONG paused, halting;
-    ULONG link_up, link_tick;
+    ULONG link_up, link_full_duplex, link_tick;
+    ULONG64 link_speed_bps;
+    struct ps5gbe_recovery rec;
     PEX_TIMER hr_timer; ULONGLONG rx_active_until, link_t;   /* v1.0.12 */
-    ULONG64 tx_ok, rx_ok, tx_bytes, rx_bytes, rx_err, rx_missed, tx_drop, lso_recover;
+    ULONG64 tx_ok, rx_ok, tx_bytes, rx_bytes, rx_err, rx_missed, tx_drop, lso_recover, cnt_recovered;
 } ADAPTER, *PADAPTER;
 
 static NDIS_HANDLE g_driver;
@@ -336,9 +339,10 @@ static void phy_static_init(PADAPTER a)
     }
     cl45_wr(a, 0x003e001e, 0x0000);
 }
-static void phy_init(PADAPTER a)
+static int phy_init(PADAPTER a)
 {
-    cl22_rd(a, 2); cl22_rd(a, 3);
+    USHORT id1 = cl22_rd(a, 2), id2 = cl22_rd(a, 3);
+    if (id1 == 0xFFFFu || id2 == 0xFFFFu) return -1;
     OK(30);
     wr(a, GBE_REG_RESET, 9);
     KeStallExecutionProcessor(1000);
@@ -354,6 +358,7 @@ static void phy_init(PADAPTER a)
     cl22_wr(a, 9, (USHORT)((cl22_rd(a, 9) & 0xfcff) | 0x0200));
     cl22_wr(a, 0, 0x1340);
     cl22_wr(a, 0, cl22_rd(a, 0) | 0x1000 | 0x0200);                /* ANENABLE | ANRESTART */
+    return 0;
 }
 
 /* ---------------------------------------------------------------- MAC bring-up (mts_main.c) */
@@ -470,7 +475,10 @@ static void init_hw(PADAPTER a)
     OK(21);
     setb(a, GBE_REG_CLK_CTRL, GBE_CLK_ENABLE);
     OK(22);
-    phy_init(a);
+    for (ULONG attempt = 0; attempt < 3u; attempt++) {
+        if (phy_init(a) == 0) break;
+        KeStallExecutionProcessor(2000);
+    }
     OK(23);
     clrb(a, GBE_REG_CTRL, 1u << 7);
     wr(a, GBE_REG_SERDES, GBE_SERDES_1G);
@@ -561,8 +569,8 @@ static void indicate_link(PADAPTER a)
     ls.Header.Revision = NDIS_LINK_STATE_REVISION_1;
     ls.Header.Size = NDIS_SIZEOF_LINK_STATE_REVISION_1;
     ls.MediaConnectState = a->link_up ? MediaConnectStateConnected : MediaConnectStateDisconnected;
-    ls.MediaDuplexState = a->link_up ? MediaDuplexStateFull : MediaDuplexStateUnknown;
-    ls.XmitLinkSpeed = ls.RcvLinkSpeed = a->link_up ? 1000000000ULL : NDIS_LINK_SPEED_UNKNOWN;
+    ls.MediaDuplexState = a->link_up ? (a->link_full_duplex ? MediaDuplexStateFull : MediaDuplexStateHalf) : MediaDuplexStateUnknown;
+    ls.XmitLinkSpeed = ls.RcvLinkSpeed = a->link_up && a->link_speed_bps ? a->link_speed_bps : NDIS_LINK_SPEED_UNKNOWN;
     ls.PauseFunctions = NdisPauseFunctionsUnsupported;
     NdisZeroMemory(&si, sizeof(si));
     si.Header.Type = NDIS_OBJECT_TYPE_STATUS_INDICATION;
@@ -650,9 +658,29 @@ static ULONG poll_once(PADAPTER a)
         a->link_t = now; a->link_tick++;
         a->rx_missed += rd(a, GBE_REG_MIB_RX_DROP);
         a->rx_err += rd(a, GBE_REG_MIB_RX_CRC);
-        ULONG up = rd(a, GBE_REG_LINK) & 1;
-        if (up != a->link_up) { a->link_up = up; indicate_link(a); }
-        mark(54, up ? 0x0000ffff : 0x00404040);   /* cyan: link up, grey: down */
+        struct ps5gbe_link_info li;
+        ps5gbe_decode_link(rd(a, GBE_REG_LINK), &li);
+        if (li.bus_fault) {
+            if (a->link_up) {
+                a->link_up = 0; a->link_full_duplex = 0; a->link_speed_bps = 0;
+                indicate_link(a);
+            }
+            if (ps5gbe_recovery_allow(&a->rec, now / 10000ULL)) {
+                NdisDprAcquireSpinLock(&a->lock);
+                tx_rebuild(a);
+                NdisDprReleaseSpinLock(&a->lock);
+                a->cnt_recovered++;
+            }
+        } else {
+            if (li.up != a->link_up || li.speed_bps != a->link_speed_bps || li.full_duplex != a->link_full_duplex) {
+                a->link_up = li.up;
+                a->link_speed_bps = li.speed_bps;
+                a->link_full_duplex = li.full_duplex;
+                indicate_link(a);
+            }
+            if (li.up) ps5gbe_recovery_note_healthy(&a->rec, now / 10000ULL);
+        }
+        mark(54, a->link_up ? 0x0000ffff : 0x00404040);   /* cyan: link up, grey: down */
     }
     return got;
 }
@@ -759,7 +787,7 @@ static NDIS_STATUS query(PADAPTER a, NDIS_OID_REQUEST *r)
     case OID_GEN_MEDIA_SUPPORTED: case OID_GEN_MEDIA_IN_USE: u = NdisMedium802_3; break;
     case OID_GEN_MAXIMUM_LOOKAHEAD: case OID_GEN_MAXIMUM_FRAME_SIZE: u = 1500; break;
     case OID_GEN_CURRENT_LOOKAHEAD: u = a->lookahead; break;
-    case OID_GEN_LINK_SPEED: u = a->link_up ? 10000000 : 0; break;   /* 100 bps units */
+    case OID_GEN_LINK_SPEED: u = (a->link_up && a->link_speed_bps) ? (ULONG)(a->link_speed_bps / 100ULL) : 0; break;   /* 100 bps units */
     case OID_GEN_TRANSMIT_BUFFER_SPACE: u = TX_SCRATCH_SIZE; break;
     case OID_GEN_RECEIVE_BUFFER_SPACE: u = a->rx_pool_size; break;
     case OID_GEN_TRANSMIT_BLOCK_SIZE: case OID_GEN_RECEIVE_BLOCK_SIZE: u = DESC_RX_LEN; break;
@@ -1019,7 +1047,14 @@ static NDIS_STATUS initialize(NDIS_HANDLE handle, NDIS_HANDLE drvctx, PNDIS_MINI
     OK(25);
     init_rings_hw(a);
     OK(26);
-    a->link_up = rd(a, GBE_REG_LINK) & 1;
+    ps5gbe_recovery_init(&a->rec);
+    {
+        struct ps5gbe_link_info li;
+        ps5gbe_decode_link(rd(a, GBE_REG_LINK), &li);
+        a->link_up = li.up;
+        a->link_speed_bps = li.speed_bps;
+        a->link_full_duplex = li.full_duplex;
+    }
 
     NDIS_PM_CAPABILITIES pm;
     NdisZeroMemory(&pm, sizeof(pm));
@@ -1039,9 +1074,9 @@ static NDIS_STATUS initialize(NDIS_HANDLE handle, NDIS_HANDLE drvctx, PNDIS_MINI
     ga.PhysicalMediumType = NdisPhysicalMedium802_3;
     ga.MtuSize = 1500;
     ga.MaxXmitLinkSpeed = ga.MaxRcvLinkSpeed = 1000000000ULL;
-    ga.XmitLinkSpeed = ga.RcvLinkSpeed = a->link_up ? 1000000000ULL : NDIS_LINK_SPEED_UNKNOWN;
+    ga.XmitLinkSpeed = ga.RcvLinkSpeed = (a->link_up && a->link_speed_bps) ? a->link_speed_bps : NDIS_LINK_SPEED_UNKNOWN;
     ga.MediaConnectState = a->link_up ? MediaConnectStateConnected : MediaConnectStateDisconnected;
-    ga.MediaDuplexState = a->link_up ? MediaDuplexStateFull : MediaDuplexStateUnknown;
+    ga.MediaDuplexState = a->link_up ? (a->link_full_duplex ? MediaDuplexStateFull : MediaDuplexStateHalf) : MediaDuplexStateUnknown;
     ga.LookaheadSize = 1500;
     ga.PowerManagementCapabilitiesEx = &pm;
     ga.MacOptions = NDIS_MAC_OPTION_COPY_LOOKAHEAD_DATA | NDIS_MAC_OPTION_TRANSFERS_NOT_PEND | NDIS_MAC_OPTION_NO_LOOPBACK;
@@ -1081,10 +1116,9 @@ static NDIS_STATUS initialize(NDIS_HANDLE handle, NDIS_HANDLE drvctx, PNDIS_MINI
             NdisSetTimerObject(a->timer, due, POLL_MS, NULL);
         }
     }
-    /* informational entry: step 100 = initialized; extra = LINK register */
+    /* v1.0.16: removed bogus NDIS_ERROR_CODE_DRIVER_FAILURE (Event ID 5005 Error) on successful init; OK(40) keeps the trace. */
     OK(40);
     fb_unmap();                 /* v1.0.10: diagnosis boxes never outlive initialize */
-    NdisWriteErrorLogEntry(handle, NDIS_ERROR_CODE_DRIVER_FAILURE, 4, 100, a->chip, rd(a, GBE_REG_LINK), a->tx_ring_pa.LowPart);
     return NDIS_STATUS_SUCCESS;
 fail:
     BAD(step);
@@ -1129,10 +1163,19 @@ static NDIS_STATUS restart(NDIS_HANDLE ctx, PNDIS_MINIPORT_RESTART_PARAMETERS p)
 static NDIS_STATUS reset(NDIS_HANDLE ctx, PBOOLEAN addressing)
 {
     PADAPTER a = ctx;
+    struct ps5gbe_link_info li;
     *addressing = FALSE;
     NdisAcquireSpinLock(&a->lock);
     tx_rebuild(a);
+    a->cnt_recovered++;
     NdisReleaseSpinLock(&a->lock);
+    ps5gbe_decode_link(rd(a, GBE_REG_LINK), &li);
+    if (li.up != a->link_up || li.speed_bps != a->link_speed_bps || li.full_duplex != a->link_full_duplex) {
+        a->link_up = li.up;
+        a->link_speed_bps = li.speed_bps;
+        a->link_full_duplex = li.full_duplex;
+        indicate_link(a);
+    }
     return NDIS_STATUS_SUCCESS;
 }
 static VOID pnp_event(NDIS_HANDLE ctx, PNET_DEVICE_PNP_EVENT e) { UNREFERENCED_PARAMETER(ctx); UNREFERENCED_PARAMETER(e); }

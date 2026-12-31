@@ -36,7 +36,7 @@ cp -a "$SP/payload/tools/dashboard" "$SP/payload/tools/selfcheck" "$SP/payload/t
 [ -f "$SP/payload/tools/PSWCore.psm1" ] && cp "$SP/payload/tools/PSWCore.psm1" "$P/tools/PSWCore.psm1"
 cp "$SP/payload/scripts/ps5-thermal-manager.ps1" "$P/tools/thermal/"
 cp "$SP/payload/scripts/icons/"* "$P/tools/icons/"
-for f in psw-uefi-bootmanager.ps1 psw-hide-testmode.ps1 psw-startpins.ps1 psw-welcome.ps1 psw-display.ps1 ps5-postboot.ps1 PSWBluetoothSync.ps1 PSWEdition.exe; do
+for f in psw-uefi-bootmanager.ps1 psw-hide-testmode.ps1 psw-startpins.ps1 psw-welcome.ps1 psw-display.ps1 ps5-postboot.ps1 PSWBluetoothSync.ps1 PSWEdition.exe ps5-wifiguard.exe; do
   [ -f "$SP/payload/scripts/$f" ] && cp "$SP/payload/scripts/$f" "$P/tools/"
 done
 cp "$STICK/PSW/pswloader-upl.bin" "$STICK/PSW/pswloader-kernel.bin" "$P/firmware/"
@@ -70,7 +70,7 @@ for f in PSWUpdate.ps1 PSWUpdateCheck.ps1 PSWDialog.ps1 PSWProgress.ps1 PSWReboo
 ( cd "$REPO/installer/updater" && sh build.sh "$VER" >/dev/null && mv "PSWUpdater-$VER.exe" "$OUT/" )
 
 # checks: every PSWSetup component the updater runs must find its payload files; the components named in PSWUpdate exist
-for rel in drivers/ps5tpm/ps5tpm.sys drivers/ps5tpm/ps5tpmd.exe drivers/ps5nvmsi/ps5nvmsi.sys drivers/ps5cmos/ps5cmos.sys; do
+for rel in drivers/ps5tpm/ps5tpm.sys drivers/ps5tpm/ps5tpmd.exe drivers/ps5nvmsi/ps5nvmsi.sys drivers/ps5cmos/ps5cmos.sys scripts/ps5-wifiguard.exe; do
   [ -f "$OUT/setup/payload/$rel" ] || { echo "MISSING setup/payload/$rel" >&2; exit 1; }
 done
 comps=$(grep -o "\$comps = '[^']*'" "$OUT/engine/PSWUpdate.ps1" | sed "s/.*'\(.*\)'/\1/")

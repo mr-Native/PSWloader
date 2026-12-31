@@ -5,6 +5,7 @@
 $script:PswLangId = 'en'
 $script:PswLangMap = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([StringComparer]::Ordinal)
 $script:PswLangLowMap = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([StringComparer]::OrdinalIgnoreCase)
+$script:PswLangOrig = New-Object 'System.Runtime.CompilerServices.ConditionalWeakTable[object,hashtable]'
 
 function Test-PswLangChosen {
   try {
@@ -26,7 +27,7 @@ function Test-PswLangChosen {
 }
 
 function Get-PswLangCode {
-  $valid = @('en', 'de', 'es', 'fr', 'zh-CN')
+  $valid = @('en', 'de', 'es', 'fr', 'pt', 'zh-CN')
   foreach ($cand in @(
     $(try { [string](Get-ItemProperty -Path 'HKCU:\Software\PSWloader' -Name Language -ErrorAction SilentlyContinue).Language } catch { '' }),
     $(try { $f = "$env:ProgramData\PSWloader\language.txt"; if (Test-Path -LiteralPath $f) { ([string](Get-Content -LiteralPath $f -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)).Trim() } else { '' } } catch { '' }),
@@ -49,6 +50,7 @@ function Get-PswLangCode {
     if ($cn -like 'de-*' -or $cn -eq 'de') { return 'de' }
     if ($cn -like 'es-*' -or $cn -eq 'es') { return 'es' }
     if ($cn -like 'fr-*' -or $cn -eq 'fr') { return 'fr' }
+    if ($cn -like 'pt-*' -or $cn -eq 'pt') { return 'pt' }
     if ($cn -like 'zh-*' -or $cn -eq 'zh') { return 'zh-CN' }
   } catch { }
   return 'en'
@@ -451,36 +453,80 @@ function LF([string]$Key, [object[]]$FmtArgs) {
   return $tpl
 }
 
-function Translate-PswTree($El) {
-  if (-not $El -or -not $script:PswLangMap.Count) { return }
-  if ($El -is [System.Windows.FrameworkElement] -and ($El.ToolTip -is [string]) -and $El.ToolTip) {
-    $El.ToolTip = L $El.ToolTip
+function Get-PswLangOrig($Obj, [string]$Prop, [string]$CurVal, [bool]$LiveOnly) {
+  if ($null -eq $Obj -or -not $script:PswLangOrig) { return $null }
+  if ($Obj -is [psobject]) { $Obj = $Obj.BaseObject }
+  if ($null -eq $Obj) { return $null }
+  try {
+    [hashtable]$ht = $null
+    if ($LiveOnly) {
+      if (-not $script:PswLangOrig.TryGetValue($Obj, [ref]$ht) -or $null -eq $ht) { return $null }
+      if (-not $ht.ContainsKey($Prop)) { return $null }
+      return [string]$ht[$Prop]
+    }
+    $ht = $script:PswLangOrig.GetOrCreateValue($Obj)
+    if (-not $ht.ContainsKey($Prop)) { $ht[$Prop] = $CurVal }
+    return [string]$ht[$Prop]
+  } catch {
+    return $null
   }
-  if ($El -is [System.Windows.Controls.TextBlock]) {
-    if ($El.Inlines.Count -gt 0) {
-      $hasRuns = $false
-      foreach ($inl in @($El.Inlines)) {
-        if ($inl -is [System.Windows.Documents.Run] -and $inl.Text) {
-          $hasRuns = $true
-          $nt = L $inl.Text
-          if ($nt -cne $inl.Text) { $inl.Text = $nt }
+}
+
+function Resolve-PswLangText([string]$Src) {
+  if (-not $script:PswLangMap.Count) { return $Src }
+  return (L $Src)
+}
+
+function Translate-PswTree($El, [switch]$Live) {
+  if (-not $El) { return }
+  $rawEl = if ($El -is [psobject]) { $El.BaseObject } else { $El }
+  if ($null -eq $rawEl) { return }
+  $liveOnly = [bool]$Live
+  if ($rawEl -is [System.Windows.FrameworkElement] -and ($rawEl.ToolTip -is [string]) -and $rawEl.ToolTip) {
+    $src = Get-PswLangOrig $rawEl 'ToolTip' ([string]$rawEl.ToolTip) $liveOnly
+    if ($null -ne $src) {
+      $nt = Resolve-PswLangText $src
+      if ($nt -cne $rawEl.ToolTip) { $rawEl.ToolTip = $nt }
+    }
+  }
+  if ($rawEl -is [System.Windows.Controls.TextBlock]) {
+    if ($rawEl.Inlines.Count -gt 1) {
+      foreach ($inl in @($rawEl.Inlines)) {
+        $rawInl = if ($inl -is [psobject]) { $inl.BaseObject } else { $inl }
+        if ($rawInl -is [System.Windows.Documents.Run] -and $rawInl.Text) {
+          $src = Get-PswLangOrig $rawInl 'Text' ([string]$rawInl.Text) $liveOnly
+          if ($null -ne $src) {
+            $nt = Resolve-PswLangText $src
+            if ($nt -cne $rawInl.Text) { $rawInl.Text = $nt }
+          }
         }
       }
-      if (-not $hasRuns -and $El.Text) { $El.Text = L $El.Text }
-    } elseif ($El.Text) {
-      $El.Text = L $El.Text
+    } elseif ($rawEl.Text) {
+      $src = Get-PswLangOrig $rawEl 'Text' ([string]$rawEl.Text) $liveOnly
+      if ($null -ne $src) {
+        $nt = Resolve-PswLangText $src
+        if ($nt -cne $rawEl.Text) { $rawEl.Text = $nt }
+      }
     }
-  } elseif ($El -is [System.Windows.Controls.ContentControl] -and ($El.Content -is [string]) -and $El.Content) {
-    $El.Content = L $El.Content
+  } elseif ($rawEl -is [System.Windows.Controls.ContentControl] -and ($rawEl.Content -is [string]) -and $rawEl.Content) {
+    $src = Get-PswLangOrig $rawEl 'Content' ([string]$rawEl.Content) $liveOnly
+    if ($null -ne $src) {
+      $nt = Resolve-PswLangText $src
+      if ($nt -cne $rawEl.Content) { $rawEl.Content = $nt }
+    }
   }
-  if ($El -is [System.Windows.Controls.HeaderedContentControl] -and ($El.Header -is [string]) -and $El.Header) {
-    $El.Header = L $El.Header
+  if ($rawEl -is [System.Windows.Controls.HeaderedContentControl] -and ($rawEl.Header -is [string]) -and $rawEl.Header) {
+    $src = Get-PswLangOrig $rawEl 'Header' ([string]$rawEl.Header) $liveOnly
+    if ($null -ne $src) {
+      $nt = Resolve-PswLangText $src
+      if ($nt -cne $rawEl.Header) { $rawEl.Header = $nt }
+    }
   }
-  if ($El -is [System.Windows.Controls.ItemsControl] -and $El.Items) {
-    foreach ($it in @($El.Items)) { Translate-PswTree $it }
+  if ($rawEl -is [System.Windows.Controls.ItemsControl] -and $rawEl.Items) {
+    foreach ($it in @($rawEl.Items)) { Translate-PswTree $it -Live:$liveOnly }
   }
-  if ($El -is [System.Windows.DependencyObject]) {
-    foreach ($ch in [System.Windows.LogicalTreeHelper]::GetChildren($El)) { Translate-PswTree $ch }
+  if ($rawEl -is [System.Windows.DependencyObject]) {
+    foreach ($ch in [System.Windows.LogicalTreeHelper]::GetChildren($rawEl)) { Translate-PswTree $ch -Live:$liveOnly }
   }
 }
 
@@ -534,6 +580,20 @@ function New-PswFlagElement([string]$Code, [double]$Width = 28, [double]$Height 
       & $addRect 0 0 20.2 40 '#002654'
       & $addRect 20 0 20.2 40 '#FFFFFF'
       & $addRect 40 0 20 40 '#ED2939'
+    }
+    'pt' {
+      & $addRect 0 0 24 40 '#006600'
+      & $addRect 24 0 36 40 '#FF0000'
+      # Simplified armillary sphere & shield centered on the hoist split (x=24, y=20)
+      & $addPath 'M 24,11 A 9,9 0 1,1 23.99,11 Z' '#FFCC00' '#C99700' 0.8
+      & $addPath 'M 24,12.2 A 7.8,7.8 0 1,1 23.99,12.2 Z' '' '#006600' 0.5
+      & $addPath 'M 15.5,20 L 32.5,20 M 18,14.5 L 30,25.5 M 30,14.5 L 18,25.5' '' '#C99700' 0.9
+      & $addRect 20.2 15.2 7.6 9.6 '#D80027'
+      & $addRect 21.6 16.6 4.8 6.8 '#FFFFFF'
+      & $addRect 23.3 17.6 1.4 1.4 '#003399'
+      & $addRect 22.0 19.3 1.4 1.4 '#003399'
+      & $addRect 24.6 19.3 1.4 1.4 '#003399'
+      & $addRect 23.3 21.0 1.4 1.4 '#003399'
     }
     'zh-CN' {
       & $addRect 0 0 60 40 '#DE2910'

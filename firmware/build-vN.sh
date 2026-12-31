@@ -44,6 +44,7 @@ FLAGS=(
   --display-replay ugreen1440p60
   --display-replay 2560x1440p120
   --display-replay 720p144
+  --display-replay 1366x768p60
   --setup-seconds 3
   --menu-idle-seconds 0
   --m2-overlay

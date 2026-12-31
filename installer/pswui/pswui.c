@@ -4,7 +4,7 @@
  *
  * Usage:
  *   pswui.exe <status file> [console title prefix] [stick_drive_letter]
- *   pswui.exe <status file> --bmp <out.bmp> [lang|overview|health|monitor|installing|tools|tools_adv|compact] [en|de|es|fr|zh-CN]
+ *   pswui.exe <status file> --bmp <out.bmp> [lang|overview|health|monitor|installing|tools|tools_adv|compact] [en|de|es|fr|pt|zh-CN]
  */
 #ifndef UNICODE
 #define UNICODE
@@ -29,45 +29,45 @@
 #define HC 58
 #define MAXL 24
 
-/* PSWloader v1.4 calm neutral charcoal tokens (matching Windows 11 Settings / PSWDashboard) */
-#define C_SHELL      RGB(0x18, 0x18, 0x18)
-#define C_BG         RGB(0x1E, 0x1E, 0x1E)
-#define C_SIDE       RGB(0x16, 0x16, 0x16)
-#define C_SIDE_CARD  RGB(0x16, 0x16, 0x16)
-#define C_CARD       RGB(0x24, 0x24, 0x24)
-#define C_CARD_IN    RGB(0x1B, 0x1B, 0x1B)
-#define C_FOOT_BG    RGB(0x17, 0x17, 0x17)
-#define C_SUBCARD    RGB(0x20, 0x20, 0x20)
-#define C_EDGE       RGB(0x30, 0x30, 0x30)
-#define C_SHELL_EDGE RGB(0x2A, 0x2A, 0x2A)
-#define C_DIV        RGB(0x2B, 0x2B, 0x2B)
-#define C_GRID       RGB(0x23, 0x23, 0x23)
-#define C_BTN        RGB(0x2B, 0x2B, 0x2B)
-#define C_BTN_HOV    RGB(0x34, 0x34, 0x34)
-#define C_BTN_BDR    RGB(0x3B, 0x3B, 0x3B)
-#define C_NAV_ACT    RGB(0x26, 0x26, 0x26)
-#define C_NAV_ACT_BD RGB(0x26, 0x26, 0x26)
-#define C_NAV_HOV    RGB(0x20, 0x20, 0x20)
-#define C_NAV_TXT    RGB(0xB8, 0xB8, 0xB8)
-#define C_NAV_GRP    RGB(0x78, 0x78, 0x78)
-#define C_TEXT       RGB(0xF3, 0xF3, 0xF3)
-#define C_BODY       RGB(0xC6, 0xC6, 0xC6)
-#define C_SUB        RGB(0x96, 0x96, 0x96)
-#define C_CAP        RGB(0x88, 0x88, 0x88)
-#define C_MUTED      RGB(0x7A, 0x7A, 0x7A)
-#define C_BLUE       RGB(0x3B, 0x86, 0xE0)
-#define C_BLUE_H     RGB(0x4D, 0x94, 0xE8)
-#define C_BLUE_LIGHT RGB(0x76, 0xB2, 0xF2)
-#define C_BADGE_BG   RGB(0x24, 0x24, 0x24)
-#define C_BADGE_BD   RGB(0x30, 0x30, 0x30)
-#define C_SEL_BG     RGB(0x22, 0x29, 0x33)
-#define C_GRAPH_A    RGB(0x1E, 0x2C, 0x3F)
-#define C_PILL_RD_BG RGB(0x22, 0x29, 0x33)
-#define C_PILL_RD_FG RGB(0x76, 0xB2, 0xF2)
-#define C_PILL_WR_BG RGB(0x1F, 0x2B, 0x22)
-#define C_PILL_WR_FG RGB(0x6C, 0xC2, 0x7A)
-#define C_OK         RGB(0x6C, 0xC2, 0x7A)
-#define C_WARN       RGB(0xE0, 0xA3, 0x46)
+/* PSWloader Corporate Design tokens (matching PSWDashboard & standalone Windows UIs) */
+#define C_SHELL      RGB(0x14, 0x15, 0x18)
+#define C_BG         RGB(0x1A, 0x1C, 0x20)
+#define C_SIDE       RGB(0x14, 0x15, 0x18)
+#define C_SIDE_CARD  RGB(0x14, 0x15, 0x18)
+#define C_CARD       RGB(0x21, 0x23, 0x28)
+#define C_CARD_IN    RGB(0x16, 0x18, 0x1C)
+#define C_FOOT_BG    RGB(0x14, 0x15, 0x18)
+#define C_SUBCARD    RGB(0x1C, 0x1E, 0x23)
+#define C_EDGE       RGB(0x2B, 0x2E, 0x35)
+#define C_SHELL_EDGE RGB(0x25, 0x28, 0x30)
+#define C_DIV        RGB(0x28, 0x2B, 0x33)
+#define C_GRID       RGB(0x23, 0x26, 0x2D)
+#define C_BTN        RGB(0x27, 0x2A, 0x31)
+#define C_BTN_HOV    RGB(0x30, 0x34, 0x3D)
+#define C_BTN_BDR    RGB(0x34, 0x38, 0x42)
+#define C_NAV_ACT    RGB(0x1F, 0x24, 0x2E)
+#define C_NAV_ACT_BD RGB(0x2A, 0x30, 0x3B)
+#define C_NAV_HOV    RGB(0x1B, 0x1E, 0x24)
+#define C_NAV_TXT    RGB(0xB4, 0xBA, 0xC5)
+#define C_NAV_GRP    RGB(0x76, 0x7D, 0x89)
+#define C_TEXT       RGB(0xF2, 0xF4, 0xF7)
+#define C_BODY       RGB(0xB4, 0xBA, 0xC5)
+#define C_SUB        RGB(0x7E, 0x85, 0x91)
+#define C_CAP        RGB(0x86, 0x8D, 0x9A)
+#define C_MUTED      RGB(0x76, 0x7D, 0x89)
+#define C_BLUE       RGB(0x34, 0x78, 0xD6)
+#define C_BLUE_H     RGB(0x42, 0x86, 0xE4)
+#define C_BLUE_LIGHT RGB(0x74, 0xAD, 0xF0)
+#define C_BADGE_BG   RGB(0x1C, 0x1E, 0x23)
+#define C_BADGE_BD   RGB(0x2B, 0x2E, 0x35)
+#define C_SEL_BG     RGB(0x1F, 0x2D, 0x42)
+#define C_GRAPH_A    RGB(0x1C, 0x27, 0x38)
+#define C_PILL_RD_BG RGB(0x1F, 0x2D, 0x42)
+#define C_PILL_RD_FG RGB(0x74, 0xAD, 0xF0)
+#define C_PILL_WR_BG RGB(0x16, 0x21, 0x1B)
+#define C_PILL_WR_FG RGB(0x4C, 0xC3, 0x7A)
+#define C_OK         RGB(0x4C, 0xC3, 0x7A)
+#define C_WARN       RGB(0xDF, 0xA3, 0x4A)
 #define C_BAD        RGB(0xE0, 0x5D, 0x56)
 
 typedef enum { TAB_OVERVIEW = 0, TAB_HEALTH = 1, TAB_MON = 2, TAB_TOOLS = 3, TAB_COUNT = 4 } PswTab;
@@ -82,6 +82,8 @@ static DWORD gCompatShownTick = 0;
 static wchar_t gCompatDetail[96] = L"";
 static int gDiagScreen = 0, gDiagConfirmed = 0, gDiagBtn = 0;
 static DWORD gDiagShownTick = 0;
+static int gSmoothScreen = 0, gSmoothConfirmed = 0, gSmoothBtn = 1;
+static DWORD gSmoothShownTick = 0;
 static int gNoTargetRequired = 0, gNoTargetScreen = 0, gNoTargetBtn = 0;
 static DWORD gNoTargetShownTick = 0;
 static int gInstalling = 0, gCompact = 1, gToolsAdv = 0, gScale = 96;
@@ -99,6 +101,7 @@ static RECT gRcCompactBtn, gRcStatusLink, gRcOverviewMon;
 static RECT gRcLangCards[LANG_COUNT], gRcLangContinue;
 static RECT gRcCompatCont, gRcCompatCancel;
 static RECT gRcDiagKeep, gRcDiagOff;
+static RECT gRcSmoothOn, gRcSmoothOff;
 static RECT gRcNoTgtRescan, gRcNoTgtShut, gRcNoTgtCont;
 static RECT gRcHealthAct;
 static RECT gRcToolsVol, gRcToolsZip, gRcToolsCks, gRcToolsBot, gRcToolsDiag, gRcToolsAdv, gRcToolsLang[LANG_COUNT];
@@ -123,6 +126,24 @@ static void draw_round_rect_thick(HDC dc, RECT r, int rad, COLORREF fill_col, CO
 static void draw_round_rect(HDC dc, RECT r, int rad, COLORREF fill_col, COLORREF border_col)
 {
     draw_round_rect_thick(dc, r, rad, fill_col, border_col, 1);
+}
+
+static void draw_card_footer(HDC dc, RECT rCard, int rad, int footY)
+{
+    int sr = S(rad);
+    HRGN rgn = CreateRoundRectRgn(rCard.left + 1, rCard.top + 1, rCard.right, rCard.bottom, sr, sr);
+    int saved = SaveDC(dc);
+    if (rgn) SelectClipRgn(dc, rgn);
+    RECT rf = { rCard.left, footY + 1, rCard.right, rCard.bottom };
+    HBRUSH br = CreateSolidBrush(C_FOOT_BG);
+    FillRect(dc, &rf, br);
+    DeleteObject(br);
+    RECT rdiv = { rCard.left, footY, rCard.right, footY + 1 };
+    HBRUSH bd = CreateSolidBrush(C_DIV);
+    FillRect(dc, &rdiv, bd);
+    DeleteObject(bd);
+    RestoreDC(dc, saved);
+    if (rgn) DeleteObject(rgn);
 }
 
 static void fill_r(HDC dc, RECT r, COLORREF c)
@@ -356,15 +377,18 @@ static int load_status_file(void)
     if (gLangConfirmed && !gLangScreen && (!gCompatRequired || gCompatConfirmed) && !gCompatScreen && !gDiagConfirmed && !gDiagScreen && !next_restart && !gCompatShuttingDown) {
         gDiagScreen = 1; gDiagBtn = 0; gDiagShownTick = GetTickCount();
     }
-    if (gLangConfirmed && !gLangScreen && (!gCompatRequired || gCompatConfirmed) && !gCompatScreen && gDiagConfirmed && !gDiagScreen && gNoTargetRequired && !gNoTargetScreen && !next_restart && !gCompatShuttingDown) {
+    if (gLangConfirmed && !gLangScreen && (!gCompatRequired || gCompatConfirmed) && !gCompatScreen && gDiagConfirmed && !gDiagScreen && !gSmoothConfirmed && !gSmoothScreen && !next_restart && !gCompatShuttingDown) {
+        gSmoothScreen = 1; gSmoothBtn = 1; gSmoothShownTick = GetTickCount();
+    }
+    if (gLangConfirmed && !gLangScreen && (!gCompatRequired || gCompatConfirmed) && !gCompatScreen && gDiagConfirmed && !gDiagScreen && gSmoothConfirmed && !gSmoothScreen && gNoTargetRequired && !gNoTargetScreen && !next_restart && !gCompatShuttingDown) {
         gNoTargetScreen = 1; gNoTargetBtn = 0; gNoTargetShownTick = GetTickCount();
     }
     if (next_full == 0 && !next_restart) reload_diag_files();
     if (next_restart) {
-        gLangScreen = 0; gCompatScreen = 0; gDiagScreen = 0; gNoTargetScreen = 0; gFull = 1; gRestart = 1;
+        gLangScreen = 0; gCompatScreen = 0; gDiagScreen = 0; gSmoothScreen = 0; gNoTargetScreen = 0; gFull = 1; gRestart = 1;
     } else if (gCompatShuttingDown) {
-        gLangScreen = 0; gCompatScreen = 0; gDiagScreen = 0; gNoTargetScreen = 0; gFull = 1; gRestart = 0;
-    } else if (gLangScreen || gCompatScreen || gDiagScreen || gNoTargetScreen) {
+        gLangScreen = 0; gCompatScreen = 0; gDiagScreen = 0; gSmoothScreen = 0; gNoTargetScreen = 0; gFull = 1; gRestart = 0;
+    } else if (gLangScreen || gCompatScreen || gDiagScreen || gSmoothScreen || gNoTargetScreen) {
         gFull = 1; gRestart = 0;
     } else {
         gFull = next_full; gRestart = 0;
@@ -488,7 +512,7 @@ static void paint_lang_picker(HDC dc, int w, int h)
     HFONT fCard = font(14, 600), fHint = font(11, 400), fBtn = font(13, 600);
     fill(dc, 0, 0, w, h, C_SHELL);
 
-    int cw = S(150), ch = S(138), gap = S(12);
+    int cw = S(122), ch = S(134), gap = S(10);
     int total_w = LANG_COUNT * cw + (LANG_COUNT - 1) * gap;
     int x0 = (w - total_w) / 2;
     int cy = h / 2 - S(172);
@@ -520,7 +544,7 @@ static void paint_lang_picker(HDC dc, int w, int h)
         int sel = ((int)gLang == i), hov = (gHoverId == (100 + i));
         COLORREF bg = sel ? C_SEL_BG : (hov ? C_BTN : C_CARD);
         COLORREF bd = sel ? C_BLUE : (hov ? C_BTN_BDR : C_EDGE);
-        draw_round_rect_thick(dc, rc, 10, bg, bd, sel ? 2 : 1);
+        draw_round_rect_thick(dc, rc, 14, bg, bd, sel ? 2 : 1);
         int fw = S(74), fh = S(46);
         draw_flag(dc, i, cx + (cw - fw) / 2, cards_y + S(24), fw, fh, bg);
         RECT rn = { cx + S(6), cards_y + S(84), cx + cw - S(6), cards_y + S(114) };
@@ -533,7 +557,7 @@ static void paint_lang_picker(HDC dc, int w, int h)
     int btnW = S(200), btnH = S(38), btnY = cards_y + ch + S(28);
     RECT rBtn = { (w - btnW) / 2, btnY, (w + btnW) / 2, btnY + btnH };
     gRcLangContinue = rBtn;
-    draw_round_rect_thick(dc, rBtn, 8, gHoverId == 200 ? C_BLUE_H : C_BLUE, C_BLUE, 1);
+    draw_round_rect_thick(dc, rBtn, 12, gHoverId == 200 ? C_BLUE_H : C_BLUE, gHoverId == 200 ? C_BLUE_H : C_BLUE, 1);
     text_box(dc, fBtn, RGB(0xFF, 0xFF, 0xFF), rBtn, DT_CENTER | DT_VCENTER | DT_SINGLELINE, tr(STR_CONTINUE));
 
     RECT rHint = { S(40), btnY + btnH + S(16), w - S(40), btnY + btnH + S(36) };
@@ -556,7 +580,7 @@ static void paint_compat_warning(HDC dc, int w, int h)
     if (y0 < S(28)) y0 = S(28);
 
     RECT rCard = { x0, y0, x0 + cw, y0 + ch };
-    draw_round_rect_thick(dc, rCard, 16, C_CARD, C_EDGE, 1);
+    draw_round_rect_thick(dc, rCard, 18, C_CARD, C_EDGE, 1);
 
     int pad = S(32), ix = x0 + pad, iy = y0 + S(26), iw = cw - pad * 2;
     smooth(dc, ix, iy, S(34), 3, C_WARN, C_CARD);
@@ -577,8 +601,7 @@ static void paint_compat_warning(HDC dc, int w, int h)
     text_box(dc, fBody, C_BODY, rBody, DT_LEFT | DT_WORDBREAK, tr(STR_COMPAT_BODY));
 
     int footY = y0 + ch - S(96);
-    fill(dc, x0 + 1, footY, cw - 2, 1, C_DIV);
-    fill(dc, x0 + 2, footY + 1, cw - 4, ch - (footY - y0) - S(10), C_FOOT_BG);
+    draw_card_footer(dc, rCard, 18, footY);
 
     int btnW = (iw - S(16)) / 2, btnH = S(40), btnY = footY + S(16);
     RECT rCont = { ix, btnY, ix + btnW, btnY + btnH };
@@ -588,14 +611,14 @@ static void paint_compat_warning(HDC dc, int w, int h)
 
     int selCont = (gCompatBtn == 0), hovCont = (gHoverId == 210);
     int selCanc = (gCompatBtn == 1), hovCanc = (gHoverId == 211);
-    draw_round_rect_thick(dc, rCont, 10,
+    draw_round_rect_thick(dc, rCont, 12,
                           hovCont ? C_BTN_HOV : (selCont ? C_SEL_BG : C_BTN),
-                          selCont ? C_WARN : (hovCont ? C_TEXT : C_BTN_BDR), selCont ? 2 : 1);
+                          selCont ? C_WARN : (hovCont ? RGB(0x42, 0x47, 0x54) : C_BTN_BDR), selCont ? 2 : 1);
     text_box(dc, fBtn, C_TEXT, rCont, DT_CENTER | DT_VCENTER | DT_SINGLELINE, tr(STR_COMPAT_CONTINUE));
 
-    draw_round_rect_thick(dc, rCanc, 10,
+    draw_round_rect_thick(dc, rCanc, 12,
                           hovCanc ? C_BLUE_H : C_BLUE,
-                          selCanc ? C_TEXT : C_BLUE_H, selCanc ? 2 : 1);
+                          selCanc ? C_BLUE_LIGHT : C_BLUE_H, selCanc ? 2 : 1);
     text_box(dc, fBtn, RGB(0xFF, 0xFF, 0xFF), rCanc, DT_CENTER | DT_VCENTER | DT_SINGLELINE, tr(STR_COMPAT_CANCEL));
 
     RECT rHint = { ix, btnY + btnH + S(12), ix + iw, btnY + btnH + S(34) };
@@ -617,7 +640,7 @@ static void paint_diag_prompt(HDC dc, int w, int h)
     if (y0 < S(28)) y0 = S(28);
 
     RECT rCard = { x0, y0, x0 + cw, y0 + ch };
-    draw_round_rect_thick(dc, rCard, 16, C_CARD, C_EDGE, 1);
+    draw_round_rect_thick(dc, rCard, 18, C_CARD, C_EDGE, 1);
 
     int pad = S(32), ix = x0 + pad, iy = y0 + S(26), iw = cw - pad * 2;
     smooth(dc, ix, iy, S(34), 0, C_BLUE, C_CARD);
@@ -633,8 +656,7 @@ static void paint_diag_prompt(HDC dc, int w, int h)
     text_box(dc, fBody, C_BODY, rBody, DT_LEFT | DT_WORDBREAK, tr(STR_DIAG_BODY));
 
     int footY = y0 + ch - S(96);
-    fill(dc, x0 + 1, footY, cw - 2, 1, C_DIV);
-    fill(dc, x0 + 2, footY + 1, cw - 4, ch - (footY - y0) - S(10), C_FOOT_BG);
+    draw_card_footer(dc, rCard, 18, footY);
 
     int btnW = (iw - S(16)) / 2, btnH = S(40), btnY = footY + S(16);
     RECT rKeep = { ix, btnY, ix + btnW, btnY + btnH };
@@ -644,18 +666,73 @@ static void paint_diag_prompt(HDC dc, int w, int h)
 
     int selKeep = (gDiagBtn == 0), hovKeep = (gHoverId == 220);
     int selOff  = (gDiagBtn == 1), hovOff  = (gHoverId == 221);
-    draw_round_rect_thick(dc, rKeep, 10,
+    draw_round_rect_thick(dc, rKeep, 12,
                           hovKeep ? C_BLUE_H : C_BLUE,
-                          selKeep ? C_TEXT : C_BLUE_H, selKeep ? 2 : 1);
+                          selKeep ? C_BLUE_LIGHT : C_BLUE_H, selKeep ? 2 : 1);
     text_box(dc, fBtn, RGB(0xFF, 0xFF, 0xFF), rKeep, DT_CENTER | DT_VCENTER | DT_SINGLELINE, tr(STR_DIAG_KEEP));
 
-    draw_round_rect_thick(dc, rOff, 10,
+    draw_round_rect_thick(dc, rOff, 12,
                           hovOff ? C_BTN_HOV : (selOff ? C_SEL_BG : C_BTN),
-                          selOff ? C_BLUE : (hovOff ? C_TEXT : C_BTN_BDR), selOff ? 2 : 1);
+                          selOff ? C_BLUE : (hovOff ? RGB(0x42, 0x47, 0x54) : C_BTN_BDR), selOff ? 2 : 1);
     text_box(dc, fBtn, C_TEXT, rOff, DT_CENTER | DT_VCENTER | DT_SINGLELINE, tr(STR_DIAG_OFF));
 
     RECT rHint = { ix, btnY + btnH + S(12), ix + iw, btnY + btnH + S(34) };
     text_box(dc, fHint, C_SUB, rHint, DT_CENTER | DT_SINGLELINE, tr(STR_DIAG_KEYS));
+
+    DeleteObject(fHead); DeleteObject(fSub);
+    DeleteObject(fReason); DeleteObject(fBody); DeleteObject(fBtn); DeleteObject(fHint);
+}
+
+static void paint_smooth_prompt(HDC dc, int w, int h)
+{
+    HFONT fHead = font(22, 600), fSub = font(13, 400);
+    HFONT fReason = font(13, 600), fBody = font(13, 400), fBtn = font(13, 600), fHint = font(11, 400);
+    fill(dc, 0, 0, w, h, C_SHELL);
+
+    int cw = S(720), ch = S(396);
+    if (cw > w - S(48)) cw = w - S(48);
+    int x0 = (w - cw) / 2, y0 = (h - ch) / 2;
+    if (y0 < S(28)) y0 = S(28);
+
+    RECT rCard = { x0, y0, x0 + cw, y0 + ch };
+    draw_round_rect_thick(dc, rCard, 18, C_CARD, C_EDGE, 1);
+
+    int pad = S(32), ix = x0 + pad, iy = y0 + S(26), iw = cw - pad * 2;
+    smooth(dc, ix, iy, S(34), 0, C_BLUE, C_CARD);
+    text_xy(dc, fHead, C_TEXT, ix + S(46), iy, iw - S(46), tr(STR_SMOOTH_HEAD));
+    RECT rSub = { ix + S(46), iy + S(33), ix + iw, iy + S(56) };
+    text_box(dc, fSub, C_BLUE_LIGHT, rSub, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS, tr(STR_SMOOTH_SUB));
+
+    int ry = iy + S(68);
+    RECT rHiTxt = { ix, ry, ix + iw, ry + S(52) };
+    text_box(dc, fReason, C_TEXT, rHiTxt, DT_LEFT | DT_WORDBREAK, tr(STR_SMOOTH_HIGHLIGHT));
+
+    RECT rBody = { ix, ry + S(60), ix + iw, ry + S(162) };
+    text_box(dc, fBody, C_BODY, rBody, DT_LEFT | DT_WORDBREAK, tr(STR_SMOOTH_BODY));
+
+    int footY = y0 + ch - S(96);
+    draw_card_footer(dc, rCard, 18, footY);
+
+    int btnW = (iw - S(16)) / 2, btnH = S(40), btnY = footY + S(16);
+    RECT rOn  = { ix, btnY, ix + btnW, btnY + btnH };
+    RECT rOff = { ix + btnW + S(16), btnY, ix + iw, btnY + btnH };
+    gRcSmoothOn  = rOn;
+    gRcSmoothOff = rOff;
+
+    int selOn  = (gSmoothBtn == 0), hovOn  = (gHoverId == 240);
+    int selOff = (gSmoothBtn == 1), hovOff = (gHoverId == 241);
+    draw_round_rect_thick(dc, rOn, 12,
+                          hovOn ? C_BLUE_H : C_BLUE,
+                          selOn ? C_BLUE_LIGHT : C_BLUE_H, selOn ? 2 : 1);
+    text_box(dc, fBtn, RGB(0xFF, 0xFF, 0xFF), rOn, DT_CENTER | DT_VCENTER | DT_SINGLELINE, tr(STR_SMOOTH_ON));
+
+    draw_round_rect_thick(dc, rOff, 12,
+                          hovOff ? C_BTN_HOV : (selOff ? C_SEL_BG : C_BTN),
+                          selOff ? C_BLUE : (hovOff ? RGB(0x42, 0x47, 0x54) : C_BTN_BDR), selOff ? 2 : 1);
+    text_box(dc, fBtn, C_TEXT, rOff, DT_CENTER | DT_VCENTER | DT_SINGLELINE, tr(STR_SMOOTH_OFF));
+
+    RECT rHint = { ix, btnY + btnH + S(12), ix + iw, btnY + btnH + S(34) };
+    text_box(dc, fHint, C_SUB, rHint, DT_CENTER | DT_SINGLELINE, tr(STR_SMOOTH_KEYS));
 
     DeleteObject(fHead); DeleteObject(fSub);
     DeleteObject(fReason); DeleteObject(fBody); DeleteObject(fBtn); DeleteObject(fHint);
@@ -690,7 +767,7 @@ static void paint_notarget_screen(HDC dc, int w, int h)
     if (y0 < S(28)) y0 = S(28);
 
     RECT rCard = { x0, y0, x0 + cw, y0 + ch };
-    draw_round_rect_thick(dc, rCard, 14, C_CARD, C_EDGE, 1);
+    draw_round_rect_thick(dc, rCard, 18, C_CARD, C_EDGE, 1);
 
     int pad = S(32), ix = x0 + pad, iy = y0 + S(26), iw = cw - pad * 2;
     smooth(dc, ix, iy, S(34), 3, C_WARN, C_CARD);
@@ -711,8 +788,7 @@ static void paint_notarget_screen(HDC dc, int w, int h)
     }
 
     int footY = y0 + ch - S(96);
-    fill(dc, x0 + 1, footY, cw - 2, 1, C_DIV);
-    fill(dc, x0 + 2, footY + 1, cw - 4, ch - (footY - y0) - S(10), C_FOOT_BG);
+    draw_card_footer(dc, rCard, 18, footY);
 
     int gap = S(12), btnW = (iw - gap * 2) / 3, btnH = S(40), btnY = footY + S(16);
     RECT rRes = { ix, btnY, ix + btnW, btnY + btnH };
@@ -726,20 +802,20 @@ static void paint_notarget_screen(HDC dc, int w, int h)
     int selShu = (gNoTargetBtn == 1), hovShu = (gHoverId == 231);
     int selCon = (gNoTargetBtn == 2), hovCon = (gHoverId == 232);
 
-    draw_round_rect_thick(dc, rRes, 8,
+    draw_round_rect_thick(dc, rRes, 12,
                           scanning ? C_BTN : (hovRes ? C_BLUE_H : C_BLUE),
-                          selRes ? C_TEXT : (scanning ? C_BTN_BDR : C_BLUE_H), selRes ? 2 : 1);
+                          selRes ? C_BLUE_LIGHT : (scanning ? C_BTN_BDR : C_BLUE_H), selRes ? 2 : 1);
     text_box(dc, fBtn, RGB(0xFF, 0xFF, 0xFF), rRes, DT_CENTER | DT_VCENTER | DT_SINGLELINE,
              scanning ? L"..." : tr(STR_NOTGT_RESCAN));
 
-    draw_round_rect_thick(dc, rShu, 8,
+    draw_round_rect_thick(dc, rShu, 12,
                           hovShu ? C_BTN_HOV : (selShu ? C_SEL_BG : C_BTN),
-                          selShu ? C_BLUE : (hovShu ? C_TEXT : C_BTN_BDR), selShu ? 2 : 1);
+                          selShu ? C_BLUE : (hovShu ? RGB(0x42, 0x47, 0x54) : C_BTN_BDR), selShu ? 2 : 1);
     text_box(dc, fBtn, C_TEXT, rShu, DT_CENTER | DT_VCENTER | DT_SINGLELINE, tr(STR_NOTGT_SHUTDOWN));
 
-    draw_round_rect_thick(dc, rCon, 8,
+    draw_round_rect_thick(dc, rCon, 12,
                           hovCon ? C_BTN_HOV : (selCon ? C_SEL_BG : C_BTN),
-                          selCon ? C_WARN : (hovCon ? C_TEXT : C_BTN_BDR), selCon ? 2 : 1);
+                          selCon ? C_WARN : (hovCon ? RGB(0x42, 0x47, 0x54) : C_BTN_BDR), selCon ? 2 : 1);
     text_box(dc, fBtn, C_BODY, rCon, DT_CENTER | DT_VCENTER | DT_SINGLELINE, tr(STR_NOTGT_CONT));
 
     RECT rHint = { ix, btnY + btnH + S(12), ix + iw, btnY + btnH + S(34) };
@@ -1173,7 +1249,7 @@ static void paint_tab_tools(HDC dc, int w, int h)
 
     /* Row 1: Language */
     int ry = cGen.top;
-    int pw = S(58), ph = S(30), pgap = S(5);
+    int pw = S(54), ph = S(30), pgap = S(4);
     int px0 = (x + cw - S(18)) - (LANG_COUNT * pw + (LANG_COUNT - 1) * pgap);
     text_xy(dc, fBld, C_TEXT, x + S(18), ry + S(15), S(180), tr(STR_TOOLS_LANG_TITLE));
     text_xy(dc, fSub, C_SUB,  x + S(18), ry + S(36), px0 - x - S(28), tr(STR_TOOLS_LANG_DESC));
@@ -1346,6 +1422,7 @@ static void paint(HDC dc, int w, int h)
         if (gLangScreen)          paint_lang_picker(dc, w, h);
         else if (gCompatScreen)   paint_compat_warning(dc, w, h);
         else if (gDiagScreen)     paint_diag_prompt(dc, w, h);
+        else if (gSmoothScreen)   paint_smooth_prompt(dc, w, h);
         else if (gNoTargetScreen) paint_notarget_screen(dc, w, h);
         else                      paint_full_status(dc, w, h);
         return;
@@ -1441,11 +1518,11 @@ static int focus_windows_setup(HWND self)
 static int gWasMode = -1;
 static void fit(HWND hw)
 {
-    int wantMode = gFull ? (gLangScreen ? 3 : (gCompatScreen ? 4 : (gDiagScreen ? 5 : (gNoTargetScreen ? 6 : 1)))) : (gCompact ? 2 : 0);
+    int wantMode = gFull ? (gLangScreen ? 3 : (gCompatScreen ? 4 : (gDiagScreen ? 5 : (gSmoothScreen ? 7 : (gNoTargetScreen ? 6 : 1))))) : (gCompact ? 2 : 0);
     if (gWasMode == wantMode) return;
     gWasMode = wantMode;
     if (gFull) {
-        int interactive = (gLangScreen || gCompatScreen || gDiagScreen || gNoTargetScreen);
+        int interactive = (gLangScreen || gCompatScreen || gDiagScreen || gSmoothScreen || gNoTargetScreen);
         SetWindowPos(hw, HWND_TOPMOST, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN),
                      interactive ? SWP_SHOWWINDOW : SWP_NOACTIVATE);
         if (interactive) force_foreground(hw);
@@ -1459,11 +1536,40 @@ static void fit(HWND hw)
     SetWindowPos(hw, HWND_TOPMOST, wa.left + S(20), wa.bottom - hh - S(20), ww, hh, SWP_NOACTIVATE);
 }
 
+static void confirm_smooth_choice(HWND hw, int enable)
+{
+    save_smooth_choice(enable);
+    gSmoothConfirmed = 1;
+    gSmoothScreen = 0;
+    if (gNoTargetRequired) {
+        gNoTargetScreen = 1;
+        gNoTargetBtn = 0;
+        gNoTargetShownTick = GetTickCount();
+        gFull = 1;
+        fit(hw);
+        InvalidateRect(hw, NULL, FALSE);
+        return;
+    }
+    gFull = 0;
+    fit(hw);
+    InvalidateRect(hw, NULL, FALSE);
+    gPendingFocusSetup = focus_windows_setup(hw) ? 0 : 20;
+}
+
 static void confirm_diag_choice(HWND hw, int keep_on)
 {
     save_diag_choice(keep_on);
     gDiagConfirmed = 1;
     gDiagScreen = 0;
+    if (!gSmoothConfirmed) {
+        gSmoothScreen = 1;
+        gSmoothBtn = 1;
+        gSmoothShownTick = GetTickCount();
+        gFull = 1;
+        fit(hw);
+        InvalidateRect(hw, NULL, FALSE);
+        return;
+    }
     if (gNoTargetRequired) {
         gNoTargetScreen = 1;
         gNoTargetBtn = 0;
@@ -1600,6 +1706,11 @@ static int hit_test_id(int x, int y)
         if (pt_in(gRcDiagOff, x, y)) return 221;
         return 0;
     }
+    if (gFull && gSmoothScreen) {
+        if (pt_in(gRcSmoothOn, x, y)) return 240;
+        if (pt_in(gRcSmoothOff, x, y)) return 241;
+        return 0;
+    }
     if (gFull && gNoTargetScreen) {
         if (!is_notarget_scanning() && pt_in(gRcNoTgtRescan, x, y)) return 230;
         if (pt_in(gRcNoTgtShut, x, y)) return 231;
@@ -1638,7 +1749,7 @@ static LRESULT CALLBACK proc(HWND hw, UINT msg, WPARAM wp, LPARAM lp)
         if (load_status_file()) { fit(hw); dirty = 1; }
         else if (gFull && !gLangScreen) dirty = 1;
 
-        if (gFull && (gLangScreen || gCompatScreen || gDiagScreen || gNoTargetScreen) && GetForegroundWindow() != hw) force_foreground(hw);
+        if (gFull && (gLangScreen || gCompatScreen || gDiagScreen || gSmoothScreen || gNoTargetScreen) && GetForegroundWindow() != hw) force_foreground(hw);
         if (!gFull && gPendingFocusSetup > 0) {
             gPendingFocusSetup--;
             if (focus_windows_setup(hw)) gPendingFocusSetup = 0;
@@ -1654,7 +1765,8 @@ static LRESULT CALLBACK proc(HWND hw, UINT msg, WPARAM wp, LPARAM lp)
                     monitor_begin_target(tgt);
                     if (!gTabAutoSwitched) { gTab = TAB_MON; gTabAutoSwitched = 1; }
                     if (gLangScreen) { save_lang_choice(gLang); gLangConfirmed = 1; gLangScreen = 0; }
-                    if (gDiagScreen || !gDiagConfirmed) confirm_diag_choice(hw, gShareDiag);
+                    if (gDiagScreen || !gDiagConfirmed) { save_diag_choice(gShareDiag); gDiagConfirmed = 1; gDiagScreen = 0; }
+                    if (gSmoothScreen || !gSmoothConfirmed) confirm_smooth_choice(hw, gEnableSmooth);
                     else fit(hw);
                 }
             }
@@ -1695,6 +1807,10 @@ static LRESULT CALLBACK proc(HWND hw, UINT msg, WPARAM wp, LPARAM lp)
             confirm_diag_choice(hw, 1);
         } else if (id == 221) {
             confirm_diag_choice(hw, 0);
+        } else if (id == 240) {
+            confirm_smooth_choice(hw, 1);
+        } else if (id == 241) {
+            confirm_smooth_choice(hw, 0);
         } else if (id == 230) {
             write_notarget_action("rescan"); InvalidateRect(hw, NULL, FALSE);
         } else if (id == 231) {
@@ -1773,6 +1889,17 @@ static LRESULT CALLBACK proc(HWND hw, UINT msg, WPARAM wp, LPARAM lp)
             } else if (wp == VK_RETURN || wp == VK_SPACE) {
                 if (GetTickCount() - gDiagShownTick >= 250) {
                     confirm_diag_choice(hw, gDiagBtn == 0 ? 1 : 0);
+                }
+            }
+        } else if (gFull && gSmoothScreen) {
+            if (wp == VK_LEFT || wp == VK_UP || wp == VK_RIGHT || wp == VK_DOWN || wp == VK_TAB) {
+                gSmoothBtn = gSmoothBtn ? 0 : 1;
+                InvalidateRect(hw, NULL, FALSE);
+            } else if (wp == VK_ESCAPE) {
+                if (GetTickCount() - gSmoothShownTick >= 250) confirm_smooth_choice(hw, 0);
+            } else if (wp == VK_RETURN || wp == VK_SPACE) {
+                if (GetTickCount() - gSmoothShownTick >= 250) {
+                    confirm_smooth_choice(hw, gSmoothBtn == 0 ? 1 : 0);
                 }
             }
         } else if (gFull && gNoTargetScreen) {
@@ -1907,16 +2034,18 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, LPWSTR cmd, int show)
     detect_cjk_glyphs();
     load_saved_lang();
     if (load_saved_diag()) gDiagConfirmed = 1;
+    if (load_saved_smooth()) gSmoothConfirmed = 1;
     load_status_file();
 
     if (argc >= 4 && !lstrcmpW(argv[2], L"--bmp")) {
         load_preview_samples();
         if (argc >= 6) { int l = parse_lang_str(argv[5]); if (l >= 0) gLang = (PswLang)l; }
-        gFull = 0; gLangScreen = 0; gCompatScreen = 0; gDiagScreen = 0; gRestart = 0; gCompact = 0; gToolsAdv = 0; gTab = TAB_OVERVIEW;
+        gFull = 0; gLangScreen = 0; gCompatScreen = 0; gDiagScreen = 0; gSmoothScreen = 0; gRestart = 0; gCompact = 0; gToolsAdv = 0; gTab = TAB_OVERVIEW;
         if (argc >= 5) {
             if (!lstrcmpiW(argv[4], L"lang"))            { gFull = 1; gLangScreen = 1; }
             else if (!lstrcmpiW(argv[4], L"compat"))     { gFull = 1; gCompatScreen = 1; gCompatReason = 1; lstrcpynW(gCompatDetail, L"10.0.26100.1742", 96); }
             else if (!lstrcmpiW(argv[4], L"diag"))       { gFull = 1; gDiagScreen = 1; gDiagBtn = 0; }
+            else if (!lstrcmpiW(argv[4], L"smooth"))     { gFull = 1; gSmoothScreen = 1; gSmoothBtn = 0; }
             else if (!lstrcmpiW(argv[4], L"notarget"))   { gFull = 1; gNoTargetScreen = 1; gNoTargetBtn = 0; }
             else if (!lstrcmpiW(argv[4], L"checking"))   { gFull = 1; gLangScreen = 0; gRestart = 0; }
             else if (!lstrcmpiW(argv[4], L"installing")) { gInstalling = 1; gTab = TAB_MON; }
@@ -1946,7 +2075,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, LPWSTR cmd, int show)
     if (!gHwnd) return 3;
     RegisterHotKey(gHwnd, 1, MOD_ALT, 'P');
     fit(gHwnd);
-    if (gFull && (gLangScreen || gCompatScreen || gDiagScreen || gNoTargetScreen)) {
+    if (gFull && (gLangScreen || gCompatScreen || gDiagScreen || gSmoothScreen || gNoTargetScreen)) {
         ShowWindow(gHwnd, SW_SHOW);
         force_foreground(gHwnd);
     } else {

@@ -842,6 +842,14 @@ function Ensure-ProxyWifiNetMsi([switch]$RestartDevs) {
       Set-ItemProperty -LiteralPath $mk -Name MessageNumberLimit -Value 1 -Type DWord; $changed = $true; $needReboot = $true
     }
     if ($RestartDevs) {
+      try {
+        $vk = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey('SYSTEM\CurrentControlSet\Services\ps5nvmsi\Parameters\Volatile', $true, [Microsoft.Win32.RegistryOptions]::Volatile)
+        if ($vk) { $vk.SetValue('MtkWifiAllowStart', 1, [Microsoft.Win32.RegistryValueKind]::DWord); $vk.Close() }
+      } catch { }
+      if (Test-Path -LiteralPath 'C:\ps5-work\ps5-wifiguard.exe') {
+        [void](Invoke-Tool 'C:\ps5-work\ps5-wifiguard.exe' @('--install') 30)
+      }
+      [void](Invoke-Tool 'pnputil.exe' @('/enable-device', $it.InstId) 60)
       $rr = Invoke-Tool 'pnputil.exe' @('/restart-device', $it.InstId) 90
       if ($rr.Code -eq 3010) { $needReboot = $true }
     }
@@ -899,7 +907,12 @@ function Fix-HdmiAudio {   # v2.1: HDMI sound - cause first (controller, codec, 
     [void](Invoke-Tool 'pnputil.exe' @('/enable-device', $cod.InstanceId) 45)
     [void](Invoke-Tool 'pnputil.exe' @('/restart-device', $cod.InstanceId) 60); Start-Sleep -Seconds 6
     if (& $hdmiOk) { return New-FixResult $cause (@($acts + 'HDMI codec restarted - the HDMI output is back') -join ', ') 'fixed' }
-    return New-FixResult $cause (@($acts + 'HDMI codec restarted - still no HDMI output') -join ', ') 'manual' 'Check that the display (or receiver) takes audio over HDMI and is not muted; then restart Windows.' }
+    foreach ($sn in @('AudioEndpointBuilder', 'Audiosrv')) {
+      try { Restart-Service -Name $sn -Force -ErrorAction SilentlyContinue; $acts += "$sn restarted" } catch { }
+    }
+    Start-Sleep -Seconds 4
+    if (& $hdmiOk) { return New-FixResult $cause (@($acts + 'HDMI codec + audio services restarted - the HDMI output is back') -join ', ') 'fixed' }
+    return New-FixResult $cause (@($acts + 'HDMI codec + audio services restarted - still no HDMI output') -join ', ') 'manual' 'Check that the display (or receiver) takes audio over HDMI and is not muted; then restart Windows.' }
   New-FixResult 'HDMI sound works now' (@($acts + 'nothing else needed') -join ', ') 'fixed'
 }
 
@@ -1360,6 +1373,8 @@ function Fix-DisplayMode {
   $hms = (Get-ItemProperty $kmdK -Name EnableHotplugModeSet -ErrorAction SilentlyContinue).EnableHotplugModeSet
   $edid = (Get-ItemProperty $kmdK -Name Ps5EdidDescriptor -ErrorAction SilentlyContinue).Ps5EdidDescriptor
   $hm = (Get-ItemProperty $pwrK -Name HotplugMode -ErrorAction SilentlyContinue).HotplugMode
+  $usbcEn = (Get-ItemProperty $kmdK -Name Ps5UsbcDpEnable -ErrorAction SilentlyContinue).Ps5UsbcDpEnable
+  $usbcByRescue = (Get-ItemProperty 'HKLM:\SOFTWARE\PSWloader\Display' -Name UsbcDpPausedByRescue -ErrorAction SilentlyContinue).UsbcDpPausedByRescue
   $disp = Join-Path $PSScriptRoot 'PSWDisplay.ps1'
   if (Test-Path -LiteralPath $disp) {
     [void](Invoke-Tool 'powershell.exe' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $disp, '-Mode', 'Set', '-State', 'normal', '-By', 'troubleshoot') 60)
@@ -1367,16 +1382,26 @@ function Fix-DisplayMode {
     if (Test-Path $kmdK) {
       New-ItemProperty -Path $kmdK -Name EnableHotplugModeSet -PropertyType DWord -Value 7 -Force | Out-Null
       New-ItemProperty -Path $kmdK -Name Ps5EdidDescriptor -PropertyType DWord -Value 1 -Force | Out-Null
+      if ($null -ne $usbcByRescue -and [int]$usbcByRescue -ne 0) {
+        Remove-ItemProperty -Path $kmdK -Name Ps5UsbcDpEnable -Force -ErrorAction SilentlyContinue
+        Remove-ItemProperty -Path 'HKLM:\SOFTWARE\PSWloader\Display' -Name UsbcDpPausedByRescue -Force -ErrorAction SilentlyContinue
+      }
     }
     if (Test-Path $pwrK) { Remove-ItemProperty -Path $pwrK -Name HotplugMode -Force -ErrorAction SilentlyContinue }
     [void](Reset-GpuBootLoopGuard)
   }
   $cause = if ($hms -eq 0 -or $hm -eq 0) {
-    "safe display mode (display rescue) was active (EnableHotplugModeSet=$hms, HotplugMode=$hm), locking Windows to the boot resolution"
+    $usbcTxt = if ($null -ne $usbcEn -and [int]$usbcEn -eq 0) { ', Ps5UsbcDpEnable=0' } else { '' }
+    "safe display mode (display rescue) was active (EnableHotplugModeSet=$hms, HotplugMode=$hm$usbcTxt), locking Windows to the boot resolution"
   } else {
     "monitor EDID descriptor setting was missing (Ps5EdidDescriptor=$edid)"
   }
-  New-FixResult $cause 'restored normal display mode (EnableHotplugModeSet=7, Ps5EdidDescriptor=1, HotplugMode cleared)' 'restart' $NextRestart
+  $fixMsg = if ($null -ne $usbcByRescue -and [int]$usbcByRescue -ne 0) {
+    'restored normal display mode (EnableHotplugModeSet=7, Ps5EdidDescriptor=1, HotplugMode cleared, USB-C dual-screen restored)'
+  } else {
+    'restored normal display mode (EnableHotplugModeSet=7, Ps5EdidDescriptor=1, HotplugMode cleared)'
+  }
+  New-FixResult $cause $fixMsg 'restart' $NextRestart
 }
 
 function Get-CksLicenseValue {
@@ -1722,7 +1747,35 @@ function Fix-Pcvr {
     (Get-Item $k64).Property | Where-Object { $_ -match '(?i)(ps5gpu|bc250kmd)\.inf' -and $_ -ne $vk64 } | ForEach-Object { Remove-ItemProperty -Path $k64 -Name $_ -Force -ErrorAction SilentlyContinue }
     New-ItemProperty -Path $k64 -Name $vk64 -Value 0 -PropertyType DWord -Force | Out-Null
     $done += 'Vulkan ICD x64 registered'
-    $mft64 = Join-Path (Split-Path (Split-Path $vk64 -Parent) -Parent) 'mft\amdgpu_wddm_mft_h264.dll'
+    $dsRootAdl = Split-Path (Split-Path $vk64 -Parent) -Parent
+    $mft64 = Join-Path $dsRootAdl 'mft\amdgpu_wddm_mft_h264.dll'
+    foreach ($pair in @(
+      @{ DstDir = "$env:SystemRoot\System32"; AdlSrc = (Join-Path $dsRootAdl 'adl\atiadlxx.dll'); AdlName = 'atiadlxx.dll'; DxxName = 'atidxx64.dll' },
+      @{ DstDir = "$env:SystemRoot\SysWOW64"; AdlSrc = (Join-Path $dsRootAdl 'wow64\adl\atiadlxy.dll'); AdlName = 'atiadlxy.dll'; DxxName = 'atidxx32.dll' }
+    )) {
+      $adlDst = Join-Path $pair.DstDir $pair.AdlName
+      $dxxDst = Join-Path $pair.DstDir $pair.DxxName
+      $dxxSrc = Join-Path $Data "drivers\ps5ags\$($pair.DxxName)"
+      if (-not (Test-Path -LiteralPath $dxxSrc)) {
+        $dxxSrc = Get-PswPayloadRoots | ForEach-Object { Join-Path $_ "drivers\ps5ags\$($pair.DxxName)" } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+      }
+      if ($dxxSrc -and (Test-Path -LiteralPath $dxxSrc)) {
+        $dxxCurCo = if (Test-Path -LiteralPath $dxxDst) { [string](Get-Item -LiteralPath $dxxDst -ErrorAction SilentlyContinue).VersionInfo.CompanyName } else { '' }
+        if (-not (Test-Path -LiteralPath $dxxDst) -or $dxxCurCo -eq 'PSWloader') {
+          Copy-Item -LiteralPath $dxxSrc -Destination $dxxDst -Force -ErrorAction SilentlyContinue
+        }
+      }
+      if ((Test-Path -LiteralPath $dxxDst) -and (Test-Path -LiteralPath $pair.AdlSrc)) {
+        $adlCurFv = if (Test-Path -LiteralPath $adlDst) { [string](Get-Item -LiteralPath $adlDst -ErrorAction SilentlyContinue).VersionInfo.FileVersion } else { '' }
+        if (-not (Test-Path -LiteralPath $adlDst) -or $adlCurFv -match '^(0|40)\.7\.216\.') {
+          Copy-Item -LiteralPath $pair.AdlSrc -Destination $adlDst -Force -ErrorAction SilentlyContinue
+        }
+      } elseif (Test-Path -LiteralPath $adlDst) {
+        $fv = [string](Get-Item -LiteralPath $adlDst -ErrorAction SilentlyContinue).VersionInfo.FileVersion
+        if ($fv -match '^(0|40)\.7\.216\.') { Remove-Item -LiteralPath $adlDst -Force -ErrorAction SilentlyContinue }
+      }
+    }
+    $done += 'ADL + AGS DX11 shims synced'
   }
   if ($vk32 -and (Test-Path $vk32)) {
     $k32 = 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers'
@@ -1894,6 +1947,7 @@ function Fix-PswMeta {
     @('lang\de.json',         'tools/dashboard/lang/de.json'),
     @('lang\es.json',         'tools/dashboard/lang/es.json'),
     @('lang\fr.json',         'tools/dashboard/lang/fr.json'),
+    @('lang\pt.json',         'tools/dashboard/lang/pt.json'),
     @('lang\zh-CN.json',      'tools/dashboard/lang/zh-CN.json')
   )
   foreach ($dm in $dashMap) {
@@ -2105,16 +2159,25 @@ function Fix-Tpm {
     [void](Invoke-Tool 'pnputil.exe' @('/restart-device', $tpmDev.InstanceId) 45)
     $acts.Add('TPM 2.0 device re-enabled')
   }
+  $drvSvc = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5tpm' -ErrorAction SilentlyContinue
+  if ($drvSvc -and ($drvSvc.Start -ne 0 -or $drvSvc.Group -ne 'System Bus Extender')) {
+    $causes.Add("ps5tpm boot order was start=$($drvSvc.Start)")
+    [void](Invoke-Tool 'sc.exe' @('config', 'ps5tpm', 'type=', 'kernel', 'start=', 'boot', 'group=', 'System Bus Extender') 30)
+    $acts.Add('ps5tpm set to boot start (System Bus Extender)')
+    $needRestart = $true
+  }
   $svc = Get-CimInstance Win32_Service -Filter "Name='Ps5TpmService'" -ErrorAction SilentlyContinue
   if ($svc) {
     $exePath = ([string]$svc.PathName -replace '^"([^"]+)".*$', '$1' -replace '^(\S+\.exe)\s.*$', '$1')
     if ($exePath -and -not (Test-Path -LiteralPath $exePath)) {
       if (Restore-PayloadFile 'drivers/ps5tpm/ps5tpmd.exe' $exePath) { $acts.Add('restored ps5tpmd.exe') }
     }
-    if ($svc.StartMode -eq 'Disabled') {
-      $causes.Add('Ps5TpmService was disabled')
-      Set-Service -Name 'Ps5TpmService' -StartupType Automatic -ErrorAction SilentlyContinue
-      $acts.Add('Ps5TpmService set to Automatic')
+    $svcReg = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\Ps5TpmService' -ErrorAction SilentlyContinue
+    if ($svc.StartMode -eq 'Disabled' -or ($svcReg -and $svcReg.Group -ne 'Event Log')) {
+      $causes.Add('Ps5TpmService startup config needed repair')
+      [void](Invoke-Tool 'sc.exe' @('config', 'Ps5TpmService', 'type=', 'own', 'start=', 'auto', 'group=', 'Event Log') 30)
+      [void](Invoke-Tool 'sc.exe' @('failure', 'Ps5TpmService', 'reset=', '60', 'actions=', 'restart/1000/restart/2000/restart/5000') 30)
+      $acts.Add('Ps5TpmService set to Automatic (Event Log) with recovery')
     }
     if ($svc.State -ne 'Running') {
       $causes.Add('Ps5TpmService was stopped')
@@ -2126,7 +2189,8 @@ function Fix-Tpm {
     if ($pl -and (Test-Path -LiteralPath (Join-Path $pl 'drivers\ps5tpm\ps5tpmd.exe'))) {
       $dstExe = "$env:SystemRoot\System32\ps5tpmd.exe"
       [void](Restore-PayloadFile 'drivers/ps5tpm/ps5tpmd.exe' $dstExe)
-      [void](Invoke-Tool 'sc.exe' @('create', 'Ps5TpmService', "binPath= `"$dstExe`"", 'start= auto', 'DisplayName= "PS5 Software TPM 2.0 Daemon"') 30)
+      [void](Invoke-Tool 'sc.exe' @('create', 'Ps5TpmService', "binPath= `"$dstExe`"", 'start= auto', 'group= "Event Log"', 'DisplayName= "PS5 Software TPM 2.0 Daemon"') 30)
+      [void](Invoke-Tool 'sc.exe' @('failure', 'Ps5TpmService', 'reset=', '60', 'actions=', 'restart/1000/restart/2000/restart/5000') 30)
       try { Start-Service -Name 'Ps5TpmService' -ErrorAction SilentlyContinue } catch { }
       $acts.Add('registered and started Ps5TpmService')
     }
@@ -2497,6 +2561,7 @@ function Fix-OtherDevices {
   $hasOtherActiveBt = (@($allEnt | Where-Object { $_.PNPClass -eq 'Bluetooth' -and $_.ConfigManagerErrorCode -eq 0 -and $_.PNPDeviceID -notlike 'PS5BT\BTHX*' -and ($_.PNPDeviceID -like 'USB\*' -or $_.PNPDeviceID -like 'PCI\*') }).Count -gt 0)
   $virtDispRx = '(?i)Virtual Desktop Monitor|Parsec Virtual Display|IddSampleDriver|Indirect Display|Meta Virtual Monitor|Oculus Virtual|Steam Streaming|Virtual Display Driver|Apollo|Sunshine Virtual|Spacedesk|Amyuni|LuminonCore'
   $bad = @($allEnt | Where-Object {
+    $_.PNPDeviceID -match '(?i)^(PCI\\VEN_(104D|1002|1022|14C3|1B4B)&|PS5BT\\|ACPI\\MSFT0101|HDAUDIO\\FUNC_01&VEN_1002)' -and
     $_.ConfigManagerErrorCode -notin 0, 28 -and
     $_.Service -notin @('bc250kmd', 'ps5pwr', 'ps5gbe', 'ps5wifi', 'mtkwlex', 'mtkwecx', 'ps5btx') -and
     -not ($hasOtherActiveBt -and $_.ConfigManagerErrorCode -eq 22 -and $_.PNPDeviceID -like 'PS5BT\BTHX*') -and
@@ -2522,6 +2587,7 @@ function Fix-OtherDevices {
   Start-Sleep -Seconds 3
   $allAfter = @(Get-CimInstance Win32_PnPEntity -ErrorAction SilentlyContinue)
   $stillBad = @($allAfter | Where-Object {
+    $_.PNPDeviceID -match '(?i)^(PCI\\VEN_(104D|1002|1022|14C3|1B4B)&|PS5BT\\|ACPI\\MSFT0101|HDAUDIO\\FUNC_01&VEN_1002)' -and
     $_.ConfigManagerErrorCode -notin 0, 28 -and
     $_.Service -notin @('bc250kmd', 'ps5pwr', 'ps5gbe', 'ps5wifi', 'mtkwlex', 'mtkwecx', 'ps5btx') -and
     -not ($hasOtherActiveBt -and $_.ConfigManagerErrorCode -eq 22 -and $_.PNPDeviceID -like 'PS5BT\BTHX*') -and

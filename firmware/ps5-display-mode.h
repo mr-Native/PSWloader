@@ -49,6 +49,7 @@ enum ps5_mode_id {
     PS5_MODE_UGREEN1440P60,        /* Stage B: UGREEN-UHD 2560x1440@60 DTD (241.7 MHz, -H/-V), see ps5-display-mode.c */
     PS5_MODE_2560P120,             /* stage F: 2560x1440@120 +H/-V, stage-14 geometry computed (flava3-manual.h) */
     PS5_MODE_720P144,              /* r5.13: UGREEN-UHD DTD 1280x720@144 (178.2 MHz, +H/+V), manual FLAVA3 timing */
+    PS5_MODE_1366P60,              /* #172: VESA DMT 1366x768@60 (85.5 MHz, +H/+V), manual FLAVA3 timing */
     PS5_MODE_COUNT
 };
 
@@ -85,6 +86,9 @@ struct ps5_edid_info {
     uint32_t range_max_pclk_khz;   /* EDID Monitor Range Limits (0xFD) max pixel clock kHz, 0 = none*/
 };
 
+/* Number of EDID extension blocks, honoring HDMI 2.1 HF-EEODB (CTA tag 7 / ext 0x78) when present. */
+unsigned ps5_edid_ext_blocks(const uint8_t *edid, unsigned bytes);
+
 /* Parse a raw EDID as delivered by ICC (byte 0 may be 0x01, PS5 quirk: Linux fix_edid sets it
  * to 0 and recomputes the block-0 checksum; done here on a private copy). bytes multiple of 128.
  * Returns 0 and fills *out (valid=1) or -1 (out->valid=0, nothing else trustworthy). */
@@ -115,11 +119,11 @@ enum ps5_mode_id ps5_display_select_fastest(const struct ps5_edid_info *edid, un
 enum ps5_mode_id ps5_display_select_refresh_max(const struct ps5_edid_info *edid, uint32_t replay_mask);
 
 /* r5.27 (setting resolution=): selectable choices 1..PS5_DISPLAY_CHOICES in the order of ps5_set_res (ps5-settings.h):
- * 1920x1080@60, 1920x1080@120, 2560x1440@60, 2560x1440@120, 3440x1440@60, 3440x1440@100, 3840x2160@60, 1280x720@144.
+ * 1920x1080@60, 1920x1080@120, 2560x1440@60, 2560x1440@120, 3440x1440@60, 3440x1440@100, 3840x2160@60, 1280x720@144, 1366x768@60.
  * ps5_display_choice_of: choice of a mode table entry (0 = none). ps5_display_select_choice: 1 and *out = the first
  * entry of that choice that the sink offers and whose replay is compiled in, else 0 (*out untouched).
  * ps5_display_choice_mask: bit (1u<<choice) for every choice ps5_display_select_choice would accept. */
-#define PS5_DISPLAY_CHOICES 8
+#define PS5_DISPLAY_CHOICES 9
 unsigned ps5_display_choice_of(enum ps5_mode_id id);
 int ps5_display_select_choice(const struct ps5_edid_info *edid, unsigned choice, uint32_t replay_mask, enum ps5_mode_id *out);
 uint32_t ps5_display_choice_mask(const struct ps5_edid_info *edid, uint32_t replay_mask);

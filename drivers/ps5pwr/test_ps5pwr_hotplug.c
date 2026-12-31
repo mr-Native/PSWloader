@@ -882,13 +882,17 @@ static void test_verde_redetect(void)
 {
     uint8_t raw[256], other[256]; raw_edid(EDID_A, raw); raw_edid(EDID_B, other);
     unsigned st[PS5_HP_MAX_STAGES], n; int res[PS5_HP_MAX_STAGES];
-    /* 1. the trace: events-on, then the GPU driver's 4K60 program */
+    /* 1. v1.36.40: events-on(1) on VERDE with boot EDID runs one clean boot restore replay (no false KMD unplug),
+     *    absorbs its own post-replay report via redetect_open, and then handles the GPU driver's 4K60 program */
     mock_reset(); verde_arm(PS5_HP_PICK, 7110);
     queue_unplug(); tick(7376);
+    CHECK(!ps5_hp_unplug_notify_due(&HP, 8200) && !HP.kmd_disconnected);   /* boot arm_probe must not disconnect KMD */
     queue_edid(raw, 256, 256); tick(7626);
-    CHECK(!HP.pending && !HP.unplugged && HP.c.redetect == 2 && HP.c.unplug == 1 && HP.c.edid == 1 && HP.c.scheduled == 0);
-    for (uint64_t t = 7876; t < 10000; t += 250) { tick(t); CHECK(!run_due(t)); }
-    CHECK(HP.c.replays == 0);                                    /* the firmware's picture is not restarted */
+    CHECK(HP.pending && HP.c.unplug == 1 && HP.c.edid == 1 && HP.c.scheduled == 1);
+    CHECK(run_due(8126) && HP.c.replays == 1 && HP.c.replay_ok == 1);
+    queue_unplug(); tick(8376); queue_edid(raw, 256, 256); tick(8626);     /* post-replay report absorbed */
+    for (uint64_t t = 8876; t < 10000; t += 250) { tick(t); CHECK(!run_due(t)); }
+    CHECK(HP.c.replays == 1 && HP.c.redetect == 2);
     rd_gate_stage = 12;                                          /* the report comes in while the audio stage runs */
     CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &ps5_display_modes[PS5_MODE_2160P60].t, rd_gate, 0, st, res, &n) == 0);
     rd_gate_stage = 99;
@@ -898,15 +902,30 @@ static void test_verde_redetect(void)
     queue_edid(raw, 256, 256); tick(12892);
     CHECK(!HP.pending && !HP.held && HP.echo_n == 0 && HP.c.echoes == 0 && HP.prog_echoes == 0 && HP.c.redetect == 4);
     for (uint64_t t = 13142; t < 60000; t += 250) { tick(t); CHECK(!run_due(t)); }
-    CHECK(HP.c.replays == 0 && HP.prog_seq == 1 && HP.prog_echoes == 0 && HP.source == PS5_HP_SRC_PROGRAM);
-    /* 2. a real replug later (TV off/on): one full replay, and its own report is not answered either */
+    CHECK(HP.c.replays == 1 && HP.prog_seq == 1 && HP.prog_echoes == 0 && HP.source == PS5_HP_SRC_PROGRAM);
+    /* 2. a real cable unplug >= 800 ms notifies KMD (EdidBytes=0); replugging the same sink queues an immediate reconnect
+     *    pick (so KMD runs a full synchronized DCN DP0 + VERDE HpProgram) and arms the 6000 ms fallback replay */
     queue_unplug(); tick(60000);
-    CHECK(HP.unplugged && HP.c.redetect == 4);
+    CHECK(HP.unplugged && HP.c.redetect == 4 && !ps5_hp_unplug_notify_due(&HP, 60500));
+    CHECK(ps5_hp_unplug_notify_due(&HP, 60800) == 1 && HP.kmd_disconnected == 1 && HP.pick_new == 1 && HP.pick.edid_bytes == 0);
+    HP.pick_new = 0;
     queue_edid(raw, 256, 256); tick(63000);
-    CHECK(HP.pending && ps5_hp_stage_list(&HP, st) == 9 && st[0] == 6 && st[1] == 7);
-    CHECK(run_due(63500) && HP.c.replay_ok == 1 && HP.c.short_replays == 0);
-    queue_unplug(); tick(63750); queue_edid(raw, 256, 256); tick(64000);
+    CHECK(HP.pending && HP.pick_new == 1 && HP.pick.edid_bytes == 256 && !HP.kmd_disconnected && !HP.reconnect_pick_pending);
+    CHECK(HP.due_ms == 63000 + PS5_HP_PICK_GRACE_MS && !ps5_hp_due(&HP, 63500));
+    HP.pick_new = 0;
+    /* KMD takes ownership via ps5_hp_program_timing (cancelling the fallback replay) and clears unplugged/kmd_disconnected */
+    rd_gate_stage = 12;
+    CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &ps5_display_modes[PS5_MODE_2160P60].t, rd_gate, 0, st, res, &n) == 0);
+    rd_gate_stage = 99;
+    ps5_hp_program_done(&HP, 0, 63600);
+    CHECK(!HP.pending && !HP.unplugged && !HP.kmd_disconnected && !HP.reconnect_pick_pending);
+    tick(63750); queue_edid(raw, 256, 256); tick(64000);
     CHECK(!HP.pending && !HP.held && HP.c.redetect == 6);
+    rd_gate_stage = 12;
+    CHECK(ps5_hp_audio_refresh(&HP, &IO, &PKT, rd_gate, 0) == 0);
+    rd_gate_stage = 99;
+    ps5_hp_program_done(&HP, 0, 64100);
+    tick(64150);
     for (uint64_t t = 64250; t < 120000; t += 250) { tick(t); CHECK(!run_due(t)); }
     CHECK(HP.c.replays == 1 && HP.c.echoes == 0);
     /* 3. the report during a replay does not abort it (v1.30 log: "replay aborted (-21) at stage 13") */
@@ -931,7 +950,8 @@ static void test_verde_redetect(void)
     queue_unplug(); tick(21000);                                 /* the user pulls the cable 1 s after the mode change */
     CHECK(HP.unplugged && HP.c.redetect == 2);
     queue_edid(raw, 256, 256); tick(22000);
-    CHECK(HP.pending && run_due(22500) && HP.c.replays == 1);
+    CHECK(HP.pending && HP.pick_new == 1 && HP.due_ms == 22000 + PS5_HP_PICK_GRACE_MS);
+    CHECK(run_due(22000 + PS5_HP_PICK_GRACE_MS) && HP.c.replays == 1);
     /* 5. another sink's EDID inside the window is a change of sink, not the report */
     mock_reset(); verde_arm(PS5_HP_PICK, 1000);
     CHECK(ps5_hp_program_mode(&HP, &IO, &PKT, PS5_MODE_1080P60, 0, 0, st, res, &n) == 0);
@@ -946,7 +966,7 @@ static void test_verde_redetect(void)
     CHECK(HP.unplugged && HP.c.redetect == 0 && HP.c.echoes == 0);
     /* 7. which converter does what */
     CHECK(ps5_hp_converter_redetects(PS5_HP_CONVERTER_VERDE) && !ps5_hp_converter_redetects(PS5_HP_CONVERTER_FLAVA3));
-    CHECK(ps5_hp_converter_confirmed(PS5_HP_CONVERTER_FLAVA3) && !ps5_hp_converter_confirmed(PS5_HP_CONVERTER_VERDE));
+    CHECK(ps5_hp_converter_confirmed(PS5_HP_CONVERTER_FLAVA3) && ps5_hp_converter_confirmed(PS5_HP_CONVERTER_VERDE));
 }
 
 static void test_flava3_scdc_clear(void)
@@ -1040,7 +1060,7 @@ static void test_verde_hotplug_storm_guard(void)
     queue_unplug(); tick(310000);
     CHECK(HP.verde_same_edids == 0);
     queue_edid(raw, 256, 256); tick(311000);
-    CHECK(HP.pending && run_due(311500) && HP.c.replay_ok == 5);
+    CHECK(HP.pending && HP.pick_new == 1 && run_due(311000 + PS5_HP_PICK_GRACE_MS) && HP.c.replay_ok == 5);
 
     /* 2. Different sink EDID resets latch too */
     mock_reset(); verde_arm(PS5_HP_PICK, 1000);
@@ -1067,6 +1087,57 @@ static void test_verde_hotplug_storm_guard(void)
     for (unsigned i = 0; i < 4; i++, t += 32000) { queue_edid(raw, 256, 256); tick(t); CHECK(run_due(t + 500)); }
     queue_edid(raw, 256, 256); tick(138000);
     CHECK(HP.pending && HP.verde_hp_suppressed == 0);
+}
+
+struct frl_settle_cap {
+    unsigned sleeps[8];
+    unsigned sleep_at_submit[8];
+    unsigned nsleep;
+    int in_gate;
+    int slept_in_gate;
+};
+static void frl_settle_sleep(void *ctx, unsigned ms) {
+    struct frl_settle_cap *c = (struct frl_settle_cap *)ctx;
+    if (c->in_gate) c->slept_in_gate = 1;
+    if (c->nsleep < 8) {
+        c->sleeps[c->nsleep] = ms;
+        c->sleep_at_submit[c->nsleep] = M.submits;
+        c->nsleep++;
+    }
+}
+static int frl_settle_gate(void *ctx, unsigned idx, unsigned stage, int after) {
+    struct frl_settle_cap *c = (struct frl_settle_cap *)ctx;
+    (void)idx; (void)stage;
+    c->in_gate = !after;
+    return 0;
+}
+
+static void test_flava3_frl_to_tmds_settle(void)
+{
+    /* #132: switching FLAVA3 from active FRL (4K@120Hz) -> TMDS (4K@60Hz) must send
+     * msg_disable_encode + SCDC 0x31=0x00, wait 50 ms OUTSIDE the ICC gate before TMDS
+     * stages begin, and clear HP.frl_active == 0. */
+    struct ps5_timing t4k60 = { 594000, 3840, 3840 + 176, 3840 + 264, 4400, 2160, 2160 + 8, 2160 + 18, 2250, 1, 1 };
+    static const uint8_t scdc_frl_clr[6] = { 0x7a, 0x80, 0xa8, 0x31, 0x00, 0x80 };
+    struct frl_settle_cap cap;
+    unsigned st[PS5_HP_MAX_STAGES], n = 0;
+    int res[PS5_HP_MAX_STAGES];
+    int scdc_idx = -1;
+
+    memset(&cap, 0, sizeof cap);
+    mock_reset(); hp_setup(PS5_HP_PICK, 0);
+    HP.frl_active = 1;
+    HP.sleep_ms = frl_settle_sleep;
+    HP.sleep_ctx = &cap;
+
+    int rc = ps5_hp_program_timing(&HP, &IO, &PKT, &t4k60, frl_settle_gate, &cap, st, res, &n);
+    CHECK(rc == 0 && !HP.frl_active && !cap.in_gate);
+    CHECK(cap.nsleep == 1 && cap.sleeps[0] == 50 && !cap.slept_in_gate);
+    for (unsigned i = 0; i < M.submits; i++)
+        for (unsigned j = 0; j + sizeof scdc_frl_clr <= M.sub_len[i]; j++)
+            if (!memcmp(M.sub[i] + j, scdc_frl_clr, sizeof scdc_frl_clr)) { scdc_idx = (int)i; break; }
+    CHECK(scdc_idx >= 0 && cap.sleep_at_submit[0] == (unsigned)(scdc_idx + 1));
+    CHECK(M.submits > cap.sleep_at_submit[0]); /* TMDS stages followed the 50 ms settle */
 }
 
 static void test_flava3_frl_failure_cleanup(void)
@@ -1150,6 +1221,49 @@ static void test_hp_audio_refresh(void)
     CHECK(!ps5_hp_hdcp_unmute_due(&HP));
 }
 
+static void test_rapid_sink_swap_inside_guard(void)
+{
+    uint8_t raw_a[256], raw_b[256];
+    raw_edid(EDID_A, raw_a);
+    raw_edid(EDID_B, raw_b);
+
+    /* Plugging a DIFFERENT sink's EDID inside the 3000 ms guard window (even when unplugged == 0)
+     * must clear guard/redetect and immediately schedule a fresh pick/replay. */
+    mock_reset(); verde_arm(PS5_HP_PICK, 1000);
+    unsigned st[PS5_HP_MAX_STAGES], n; int res[PS5_HP_MAX_STAGES];
+    CHECK(ps5_hp_program_mode(&HP, &IO, &PKT, PS5_MODE_1080P60, 0, 0, st, res, &n) == 0);
+    ps5_hp_program_done(&HP, 0, 20000);
+    CHECK(HP.guard_until_ms == 0 || HP.redetect_until_ms > 20000);
+    /* Establish active sink A cleanly first (normalizes pub_edid through edid_event). */
+    HP.unplugged = 0;
+    HP.baseline_done = 1;
+    queue_edid(raw_a, 256, 256);
+    tick(20100);
+    HP.pending = 0; HP.pick_new = 0;
+    uint32_t seq_a = HP.pick.seq;
+    /* Simulate replay_ok setting guard_until_ms = 23000 while unplugged == 0. */
+    HP.guard_until_ms = 23000;
+    HP.redetect_until_ms = 23000;
+    HP.redetect_edid = 0;
+    HP.unplugged = 0;
+    /* Same sink inside guard window MUST still be ignored. */
+    unsigned gi0 = HP.c.guard_ignored, rd0 = HP.c.redetect;
+    queue_edid(raw_a, 256, 256);
+    tick(20500);
+    CHECK(HP.c.guard_ignored == gi0 + 1 || HP.c.redetect == rd0 + 1);
+    CHECK(!HP.pending && !HP.pick_new);
+    /* Different sink inside guard window MUST NOT be ignored -> fresh pick & replay scheduled immediately. */
+    HP.guard_until_ms = 23000;
+    HP.redetect_until_ms = 23000;
+    HP.redetect_edid = 0;
+    HP.unplugged = 0;
+    queue_edid(raw_b, 256, 256);
+    tick(20800);
+    CHECK(HP.pick_new == 1 && HP.pick.seq == seq_a + 1 && HP.pending == 1);
+    CHECK(HP.guard_until_ms == 0 && HP.redetect_until_ms == 0);
+    CHECK(HP.due_ms == 20800 + PS5_HP_PICK_GRACE_MS);
+}
+
 int main(int argc, char **argv)
 {
     verbose = argc > 1 && !strcmp(argv[1], "-v");
@@ -1182,7 +1296,9 @@ int main(int argc, char **argv)
         { "v1.36 VERDE CTA HDR EDID strip and event 3 link-up tracking (c8fe83a4)", test_verde_hdr_and_linkup },
         { "v1.36 VERDE identical-EDID hotplug storm guard (ps5-linux)", test_verde_hotplug_storm_guard },
         { "v1.36.10 FLAVA3 FRL failure SCDC/encode cleanup (#122)", test_flava3_frl_failure_cleanup },
+        { "v1.36.49 FLAVA3 FRL->TMDS 50 ms sink settle outside ICC gate (#132)", test_flava3_frl_to_tmds_settle },
         { "v1.36.24 FLAVA3+VERDE audio refresh, +600 ms defer, and HDCP event 04 unmute", test_hp_audio_refresh },
+        { "v1.36.44 rapid sink swap inside guard window picks immediately", test_rapid_sink_swap_inside_guard },
     };
     for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
         int before = failures;

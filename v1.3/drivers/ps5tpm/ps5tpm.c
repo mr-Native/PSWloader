@@ -121,10 +121,32 @@ static NTSTATUS FindTpm2CrbBase(PHYSICAL_ADDRESS *OutBase) {
     return STATUS_NOT_FOUND;
 }
 
-/* Minimal early-boot responder (only used for the ~2-3s before ps5tpmd.exe connects) */
+static VOID InitCrbReadyRegs(VOID) {
+    if (!gCrb) return;
+    *(volatile ULONG *)(gCrb + CRB_LOC_STATE) = 0x0000008F;
+    *(volatile ULONG *)(gCrb + CRB_LOC_STS)   = 0x00000001;
+    *(volatile ULONG *)(gCrb + CRB_CTRL_STS)  = 0x00000000; /* Ready! */
+    KeMemoryBarrier();
+}
+
+static NTSTATUS EnsureCrbMapped(VOID) {
+    if (gCrb) return STATUS_SUCCESS;
+    PHYSICAL_ADDRESS pa;
+    NTSTATUS st = FindTpm2CrbBase(&pa);
+    if (!NT_SUCCESS(st)) return st;
+    volatile UCHAR *mapped = (volatile UCHAR *)MmMapIoSpace(pa, 0x1000, MmNonCached);
+    if (!mapped) return STATUS_INSUFFICIENT_RESOURCES;
+    gCrbPa = pa;
+    gCrb = mapped;
+    KeMemoryBarrier();
+    InitCrbReadyRegs();
+    return STATUS_SUCCESS;
+}
+
+/* Minimal early-boot responder (only used briefly before ps5tpmd.exe connects) */
 static ULONG HandleEarlyBootCmd(const UCHAR *cmd, ULONG cmdLen, UCHAR *rsp) {
     if (cmdLen < 10) {
-        PutBe16(rsp + 0, 0x8001); PutBe32(rsp + 2, 10); PutBe32(rsp + 6, 0x00000100); /* TPM_RC_FAILURE */
+        PutBe16(rsp + 0, 0x8001); PutBe32(rsp + 2, 10); PutBe32(rsp + 6, 0x00000101); /* TPM_RC_FAILURE */
         return 10;
     }
     ULONG cc = Be32(cmd + 6);
@@ -138,18 +160,19 @@ static ULONG HandleEarlyBootCmd(const UCHAR *cmd, ULONG cmdLen, UCHAR *rsp) {
         ULONG cap = Be32(cmd + 10);
         ULONG prop = Be32(cmd + 14);
         if (cap == 6) {
-            /* Return basic TPM 2.0 fixed properties so tpm.sys Probe succeeds immediately */
+            /* Match ms-tpm-20-ref Platform/src/VendorInfo.c so tpm.sys Probe matches ps5tpmd.exe */
             static const ULONG props[][2] = {
                 { 0x100, 0x322E3000 }, /* PT_FAMILY_INDICATOR = "2.0\0" */
                 { 0x101, 0x00000000 }, /* PT_LEVEL */
-                { 0x102, 0x000000A4 }, /* PT_REVISION = 164 (1.64) */
-                { 0x103, 0x00000001 }, /* PT_DAY_OF_YEAR */
-                { 0x104, 0x000007EA }, /* PT_YEAR = 2026 */
-                { 0x105, 0x50533520 }, /* PT_MANUFACTURER = "PS5 " */
-                { 0x106, 0x50533520 }, /* PT_VENDOR_STRING_1 */
+                { 0x102, 0x000000B7 }, /* PT_REVISION = 183 (1.83) */
+                { 0x103, 0x00000019 }, /* PT_DAY_OF_YEAR */
+                { 0x104, 0x000007E8 }, /* PT_YEAR = 2024 */
+                { 0x105, 0x58595A20 }, /* PT_MANUFACTURER = "XYZ " */
+                { 0x106, 0x78434720 }, /* PT_VENDOR_STRING_1 = "xCG " */
+                { 0x107, 0x6654504D }, /* PT_VENDOR_STRING_2 = "fTPM" */
                 { 0x10A, 0x00000001 }, /* PT_VENDOR_TPM_TYPE */
-                { 0x10B, 0x00010003 }, /* PT_FIRMWARE_VERSION_1 = 1.3 */
-                { 0x10C, 0x00000000 }, /* PT_FIRMWARE_VERSION_2 */
+                { 0x10B, 0x20240125 }, /* PT_FIRMWARE_VERSION_1 */
+                { 0x10C, 0x00120000 }, /* PT_FIRMWARE_VERSION_2 */
                 { 0x10D, 0x00000F80 }, /* PT_INPUT_BUFFER */
                 { 0x112, 0x00000018 }, /* PT_PCR_COUNT = 24 */
                 { 0x113, 0x00000003 }, /* PT_PCR_SELECT_MIN */
@@ -177,17 +200,32 @@ static ULONG HandleEarlyBootCmd(const UCHAR *cmd, ULONG cmdLen, UCHAR *rsp) {
             return total;
         }
     }
-    /* Everything else during early boot: TPM_RC_RETRY (0x922) -> tpm.sys retries cleanly */
-    PutBe16(rsp + 0, 0x8001); PutBe32(rsp + 2, 10); PutBe32(rsp + 6, 0x00000922);
+    /* Never return TPM_RC_RETRY (0x922) at BOOT_START: tpm.sys spins for 90s retrying before
+     * Event Log / Ps5TpmService can even start. Fail fast with TPM_RC_FAILURE (0x101) so boot
+     * proceeds immediately and Ps5TpmService restarts ACPI\MSFT0101 via CfgMgr32 in <200ms. */
+    PutBe16(rsp + 0, 0x8001); PutBe32(rsp + 2, 10); PutBe32(rsp + 6, 0x00000101);
     return 10;
 }
 
 static VOID CrbWorkerThread(PVOID Context) {
     UNREFERENCED_PARAMETER(Context);
     LARGE_INTEGER delay;
-    delay.QuadPart = -10000LL; /* 1 ms */
+    LARGE_INTEGER mapDelay;
+    ULONG mapTries = 0;
+    delay.QuadPart = -10000LL;     /* 1 ms */
+    mapDelay.QuadPart = -100000LL; /* 10 ms */
 
     while (!InterlockedCompareExchange(&gStop, 0, 0)) {
+        if (!gCrb) {
+            if (mapTries < 3000) { /* retry up to 30 s when started at BOOT_START */
+                mapTries++;
+                if (NT_SUCCESS(EnsureCrbMapped())) {
+                    continue;
+                }
+            }
+            KeDelayExecutionThread(KernelMode, FALSE, &mapDelay);
+            continue;
+        }
         volatile ULONG *locCtrl = (volatile ULONG *)(gCrb + CRB_LOC_CTRL);
         volatile ULONG *locSts  = (volatile ULONG *)(gCrb + CRB_LOC_STS);
         volatile ULONG *locState= (volatile ULONG *)(gCrb + CRB_LOC_STATE);
@@ -270,12 +308,8 @@ static NTSTATUS Ps5TpmCreateClose(PDEVICE_OBJECT Dev, PIRP Irp) {
     UNREFERENCED_PARAMETER(Dev);
     PIO_STACK_LOCATION sp = IoGetCurrentIrpStackLocation(Irp);
     if (sp->MajorFunction == IRP_MJ_CREATE) {
-        if (gCrb) {
-            *(volatile ULONG *)(gCrb + CRB_LOC_STATE) = 0x0000008F;
-            *(volatile ULONG *)(gCrb + CRB_LOC_STS)   = 0x00000001;
-            *(volatile ULONG *)(gCrb + CRB_CTRL_STS)  = 0x00000000; /* Ready! */
-            KeMemoryBarrier();
-        }
+        EnsureCrbMapped();
+        InitCrbReadyRegs();
         InterlockedExchange(&gDaemonConnected, 1);
     } else if (sp->MajorFunction == IRP_MJ_CLOSE) {
         InterlockedExchange(&gDaemonConnected, 0);
@@ -360,20 +394,24 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT Drv, PUNICODE_STRING Reg) {
     KeInitializeEvent(&gCmdReadyEvt, SynchronizationEvent, FALSE);
     KeInitializeEvent(&gRspReadyEvt, NotificationEvent, FALSE);
 
-    NTSTATUS st = FindTpm2CrbBase(&gCrbPa);
-    if (!NT_SUCCESS(st)) {
-        return st;
-    }
-    gCrb = (volatile UCHAR *)MmMapIoSpace(gCrbPa, 0x1000, MmNonCached);
-    if (!gCrb) return STATUS_INSUFFICIENT_RESOURCES;
+    /* At BOOT_START, ACPI TPM2 may not yet be queryable; CrbWorkerThread retries up to 30s. */
+    (VOID)EnsureCrbMapped();
 
+    NTSTATUS st;
     UNICODE_STRING devName, symName;
     RtlInitUnicodeString(&devName, PS5TPM_DEV_NAME);
     RtlInitUnicodeString(&symName, PS5TPM_SYM_NAME);
     st = IoCreateDevice(Drv, 0, &devName, FILE_DEVICE_UNKNOWN, FILE_DEVICE_SECURE_OPEN, FALSE, &gDevObj);
-    if (!NT_SUCCESS(st)) { MmUnmapIoSpace((PVOID)gCrb, 0x1000); gCrb = NULL; return st; }
+    if (!NT_SUCCESS(st)) {
+        if (gCrb) { MmUnmapIoSpace((PVOID)gCrb, 0x1000); gCrb = NULL; }
+        return st;
+    }
     st = IoCreateSymbolicLink(&symName, &devName);
-    if (!NT_SUCCESS(st)) { IoDeleteDevice(gDevObj); MmUnmapIoSpace((PVOID)gCrb, 0x1000); return st; }
+    if (!NT_SUCCESS(st)) {
+        IoDeleteDevice(gDevObj); gDevObj = NULL;
+        if (gCrb) { MmUnmapIoSpace((PVOID)gCrb, 0x1000); gCrb = NULL; }
+        return st;
+    }
 
     Drv->MajorFunction[IRP_MJ_CREATE]         = Ps5TpmCreateClose;
     Drv->MajorFunction[IRP_MJ_CLOSE]          = Ps5TpmCreateClose;

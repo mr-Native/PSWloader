@@ -25,6 +25,7 @@ public static class Ps5Pwr {
   public const uint BAPM = 0x8002a430; public const uint VERSION = 0x80026428;
   public const uint HP_PICK = 0x80026434; public const uint HP_PROGRAM = 0x8002a438;
   public const uint RTC_READ = 0x8002644c; public const uint CORE_PSTATE = 0x80026450; public const uint BUZZER = 0x8002a454;
+  public const uint UMC_CLOCK = 0x80026460;
   public static bool Old = Environment.GetEnvironmentVariable("PS5PWR_MOCK_OLD") == "1";
   public static byte[] Call(uint code, byte[] input, int outLen) {
     Console.Error.WriteLine("IOCTL " + code.ToString("x8") + " " + (input == null ? "-" : BitConverter.ToString(input).Replace("-", "")) + " " + outLen);
@@ -36,6 +37,9 @@ public static class Ps5Pwr {
     if (code == RTC_READ) {
       BitConverter.GetBytes(32u).CopyTo(o, 0); BitConverter.GetBytes(1u).CopyTo(o, 4); BitConverter.GetBytes(471245400u).CopyTo(o, 8);
       BitConverter.GetBytes(0u).CopyTo(o, 12); BitConverter.GetBytes(-3057L).CopyTo(o, 16); BitConverter.GetBytes(1796618343L).CopyTo(o, 24); return o; }
+    if (code == UMC_CLOCK) {
+      BitConverter.GetBytes(28u).CopyTo(o, 0); BitConverter.GetBytes(1u).CopyTo(o, 4); BitConverter.GetBytes(0).CopyTo(o, 8);
+      BitConverter.GetBytes(1743730u).CopyTo(o, 12); BitConverter.GetBytes(0x840f60u).CopyTo(o, 16); BitConverter.GetBytes(0x82000000u).CopyTo(o, 20); return o; }
     if (code == CORE_PSTATE) {
       BitConverter.GetBytes(84u).CopyTo(o, 0); BitConverter.GetBytes(1u).CopyTo(o, 4); BitConverter.GetBytes(1u).CopyTo(o, 8);
       BitConverter.GetBytes(0x00001010u).CopyTo(o, 12); BitConverter.GetBytes(42u).CopyTo(o, 16);
@@ -190,6 +194,13 @@ class CliIoctlPath(unittest.TestCase):
         self.assertEqual(calls[0], ('8002a438', '05000000', 144))                       # mode id 5, PS5PWR_HP_PROGRAM_OUT
         self.assertIn('"count": 15', r.stdout)
 
+    def test_memclock_ioctl(self):
+        r, calls = self.cli('-MemClock')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(calls[0], ('80026460', '-', 28))
+        self.assertIn('"mclk_khz": 1743730', r.stdout)
+        self.assertIn('"mclk_mhz": 1743.7', r.stdout)
+
     def test_decode_table(self):
         got = self.decode(['0000000000000000', '01000000b6080000', '0200000000000000', '0300000000000000',
                            '0400000000000000', '0500000000000000', '0600000060090000', '0700000000000000'])
@@ -199,11 +210,14 @@ class CliIoctlPath(unittest.TestCase):
     def test_driver_uses_shared_table_and_version_constants(self):
         self.assertIn('ps5_smu_oc_decode(in->op, in->mhz, &arg, &queue)', DRV)
         self.assertIn('#define PS5PWR_VER_MINOR 36u', DRV)
-        self.assertIn('#define PS5PWR_VER_PATCH 30u', DRV)
-        self.assertIn('DriverVer   = 12/26/2026,1.36.30.0', (HERE / 'ps5pwr.inf').read_text())
+        self.assertIn('#define PS5PWR_VER_PATCH 51u', DRV)
+        self.assertIn('DriverVer   = 12/30/2026,1.36.51.0', (HERE / 'ps5pwr.inf').read_text())
+        # v1.36.51: cold ICC reboot to GameOS skips warm re-entry at all 3 sites
+        self.assertIn('IOCTL_PS5PWR_REBOOT_GAMEOS CTL_CODE(0x8002, 0x919, METHOD_BUFFERED, FILE_WRITE_ACCESS)', DRV)
+        self.assertGreaterEqual(DRV.count('!force_gameos && NT_SUCCESS(fw_var(L"PswWarmReentry"'), 3)
         # v1.17.0: PS5 Linux fan curve in the driver (caps 0x2000), switched by Parameters\FanCurve
         self.assertIn('0x2000u | 0x4000u | 0x8000u | 0x10000u | 0x20000u | 0x40000u | 0x80000u)', DRV)
-        self.assertIn('#define PS5PWR_CAPS (0x40000000u | 0x20000000u | 0x10000000u | 0x8000000u | 0x4000000u | 0x2000000u | 0x1000000u | 0x800000u | 0x400000u | 0x200000u | 0x100000u |', DRV)   # v1.36.25+: USB-C DP policy & status
+        self.assertIn('#define PS5PWR_CAPS (0x80000000u | 0x40000000u | 0x20000000u | 0x10000000u | 0x8000000u | 0x4000000u | 0x2000000u | 0x1000000u | 0x800000u | 0x400000u | 0x200000u | 0x100000u |', DRV)   # v1.36.48+: UMC clock + USB-C DP
         self.assertIn('reg_dword(L"FanCurve", 1)', DRV)
         # v1.17.1: fc_service runs on the ticks where it reads FanCurve itself (1.17.0 never read it), and no
         # registry write happens while icc_lock (a FAST_MUTEX, APC_LEVEL) is held

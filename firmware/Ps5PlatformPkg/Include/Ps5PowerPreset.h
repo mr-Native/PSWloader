@@ -29,6 +29,6 @@ typedef struct { UINT8 Order[16]; } PS5_BOOT_LIST;
 typedef struct { UINT32 Value; } PS5_USBCYCLE;
 #define PS5_FASTRESTART_KEY  0x136E   /* r5.25.12: Ps5FastRestart 0 = a Windows restart shows the start screen (default), 1 = skips it (volatile, persisted in \PS5UEFI.CFG) */
 typedef struct { UINT32 Value; } PS5_FASTRESTART;
-#define PS5_RESOLUTION_KEY   0x136F   /* r5.27: Ps5Resolution 0 = automatic, 1..8 = resolution (ps5_set_res order) (volatile, persisted in \PS5UEFI.CFG) */
+#define PS5_RESOLUTION_KEY   0x136F   /* r5.27/#172: Ps5Resolution 0 = automatic, 1..9 = resolution (ps5_set_res order) (volatile, persisted in \PS5UEFI.CFG) */
 typedef struct { UINT32 Value; } PS5_RESOLUTION;
 #endif

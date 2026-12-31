@@ -259,6 +259,7 @@
 #include "../../firmware/icc-power.h"
 #include "../../firmware/ps5-hdmi-mode-var.h"
 #include "../../firmware/flava3-frl.h"
+#include "../../firmware/verde-video.h"
 #include "ps5pwr-hotplug.h"
 #include "ps5pwr-sensors.h"
 #include "smu-mbox.h"
@@ -317,13 +318,17 @@ typedef struct { ULONG size, major, minor, patch, caps; } PS5PWR_VERSION_OUT;
 #include "../common/ps5-salina-spcie.h"
 #define PS5PWR_VER_MAJOR 1u
 #define PS5PWR_VER_MINOR 36u
-#define PS5PWR_VER_PATCH 30u
-#define PS5PWR_CAPS (0x40000000u | 0x20000000u | 0x10000000u | 0x8000000u | 0x4000000u | 0x2000000u | 0x1000000u | 0x800000u | 0x400000u | 0x200000u | 0x100000u | 0x08u | 0x10u | 0x20u | 0x40u | 0x80u | 0x100u | 0x200u | 0x400u | 0x800u | 0x1000u | 0x2000u | 0x4000u | 0x8000u | 0x10000u | 0x20000u | 0x40000u | 0x80000u)   /* v1.36.25: 0x40000000 USB-C DP policy & status */   /* v1.36.21: 0x20000000 HP_AUDIO_REFRESH */   /* v1.36.0: 0x1000000 per-core MP1 CPU P-states 0x0B/0x0C, 0x2000000 read-only PS5 hardware RTC, 0x4000000 VERDE HDR EDID strip, 0x8000000 PS5 hardware buzzer IOCTL, 0x10000000 VERDE hotplug storm guard */   /* v1.35.0: 0x800000 FLAVA3 native FRL 4K100/120 + high-refresh TMDS */   /* v1.27.0: 0x80000 GPU_FW (Viola WGPs / SMU block) */   /* v1.24.0: 0x40000 own LED mix (Led\Mix) */   /* v1.23.0: 0x20000 LED colour + brightness */   /* v1.22.0: 0x10000 CPU clock bridge */   /* v1.21.0: 0x8000 CpbDis cleared at start */   /* v1.18.0: 0x4000 hotplug FLAVA3+VERDE, on by default */   /* v1.17.0: 0x2000 PS5 Linux fan curve in the driver */   /* v1.16.0: 0x1000 warm restart left to the firmware */   /* v1.15.0: 0x400 op 21 boost window ceiling, 0x800 BAPM op 3 GFX CAC scale */   /* v1.14.0: 0x200 OC ops 7..20 */   /* v1.13: 0x100 hotplug pick + program */
+#define PS5PWR_VER_PATCH 51u
+#define PS5PWR_CAPS (0x80000000u | 0x40000000u | 0x20000000u | 0x10000000u | 0x8000000u | 0x4000000u | 0x2000000u | 0x1000000u | 0x800000u | 0x400000u | 0x200000u | 0x100000u | 0x08u | 0x10u | 0x20u | 0x40u | 0x80u | 0x100u | 0x200u | 0x400u | 0x800u | 0x1000u | 0x2000u | 0x4000u | 0x8000u | 0x10000u | 0x20000u | 0x40000u | 0x80000u)   /* v1.36.48: 0x80000000 read-only UMC GDDR6 memory clock sensor */   /* v1.36.25: 0x40000000 USB-C DP policy & status */   /* v1.36.21: 0x20000000 HP_AUDIO_REFRESH */   /* v1.36.0: 0x1000000 per-core MP1 CPU P-states 0x0B/0x0C, 0x2000000 read-only PS5 hardware RTC, 0x4000000 VERDE HDR EDID strip, 0x8000000 PS5 hardware buzzer IOCTL, 0x10000000 VERDE hotplug storm guard */   /* v1.35.0: 0x800000 FLAVA3 native FRL 4K100/120 + high-refresh TMDS */   /* v1.27.0: 0x80000 GPU_FW (Viola WGPs / SMU block) */   /* v1.24.0: 0x40000 own LED mix (Led\Mix) */   /* v1.23.0: 0x20000 LED colour + brightness */   /* v1.22.0: 0x10000 CPU clock bridge */   /* v1.21.0: 0x8000 CpbDis cleared at start */   /* v1.18.0: 0x4000 hotplug FLAVA3+VERDE, on by default */   /* v1.17.0: 0x2000 PS5 Linux fan curve in the driver */   /* v1.16.0: 0x1000 warm restart left to the firmware */   /* v1.15.0: 0x400 op 21 boost window ceiling, 0x800 BAPM op 3 GFX CAC scale */   /* v1.14.0: 0x200 OC ops 7..20 */   /* v1.13: 0x100 hotplug pick + program */
 #define IOCTL_PS5PWR_RTC_READ     CTL_CODE(0x8002, 0x913, METHOD_BUFFERED, FILE_READ_ACCESS)  /* v1.36.0: read-only PS5 hardware RTC = 0x8002644c */
 #define IOCTL_PS5PWR_CORE_PSTATE  CTL_CODE(0x8002, 0x914, METHOD_BUFFERED, FILE_READ_ACCESS)  /* v1.36.0: live per-core MP1 P-state query = 0x80026450 */
 #define IOCTL_PS5PWR_BUZZER       CTL_CODE(0x8002, 0x915, METHOD_BUFFERED, FILE_WRITE_ACCESS) /* v1.36.0: PS5 hardware buzzer (ICC 0x09/0x00) = 0x8002a454 */
 #define IOCTL_PS5PWR_USBC_STATUS  CTL_CODE(0x8002, 0x916, METHOD_BUFFERED, FILE_READ_ACCESS)  /* v1.36.25: USB-C DP policy & connection state = 0x80026458 */
 #define IOCTL_PS5PWR_USBC_CONTROL CTL_CODE(0x8002, 0x917, METHOD_BUFFERED, FILE_WRITE_ACCESS) /* v1.36.25: op 1=apply, 2=reconnect, 3=refresh = 0x8002a45c */
+#define IOCTL_PS5PWR_UMC_CLOCK    CTL_CODE(0x8002, 0x918, METHOD_BUFFERED, FILE_READ_ACCESS)  /* v1.36.48: read-only UMC GDDR6 memory clock = 0x80026460 */
+#define IOCTL_PS5PWR_REBOOT_GAMEOS CTL_CODE(0x8002, 0x919, METHOD_BUFFERED, FILE_WRITE_ACCESS) /* v1.36.51: force cold ICC reboot to GameOS = 0x8002a464 */
+typedef struct { ULONG size, supported; LONG status; ULONG mclk_khz, cpuid, ctl_raw, reserved; } PS5PWR_UMC_CLOCK_OUT;
+C_ASSERT(sizeof(PS5PWR_UMC_CLOCK_OUT) == 28);
 typedef struct {
     ULONG size, version;
     UCHAR enabled, policy_ok, table_count, pdcon_mode;
@@ -390,11 +395,17 @@ C_ASSERT(sizeof(struct ps5_hp_counters) <= 32 * sizeof(ULONG));
 C_ASSERT(sizeof(struct ps5_flava3_mode) <= 32);
 
 #include "../../firmware/ps5-rtc.h"
+#include "ps5pwr-umc.h"
+static volatile LONG g_cpuid_sig;
+static struct ps5_umc_sample g_umc_last;
+static LONG g_umc_last_valid;
+static ULONG g_umc_last_khz;
 typedef struct _EXT {
     PDEVICE_OBJECT lower;
     volatile UCHAR *mbox, *bell, *rtc_mmio; /* region 0 / region 1 of ps5_icc_io + BAR4+0x8000 read-only Salina RTC */
     FAST_MUTEX icc_lock;
     LONG led_result, power_sent, s5_seen, shutdown_type, power_result, started;
+    volatile LONG reboot_gameos;   /* v1.36.51: 1 = skip warm re-entry and perform cold ICC reboot to GameOS */
     ULONGLONG led_cfg, led_var_cfg, led_at;   /* v1.23.0: applied setting (v1.24.0: LED_CFG, 64 bit); last value written to PswLed */
     ULONG sow, sor, drained;
     PHYSICAL_ADDRESS mbox_pa, bell_pa;
@@ -475,6 +486,10 @@ typedef struct _EXT {
     UCHAR usbc_saw_empty;
     UCHAR usbc_policy_applied;
     UCHAR usbc_reconn_tried;
+    UCHAR usbc_reconn_attempts;
+    UCHAR usbc_empty_attempts;
+    UCHAR usbc_mode_bad_streak;
+    UCHAR verde_boot_checked;
     PKEVENT usbc_event; HANDLE usbc_handle; /* \BaseNamedObjects\Ps5PwrUsbcEvent */
 } EXT, *PEXT;
 static PDEVICE_OBJECT g_ctl;                     /* \\.\Ps5Pwr */
@@ -828,9 +843,10 @@ static void cpb_enable(void)
 #define PS5_MSR_PSTATE_DEF0   0xC0010064u
 #define PS5_CPU_CORES         8u
 static struct ps5_pstate g_br_ps[PS5_PSS_MAX];
-static ULONG g_br_n, g_br_init, g_br_dead, g_br_errs, g_br_low, g_br_high, g_br_ticks, g_br_entries, g_br_logged_ceiling = 0xffffffffu, g_br_logged_idx = 0xffffffffu;
+static ULONG g_br_n, g_br_init, g_br_dead, g_br_errs, g_br_low, g_br_high, g_br_ticks, g_br_entries, g_br_logged_ceiling = 0xffffffffu, g_br_logged_idx = 0xffffffffu, g_br_logged_entries = 0xffffffffu;
 static ULONG g_br_cfg_on = 1, g_br_cfg_pause, g_br_cfg_cpu_max = 3500, g_br_cfg_cpu_min = 800, g_br_cfg_gpu_min = 500, g_br_cfg_gpu_max = 2230;
-static ULONG g_br_cpupstate_hw, g_br_cpupstate_cfg = 1, g_br_cpupstate_dead, g_br_cpupstate_updates, g_br_cpupstate_logged_mask = 0xffffffffu;
+static ULONG g_br_cpupstate_hw, g_br_cpupstate_cfg = 1, g_br_cpupstate_dead, g_br_cpupstate_updates, g_br_cpupstate_logged_mask = 0xffffffffu, g_br_cpupstate_logged_updates = 0xffffffffu;
+static LONG g_br_last_rc, g_br_last_reset_rc;
 static volatile LONG g_br_minidx;
 static volatile LONG g_br_core_min[PS5_CPU_CORES];
 static LONG g_br_core_sent[PS5_CPU_CORES];
@@ -906,10 +922,24 @@ static int br_core_send(uint8_t core_mask, uint8_t pstate)
 }
 static void br_cores_reset_p0(void)
 {
+    int rc;
     if (!g_br_cpupstate_hw || g_br_cpupstate_dead || ps5_smu_blocked()) return;
-    if (br_core_send(0xFFu, 0u) == 0) {
+    rc = br_core_send(0xFFu, 0u);
+    if (rc == 0) {
         for (ULONG c = 0; c < PS5_CPU_CORES; c++) g_br_core_sent[c] = 0;
+        g_br_last_reset_rc = 0;
+        return;
     }
+    /* v1.36.33 (#157): fall back to per-core P0 reset if broadcast mask 0xFF is rejected on any SMU revision */
+    int last_err = rc;
+    int any_fail = 0;
+    for (ULONG c = 0; c < PS5_CPU_CORES; c++) {
+        int crc = br_core_send((uint8_t)(1u << c), 0u);
+        if (crc == 0) { g_br_core_sent[c] = 0; g_br_cpupstate_updates++; }
+        else { g_br_core_sent[c] = -1; last_err = crc; any_fail = 1; }
+    }
+    g_br_last_reset_rc = any_fail ? last_err : 0;
+    { ULONG v = (ULONG)g_br_last_reset_rc; reg_set(L"CpuCorePstateResetRc", REG_DWORD, &v, sizeof(v)); }
 }
 static void br_cores_invalidate(void)
 {
@@ -993,8 +1023,9 @@ static void br_tick(int second)                               /* hotplug thread,
             cur = (ULONG)g_br_cur_p3;
             if (++g_br_ticks >= 240) { g_br_ticks = 0; if (g_br_open) { g_br_cur_p3 = g_br_cur_p2 = 0; cur = 0; } }
             if (!g_br_open || cur != p3 || (ULONG)g_br_cur_p2 != p2) {
-                if (!g_br_open) br_cores_reset_p0();
+                br_cores_reset_p0();
                 rc = br_send(1, p2, p3);
+                g_br_last_rc = rc;
                 if (rc == 0) { g_br_cur_p3 = (LONG)p3; g_br_cur_p2 = (LONG)p2; InterlockedExchange(&g_br_open, 1); g_br_errs = 0; g_br_entries++; }
                 else if (++g_br_errs >= 3) { g_br_dead = 1; { ULONG v = (ULONG)(LONG)rc; reg_set(L"CpuBridgeError", REG_DWORD, &v, sizeof(v)); } }
             }
@@ -1055,14 +1086,17 @@ report:
     if (second) {
         ULONG mask = br_pack_core_mask();
         ULONG pc_active = (g_br_cpupstate_hw && g_br_cpupstate_cfg && !g_br_cpupstate_dead) ? 1u : 0u;
-        if ((ULONG)(g_br_cur_p3 & 0xffff) != g_br_logged_ceiling || idx != g_br_logged_idx || mask != g_br_cpupstate_logged_mask) {
-            ULONG c = (ULONG)(g_br_cur_p3 & 0xffff), st = g_br_entries, up = g_br_cpupstate_updates;
+        if ((ULONG)(g_br_cur_p3 & 0xffff) != g_br_logged_ceiling || idx != g_br_logged_idx || mask != g_br_cpupstate_logged_mask ||
+            g_br_entries != g_br_logged_entries || g_br_cpupstate_updates != g_br_cpupstate_logged_updates) {
+            ULONG c = (ULONG)(g_br_cur_p3 & 0xffff), st = g_br_entries, up = g_br_cpupstate_updates, lrc = (ULONG)g_br_last_rc;
             reg_set(L"CpuBridgeCeiling", REG_DWORD, &c, sizeof(c)); reg_set(L"CpuBridgeMinIdx", REG_DWORD, &idx, sizeof(idx));
             reg_set(L"CpuBridgeEntries", REG_DWORD, &st, sizeof(st));
+            reg_set(L"CpuBridgeLastRc", REG_DWORD, &lrc, sizeof(lrc));
             reg_set(L"CpuCorePstatesActive", REG_DWORD, &pc_active, sizeof(pc_active));
             reg_set(L"CpuCorePstateMask", REG_DWORD, &mask, sizeof(mask));
             reg_set(L"CpuCorePstateUpdates", REG_DWORD, &up, sizeof(up));
             g_br_logged_ceiling = c; g_br_logged_idx = idx; g_br_cpupstate_logged_mask = mask;
+            g_br_logged_entries = st; g_br_cpupstate_logged_updates = up;
         }
     }
 }
@@ -1225,17 +1259,18 @@ static void rtc_init_once(PEXT e)
     int64_t corr = 0, utc = 0;
     int pr = ok ? ps5_rtc_parse_nvs_image(e->rtc_nvs_buf, &corr) : -10;
     RtlSecureZeroMemory(e->rtc_nvs_buf, sizeof(e->rtc_nvs_buf));
-    if (pr == 0 && ps5_rtc_compute_utc(counter, corr, &utc) == 0) {
+    if (pr >= 0 && ps5_rtc_compute_utc_checked(counter, corr, pr == 1, &utc) == 0) {
         e->rtc_correction = corr;
         e->rtc_last_counter = counter;
         e->rtc_last_status = status;
         e->rtc_valid = 1;
-        ULONG v1 = 1u; LONGLONG c64 = corr, u64 = utc;
+        ULONG v1 = 1u, unt = (pr == 1) ? 1u : 0u; LONGLONG c64 = corr, u64 = utc;
         reg_set(L"RtcValid", REG_DWORD, &v1, sizeof(v1));
+        reg_set(L"RtcUntested", REG_DWORD, &unt, sizeof(unt));
         reg_set(L"RtcRawCounter", REG_DWORD, &counter, sizeof(counter));
         reg_set(L"RtcCorrection", REG_QWORD, &c64, sizeof(c64));
         reg_set(L"RtcUtcEpoch", REG_QWORD, &u64, sizeof(u64));
-        ps5_hp_log(e, "rtc: valid counter=%lu corr=%lld utc=%lld", (ULONG)counter, (long long)corr, (long long)utc);
+        ps5_hp_log(e, "rtc: valid counter=%lu corr=%lld utc=%lld untested=%lu", (ULONG)counter, (long long)corr, (long long)utc, (ULONG)unt);
     } else {
         ULONG z = 0; reg_set(L"RtcValid", REG_DWORD, &z, sizeof(z));
         ps5_hp_log(e, "rtc: NVS parse failed (ok=%d pr=%d counter=%lu)", ok, pr, (ULONG)counter);
@@ -1377,6 +1412,7 @@ static void hp_sleep_ms(void *ctx, unsigned ms)
     (void)KeDelayExecutionThread(KernelMode, FALSE, &dt);
 }
 
+static NTSTATUS pick_event_create(PEXT e);
 /* boot EDID + current mode, HDMI config, HDMI events on. Returns HP_ARMED, HP_ARM_FAILED (retry) or HP_INACTIVE. */
 static ULONG hp_arm(PEXT e, ULONG cfg)
 {
@@ -1408,28 +1444,6 @@ static ULONG hp_arm(PEXT e, ULONG cfg)
     st = fw_var(PS5_HDMI_MODE_VAR_NAME, mode_var, &len);
     if (!NT_SUCCESS(st)) ps5_hp_log(e, "hotplug: Ps5HdmiMode unavailable (%08lx): bridge readback", (ULONG)st);
     else if ((var_r = ps5_hp_mode_from_var(hp, mode_var, len)) != 0) ps5_hp_log(e, "hotplug: Ps5HdmiMode invalid (%d, %lu B)", var_r, len);
-    /* v1.36.26 (#155): Kernel-level VERDE test-mode boot watchdog (runs at t~2 s before any user-mode task).
-     * Boot 1: marks VerdeConfirmBoots=1 immediately so even a 5 s power-off is recorded on disk.
-     * Boot 2+: if still unconfirmed, reverts bc250kmd EnableHotplugModeSet=7 + ps5pwr HotplugMode=0 and keeps firmware picture. */
-    if (reg_dword(L"VerdeConfirmPending", 0) == 1u) {
-        ULONG vb = reg_dword(L"VerdeConfirmBoots", 0);
-        if (vb >= 1u) {
-            ULONG z = 0u, one = 1u;
-            reg_set(L"VerdeConfirmPending", REG_DWORD, &z, sizeof(z));
-            reg_set(L"VerdeConfirmBoots", REG_DWORD, &z, sizeof(z));
-            reg_set(L"VerdeAutoReverted", REG_DWORD, &one, sizeof(one));
-            reg_set(L"HotplugMode", REG_DWORD, &z, sizeof(z));
-            reg_set_abs_dword(L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\bc250kmd\\Parameters",
-                              L"EnableHotplugModeSet", 7u);
-            ps5_hp_log(e, "hotplug: VERDE test mode unconfirmed on previous boot (boots=%lu) -> kernel auto-revert to safe display", vb);
-            e->hp_cfg = 0;
-            return HP_INACTIVE;
-        } else {
-            ULONG one = 1u;
-            reg_set(L"VerdeConfirmBoots", REG_DWORD, &one, sizeof(one));
-            ps5_hp_log(e, "hotplug: VERDE test mode pending confirmation (kernel boot counter 0 -> 1)");
-        }
-    }
     /* v1.36.0 (ps5-linux c8fe83a4): read registry knobs at PASSIVE_LEVEL before acquiring icc_lock (FAST_MUTEX) */
     int verde_hide_hdr = reg_dword(L"VerdeHideHdr", 1) ? 1 : 0;
     int verde_hp_guard = reg_dword(L"VerdeHotplugGuard", 1) ? 1 : 0;
@@ -1455,6 +1469,7 @@ static ULONG hp_arm(PEXT e, ULONG cfg)
     }
     icc_release(e);
     ULONG state = cfg_r ? HP_ARM_FAILED : (kept || !ps5_hp_converter_ok(hp->cfg.converter)) ? HP_INACTIVE : ev_r ? HP_ARM_FAILED : HP_ARMED;
+    if (state == HP_ARMED && cfg == PS5_HP_PICK) (void)pick_event_create(e);
     if (!cfg_r) {                                    /* v1.33: for user mode (Dashboard, selfcheck) */
         ULONG v = hp->cfg.converter; reg_set(L"HdmiConverter", REG_DWORD, &v, sizeof(v));
         v = (ULONG)kept; reg_set(L"HotplugKept", REG_DWORD, &v, sizeof(v));
@@ -1474,7 +1489,10 @@ static void hp_disarm(PEXT e)
 {
     struct ps5_icc_io io; int r = 1;
     icc_acquire(e);
-    if (!e->hp_stop && e->mbox) { icc_io(e, &io, 12000); io.relax = icc_relax_yield; r = ps5_hp_events(&e->hp, &io, &g_hp_packet, 0); }
+    if (!e->hp_stop && e->mbox) {
+        icc_io(e, &io, 12000); io.relax = icc_relax_yield;
+        r = ps5_hp_events(&e->hp, &io, &g_hp_packet, 0);
+    }
     e->hp.pending = 0; e->hp.mode = 0;
     icc_release(e);
     ps5_hp_log(e, "hotplug: off, HDMI events off result %d", r);
@@ -1539,9 +1557,11 @@ static void hp_publish(PEXT e)
 static void hp_tick(PEXT e)
 {
     struct ps5_icc_io io; ULONGLONG now = now_ms(); int r;
+    if (!e->hp_stop && !e->pick_event && e->hp.mode == PS5_HP_PICK) (void)pick_event_create(e);
     icc_acquire(e);
     if (!e->hp_stop && e->mbox) { icc_io(e, &io, 200); ps5_hp_poll(&e->hp, &io, now); }
     ps5_hp_process(&e->hp, now);
+    (void)ps5_hp_unplug_notify_due(&e->hp, now);
     icc_release(e);
     hp_publish(e);
     if (!e->hp_stop && ps5_hp_hdcp_unmute_due(&e->hp)) {
@@ -2010,7 +2030,7 @@ static void fc_stop_locked(PEXT e, const char *why, int keep_quiet)
 {
     if (e->fc_phase != FC_RUNNING) return;
     e->fc_phase = FC_IDLE;
-    /* v1.36.5 (#94) / v1.4-PRE1: keep active profile's quiet backup table + AUTO across warm re-entry,
+    /* v1.36.5 (#94) / v1.4-PRE1 / v1.36.38: keep active profile's quiet backup table + AUTO across warm re-entry,
      * and restore GameOS 4-zone table + AUTO on power-off / GameOS reboot / unload. */
     const UCHAR *restore = e->fc_original_ok ? e->fc_original : e->fc_board_table;
     NTSTATUS st = keep_quiet ? fc_upload(e, e->fc_backup) : restore ? fc_upload(e, restore) : STATUS_SUCCESS;
@@ -2116,7 +2136,7 @@ static void usbc_load_config(PEXT e)
 {
     char ascii[256];
     ULONG en = reg_dword(L"UsbcDpEnable", 1u);
-    ULONG auto_probe = reg_dword(L"UsbcDpAutoProbe", 0u);   /* v1.36.26: opt-in only so non-DP USB-C SSDs/controllers are never cycled */
+    ULONG auto_probe = reg_dword(L"UsbcDpAutoProbe", 2u);   /* v1.36.35: 0=off, 1=all conn=3, 2=smart default (vconn==2 && mux==2) */
     ULONG learned = reg_dword(L"UsbcDpLearnedVid", 0u);
     OBJECT_ATTRIBUTES oa; HANDLE h; UNICODE_STRING v; ULONG len = 0;
     UCHAR buf[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + 512];
@@ -2140,7 +2160,7 @@ static void usbc_load_config(PEXT e)
         }
     }
     e->usbc.enabled = en ? 1u : 0u;
-    e->usbc_auto_probe = auto_probe ? 1u : 0u;
+    e->usbc_auto_probe = (auto_probe <= 2u) ? auto_probe : 2u;
     e->usbc_custom_list = (ascii[0] != 0) ? 1u : 0u;
     e->usbc_learned_vid = (learned > 0u && learned <= 0xffffu) ? learned : 0u;
     e->usbc.delay_ms = usbc_delay_ms;
@@ -2264,6 +2284,9 @@ static void usbc_tick(PEXT e)
             e->usbc_saw_empty = (e->usbc.state_valid && e->usbc.state.connected == 1u) ? 1u : 0u;
             e->usbc_policy_applied = (r == 0 || r == 1 || uefi_tbl >= 3u) ? 1u : 0u;
             e->usbc_reconn_tried = 0u;
+            e->usbc_reconn_attempts = 0u;
+            e->usbc_empty_attempts = 0u;
+            e->usbc_mode_bad_streak = 0u;
             e->usbc_last_op_ms = now_ms();
             e->usbc_conn_since_ms = now_ms();
             e->usbc_probe_after_ms = now_ms() + 6000ULL;
@@ -2285,13 +2308,30 @@ static void usbc_tick(PEXT e)
             e->usbc_probe_after_ms = now_ms() + 6000ULL;
             if (now_ms() - e->usbc_disc_since_ms >= 1500ULL) {
                 e->usbc_saw_empty = 1u;
-                e->usbc_reconn_tried = 0u;
-                if ((e->usbc_deferred || !e->usbc.policy_ok ||
-                     e->usbc.pdcon_mode != PS5_USBC_MODE_NORMAL || !e->usbc_policy_applied) &&
-                    now_ms() - e->usbc_last_op_ms >= 10000ULL) {
-                    /* Front USB-C is steadily empty -> 100% safe to arm allowlist + NORMAL mode. */
-                    e->usbc_deferred = 0u;
-                    (void)usbc_run_op(e, 1u);
+                if (now_ms() - e->usbc_disc_since_ms >= 5000ULL) {
+                    /* Only reset retry budget after a genuine physical unplug (>= 5 s empty),
+                     * never after a transient 1.5-4 s PDCON bounce caused by apply_policy itself. */
+                    e->usbc_reconn_tried = 0u;
+                    e->usbc_reconn_attempts = 0u;
+                }
+                if (e->usbc.pdcon_mode != PS5_USBC_MODE_NORMAL) {
+                    if (e->usbc_mode_bad_streak < 255u) e->usbc_mode_bad_streak++;
+                } else {
+                    e->usbc_mode_bad_streak = 0u;
+                }
+                {
+                    ULONGLONG backoff = (e->usbc_empty_attempts == 0u) ? 15000ULL
+                                      : (e->usbc_empty_attempts == 1u ? 30000ULL : 60000ULL);
+                    if (e->usbc_empty_attempts < 3u &&
+                        (e->usbc_deferred || !e->usbc.policy_ok ||
+                         !e->usbc_policy_applied || e->usbc_mode_bad_streak >= 3u) &&
+                        now_ms() - e->usbc_last_op_ms >= backoff) {
+                        /* Front USB-C is steadily empty -> bounded retry to arm allowlist + NORMAL mode (v1.36.34). */
+                        e->usbc_deferred = 0u;
+                        e->usbc_empty_attempts++;
+                        e->usbc_mode_bad_streak = 0u;
+                        (void)usbc_run_op(e, 1u);
+                    }
                 }
             }
             if (now_ms() - e->usbc_disc_since_ms >= 4000ULL)
@@ -2305,43 +2345,63 @@ static void usbc_tick(PEXT e)
                 e->usbc_probe_after_ms = now_ms() + 6000ULL;
             }
             e->usbc_disc_since_ms = 0;
+            if (e->usbc.state.dp_alt == 2u) {
+                e->usbc_reconn_tried = 0u;
+                e->usbc_reconn_attempts = 0u;
+                e->usbc_empty_attempts = 0u;
+                e->usbc_mode_bad_streak = 0u;
+            }
             if (e->usbc_saw_empty && e->usbc.state.dp_alt != 2u && !e->usbc_reconn_tried &&
+                e->usbc_reconn_attempts < 2u &&
                 e->usbc_conn_since_ms != 0 && now_ms() - e->usbc_conn_since_ms >= 2500ULL &&
-                now_ms() - e->usbc_last_op_ms >= 10000ULL) {
-                if (!e->usbc_policy_applied || e->usbc.pdcon_mode != PS5_USBC_MODE_NORMAL ||
+                now_ms() - e->usbc_last_op_ms >= 15000ULL) {
+                if (!e->usbc_policy_applied || !e->usbc.policy_ok ||
+                    e->usbc.pdcon_mode != PS5_USBC_MODE_NORMAL ||
                     (e->usbc.state.vconn == 2u && e->usbc.state.mux == 2u && e->usbc.state.dp_alt == 1u)) {
                     e->usbc_reconn_tried = 1u;
+                    e->usbc_reconn_attempts++;
                     (void)usbc_run_op(e, 1u);
                 }
             }
-            if (e->usbc.state.dp_alt == 1u && e->usbc_auto_probe && !e->usbc_custom_list &&
-                !e->usbc_probed_attach && now_ms() >= e->usbc_probe_after_ms) {
-                /* Re-query state right before probing so a cable that already finished
-                 * entering DP Alt-Mode (dp_alt==2) is never disturbed. */
-                (void)usbc_run_op(e, 3u);
-                if (e->usbc.state_valid && e->usbc.state.connected == 3u && e->usbc.state.dp_alt == 1u) {
-                    uint16_t found = 0u;
-                    int pr = 0;
-                    e->usbc_probed_attach = 1u;
-                    icc_acquire(e);
-                    if (e->mbox && !e->hp_stop && !e->btn_sx && !e->s5_quiet) {
-                        struct ps5_icc_io io;
-                        icc_io(e, &io, 4000);
-                        io.relax = icc_relax_yield;
-                        pr = ps5_usbc_auto_probe(&io, &e->usbc, g_ps5_usbc_probe_vids, PS5_USBC_PROBE_VID_COUNT, &found);
-                        if (pr > 0 && NT_SUCCESS(usbc_event_create(e)))
-                            KeSetEvent(e->usbc_event, IO_NO_INCREMENT, FALSE);
-                    }
-                    icc_release(e);
-                    e->usbc_probe_after_ms = now_ms() + 15000ULL;
-                    if (pr > 0 && found != 0u) {
-                        ULONG lv = (ULONG)found;
-                        e->usbc_learned_vid = lv;
-                        reg_set(L"UsbcDpLearnedVid", REG_DWORD, &lv, sizeof(lv));
-                        ps5_hp_log(e, "usbc: auto-probe learned vid=0x%04x alt=%u hpd=%u",
-                                   found, e->usbc.state.dp_alt, e->usbc.state.hpd);
-                    } else {
-                        ps5_hp_log(e, "usbc: auto-probe no dp-alt match (r=%d)", pr);
+            {
+                int probe_eligible = (e->usbc_auto_probe == 1u) ||
+                                     (e->usbc_auto_probe == 2u && !e->usbc_deferred &&
+                                      e->usbc.state.vconn == 2u && e->usbc.state.mux == 2u);
+                if (e->usbc.state.dp_alt == 1u && probe_eligible && !e->usbc_custom_list &&
+                    !e->usbc_probed_attach && now_ms() >= e->usbc_probe_after_ms) {
+                    /* Re-query state right before probing so a cable that already finished
+                     * entering DP Alt-Mode (dp_alt==2) is never disturbed. */
+                    (void)usbc_run_op(e, 3u);
+                    if (e->usbc.state_valid && e->usbc.state.connected == 3u && e->usbc.state.dp_alt == 1u &&
+                        (e->usbc_auto_probe == 1u || (e->usbc.state.vconn == 2u && e->usbc.state.mux == 2u))) {
+                        uint16_t found = 0u;
+                        int pr = 0;
+                        e->usbc_probed_attach = 1u;
+                        icc_acquire(e);
+                        if (e->mbox && !e->hp_stop && !e->btn_sx && !e->s5_quiet) {
+                            struct ps5_icc_io io;
+                            icc_io(e, &io, 4000);
+                            io.relax = icc_relax_yield;
+                            pr = ps5_usbc_auto_probe(&io, &e->usbc, g_ps5_usbc_probe_vids, PS5_USBC_PROBE_VID_COUNT, &found);
+                            if (pr > 0 && NT_SUCCESS(usbc_event_create(e)))
+                                KeSetEvent(e->usbc_event, IO_NO_INCREMENT, FALSE);
+                        }
+                        icc_release(e);
+                        e->usbc_probe_after_ms = now_ms() + 15000ULL;
+                        e->usbc_last_op_ms = now_ms();
+                        if (pr > 0 && found != 0u) {
+                            ULONG lv = (ULONG)found;
+                            e->usbc_learned_vid = lv;
+                            e->usbc_policy_applied = 1u;
+                            e->usbc_reconn_tried = 0u;
+                            e->usbc_empty_attempts = 0u;
+                            e->usbc_mode_bad_streak = 0u;
+                            reg_set(L"UsbcDpLearnedVid", REG_DWORD, &lv, sizeof(lv));
+                            ps5_hp_log(e, "usbc: auto-probe learned vid=0x%04x alt=%u hpd=%u",
+                                       found, e->usbc.state.dp_alt, e->usbc.state.hpd);
+                        } else {
+                            ps5_hp_log(e, "usbc: auto-probe no dp-alt match (r=%d)", pr);
+                        }
                     }
                 }
             }
@@ -2350,11 +2410,39 @@ static void usbc_tick(PEXT e)
     }
 }
 
+static void verde_boot_watchdog_check(PEXT e)
+{
+    /* v1.36.35 (#155): Run EXACTLY ONCE per OS boot at hp_thread entry.
+     * Boot 1: marks VerdeConfirmBoots=1 immediately so even a 5 s hard power-off is recorded on disk.
+     * Boot 2+: if still unconfirmed, reverts bc250kmd EnableHotplugModeSet=7 + ps5pwr HotplugMode=0 and keeps firmware picture.
+     * Never called inside hp_arm(), so runtime HotplugMode changes on Boot 0 before reboot can never burn the counter. */
+    if (e->verde_boot_checked) return;
+    e->verde_boot_checked = 1u;
+    if (reg_dword(L"VerdeConfirmPending", 0) == 1u) {
+        ULONG vb = reg_dword(L"VerdeConfirmBoots", 0);
+        if (vb >= 1u) {
+            ULONG z = 0u, one = 1u;
+            reg_set(L"VerdeConfirmPending", REG_DWORD, &z, sizeof(z));
+            reg_set(L"VerdeConfirmBoots", REG_DWORD, &z, sizeof(z));
+            reg_set(L"VerdeAutoReverted", REG_DWORD, &one, sizeof(one));
+            reg_set(L"HotplugMode", REG_DWORD, &z, sizeof(z));
+            reg_set_abs_dword(L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\bc250kmd\\Parameters",
+                              L"EnableHotplugModeSet", 7u);
+            ps5_hp_log(e, "hotplug: VERDE test mode unconfirmed after previous boot (%lu) -> auto-reverted to safe display mode", vb);
+        } else {
+            ULONG one = 1u;
+            reg_set(L"VerdeConfirmBoots", REG_DWORD, &one, sizeof(one));
+            ps5_hp_log(e, "hotplug: VERDE test boot 1 marked (confirm required in Windows; auto-reverts on next boot if unconfirmed)");
+        }
+    }
+}
+
 static VOID hp_thread(PVOID ctx)
 {
     PEXT e = ctx; ULONG tick = 0, tries = 0; ULONGLONG retry_at = 0;
     LARGE_INTEGER period;
     rtc_init_once(e);                                    /* v1.36.0: read-only Salina RTC + NVS correction */
+    verde_boot_watchdog_check(e);                        /* v1.36.35: once-per-boot VERDE confirm watchdog */
     while (!e->hp_stop) {
         int second = tick++ % (1000 / HP_TICK_MS) == 0;
         if (second) btn_config(e);                       /* v1.10: EnablePowerButton once per second */
@@ -2362,14 +2450,23 @@ static VOID hp_thread(PVOID ctx)
             ULONG m = reg_dword(L"HotplugMode", HP_CFG_MISSING);   /* v1.18.0: on by default (was 0 = off) */
             ULONG missing = m == HP_CFG_MISSING;                 /* v1.33: the converter decides what a missing value means (hp_arm) */
             if (missing) m = PS5_HP_PICK;
-            if (missing != e->hp_default) { e->hp_default = missing; if (e->hp_state == HP_INACTIVE || e->hp_state == HP_ARMED) { if (e->hp_state == HP_ARMED) hp_disarm(e); e->hp_state = HP_IDLE; tries = 0; retry_at = 0; } }
+            if (missing != e->hp_default) {
+                e->hp_default = missing;
+                if (reg_dword(L"VerdeConfirmPending", 0) == 1u && reg_dword(L"VerdeConfirmBoots", 0) == 0u) {
+                    /* Pending reboot to activate VERDE test mode: do not live-rearm on Boot 0. */
+                    ps5_hp_log(e, "hotplug: VERDE test mode staged for next boot; keeping current state until restart");
+                } else if (e->hp_state == HP_INACTIVE || e->hp_state == HP_ARMED) {
+                    if (e->hp_state == HP_ARMED) hp_disarm(e);
+                    e->hp_state = HP_IDLE; tries = 0; retry_at = 0;
+                }
+            }
             if (m > PS5_HP_PICK) m = 0;   /* v1.13: 4 = PICK */
             if (m != e->hp_cfg) {
                 ps5_hp_log(e, "hotplug: HotplugMode %lu -> %lu", e->hp_cfg, m);
                 if (!m && e->hp_state == HP_ARMED) hp_disarm(e);
                 if (!m) e->hp_state = HP_IDLE;
                 else if (e->hp_state == HP_ARMED) { e->hp.mode = m; e->hp.pending = 0; }
-                else { e->hp_state = HP_IDLE; tries = 0; retry_at = 0; }
+                else if (!(reg_dword(L"VerdeConfirmPending", 0) == 1u && reg_dword(L"VerdeConfirmBoots", 0) == 0u)) { e->hp_state = HP_IDLE; tries = 0; retry_at = 0; }
                 e->hp_cfg = m;
             }
         }
@@ -2673,7 +2770,14 @@ static void s5_quiesce(PEXT e)
         icc_release(e);
         ps5_hp_log(e, "hotplug: S5 FLAVA3 FRL cleanup result %d", cr);
     }
-    if (InterlockedExchange(&g_br_open, 0)) { (void)br_send(0, 0, 0); g_br_cur_p3 = g_br_cur_p2 = 0; }
+    /* v1.36.46: VERDE >340 MHz shutdown downshift to 1080p60 is performed by bc250kmd PowerAdapterDown
+     * (paired DP0 + VERDE mode 0 via IOCTL_PS5PWR_HP_PROGRAM below). Do not send a premature standalone
+     * initVerde/EV(3,0) here, which leaves the sink/bridge stuck in >340 MHz and breaks UEFI video. */
+    if (!ps5_smu_blocked() && (!g_is_viola || g_viola_fw_ready)) {
+        (void)InterlockedExchange(&g_br_open, 0);
+        (void)br_send(0, 0, 0);
+        g_br_cur_p3 = g_br_cur_p2 = 0;
+    }
     br_cores_reset_p0();
 }
 /* ---------------------------------------------------------------- power: S5 -> ICC off / reboot */
@@ -2701,7 +2805,8 @@ static NTSTATUS dispatch_power(PDEVICE_OBJECT d, PIRP irp)
                 int is_s5 = (s->Parameters.Power.State.SystemState == PowerSystemShutdown);
                 int reboot = (s->Parameters.Power.ShutdownType == PowerActionShutdownReset);
                 UCHAR warm = 0; ULONG wl = sizeof(warm);
-                int is_warm = is_s5 && reboot && NT_SUCCESS(fw_var(L"PswWarmReentry", &warm, &wl)) && warm == 1;
+                int force_gameos = (InterlockedCompareExchange(&e->reboot_gameos, 0, 0) != 0);
+                int is_warm = is_s5 && reboot && !force_gameos && NT_SUCCESS(fw_var(L"PswWarmReentry", &warm, &wl)) && warm == 1;
                 btn_off(e, s->Parameters.Power.State.SystemState == PowerSystemShutdown ? "S5" : "Sx");
                 if (is_warm) {
                     fc_stop(e, "S5 warm", 1);                  /* keep active profile's quiet backup + AUTO across warm reboot */
@@ -2718,7 +2823,8 @@ static NTSTATUS dispatch_power(PDEVICE_OBJECT d, PIRP irp)
         KeGetCurrentIrql() == PASSIVE_LEVEL && !InterlockedExchange(&e->power_sent, 1)) {
         int reboot = s->Parameters.Power.ShutdownType == PowerActionShutdownReset;
         UCHAR warm = 0; ULONG wl = sizeof(warm);
-        if (reboot && NT_SUCCESS(fw_var(L"PswWarmReentry", &warm, &wl)) && warm == 1) {   /* v1.16.0 */
+        int force_gameos = (InterlockedCompareExchange(&e->reboot_gameos, 0, 0) != 0);
+        if (reboot && !force_gameos && NT_SUCCESS(fw_var(L"PswWarmReentry", &warm, &wl)) && warm == 1) {   /* v1.16.0 */
             e->power_result = 0x57;            /* 'W': restart left to Windows -> firmware ResetSystem */
             PoStartNextPowerIrp(irp);
             IoSkipCurrentIrpStackLocation(irp);
@@ -2748,6 +2854,87 @@ static NTSTATUS complete(PIRP irp, NTSTATUS st, ULONG_PTR info)
     IoCompleteRequest(irp, IO_NO_INCREMENT);
     return st;
 }
+static uint64_t umc_now_ns(void *ctx)
+{
+    UNREFERENCED_PARAMETER(ctx);
+    uint64_t freq = (uint64_t)g_freq.QuadPart;
+    if (!freq) return 0;
+    uint64_t cnt = (uint64_t)KeQueryPerformanceCounter(NULL).QuadPart;
+    uint64_t q = cnt / freq;
+    uint64_t r = cnt % freq;
+    return q * 1000000000ULL + (r * 1000000000ULL) / freq;
+}
+
+static void umc_read_clock(PS5PWR_UMC_CLOCK_OUT *o)
+{
+    uint32_t cpuid = (uint32_t)g_cpuid_sig;
+    const struct ps5_umc_layout *l = ps5_umc_layout_for_cpuid(cpuid);
+    RtlZeroMemory(o, sizeof(*o));
+    o->size = sizeof(*o);
+    o->cpuid = cpuid;
+    if (!l) {
+        o->supported = 0u;
+        o->status = -1;
+        return;
+    }
+    o->supported = 1u;
+
+    PCI_SLOT_NUMBER slot; ULONG id = 0; slot.u.AsULONG = 0;
+    ExAcquireFastMutex(&g_smn_lock);
+    if (HalGetBusDataByOffset(PCIConfiguration, 0, slot.u.AsULONG, &id, 0, sizeof(id)) != sizeof(id) || (id & 0xffff) != 0x1022) {
+        ExReleaseFastMutex(&g_smn_lock);
+        o->status = -2;
+        return;
+    }
+    struct ps5_umc_sample now; uint32_t ctl = 0; uint32_t khz = 0;
+    int sr = ps5_umc_sample_clock(cpuid, smu_rd, umc_now_ns, NULL, &now, &ctl);
+    o->ctl_raw = ctl;
+    if (sr != 0) {
+        ExReleaseFastMutex(&g_smn_lock);
+        o->status = sr;
+        return;
+    }
+    if (g_umc_last_valid && ps5_umc_clock_khz(&g_umc_last, &now, &khz) == 0) {
+        g_umc_last = now;
+        g_umc_last_khz = khz;
+        ExReleaseFastMutex(&g_smn_lock);
+        o->mclk_khz = khz;
+        o->status = 0;
+        return;
+    }
+    if (g_umc_last_valid && now.ns > g_umc_last.ns && (now.ns - g_umc_last.ns) < PS5_UMC_WINDOW_MIN_NS && g_umc_last_khz) {
+        uint32_t cached = g_umc_last_khz;
+        ExReleaseFastMutex(&g_smn_lock);
+        o->mclk_khz = cached;
+        o->status = 0;
+        return;
+    }
+    g_umc_last = now;
+    g_umc_last_valid = 1;
+    ExReleaseFastMutex(&g_smn_lock);
+
+    /* First sample (or >5 s since last): sleep ~55 ms outside the lock and take a second sample. */
+    LARGE_INTEGER dly; dly.QuadPart = -550000LL;
+    KeDelayExecutionThread(KernelMode, FALSE, &dly);
+
+    ExAcquireFastMutex(&g_smn_lock);
+    struct ps5_umc_sample s2;
+    sr = ps5_umc_sample_clock(cpuid, smu_rd, umc_now_ns, NULL, &s2, &ctl);
+    o->ctl_raw = ctl;
+    if (sr == 0 && ps5_umc_clock_khz(&g_umc_last, &s2, &khz) == 0) {
+        g_umc_last = s2;
+        g_umc_last_khz = khz;
+        o->mclk_khz = khz;
+        o->status = 0;
+    } else if (sr == 0) {
+        g_umc_last = s2;
+        o->status = -5;
+    } else {
+        o->status = sr;
+    }
+    ExReleaseFastMutex(&g_smn_lock);
+}
+
 static NTSTATUS dispatch_ctl(PDEVICE_OBJECT d, PIRP irp)
 {
     PIO_STACK_LOCATION s = IoGetCurrentIrpStackLocation(irp);
@@ -2901,14 +3088,25 @@ static NTSTATUS dispatch_ctl(PDEVICE_OBJECT d, PIRP irp)
     }
     if (code == IOCTL_PS5PWR_HP_PROGRAM) {   /* v1.13: program the bridge for a mode id; needs armed hotplug (converter config) */
         PS5PWR_HP_PROGRAM_OUT *o; struct ps5_icc_io io; unsigned st[PS5_HP_MAX_STAGES], n = 0; int res[PS5_HP_MAX_STAGES], r; ULONG id;
-        if (!e || !e->started || !e->mbox || e->hp_state != HP_ARMED || e->hp_stop) return complete(irp, STATUS_DEVICE_NOT_READY, 0);
+        LARGE_INTEGER seq_to; BOOLEAN allow_shutdown_downshift;
+        if (!e || !e->started || !e->mbox || e->hp_state != HP_ARMED) return complete(irp, STATUS_DEVICE_NOT_READY, 0);
         if (s->Parameters.DeviceIoControl.InputBufferLength < sizeof(ULONG) ||
             s->Parameters.DeviceIoControl.OutputBufferLength < sizeof(PS5PWR_HP_PROGRAM_OUT)) return complete(irp, STATUS_BUFFER_TOO_SMALL, 0);
         if (KeGetCurrentIrql() != PASSIVE_LEVEL) return complete(irp, STATUS_INVALID_DEVICE_STATE, 0);
         id = *(ULONG *)irp->AssociatedIrp.SystemBuffer;
+        /* v1.36.47: allow bc250kmd PowerAdapterDown to downshift VERDE >340 MHz -> mode 0 (1080p60) after IRP_MJ_SHUTDOWN
+         * has already set hp_stop (hp_thread is stopped). On warm reboot (PswWarmReentry==1), dispatch_power sets
+         * power_sent=1 and power_result='W' (0x57) while leaving power/ICC alive until ResetSystem runs. */
+        allow_shutdown_downshift = (e->hp_stop && (!e->power_sent || e->power_result == 0x57) &&
+                                    e->hp.cfg.converter == PS5_HP_CONVERTER_VERDE &&
+                                    id == PS5_MODE_1080P60);
+        if (e->hp_stop && !allow_shutdown_downshift) return complete(irp, STATUS_DEVICE_NOT_READY, 0);
         o = irp->AssociatedIrp.SystemBuffer;
-        KeWaitForSingleObject(&e->hp_seq, Executive, KernelMode, FALSE, NULL);
-        icc_io(e, &io, 12000); io.relax = icc_relax_yield;
+        seq_to.QuadPart = -10LL * 1000 * 1000 * 5;
+        if (KeWaitForSingleObject(&e->hp_seq, Executive, KernelMode, FALSE,
+                                  allow_shutdown_downshift ? &seq_to : NULL) != STATUS_SUCCESS)
+            return complete(irp, STATUS_DEVICE_BUSY, 0);
+        icc_io(e, &io, allow_shutdown_downshift ? 5000 : 12000); io.relax = icc_relax_yield;
         r = ps5_hp_program_mode(&e->hp, &io, &g_hp_packet, id, hp_gate, e, st, res, &n);
         ps5_hp_program_done(&e->hp, r, now_ms());   /* v1.30: a bridge start opens the echo window */
         KeSetEvent(&e->hp_seq, IO_NO_INCREMENT, FALSE);
@@ -3037,6 +3235,28 @@ static NTSTATUS dispatch_ctl(PDEVICE_OBJECT d, PIRP irp)
         reg_set(L"ViolaWgpResult", REG_DWORD, &o->result, sizeof(o->result));
         return complete(irp, STATUS_SUCCESS, sizeof(*o));
     }
+    if (code == IOCTL_PS5PWR_REBOOT_GAMEOS) {   /* v1.36.51: force cold ICC reboot to GameOS on next Windows restart */
+        if (!e || !e->started) return complete(irp, STATUS_DEVICE_NOT_READY, 0);
+        if (s->Parameters.DeviceIoControl.InputBufferLength < sizeof(ULONG))
+            return complete(irp, STATUS_INVALID_PARAMETER, 0);
+        ULONG enable = *(ULONG *)irp->AssociatedIrp.SystemBuffer;
+        if (enable > 1u) return complete(irp, STATUS_INVALID_PARAMETER, 0);
+        (void)InterlockedExchange(&e->reboot_gameos, enable ? 1 : 0);
+        if (s->Parameters.DeviceIoControl.OutputBufferLength >= sizeof(ULONG)) {
+            *(ULONG *)irp->AssociatedIrp.SystemBuffer = enable;
+            return complete(irp, STATUS_SUCCESS, sizeof(ULONG));
+        }
+        return complete(irp, STATUS_SUCCESS, 0);
+    }
+    if (code == IOCTL_PS5PWR_UMC_CLOCK) {   /* v1.36.48: read-only UMC GDDR6 memory clock */
+        if (!e || !e->started) return complete(irp, STATUS_DEVICE_NOT_READY, 0);
+        if (s->Parameters.DeviceIoControl.OutputBufferLength < sizeof(PS5PWR_UMC_CLOCK_OUT))
+            return complete(irp, STATUS_BUFFER_TOO_SMALL, 0);
+        if (KeGetCurrentIrql() != PASSIVE_LEVEL) return complete(irp, STATUS_INVALID_DEVICE_STATE, 0);
+        PS5PWR_UMC_CLOCK_OUT *o = irp->AssociatedIrp.SystemBuffer;
+        umc_read_clock(o);
+        return complete(irp, STATUS_SUCCESS, sizeof(*o));
+    }
     if (code == IOCTL_PS5PWR_RTC_READ) {   /* v1.36.0: read-only PS5 hardware RTC */
         if (!e || !e->started) return complete(irp, STATUS_DEVICE_NOT_READY, 0);
         if (s->Parameters.DeviceIoControl.OutputBufferLength < sizeof(PS5PWR_RTC_OUT)) return complete(irp, STATUS_BUFFER_TOO_SMALL, 0);
@@ -3099,6 +3319,10 @@ static NTSTATUS dispatch_ctl(PDEVICE_OBJECT d, PIRP irp)
         if (op < 1u || op > 3u) return complete(irp, STATUS_INVALID_PARAMETER, 0);
         if (e->hp_stop || e->btn_sx || e->s5_quiet || !e->mbox) return complete(irp, STATUS_DEVICE_NOT_READY, 0);
         InterlockedExchange(&e->usbc_inited, 1);
+        if (op == 1u || op == 2u) {
+            e->usbc_empty_attempts = 0u;
+            e->usbc_mode_bad_streak = 0u;
+        }
         int r = usbc_run_op(e, op);
         PS5PWR_USBC_CONTROL_OUT *o = irp->AssociatedIrp.SystemBuffer;
         RtlZeroMemory(o, sizeof(*o));
@@ -3154,7 +3378,8 @@ static NTSTATUS dispatch_shutdown(PDEVICE_OBJECT d, PIRP irp)
             btn_off(e, "IRP_MJ_SHUTDOWN");             /* v1.36.6: turn off + drain button ICC notifications early so queued presses never stall restart */
             {
                 UCHAR warm = 0; ULONG wl = sizeof(warm);
-                int is_warm = NT_SUCCESS(fw_var(L"PswWarmReentry", &warm, &wl)) && warm == 1;
+                int force_gameos = (InterlockedCompareExchange(&e->reboot_gameos, 0, 0) != 0);
+                int is_warm = !force_gameos && NT_SUCCESS(fw_var(L"PswWarmReentry", &warm, &wl)) && warm == 1;
                 fc_stop(e, "IRP_MJ_SHUTDOWN", is_warm ? 1 : 0);
             }
             oc_safe_reset("IRP_MJ_SHUTDOWN");          /* v1.36.13: finish SMU cleanup before bc250kmd enters D3 and halts RLC */
@@ -3213,6 +3438,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT drv, PUNICODE_STRING reg)
         unsigned fam = ((unsigned)regs[0] >> 8) & 0xFu;
         if (fam == 0xFu) fam += ((unsigned)regs[0] >> 20) & 0xFFu;
         unsigned model = (((unsigned)regs[0] >> 4) & 0xFu) | ((((unsigned)regs[0] >> 16) & 0xFu) << 4);
+        InterlockedExchange(&g_cpuid_sig, (LONG)((uint32_t)regs[0] & 0x0FFFFFF0u));
         if (fam == 0x17u && model == 0x4Du) { ps5_smu_set_viola(1); InterlockedExchange(&g_is_viola, 1); }
     }
     ExInitializeFastMutex(&g_smn_lock);

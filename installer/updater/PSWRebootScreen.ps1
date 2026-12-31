@@ -64,28 +64,28 @@ $noteText  = [Security.SecurityElement]::Escape((L 'Please keep the console swit
 
 $xaml = @"
 <Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-      Background="#181818" TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType" UseLayoutRounding="True" SnapsToDevicePixels="True">
+      Background="#141518" TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="Grayscale" UseLayoutRounding="True" SnapsToDevicePixels="True">
   <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Width="580">
     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,28">
       <Grid Width="34" Height="34">
-        <Border CornerRadius="17" Background="#3B86E0"/>
-        <Path Data="M11.2,10.2 L17.6,17 L11.2,23.8 M18.2,10.2 L24.6,17 L18.2,23.8" Stroke="#181818" StrokeThickness="2.9" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+        <Border CornerRadius="17" Background="#3478D6"/>
+        <Path Data="M11.2,10.2 L17.6,17 L11.2,23.8 M18.2,10.2 L24.6,17 L18.2,23.8" Stroke="#141518" StrokeThickness="2.9" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
       </Grid>
       <TextBlock VerticalAlignment="Center" Margin="12,0,0,0" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="22" FontWeight="SemiBold">
-        <Run Text="PSW" Foreground="#F3F3F3"/><Run Text="loader" Foreground="#3B86E0"/>
+        <Run Text="PSW" Foreground="#F2F4F7"/><Run Text="loader" Foreground="#3478D6"/>
       </TextBlock>
     </StackPanel>
-    <TextBlock Text="$headText" Foreground="#F3F3F3" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="28" HorizontalAlignment="Left" Margin="0,0,0,10"/>
-    <TextBlock x:Name="Sub" Text="$subEsc" Foreground="#9E9E9E" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="15" LineHeight="22" HorizontalAlignment="Left" TextWrapping="Wrap" Margin="0,0,0,28"/>
-    <Border Height="1" Background="#2A2A2A" Margin="0,0,0,20"/>
+    <TextBlock Text="$headText" Foreground="#F2F4F7" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="26" HorizontalAlignment="Left" Margin="0,0,0,10"/>
+    <TextBlock x:Name="Sub" Text="$subEsc" Foreground="#868D9A" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="14.5" LineHeight="21" HorizontalAlignment="Left" TextWrapping="Wrap" Margin="0,0,0,28"/>
+    <Border Height="1" Background="#262930" Margin="0,0,0,20"/>
     <Grid>
       <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
       <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-        <Border x:Name="D0" Width="7" Height="7" CornerRadius="3.5" Margin="0,0,8,0" Background="#323232"/>
-        <Border x:Name="D1" Width="7" Height="7" CornerRadius="3.5" Margin="0,0,8,0" Background="#323232"/>
-        <Border x:Name="D2" Width="7" Height="7" CornerRadius="3.5" Background="#323232"/>
+        <Border x:Name="D0" Width="7" Height="7" CornerRadius="3.5" Margin="0,0,8,0" Background="#2A2E37"/>
+        <Border x:Name="D1" Width="7" Height="7" CornerRadius="3.5" Margin="0,0,8,0" Background="#2A2E37"/>
+        <Border x:Name="D2" Width="7" Height="7" CornerRadius="3.5" Background="#2A2E37"/>
       </StackPanel>
-      <TextBlock Grid.Column="1" Text="$noteText" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="13" Foreground="#888888" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+      <TextBlock Grid.Column="1" Text="$noteText" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="12.5" Foreground="#7E8591" HorizontalAlignment="Right" VerticalAlignment="Center"/>
     </Grid>
   </StackPanel>
 </Grid>
@@ -97,12 +97,12 @@ $win.ResizeMode = 'NoResize'
 $win.WindowState = 'Maximized'
 $win.Topmost = $true
 $win.ShowInTaskbar = $false
-$win.Background = (New-Object System.Windows.Media.BrushConverter).ConvertFromString('#181818')
+$win.Background = (New-Object System.Windows.Media.BrushConverter).ConvertFromString('#141518')
 $win.Cursor = [System.Windows.Input.Cursors]::None
 $win.Content = [Windows.Markup.XamlReader]::Parse($xaml)
 
-$blue = (New-Object System.Windows.Media.BrushConverter).ConvertFromString('#3B86E0')
-$off  = (New-Object System.Windows.Media.BrushConverter).ConvertFromString('#323232')
+$blue = (New-Object System.Windows.Media.BrushConverter).ConvertFromString('#3478D6')
+$off  = (New-Object System.Windows.Media.BrushConverter).ConvertFromString('#2A2E37')
 $dots = @($win.Content.FindName('D0'), $win.Content.FindName('D1'), $win.Content.FindName('D2'))
 
 if ($Preview) {

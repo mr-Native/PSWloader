@@ -16,6 +16,48 @@ if ([bool]$req.shutdownOnly) {
   Start-Process -FilePath "$env:SystemRoot\System32\shutdown.exe" -ArgumentList '/s /t 0' -WindowStyle Hidden
   exit 0
 }
+if ([bool]$req.rebootGameOS) {
+  $resFile = 'C:\ProgramData\PSWloader\dashboard\reboot-gameos-result.json'
+  New-Item -ItemType Directory -Force -Path (Split-Path $resFile -Parent) -ErrorAction SilentlyContinue | Out-Null
+  $armed = $false
+  try {
+    if (-not ('PswRebootGameOsNative' -as [type])) {
+      Add-Type -TypeDefinition @"
+using System; using System.Runtime.InteropServices;
+public static class PswRebootGameOsNative {
+  [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+  static extern IntPtr CreateFileW(string n, uint a, uint s, IntPtr sa, uint c, uint f, IntPtr t);
+  [DllImport("kernel32.dll", SetLastError=true)]
+  static extern bool DeviceIoControl(IntPtr h, uint code, byte[] i, int il, byte[] o, int ol, out int ret, IntPtr ov);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+  public const uint IOCTL_REBOOT_GAMEOS = 0x8002a464;
+  public static int Set(uint val) {
+    IntPtr h = CreateFileW("\\\\.\\Ps5Pwr", 0xC0000000, 0, IntPtr.Zero, 3, 0, IntPtr.Zero);
+    if (h == new IntPtr(-1)) return Marshal.GetLastWin32Error();
+    try {
+      byte[] i = BitConverter.GetBytes(val); byte[] o = new byte[4]; int r;
+      if (!DeviceIoControl(h, IOCTL_REBOOT_GAMEOS, i, 4, o, 4, out r, IntPtr.Zero))
+        return Marshal.GetLastWin32Error();
+      return 0;
+    } finally { CloseHandle(h); }
+  }
+}
+"@
+    }
+    $rc = [PswRebootGameOsNative]::Set(1)
+    if ($rc -ne 0) {
+      ([ordered]@{ ok = $false; error = "driver_error_$rc"; at = (Get-Date).ToString('o') } | ConvertTo-Json -Compress) | Set-Content -LiteralPath $resFile -Encoding UTF8
+      exit 0
+    }
+    $armed = $true
+    ([ordered]@{ ok = $true; at = (Get-Date).ToString('o') } | ConvertTo-Json -Compress) | Set-Content -LiteralPath $resFile -Encoding UTF8
+    Start-Process -FilePath "$env:SystemRoot\System32\shutdown.exe" -ArgumentList '/r /t 0' -WindowStyle Hidden | Out-Null
+  } catch {
+    if ($armed) { try { [void][PswRebootGameOsNative]::Set(0) } catch { } }
+    ([ordered]@{ ok = $false; error = $_.Exception.Message; at = (Get-Date).ToString('o') } | ConvertTo-Json -Compress) | Set-Content -LiteralPath $resFile -Encoding UTF8
+  }
+  exit 0
+}
 # 0a. Selective clearing of transient historical Health notes (strictly allowlisted: never live-state notes or problems!)
 if ([bool]$req.clearNoteOnly -and $req.clearNote) {
   $target = [string]$req.clearNote

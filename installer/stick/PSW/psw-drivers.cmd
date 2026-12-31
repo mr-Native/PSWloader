@@ -34,7 +34,7 @@ rem manager API), certutil only if present.
 rem v1.2: the stick's disk number -> pswdisk ExcludeDisk, the stick stays a USB disk. v1.1: pswdisk + X:\PSWDRV.
 setlocal enabledelayedexpansion
 rem v2.5: the window shows who it is and what happens (it used to stay empty, so it was unclear whether it hung)
-set "PSWVER=v1.4.22"
+set "PSWVER=v1.4.3"
 rem v1.3 gate: refuse to start installer if running UEFI firmware is older than r6.0.0
 rem Firmware revision from BIOSVersion/SystemBiosVersion (Windows Setup itself runs without Secure Boot: Windows PE cannot use CKS)
 set "PSWSB="
@@ -209,7 +209,8 @@ where certutil > nul 2>&1 && for %%C in ("%SRC%\PSW\drivers\pswloader-signing.ce
   certutil -f -addstore TrustedPublisher %%C >> %LOG% 2>&1
 )
 >> "%UI%" echo SLoading PS5 NVMe storage drivers ...
-for %%I in (ps5nvmsi) do if exist "%SRC%\PSW\drivers\%%I\%%I.inf" (
+rem ps5nvmsi starts the M.2, only ps5m2flt hides the GameOS areas on it: never the first without the second
+for %%I in (ps5nvmsi) do if exist "%SRC%\PSW\drivers\ps5m2flt\ps5m2flt.sys" if exist "%SRC%\PSW\drivers\%%I\%%I.inf" (
   drvload "%SRC%\PSW\drivers\%%I\%%I.inf" >> %LOG% 2>&1
   echo drvload %%I exit !ERRORLEVEL! >> %LOG%
   ping -n 3 127.0.0.1 > nul
@@ -221,10 +222,11 @@ if exist "%PSWSVC%" if exist "%SRC%\PSW\drivers\ps5nvmsi\ps5nvmsi.sys" if exist 
   echo pswsvc nvmeinit exit !NVRC! >> %LOG%
   copy /y %LOG% "!HIST!" > nul 2>&1
   if "!NVRC!"=="577" goto need_testsigning
-  if "!NVRC!"=="0" (
-    start "" /b "%PSWSVC%" nvmewatch %SRC:~0,1% X:\Windows\System32\drivers\ps5nvmsi.sys X:\Windows\System32\drivers\ps5m2flt.sys > nul 2>&1
-    echo nvmewatch started >> %LOG%
-  )
+)
+rem nvmewatch also writes the USB boot settings of the new Windows, so it runs without the M.2 drivers too
+if exist "%PSWSVC%" (
+  start "" /b "%PSWSVC%" nvmewatch %SRC:~0,1% X:\Windows\System32\drivers\ps5nvmsi.sys X:\Windows\System32\drivers\ps5m2flt.sys > nul 2>&1
+  echo nvmewatch started ^(nvmeinit !NVRC!^) >> %LOG%
 )
 rem v1.5: restart USB disks that report 0 bytes (stuck USB SSD bridges), before pswdisk and before Setup lists the disks
 if exist "%PSWSVC%" ( "%PSWSVC%" usbreset >> %LOG% 2>&1 )

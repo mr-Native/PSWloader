@@ -26,22 +26,16 @@ Tested and maintained on a PS5 Fat running system software **13.60**.
 
 `8.xx - 9.xx` is not supported (no upstream hypervisor support). `3.00 - 7.61` is unverified / experimental and is currently not prioritized.
 
-## Supported PS5 System Software
-
-- **10.00 – 13.60:** Tested and running stable 
-- **8.xx – 9.xx:** Not supported - does not work due to missing bypervisor-reborn / upstream support.
-- **3.00 – 7.61:** Technically implemented in the payload, but **not officially supported**, previous tests have shown that there are technical challenges that cannot be investigated without physical hardware.
-
 ## Features
 
 Everything needed for daily desktop use and gaming comes in one package:
 
-- **Graphics & Display:** DirectX 12 Ultimate (`12_2`), DirectX 11, Vulkan, and OpenGL 4.6 with 6 GB default dedicated VRAM (10.33 GB GPU pool). Includes HDMI 2.1 FRL (`4K@100` / `4K@120` on FLAVA3), high-refresh TMDS (up to 600 MHz), DisplayID 1.3/2.0, HDMI audio, PCVR/VR support (Vulkan ICD, H.264 encoder, ADL), and a lightweight game-only FPS overlay.
+- **Graphics & Display:** DirectX 12 Ultimate (`12_2`), DirectX 11, Vulkan, and OpenGL 4.6 with nearly 16 GB usable system memory and 4 GiB default dedicated VRAM on 8.00+ (configurable in Dashboard or `vram.txt`, with shared GPU memory up to ~10 GB). Includes HDMI 2.1 FRL (`4K@100` / `4K@120` on FLAVA3), high-refresh TMDS (up to 600 MHz), DisplayID 1.3/2.0, HDR10, VRR, native `1366x768@60`, HDMI audio, PCVR/VR support (Vulkan ICD, H.264 encoder, ADL), and a lightweight game-only FPS overlay.
 - **Dualscreen (HDMI + Front USB-C Display Out):** Drive two independent displays at once using rear HDMI together with front USB-C DisplayPort Alt-Mode (USB-C to DisplayPort or USB-C to HDMI adapters). Supports full native resolutions and refresh rates (including ultrawide and high-refresh panels), hotplug and post-boot plug-in in Windows, and full coexistence with front USB-C storage drives.
 - **CPU, Storage & Networking:** All 8 cores / 16 threads with standard Windows power plans (boosting up to ~3.5 GHz), internal M.2 SSD or external USB SSD support, Gigabit Ethernet, on-board Wi-Fi (2.4 GHz / 5 GHz / Wi-Fi 7), and safe USB BOT default with optional Native UASP.
 - **Bluetooth & DualSense:** Automatic GameOS-to-Windows pairing sync so your DualSense connects without re-pairing. Customizable RGB lightbar (`Default`, `Static`, `RGB Flow`), accurate battery display, quick disconnect, and desktop navigation.
-- **Cooling & Power Controls:** Named multi-profile fan curves that apply across UEFI and Windows, *Performance* and *Efficiency* profiles, and straight restarts from Windows back into Windows without visiting GameOS. Console power button shortcuts: `1×` press = reboot, hold `≥ 2 s` = shutdown, `3×` in 5 s = Blind Display Rescue, `5×` in 5 s = UEFI Boot Manager.
-- **PSWloader Dashboard (EN / DE / ES / FR / 简体中文):** Clean modern interface with a live Classic design switch under *Tools*, live hardware & DXGI VRAM readout, 6-pillar Healthcheck & self-healing Troubleshoot v3.0, in-app updates, and optional encrypted diagnostics under **Settings → Support**.
+- **Cooling & Power Controls:** Named multi-profile fan curves that apply across UEFI and Windows, *Performance* and *Efficiency* profiles, adaptive CPU/GPU power management, straight restarts from Windows back into Windows without visiting GameOS, and one-click **Restart to GameOS** (with clean drive unmount and no storage repair prompt). Console power button shortcuts: `1×` press = reboot, hold `≥ 2 s` = shutdown, `3×` in 5 s = Blind Display Rescue, `5×` in 5 s = UEFI Boot Manager.
+- **PSWloader Dashboard (EN / DE / ES / FR / PT / 简体中文):** Clean modern interface with a live Classic design switch under *Tools*, an optional lightweight **Smooth** desktop shell toggle under *Tools → Windows Tweaks*, live hardware & DXGI VRAM readout, 6-pillar Healthcheck & self-healing Troubleshoot v3.0, in-app updates, and optional encrypted diagnostics under **Settings → Support**.
 - **Guided Windows Setup:** Simplified WinPE dashboard that stays calm until installation starts, guards against missing target drives, and installs all PS5 drivers automatically before your first desktop sign-in.
 
 ## Requirements
@@ -125,6 +119,10 @@ PSWloader also builds on the work of:
 
 - [PS5 Linux](https://github.com/ps5-linux) and [ps5-linux-loader](https://github.com/ps5-linux/ps5-linux-loader)
 - [ps5-hackintosh](https://github.com/rodri0x/ps5-hackintosh) and [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk)
+- [VMCpp](https://github.com/VMCpp)
+- [ps5-m2unmount](https://github.com/shcheglovnd/ps5-m2unmount)
+- [ps5-bazzite-deck](https://github.com/VivaLaVent/ps5-bazzite-deck)
+- [Smooth](https://github.com/fursonek/smooth)
 - [EDK2](https://github.com/tianocore/edk2), [LVGL](https://github.com/lvgl/lvgl), and [LvglPkg](https://github.com/hamitcan99/LvglPkg)
 - Linux `amdgpu`, Mesa, DXVK, and vkd3d-proton
 
@@ -132,6 +130,6 @@ PSWloader also builds on the work of:
 
 ## License
 
-PolyForm Noncommercial 1.0.0 - see [LICENSE](LICENSE). Exceptions are marked per file (`drivers/ps5gbe`, `drivers/ps5pwr`, `drivers/ps5wifi`, `drivers/ps5btx`, and `firmware/atom-host/kmd-*.h` are GPL-2.0-only; `firmware/ps5-led.h` is GPL-2.0-only or PolyForm Noncommercial; the payload patch is GPL-3.0; the GPU driver keeps `amdgpu-wddm`'s PolyForm Noncommercial license). Third-party components are listed in [THIRD-PARTY.md](THIRD-PARTY.md).
+PolyForm Noncommercial 1.0.0 - see [LICENSE](LICENSE). Exceptions are marked per file (`drivers/ps5gbe`, `drivers/ps5pwr`, `drivers/ps5wifi`, `drivers/ps5btx`, and `firmware/atom-host/kmd-*.h` are GPL-2.0-only; `firmware/ps5-led.h` is GPL-2.0-only or PolyForm Noncommercial; the payload patch and the optional bundled `smooth.exe` are GPL-3.0; the GPU driver keeps `amdgpu-wddm`'s PolyForm Noncommercial license). Third-party components are listed in [THIRD-PARTY.md](THIRD-PARTY.md).
 
 <sub>Windows is a trademark of Microsoft. PlayStation and PS5 are trademarks of Sony Interactive Entertainment. This project is not affiliated with either.</sub>

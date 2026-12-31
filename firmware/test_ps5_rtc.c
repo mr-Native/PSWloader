@@ -46,9 +46,32 @@ int main(void)
     img[0x100] ^= 0x01;
     CHECK(ps5_rtc_parse_nvs_image(img, &corr) == 0);
 
-    /* Unknown layout rejected even with valid checksum */
+    /* Untested layout (e.g. FW 10.01/12.20) with valid dual checksum and -365d 45m correction */
+    int64_t fw1001_corr = -31538696LL;
     put_le32(img + PS5_RTC_REG_LAYOUT, 0xDEADBEEFu);
+    put_le64(img + PS5_RTC_REG_CORRECTION, fw1001_corr);
     put_be32(img + PS5_RTC_REG_SUM1, ps5_rtc_reg_checksum(img, PS5_RTC_REG_SUM1, PS5_RTC_REG_MAGIC1));
+    CHECK(ps5_rtc_parse_nvs_image(img, &corr) == 1);
+    CHECK(corr == fw1001_corr);
+    CHECK(ps5_rtc_compute_utc_checked(502738696u, corr, 1, &utc) == 0);
+    CHECK(utc >= PS5_RTC_SANE_UTC);
+
+    /* Untested layout with pre-2025 UTC rejected by checked helper */
+    CHECK(ps5_rtc_compute_utc_checked(400000000u, corr, 1, &utc) == -1);
+    CHECK(ps5_rtc_compute_utc_checked(400000000u, corr, 0, &utc) == 0);
+
+    /* Untested layout with > 2 year correction rejected */
+    put_le64(img + PS5_RTC_REG_CORRECTION, -(PS5_RTC_UNTESTED_MAX + 1LL));
+    put_be32(img + PS5_RTC_REG_SUM1, ps5_rtc_reg_checksum(img, PS5_RTC_REG_SUM1, PS5_RTC_REG_MAGIC1));
+    CHECK(ps5_rtc_parse_nvs_image(img, &corr) == -3);
+
+    /* Invalid used2 rejected even with valid checksum */
+    put_le64(img + PS5_RTC_REG_CORRECTION, fw1001_corr);
+    put_le16(img + PS5_RTC_REG_USED2, 0xBC1u);
+    put_be32(img + PS5_RTC_REG_SUM1, ps5_rtc_reg_checksum(img, PS5_RTC_REG_SUM1, PS5_RTC_REG_MAGIC1));
+    put_be32(img + PS5_RTC_REG_SUM2, ps5_rtc_reg_checksum(img + PS5_RTC_REG_HALF,
+                                                          PS5_RTC_REG_SUM2 - PS5_RTC_REG_HALF,
+                                                          PS5_RTC_REG_MAGIC2));
     CHECK(ps5_rtc_parse_nvs_image(img, &corr) == -2);
 
     /* Status bits & NVS request builder */

@@ -32,6 +32,7 @@ const struct ps5_mode_entry ps5_display_modes[PS5_MODE_COUNT] = {
     /* r5.13: UGREEN-UHD base-block DTD 2 (from its EDID): 178.2 MHz, H 1280/1390/1430/1650,
      * V 720/725/730/750, sync byte 0x1e -> +H/+V; the only mode above 60 Hz this sink offers. */
     [PS5_MODE_720P144]  = {{178200, 1280, 1390, 1430, 1650,  720,  725,  730,  750, 1, 1},  0, PS5_BRIDGE_MANUAL,   144, "1280x720@144 (manual 178.2 MHz)"},
+    [PS5_MODE_1366P60]  = {{ 85500, 1366, 1436, 1579, 1792,  768,  771,  774,  798, 1, 1},  0, PS5_BRIDGE_MANUAL,    60, "1366x768@60 (manual 85.5 MHz)"},
     [PS5_MODE_UGREEN1440P60] = {{241700, 2560, 2608, 2640, 2720, 1440, 1442, 1447, 1481, 0, 0}, 0, PS5_BRIDGE_1440_STOCK, 60, "2560x1440@60 (UGREEN 241.7 MHz)"},
 };
 
@@ -156,6 +157,20 @@ static void parse_displayid(struct ps5_edid_info *o, const uint8_t *x) {
     }
 }
 
+unsigned ps5_edid_ext_blocks(const uint8_t *edid, unsigned bytes) {
+    if (!edid || bytes < 128u) return 0u;
+    if (edid[126] && bytes >= 256u) {
+        const uint8_t *cta = edid + 128u;
+        /* HDMI 2.1 §10.3.6 HF-EEODB: first CTA block data collection tag 7, length >= 2, ext tag 0x78. */
+        if (cta[0] == 0x02u && cta[1] >= 3u && cta[2] >= 7u &&
+            (cta[4] >> 5) == 7u && (cta[4] & 0x1fu) >= 2u &&
+            cta[5] == 0x78u && cta[6]) {
+            return cta[6];
+        }
+    }
+    return edid[126];
+}
+
 int ps5_edid_parse(const uint8_t *edid, unsigned bytes, struct ps5_edid_info *out) {
     static const uint8_t header[8] = {0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0};
     uint8_t b0[128];
@@ -176,7 +191,7 @@ int ps5_edid_parse(const uint8_t *edid, unsigned bytes, struct ps5_edid_info *ou
     for (unsigned i = 0; i < 128; i++) sum += b0[i];
     if (sum & 255) return -1;
     out->valid = 1;
-    out->blocks = 1u + b0[126];
+    out->blocks = 1u + ps5_edid_ext_blocks(edid, bytes);
     if (out->blocks > bytes / 128) out->blocks = bytes / 128;
     for (unsigned i = 0; i < 3; i++) out->est_timings[i] = b0[35 + i];
     for (unsigned i = 0; i < 16; i++) out->std_timings[i] = b0[38 + i];
@@ -304,7 +319,7 @@ enum ps5_mode_id ps5_display_select_refresh_max(const struct ps5_edid_info *e, u
  * the UGREEN DTD); then the first offered one with a replay wins. */
 static const struct { uint16_t h, v, hz; } ps5_choices[PS5_DISPLAY_CHOICES + 1] = {
     {0, 0, 0}, {1920, 1080, 60}, {1920, 1080, 120}, {2560, 1440, 60}, {2560, 1440, 120},
-    {3440, 1440, 60}, {3440, 1440, 100}, {3840, 2160, 60}, {1280, 720, 144} };
+    {3440, 1440, 60}, {3440, 1440, 100}, {3840, 2160, 60}, {1280, 720, 144}, {1366, 768, 60} };
 
 unsigned ps5_display_choice_of(enum ps5_mode_id id) {
     if ((unsigned)id >= PS5_MODE_COUNT) return 0;

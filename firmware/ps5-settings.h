@@ -13,7 +13,7 @@
  *   bootlist=AAAAAAAA,...  (r5.21, v1.6: boot order of disks by stable id, up to PS5_BOOTLIST_MAX; written only when set;
  *                          ids of unplugged disks keep their place, see ps5_bootlist_merge)
  *   resolution=auto        auto|1920x1080@60|1920x1080@120|2560x1440@60|2560x1440@120|3440x1440@60|3440x1440@100|
- *                          3840x2160@60|1280x720@144  (r5.27, v1.10: start the display in this mode when the monitor offers it
+ *                          3840x2160@60|1280x720@144|1366x768@60  (r5.27, v1.10: start the display in this mode when the monitor offers it
  *                          and the firmware has its timing; otherwise the automatic choice; written only when not auto)
  *   fastrestart=1          0|1  (r5.25.12, v1.9: 1 = a Windows restart skips the start screen and starts Windows at once;
  *                          0 = the start screen is shown like at power-on (fastboot decides 3 or 15 s); written only when 1)
@@ -35,9 +35,9 @@ static const char *const ps5_set_lang[2] = { "en", "de" };
 static const char *const ps5_set_boot[2] = { "internal", "usb" };
 static const char *const ps5_set_refresh[2] = { "native", "max" };
 static const char *const ps5_set_diag[4] = { "", "once", "off", "full" };
-#define PS5_SET_RES_COUNT 9   /* v1.10: index 0 = auto; the order is the Display tab / PSWDisplay order, never reorder */
+#define PS5_SET_RES_COUNT 10   /* v1.10/#172: index 0 = auto; the order is the Display tab / PSWDisplay order, never reorder */
 static const char *const ps5_set_res[PS5_SET_RES_COUNT] = { "auto", "1920x1080@60", "1920x1080@120", "2560x1440@60", "2560x1440@120",
-                                                           "3440x1440@60", "3440x1440@100", "3840x2160@60", "1280x720@144" };
+                                                           "3440x1440@60", "3440x1440@100", "3840x2160@60", "1280x720@144", "1366x768@60" };
 static inline void ps5_settings_default(struct ps5_settings *s) { s->preset = 1; s->lang = 0; s->fastboot = 0; s->bootorder = 0; s->pstates = 0; s->refresh = 0; s->diag = 0; s->testsign = 0; s->usbcycle = 1; s->fastrestart = 0; s->resolution = 0; s->vram = 0; s->fantarget = 0; s->fanmin = 0; s->extra_len = 0; s->extra[0] = 0; s->bootlist_n = 0; }
 static inline unsigned ps5_set_len(const char *s) { unsigned n = 0; while (s[n]) n++; return n; }
 static inline int ps5_set_eq(const char *a, unsigned n, const char *b) { unsigned m = ps5_set_len(b); if (n != m) return 0; for (unsigned i = 0; i < n; i++) if (a[i] != b[i]) return 0; return 1; }
@@ -66,7 +66,16 @@ static inline int ps5_settings_parse(const char *t, unsigned size, ps5_crc32_fn 
         else if (ps5_set_eq(k, kn, "pstates") && vn == 1 && (v[0] == '0' || v[0] == '1')) r.pstates = (unsigned)(v[0] - '0');
         else if (ps5_set_eq(k, kn, "bootorder") && (x = ps5_set_pick(v, vn, ps5_set_boot, 2)) >= 0) r.bootorder = (unsigned)x;
         else if (ps5_set_eq(k, kn, "refresh") && (x = ps5_set_pick(v, vn, ps5_set_refresh, 2)) >= 0) r.refresh = (unsigned)x;
-        else if (ps5_set_eq(k, kn, "resolution") && (x = ps5_set_pick(v, vn, ps5_set_res, PS5_SET_RES_COUNT)) >= 0) r.resolution = (unsigned)x;   /* v1.10 */
+        else if (ps5_set_eq(k, kn, "resolution")) {   /* v1.10 + friendly aliases (#155) */
+            if ((x = ps5_set_pick(v, vn, ps5_set_res, PS5_SET_RES_COUNT)) >= 0) r.resolution = (unsigned)x;
+            else if (ps5_set_eq(v, vn, "1080p60"))  r.resolution = 1;
+            else if (ps5_set_eq(v, vn, "1080p120")) r.resolution = 2;
+            else if (ps5_set_eq(v, vn, "1440p60"))  r.resolution = 3;
+            else if (ps5_set_eq(v, vn, "1440p120")) r.resolution = 4;
+            else if (ps5_set_eq(v, vn, "2160p60"))  r.resolution = 7;
+            else if (ps5_set_eq(v, vn, "720p144"))  r.resolution = 8;
+            else if (ps5_set_eq(v, vn, "768p60"))   r.resolution = 9;
+        }
         else if (ps5_set_eq(k, kn, "vram") && vn >= 1 && vn <= 5) {   /* v1.11: 0 or 1024..8192 MiB in 512 MiB steps */
             unsigned mv = 0, ok = 1;
             for (unsigned j = 0; j < vn; j++) { if (v[j] < '0' || v[j] > '9') { ok = 0; break; } mv = mv * 10u + (unsigned)(v[j] - '0'); }

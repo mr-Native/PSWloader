@@ -29,6 +29,22 @@ index fa79670..a9f5374 100644
 +int pack_ps5_pro_gpu_firmware(uint8_t **out_buf, size_t *out_size);
  
  #endif
+diff --git a/include/gameos_drives.h b/include/gameos_drives.h
+new file mode 100644
+index 0000000..9ac07ed
+--- /dev/null
++++ b/include/gameos_drives.h
+@@ -0,0 +1,10 @@
++#ifndef GAMEOS_DRIVES_H
++#define GAMEOS_DRIVES_H
++
++// Call right after enter_rest_mode(). Unmounts GameOS's writable drives once
++// GameOS freezes its own programs on the way into rest mode, so that the next
++// GameOS start does not warn "Your PS5 wasn't turned off properly" or repair
++// console/M.2 storage after Windows/Linux.
++void unmount_gameos_drives(void);
++
++#endif
 diff --git a/include/ps5-bt-handoff.h b/include/ps5-bt-handoff.h
 new file mode 100644
 index 0000000..581cd33
@@ -818,6 +834,116 @@ index e4a38d6..7eb61d4 100644
  static int dump_ps5_wifi_firmware(const char *boot_file_path) {
    char boot_dir[512];
    char fw_path[512];
+diff --git a/source/gameos_drives.c b/source/gameos_drives.c
+new file mode 100644
+index 0000000..099f7fb
+--- /dev/null
++++ b/source/gameos_drives.c
+@@ -0,0 +1,104 @@
++#include "gameos_drives.h"
++#include <ps5/kernel.h>
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/param.h>
++#include <sys/mount.h>
++#include <sys/proc.h>
++#include <sys/sysctl.h>
++#include <sys/user.h>
++#include <unistd.h>
++
++// Rest mode leaves GameOS's drives mounted. When UEFI/Windows/Linux takes over,
++// GameOS never regains them cleanly, so the next GameOS boot finds them dirty,
++// shows "Your PS5 wasn't turned off properly", and repairs storage.
++//
++// Unmounting /user or /system_data before requesting rest prevents GameOS from
++// entering sleep because SceShellCore still depends on them. Once GameOS freezes
++// SceShellCore and SceSysCore.elf (SSTOP), a payload keeps running briefly in
++// that window; unmounting newest-first with MNT_FORCE lets the kernel shut down
++// the drives cleanly (adapted from VivaLaVent/ps5-bazzite-deck PR #320 / #248
++// by Delta / hexadecimal-2048).
++
++#define POLL_MS 20
++#define SETTLE_MS 1000           // suspend call arrives just after freeze
++#define FREEZE_TIMEOUT_MS 120000 // freeze takes ~14 s on FW 13.60
++
++static bool gameos_is_frozen(void *buf, size_t size) {
++  int mib[] = {CTL_KERN, KERN_PROC, KERN_PROC_PROC, 0};
++  bool shellcore = false, syscore = false;
++
++  if (sysctl(mib, 4, buf, &size, NULL, 0))
++    return false;
++
++  char *end = (char *)buf + size;
++  for (char *p = buf; p + sizeof(struct kinfo_proc) <= end;) {
++    struct kinfo_proc *ki = (struct kinfo_proc *)p;
++    if (ki->ki_structsize <= 0)
++      return false;
++    p += ki->ki_structsize;
++
++    bool is_shellcore = !strcmp(ki->ki_comm, "SceShellCore");
++    bool is_syscore = !strcmp(ki->ki_comm, "SceSysCore.elf");
++    if ((is_shellcore || is_syscore) && ki->ki_stat != SSTOP)
++      return false;
++    shellcore |= is_shellcore;
++    syscore |= is_syscore;
++  }
++
++  return shellcore && syscore;
++}
++
++static bool is_gameos_drive(const struct statfs *m) {
++  if ((m->f_flags & MNT_RDONLY) || !strcmp(m->f_fstypename, "nullfs"))
++    return false;
++  // Leave USB drives mounted (Windows/Linux installer or rescue media).
++  if (!strncmp(m->f_mntonname, "/mnt/usb", 8))
++    return false;
++  // /user is listed as "ssd0.user" (without "/dev/").
++  return !strncmp(m->f_mntfromname, "/dev/", 5) ||
++         !strncmp(m->f_mntfromname, "ssd", 3);
++}
++
++void unmount_gameos_drives(void) {
++  int mib[] = {CTL_KERN, KERN_PROC, KERN_PROC_PROC, 0};
++  size_t proc_size = 0;
++  int mounts = getfsstat(NULL, 0, MNT_NOWAIT);
++
++  if (mounts <= 0 || sysctl(mib, 4, NULL, &proc_size, NULL, 0))
++    return;
++
++  // Headroom: both lists change while GameOS tears down userland processes.
++  mounts += 64;
++  proc_size *= 2;
++  struct statfs *mnt = calloc((size_t)mounts, sizeof(*mnt));
++  void *procs = malloc(proc_size);
++  if (!mnt || !procs)
++    goto out;
++
++  sync();
++  // Ensure full unmount privilege across all hypervisor paths.
++  kernel_set_ucred_authid(getpid(), 0x4800000000000007ULL);
++
++  int frozen = 0;
++  for (int waited = 0; frozen < SETTLE_MS; waited += POLL_MS) {
++    if (waited >= FREEZE_TIMEOUT_MS)
++      goto out; // Leave drives mounted rather than risk blocking sleep.
++    usleep(POLL_MS * 1000);
++    frozen = gameos_is_frozen(procs, proc_size) ? frozen + POLL_MS : 0;
++  }
++
++  // No logging/IO past this point; network & storage are entering rest.
++  // Unmount newest first so no parent filesystem disappears under a child.
++  int n = getfsstat(mnt, (long)((size_t)mounts * sizeof(*mnt)), MNT_NOWAIT);
++  for (int i = n - 1; i >= 0; i--) {
++    if (is_gameos_drive(&mnt[i]))
++      unmount(mnt[i].f_mntonname, MNT_FORCE);
++  }
++
++out:
++  free(procs);
++  free(mnt);
++}
 diff --git a/source/hv_defeat_1160.c b/source/hv_defeat_1160.c
 index f158a51..bfd24e0 100644
 --- a/source/hv_defeat_1160.c
@@ -1336,13 +1462,13 @@ index 4f5d799..525ec9a 100644
 -    notify("Could not export Bluetooth pairings - Continuing\n");
 -
 -  size_t vram_size;
-+  /* PSWloader v1.3.31: default 6 GiB dedicated VRAM carve-out (~8.67 GiB Windows RAM +
-+   * ~4.33 GiB shared GPU memory = ~10.33 GiB total GPU pool) on FW 8.xx+,
++  /* PSWloader v1.4.4: default 4 GiB dedicated VRAM carve-out (~11.6 GiB Windows RAM +
++   * ~5.8 GiB shared GPU memory = ~9.7 GiB total GPU pool with TMR reclaim) on FW 8.xx+,
 +   * and conservative 3 GiB on FW < 8.00 (legacy HV firmwares 5.xx-7.61 have
 +   * undocumented reservations above 0x2F0000000 outside SceSblHvShm->tmrPtStates).
 +   * fit_vram_below_tmrs() still auto-clamps safely above TMRs.
-+   * vram.txt (hex bytes) cleanly overrides (512 MiB..6 GiB in 16 MiB steps, e.g. 180000000 = 6 GiB). */
-+  size_t vram_default = (fw < 0x0800) ? (3ULL << 30) : (6ULL << 30);
++   * vram.txt (hex bytes) cleanly overrides (512 MiB..6 GiB in 16 MiB steps, e.g. 100000000 = 4 GiB). */
++  size_t vram_default = (fw < 0x0800) ? (3ULL << 30) : (4ULL << 30);
 +  size_t vram_size = vram_default;
 +  const char *vram_from = "default";
    char buf_vram[16] = {};
@@ -1450,17 +1576,19 @@ index 66d5d88..15e3e43 100644
             overwritten, first_overwritten,
             (unsigned long long)pages[first_overwritten].source_pa);
 diff --git a/source/main.c b/source/main.c
-index b6e1372..17770f4 100644
+index b6e1372..1f177c0 100644
 --- a/source/main.c
 +++ b/source/main.c
-@@ -1,7 +1,20 @@
+@@ -1,8 +1,24 @@
 +#ifndef PSW_RELEASE_DATE
-+#define PSW_RELEASE_DATE "2026-12-26"
++#define PSW_RELEASE_DATE "2026-12-31"
 +#endif
 +#include <stdio.h>   /* v1.2: snprintf in report_previous_start */
 +#include <ctype.h>
++#include <errno.h>
 +#include <stdlib.h>
 +#include <string.h>
++#include <sys/mount.h>
 +#include <sys/types.h>
 +#include <sys/sysctl.h>
 +#include <sys/user.h>
@@ -1472,9 +1600,11 @@ index b6e1372..17770f4 100644
  #include "hv_defeat_1160.h"
 +#include "bluetooth.h"
  #include "config.h"
++#include "gameos_drives.h"
  #include "hv_defeat_13xx.h"
  #include "loader.h"
-@@ -13,57 +26,259 @@
+ #include "prepare_resume.h"
+@@ -13,58 +29,407 @@
  // files are staged, so it must not exit after that.
  static int fail_after_staging(void) {
    if (PS5_FW_IS_11XX(fw)) {
@@ -1610,6 +1740,148 @@ index b6e1372..17770f4 100644
 +  return found;
 +}
 +
++/* Unmount PS5-OS M.2 volumes (ssd1..ssd9; internal drive is ssd0) and any dependent
++ * child/nullfs mounts before rest-mode handoff so the next GameOS boot does not have
++ * to repair a dirty M.2 filesystem (adapted from shcheglovnd/ps5-m2unmount).
++ * Always tries clean non-forced unmount first; only right before enter_rest_mode()
++ * (allow_force=1) falls back to sync() + MNT_FORCE if GameOS still holds EBUSY. */
++static int is_m2_device(const char *dev) {
++  if (strncmp(dev, "/dev/", 5) == 0)
++    dev += 5;
++  return strncmp(dev, "ssd", 3) == 0 && dev[3] >= '1' && dev[3] <= '9';
++}
++
++static int path_is_under(const char *path, const char *root) {
++  size_t rlen = strlen(root);
++  if (rlen == 0)
++    return 0;
++  if (strncmp(path, root, rlen) != 0)
++    return 0;
++  return path[rlen] == '\0' || path[rlen] == '/';
++}
++
++static int unmount_m2_volumes(int max_tries, int retry_ms, int quiet_if_none, int allow_force) {
++  int left = 0;
++  int ever_unmounted = 0;
++  int ever_seen = 0;
++  for (int attempt = 0; attempt < max_tries; attempt++) {
++    int n = getfsstat(NULL, 0, MNT_NOWAIT);
++    if (n <= 0) {
++      if (n < 0) {
++        psw_log("m2unmount: getfsstat count failed: %s (errno=%d)\n", strerror(errno), errno);
++        rescue_log("m2unmount: getfsstat count failed: %s (errno=%d)", strerror(errno), errno);
++      }
++      return -1;
++    }
++    n += 16;
++    struct statfs *buf = malloc((size_t)n * sizeof(*buf));
++    if (!buf)
++      return -1;
++    n = getfsstat(buf, (long)((size_t)n * sizeof(*buf)), MNT_NOWAIT);
++    if (n <= 0) {
++      free(buf);
++      return -1;
++    }
++    unsigned char *tag = calloc((size_t)n, 1); /* 1 = M.2 root, 2 = dependent child/nullfs */
++    int *idx = malloc((size_t)n * sizeof(*idx));
++    if (!tag || !idx) {
++      free(tag);
++      free(idx);
++      free(buf);
++      return -1;
++    }
++    int root_count = 0;
++    for (int i = 0; i < n; i++) {
++      if (is_m2_device(buf[i].f_mntfromname)) {
++        tag[i] = 1;
++        root_count++;
++      }
++    }
++    /* Catch dependent nullfs/overlay/child mounts referencing any M.2 mountpoint (e.g. /mnt/sandbox/... or /mnt/original_m2). */
++    if (root_count > 0) {
++      int changed = 1;
++      while (changed) {
++        changed = 0;
++        for (int i = 0; i < n; i++) {
++          if (tag[i])
++            continue;
++          for (int r = 0; r < n; r++) {
++            if (!tag[r])
++              continue;
++            const char *ron = buf[r].f_mntonname;
++            if (path_is_under(buf[i].f_mntfromname, ron) || path_is_under(buf[i].f_mntonname, ron)) {
++              tag[i] = 2;
++              changed = 1;
++              break;
++            }
++          }
++        }
++      }
++    }
++    int mcount = 0;
++    for (int i = 0; i < n; i++) {
++      if (tag[i])
++        idx[mcount++] = i;
++    }
++    /* Sort: dependents (tag 2) before M.2 roots (tag 1), then descending mount path length. */
++    for (int i = 1; i < mcount; i++) {
++      int key = idx[i];
++      unsigned char ktag = tag[key];
++      size_t klen = strlen(buf[key].f_mntonname);
++      int j = i - 1;
++      while (j >= 0 && (tag[idx[j]] < ktag || (tag[idx[j]] == ktag && strlen(buf[idx[j]].f_mntonname) < klen))) {
++        idx[j + 1] = idx[j];
++        j--;
++      }
++      idx[j + 1] = key;
++    }
++    if (root_count > 0)
++      ever_seen = 1;
++    left = 0;
++    for (int i = 0; i < mcount; i++) {
++      int k = idx[i];
++      const char *on = buf[k].f_mntonname;
++      const char *from = buf[k].f_mntfromname;
++      if (unmount(on, 0) == 0) {
++        ever_unmounted = 1;
++        psw_log("m2unmount: unmounted %s (%s)\n", on, from);
++        rescue_log("m2unmount: unmounted %s (%s)", on, from);
++      } else {
++        int e = errno;
++        if (allow_force && attempt + 1 == max_tries && e == EBUSY) {
++          sync();
++          if (unmount(on, MNT_FORCE) == 0) {
++            ever_unmounted = 1;
++            psw_log("m2unmount: force-unmounted %s (%s) after EBUSY\n", on, from);
++            rescue_log("m2unmount: force-unmounted %s (%s) after EBUSY", on, from);
++            continue;
++          }
++          e = errno;
++        }
++        left++;
++        if (attempt + 1 == max_tries) {
++          psw_log("m2unmount: %s (%s) still busy/failed: %s (errno=%d)\n", on, from, strerror(e), e);
++          rescue_log("m2unmount: %s (%s) still busy/failed: %s (errno=%d)", on, from, strerror(e), e);
++        }
++      }
++    }
++    free(tag);
++    free(idx);
++    free(buf);
++    if (left == 0)
++      break;
++    if (attempt + 1 < max_tries && retry_ms > 0)
++      usleep((useconds_t)retry_ms * 1000u);
++  }
++  if (ever_unmounted)
++    sync();
++  if (!ever_seen && !quiet_if_none) {
++    psw_log("m2unmount: no mounted M.2 volumes found\n");
++    rescue_log("m2unmount: no mounted M.2 volumes found");
++  }
++  return left;
++}
++
  int main(void) {
 +  /* Initialize independent emergency rescue logger (only active if pswloader.txt exists in root of any FAT32 USB drive) */
 +  rescue_log_init();
@@ -1682,6 +1954,8 @@ index b6e1372..17770f4 100644
 +    notify("PSWloader: failed to stage firmware files.\n");
      return -1;
    }
++  /* Flush and unmount any GameOS-mounted M.2 volumes (ssd1..ssd9) before handing off via rest mode. */
++  (void)unmount_m2_volumes(3, 500, 0, 0);
  
    void *shellcode_kernel;
    size_t shellcode_kernel_len;
@@ -1737,12 +2011,16 @@ index b6e1372..17770f4 100644
 -  sleep(5);
 +  psw_log("hypervisor step done, rest mode in 7 s - the firmware starts when the console is woken\n");
 +  sleep(7);
-+  psw_log("entering rest mode now\n");
++  /* Final unmount pass right before rest mode: fall back to sync()+MNT_FORCE if still EBUSY. */
++  (void)unmount_m2_volumes(1, 0, 1, 1);
++  psw_log("entering rest mode now (will unmount GameOS drives once frozen)\n");
 +  rescue_log("=== PHASE 1 COMPLETE - entering rest mode. Phase 2 (UEFI) will append after wake-up. ===");
    enter_rest_mode();
++  unmount_gameos_drives();
  
    while (1) {
-@@ -73,6 +288,7 @@ int main(void) {
+     sleep(30);
+@@ -73,6 +438,7 @@ int main(void) {
    return 0;
  
  err:

@@ -104,6 +104,7 @@ static volatile int gBotBusy = 0;
 static wchar_t gBotStatus[180] = L"";
 static int gBotOk = -1;     /* -1=idle, 0=err, 1=ok */
 static int gShareDiag = 1;  /* default active (1 = enabled, 0 = disabled) */
+static int gEnableSmooth = 0;  /* optional fursonek/smooth lightweight shell (0 = stock taskbar, 1 = enable Smooth) */
 static PswMonState gMon;
 
 static int parse_lang_str(const wchar_t *s)
@@ -112,6 +113,7 @@ static int parse_lang_str(const wchar_t *s)
     if (!_wcsnicmp(s, L"de", 2)) return LANG_DE;
     if (!_wcsnicmp(s, L"es", 2)) return LANG_ES;
     if (!_wcsnicmp(s, L"fr", 2)) return LANG_FR;
+    if (!_wcsnicmp(s, L"pt", 2)) return LANG_PT;
     if (!_wcsnicmp(s, L"zh", 2)) return LANG_ZH;
     if (!_wcsnicmp(s, L"en", 2)) return LANG_EN;
     return -1;
@@ -197,6 +199,48 @@ static int load_saved_diag(void)
             for (size_t k = 0; k < n; k++) {
                 if (b[k] == '0') { gShareDiag = 0; return 1; }
                 if (b[k] == '1') { gShareDiag = 1; return 1; }
+            }
+        }
+    }
+    return 0;
+}
+
+static void save_smooth_choice(int on)
+{
+    gEnableSmooth = on ? 1 : 0;
+    CreateDirectoryW(L"X:\\PSW", NULL);
+    const char *u8 = gEnableSmooth ? "1\n" : "0\n";
+    FILE *f = fopen("X:\\PSW\\smooth.txt", "wb");
+    if (f) { fwrite(u8, 1, strlen(u8), f); fclose(f); }
+    if (gStickLetter >= L'C' && gStickLetter <= L'Z' && gStickLetter != L'X') {
+        wchar_t sp[MAX_PATH];
+        swprintf(sp, MAX_PATH, L"%lc:\\PSW", gStickLetter);
+        CreateDirectoryW(sp, NULL);
+        swprintf(sp, MAX_PATH, L"%lc:\\PSW\\winpe-smooth.txt", gStickLetter);
+        FILE *f2 = _wfopen(sp, L"wb");
+        if (f2) { fwrite(u8, 1, strlen(u8), f2); fclose(f2); }
+    }
+}
+
+static int load_saved_smooth(void)
+{
+    wchar_t paths[2][MAX_PATH];
+    wcscpy(paths[0], L"X:\\PSW\\smooth.txt");
+    paths[1][0] = 0;
+    if (gStickLetter >= L'C' && gStickLetter <= L'Z' && gStickLetter != L'X') {
+        swprintf(paths[1], MAX_PATH, L"%lc:\\PSW\\winpe-smooth.txt", gStickLetter);
+    }
+    for (int i = 0; i < 2; i++) {
+        if (!paths[i][0]) continue;
+        FILE *f = _wfopen(paths[i], L"rb");
+        if (!f) continue;
+        char b[16] = "";
+        size_t n = fread(b, 1, sizeof b - 1, f);
+        fclose(f);
+        if (n > 0) {
+            for (size_t k = 0; k < n; k++) {
+                if (b[k] == '0') { gEnableSmooth = 0; return 1; }
+                if (b[k] == '1') { gEnableSmooth = 1; return 1; }
             }
         }
     }

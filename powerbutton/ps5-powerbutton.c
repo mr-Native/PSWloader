@@ -104,11 +104,19 @@ static int do_rescue(void)
     if (AbortSystemShutdownW(NULL)) logf_("3x press: aborted pending shutdown");
     clear_gpu_bootloop_guard();
 
-    /* Atomic native registry rescue (<1 ms, shutdown-proof): if not already in keep (0/0), write keep now */
-    DWORD hms = 7, hm = 99;
-    int has_hms = reg_get_dword("SYSTEM\\CurrentControlSet\\Services\\bc250kmd\\Parameters", "EnableHotplugModeSet", &hms);
-    int has_hm  = reg_get_dword("SYSTEM\\CurrentControlSet\\Services\\ps5pwr\\Parameters", "HotplugMode", &hm);
+    /* Atomic native registry rescue (<1 ms, shutdown-proof): if not already in keep (0/0), write keep now.
+     * Also pause USB-C dual-screen output (Ps5UsbcDpEnable=0) so a bad adapter or broken 2-display topology
+     * never blocks recovery to single-screen HDMI; track UsbcDpPausedByRescue=1 so normal mode restores it
+     * without overriding a user who manually turned USB-C DP off in the Dashboard. */
+    DWORD hms = 7, hm = 99, usbc = 1;
+    int has_hms  = reg_get_dword("SYSTEM\\CurrentControlSet\\Services\\bc250kmd\\Parameters", "EnableHotplugModeSet", &hms);
+    int has_hm   = reg_get_dword("SYSTEM\\CurrentControlSet\\Services\\ps5pwr\\Parameters", "HotplugMode", &hm);
+    int has_usbc = reg_get_dword("SYSTEM\\CurrentControlSet\\Services\\bc250kmd\\Parameters", "Ps5UsbcDpEnable", &usbc);
     int already_keep = (has_hms && hms == 0 && has_hm && hm == 0);
+    if (!has_usbc || usbc != 0) {
+        reg_set_dword("SOFTWARE\\PSWloader\\Display", "UsbcDpPausedByRescue", 1);
+        reg_set_dword("SYSTEM\\CurrentControlSet\\Services\\bc250kmd\\Parameters", "Ps5UsbcDpEnable", 0);
+    }
     if (!already_keep) {
         SYSTEMTIME t; GetLocalTime(&t);
         char iso[64];
@@ -119,7 +127,9 @@ static int do_rescue(void)
         reg_set_sz("SOFTWARE\\PSWloader\\Display", "By", "power button");
         reg_set_sz("SOFTWARE\\PSWloader\\Display", "ChangedAt", iso);
         reg_set_sz("SOFTWARE\\PSWloader\\Display", "RescueAt", iso);
-        rescue_logf_("rescue (native): 3x press, state -> keep (EnableHotplugModeSet=0, HotplugMode=0)");
+        rescue_logf_("rescue (native): 3x press, state -> keep (EnableHotplugModeSet=0, HotplugMode=0, Ps5UsbcDpEnable=0)");
+    } else if (!has_usbc || usbc != 0) {
+        rescue_logf_("rescue (native): 3x press, paused USB-C dual-screen output (Ps5UsbcDpEnable=0)");
     }
 
     char pf[MAX_PATH], script[MAX_PATH + 64], cmd[2 * MAX_PATH + 192];

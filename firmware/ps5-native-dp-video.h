@@ -63,6 +63,9 @@
 #ifdef PS5_REPLAY_720P144         /* r5.13: generic-dcn replay (synthetic from a 720p144 DTD) */
 #include "dcn201-pipe-replay-720p144.h"
 #endif
+#ifdef PS5_REPLAY_1366X768P60     /* #172: generic-dcn replay (DML201 from VESA DMT 1366x768@60) */
+#include "dcn201-pipe-replay-1366x768p60.h"
+#endif
 /* KMD layout (wddm.c WddmMemoryLayout, bc250kmd.h:128): the carve-out tail starts 32 MiB below its
  * end, 0x46E000000. The scanout surface at 0x46C000000 must end before it. */
 #define PS5_SCANOUT_LIMIT 0x46E000000ULL
@@ -92,6 +95,9 @@ STATIC CONST struct ps5_dcn201_mode_replay *Ps5ModeReplay(enum ps5_mode_id Id) {
 #endif
 #ifdef PS5_REPLAY_720P144
  case PS5_MODE_720P144: return &ps5_dcn201_replay_720p144;
+#endif
+#ifdef PS5_REPLAY_1366X768P60
+ case PS5_MODE_1366P60: return &ps5_dcn201_replay_1366x768p60;
 #endif
  default: return NULL;
  }
@@ -306,7 +312,19 @@ STATIC BOOLEAN Ps5NativeScanout(EFI_PCI_IO_PROTOCOL *Pci) {
   DEBUG((DEBUG_ERROR,"PS5 mmhub vm (%a): cntl %x %x pt %x:%x start %x:%x end %x:%x\n",WarmRun?"warm":"cold",
          Cur[0],Cur[1],Cur[3],Cur[2],Cur[5],Cur[4],Cur[7],Cur[6]));
   if(!WarmRun){Sv[0]=0x314D564255484D4DULL;for(UINTN I=0;I<8;I++)Sv[1+I]=Cur[I];}
-  else if(Sv[0]==0x314D564255484D4DULL){
+  else {
+   if(Sv[0]!=0x314D564255484D4DULL){
+    /* Chain-update into a new ESP firmware skipped the cold-boot save: seed with either the live GameOS
+     * hand-over state or the universal PS5 GameOS defaults (0x7FFE80/0x7FFE80/0...) if Windows GART ran. */
+    Sv[0]=0x314D564255484D4DULL;
+    if(Cur[0]==0x7FFE80U && Cur[1]==0x7FFE80U && Cur[2]==0U && Cur[3]==0U){
+     for(UINTN I=0;I<8;I++)Sv[1+I]=Cur[I];
+    } else {
+     STATIC CONST UINT32 Def[8]={0x7FFE80U,0x7FFE80U,0U,0U,0U,0U,0U,0U};
+     for(UINTN I=0;I<8;I++)Sv[1+I]=Def[I];
+     DEBUG((DEBUG_ERROR,"PS5 mmhub vm: warm run without saved baseline - seeded GameOS defaults\n"));
+    }
+   }
    BOOLEAN Diff=FALSE;
    for(UINTN I=0;I<8;I++)if(Cur[I]!=(UINT32)Sv[1+I])Diff=TRUE;
    if(Diff){
@@ -362,8 +380,11 @@ STATIC BOOLEAN Ps5NativeScanout(EFI_PCI_IO_PROTOCOL *Pci) {
  gBS->Stall(50000);
  /* Unblank both HUBPs (DCHUBP_CNTL.HUBP_BLANK_EN), then release OPP0 from DPG. */
  UINT32 V=0;
- for(UINTN I=0;I<R->hubp_count && I<4;I++)
+ for(UINTN I=0;I<R->hubp_count && I<4;I++) {
   if(VideoRead(Pci,R->hubp_cntl[I],&V) || VideoWrite(Pci,R->hubp_cntl[I],V&~1U))return FALSE;
+  if(WarmFlip)(VOID)VideoWrite(Pci,R->hubp_cntl[I],(V&~1U)|0x20000000U); /* HUBP_UNDERFLOW_CLEAR */
+ }
+ if(WarmFlip){(VOID)VideoWrite(Pci,0x13E28,0x1000U);gBS->Stall(10);(VOID)VideoWrite(Pci,0x13E28,0U);} /* OPTC underflow clear */
  gBS->Stall(50000);
  if(VideoRead(Pci,0x13450,&V) || VideoWrite(Pci,0x13450,V&~1U))return FALSE;
  DEBUG((DEBUG_INFO,"PS5 scanout: HUBP unblanked, DPG disabled\n"));Ps5GpuSnapshot();
@@ -377,7 +398,7 @@ STATIC BOOLEAN Ps5NativeScanout(EFI_PCI_IO_PROTOCOL *Pci) {
   for(UINTN I=0;I<2;I++){VideoWrite(Pci,FlipCtl[I],0);VideoWrite(Pci,FlipCtl2[I],0x40);VideoWrite(Pci,AddrLo[I]+4,(UINT32)(Fb>>32));VideoWrite(Pci,AddrLo[I],(UINT32)Fb);}
   gBS->Stall(50000);
  }
- CONST UINT32 Check[]={0xeacc,0xf51c,0x13450,0x140b8,0x140bc,0x14020,0x1401c,0x154b8,0x15730,0x157ac,0x13e28};
+ CONST UINT32 Check[]={0xeacc,0xf51c,0x13450,0x140b8,0x140bc,0x14020,0x1401c,0x154a0,0x154b8,0x15730,0x15738,0x157ac,0x13e28,0x13404,0x133fc,0x15668,0x15698};
  for(UINTN I=0;I<sizeof(Check)/sizeof(Check[0]);I++) {
   UINT32 Value=0;int R=VideoRead(Pci,Check[I],&Value);
   DEBUG((DEBUG_ERROR,"PS5 scanout state: offset=%x value=%x access=%d\n",Check[I],Value,R));
@@ -594,6 +615,30 @@ STATIC EFI_STATUS Ps5NativeDpVideo(EFI_PCI_IO_PROTOCOL *Pci,CONST UINT8 *Rom,uns
  if(VideoRead(Pci,0x177A0,&Sym))return EFI_DEVICE_ERROR;
  DEBUG((DEBUG_INFO,"PS5 DP video: DIG_FE_CNTL=%x backend=%x 177A0=%x FE_ON=%u\n",DigFe,Backend,Sym,FeOn));
  VideoState(Pci);Ps5GpuSnapshot();
+ /* Clear any stale >340 MHz VSC SDP / FMT dynamic-expansion / TMDS state BEFORE unblanking DP0 on <=340 MHz. */
+ if(M->t.clock_khz<=340000U) {
+  UINT32 Sec=0,Fe=0,Misc=0,Fmt=0,Dexp=0,Tmds=0,Afmt=0,Vbi=0,Upd=0;
+  (VOID)VideoRead(Pci,0x157AC,&Sec);(VOID)VideoRead(Pci,0x154A0,&Fe);(VOID)VideoRead(Pci,0x15738,&Misc);
+  (VOID)VideoRead(Pci,0x13404,&Fmt);(VOID)VideoRead(Pci,0x133FC,&Dexp);(VOID)VideoRead(Pci,0x15668,&Tmds);
+  (VOID)VideoRead(Pci,0x15698,&Afmt);
+  if((Sec&0x00100000U)||(Fe&0x100U)||(Misc&0xC0U)||Fmt||Dexp||Tmds||(Afmt&1U)) {
+   for(UINT32 Slot=0;Slot<2;Slot++) {
+    (VOID)VideoRead(Pci,0x155AC,&Vbi);(VOID)VideoWrite(Pci,0x155AC,Vbi|(1U<<17));
+    (VOID)VideoRead(Pci,0x155AC,&Vbi);(VOID)VideoWrite(Pci,0x155AC,(Vbi&~(7U<<28))|(Slot<<28));
+    (VOID)VideoWrite(Pci,0x15530,0U);
+    for(UINT32 I=0;I<8;I++)(VOID)VideoWrite(Pci,0x15534+4*I,0U);
+    (VOID)VideoRead(Pci,0x1569C,&Upd);(VOID)VideoWrite(Pci,0x1569C,Upd|(Slot?(1U<<6):(1U<<2)));
+   }
+   (VOID)VideoWrite(Pci,0x157AC,Sec&~0x00100000U);
+   (VOID)VideoWrite(Pci,0x154A0,Fe&~0x100U);
+   (VOID)VideoWrite(Pci,0x15738,Misc&~0xC0U);
+   (VOID)VideoWrite(Pci,0x15668,0U);
+   (VOID)VideoWrite(Pci,0x13404,0U);
+   (VOID)VideoWrite(Pci,0x133FC,0U);
+   (VOID)VideoWrite(Pci,0x15698,Afmt&~1U);
+   DEBUG((DEBUG_ERROR,"PS5 display: pre-cleared stale vsc-sdp %a: sec=%x fe=%x misc=%x fmt=%x dexp=%x tmds=%x afmt=%x\n",M->name,Sec,Fe,Misc,Fmt,Dexp,Tmds,Afmt));
+  }
+ }
  /* The converter's basic-video command must see an actual DP video stream.
   * Do not wait until HDMI output setup before enabling its input. */
  Result=ps5_dcn201_stream_unblank_m(&Io,1,ps5_dp_vid_m(M->t.clock_khz));

@@ -165,6 +165,25 @@ static void discover_root_ports(uint32_t *sony_off, uint32_t *amd_off) {
     if (a_cand) *amd_off = a_cand;
 }
 #endif
+static int read_phys_identity(uint64_t pa, uint8_t *out, size_t len, void *ctx) {
+    (void)ctx;
+    /* bootstrap.S identity-maps the first 64 GiB with 2 MiB leaves. */
+    if (pa >= UINT64_C(0x1000000000) || len > UINT64_C(0x1000000000) - pa) return -1;
+    const volatile uint8_t *src = (const volatile uint8_t *)(uintptr_t)pa;
+    for (size_t i = 0; i < len; i++) out[i] = src[i];
+    return 0;
+}
+
+static void record_tmr_cell(const struct ps5_tmr_plan *tmr) {
+    volatile uint64_t *c = (volatile uint64_t *)(uintptr_t)PS5_TMR_CELL_ADDR;
+    c[0] = PS5_TMR_CELL_MAGIC;
+    c[1] = ((uint64_t)tmr->valid) | ((uint64_t)tmr->layout << 8)
+         | ((uint64_t)tmr->status << 16) | ((uint64_t)tmr->count << 32);
+    c[2] = tmr->table_pa;
+    c[3] = tmr->reclaimed_bytes;
+    __asm__ volatile("sfence" ::: "memory");
+}
+
 void ps5_bootstrap_main(const uint8_t *bp) {
     uintptr_t bp_address = (uintptr_t)bp;
     // This binary is PS5-loader-only. It must not be run through generic kexec.
@@ -188,10 +207,13 @@ void ps5_bootstrap_main(const uint8_t *bp) {
     if (a < 0x80000008) stop(0x101);
     a = 0x80000008;
     __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d));
+    static struct ps5_tmr_plan tmr_plan;
+    (void)ps5_tmr_discover(bp, 4096, read_phys_identity, 0, &tmr_plan);
+    record_tmr_cell(&tmr_plan);
     struct ps5_handoff_result result;
-    int status = ps5_prepare_handoff(bp, 4096, (const uint8_t *)(uintptr_t)source,
-                                    (size_t)size, prepared_hobs, sizeof(prepared_hobs),
-                                    a & 255, &result);
+    int status = ps5_prepare_handoff_tmr(bp, 4096, (const uint8_t *)(uintptr_t)source,
+                                         (size_t)size, prepared_hobs, sizeof(prepared_hobs),
+                                         a & 255, &tmr_plan, &result);
     if (status) stop(0x200U + (uint32_t)(-status));
     uint8_t sony[64], amd[64];
 #ifdef PS5_PCI_CONFIG_TEST

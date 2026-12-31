@@ -29,6 +29,11 @@ int ps5_flava3_frl_cleanup(const struct ps5_hdmi_config *c, const struct ps5_icc
 int ps5_flava3_frl_cleanup_gated(const struct ps5_hdmi_config *c, const struct ps5_icc_io *io,
                                  struct ps5_hdmi_commands *pkt, ps5_icc_notification note, void *note_ctx,
                                  ps5_frl_gate gate, void *gate_ctx);
+/* Same as above, plus optional 50 ms sink settle delay via sleep_fn outside the ICC gate after SCDC 0x31 = 0. */
+int ps5_flava3_frl_cleanup_sleep_gated(const struct ps5_hdmi_config *c, const struct ps5_icc_io *io,
+                                       struct ps5_hdmi_commands *pkt, ps5_icc_notification note, void *note_ctx,
+                                       ps5_frl_sleep_ms sleep_fn, void *sleep_ctx,
+                                       ps5_frl_gate gate, void *gate_ctx);
 
 /* Execute the full PS5 Linux native FRL startup sequence for timing t (VIC 117/119 4K100 or 118/120 4K120,
  * YCbCr 4:2:2 8 bpc SDR, FRL rate 4). Verifies 0x7019 bit 6 (FRL active) and 0x705f bit 7 (unmuted).

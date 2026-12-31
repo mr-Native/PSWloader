@@ -148,7 +148,7 @@ try {
         $espPend = "$espVerDir\cks-pending"
         New-Item -ItemType Directory -Force $espVerDir | Out-Null
         Remove-Item -LiteralPath (Join-Path $espVerDir 'stage2-cks-try.flag') -Force -ErrorAction SilentlyContinue
-        Set-Content -LiteralPath (Join-Path $espVerDir 'version.txt') -Value 'v1.4.22' -Encoding ASCII -NoNewline
+        Set-Content -LiteralPath (Join-Path $espVerDir 'version.txt') -Value 'v1.4.3' -Encoding ASCII -NoNewline
         $cksLicVal = -1
         try {
           if (-not ('PswSpecNative.Slc' -as [type])) {
@@ -453,7 +453,7 @@ try {
   if ($mountedS) { & mountvol.exe S: /D 2>&1 | Out-Null }
 } catch { L ("stage2-done.flag error: " + $_.Exception.Message) }
 
-# 6. network drivers (Ethernet + Wi-Fi 6), never waiting for input
+# 6. network drivers (Ethernet + Wi-Fi 6 + MediaTek PCIe Wi-Fi with NetMsi + PSW-WifiGuard for OOBE), never waiting for input
 if (-not $trusted) { L "network drivers skipped: certificate not trusted (it would ask for confirmation)" }
 else {
   foreach ($drv in @('ps5gbe', 'ps5wifi')) {
@@ -468,6 +468,59 @@ else {
       L "pnputil $drv did not finish in 120 s (waiting for a prompt?) - ended; install the driver from PSW\drivers"
     }
   }
+  try {
+    $mtkEnum = @(Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Enum\PCI' -ErrorAction SilentlyContinue |
+      Where-Object { $_.PSChildName -match '^VEN_14C3&DEV_(7961|7921|7922|7925|0608|0616)' } |
+      ForEach-Object { Get-ChildItem $_.PSPath -ErrorAction SilentlyContinue })
+    if ($mtkEnum.Count -gt 0) {
+      $nvSrc = Join-Path $Payload 'drivers\ps5nvmsi\ps5nvmsi.sys'
+      if (Test-Path -LiteralPath $nvSrc) {
+        Copy-Item -LiteralPath $nvSrc -Destination "$env:SystemRoot\System32\drivers\ps5nvmsi.sys" -Force
+        $nvSv = 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5nvmsi'
+        if (-not (Test-Path -LiteralPath $nvSv)) {
+          New-Item -Path $nvSv -Force | Out-Null
+          New-ItemProperty -Path $nvSv -Name 'Type' -Value 1 -PropertyType DWord -Force | Out-Null
+          New-ItemProperty -Path $nvSv -Name 'Start' -Value 3 -PropertyType DWord -Force | Out-Null
+          New-ItemProperty -Path $nvSv -Name 'ErrorControl' -Value 1 -PropertyType DWord -Force | Out-Null
+          New-ItemProperty -Path $nvSv -Name 'ImagePath' -Value 'System32\drivers\ps5nvmsi.sys' -PropertyType ExpandString -Force | Out-Null
+          New-ItemProperty -Path $nvSv -Name 'DisplayName' -Value 'ps5nvmsi' -PropertyType String -Force | Out-Null
+        }
+        $nvPm = "$nvSv\Parameters"
+        if (-not (Test-Path -LiteralPath $nvPm)) { New-Item -Path $nvPm -Force | Out-Null }
+        foreach ($kv in @(@('MsiAddrTemplate', 0xFEE0000C), @('MsiDataTemplate', 0x4900), @('MsiDestKind', 2))) {
+          if ($null -eq (Get-ItemProperty -LiteralPath $nvPm -Name $kv[0] -ErrorAction SilentlyContinue).($kv[0])) {
+            New-ItemProperty -Path $nvPm -Name $kv[0] -Value $kv[1] -PropertyType DWord -Force | Out-Null
+          }
+        }
+      }
+      foreach ($mi in $mtkEnum) {
+        $lf = @(@((Get-ItemProperty -LiteralPath $mi.PSPath -Name 'LowerFilters' -ErrorAction SilentlyContinue).LowerFilters) | ForEach-Object { "$_" -split '\s+' } | Where-Object { $_ -and $_ -ine 'ps5nvmsi' })
+        New-ItemProperty -LiteralPath $mi.PSPath -Name 'LowerFilters' -Value ([string[]]($lf + 'ps5nvmsi')) -PropertyType MultiString -Force | Out-Null
+        $mk = Join-Path $mi.PSPath 'Device Parameters\Interrupt Management\MessageSignaledInterruptProperties'
+        if (-not (Test-Path -LiteralPath $mk)) { New-Item -Path $mk -Force | Out-Null }
+        New-ItemProperty -LiteralPath $mk -Name 'MSISupported' -Value 1 -PropertyType DWord -Force | Out-Null
+        New-ItemProperty -LiteralPath $mk -Name 'MessageNumberLimit' -Value 1 -PropertyType DWord -Force | Out-Null
+      }
+      foreach ($mdrv in @('mtkwl6ex', 'mtkwecx')) {
+        $minf = Join-Path $Payload "drivers\$mdrv\$mdrv.inf"
+        if (-not (Test-Path -LiteralPath $minf)) { continue }
+        $mout = Join-Path $env:TEMP "psw-pnputil-$mdrv.txt"
+        $mp = Start-Process pnputil.exe -ArgumentList "/add-driver `"$minf`"" -NoNewWindow -PassThru -RedirectStandardOutput $mout
+        if ($mp.WaitForExit(90000)) { L "pnputil stage $mdrv exit $($mp.ExitCode)" }
+        else { Stop-Process -Id $mp.Id -Force -ErrorAction SilentlyContinue; L "pnputil stage $mdrv timed out" }
+      }
+      $wgSrc = Join-Path $Payload 'scripts\ps5-wifiguard.exe'
+      if (Test-Path -LiteralPath $wgSrc) {
+        New-Item -ItemType Directory -Force -Path 'C:\ps5-work' | Out-Null
+        Copy-Item -LiteralPath $wgSrc -Destination 'C:\ps5-work\ps5-wifiguard.exe' -Force
+        & 'C:\ps5-work\ps5-wifiguard.exe' --install 2>&1 | Out-Null
+        $wgKey = 'HKLM:\SOFTWARE\PSWloader\WifiGuard'
+        if (-not (Test-Path -LiteralPath $wgKey)) { New-Item -Path $wgKey -Force | Out-Null }
+        New-ItemProperty -Path $wgKey -Name 'DisabledForReboot' -Value 1 -PropertyType DWord -Force | Out-Null
+        L "MediaTek Wi-Fi NetMsi + PSW-WifiGuard armed for OOBE ($($mtkEnum.Count) instance(s))"
+      }
+    }
+  } catch { L ("MediaTek Wi-Fi specialize error: " + $_.Exception.Message) }
 }
 
 # 7. enable OOBE BypassNRO (allows "I don't have internet" / local account for an offline setup)
@@ -517,8 +570,9 @@ try {
   if ((Test-Path -LiteralPath (Join-Path $tpmSrc 'ps5tpm.sys')) -and (Test-Path -LiteralPath (Join-Path $tpmSrc 'ps5tpmd.exe'))) {
     Copy-Item -LiteralPath (Join-Path $tpmSrc 'ps5tpm.sys') -Destination "$env:SystemRoot\System32\drivers\ps5tpm.sys" -Force
     Copy-Item -LiteralPath (Join-Path $tpmSrc 'ps5tpmd.exe') -Destination "$env:SystemRoot\System32\ps5tpmd.exe" -Force
-    & sc.exe create ps5tpm type= kernel start= demand binPath= "$env:SystemRoot\System32\drivers\ps5tpm.sys" 2>&1 | Out-Null
-    & sc.exe create Ps5TpmService type= own start= auto binPath= "$env:SystemRoot\System32\ps5tpmd.exe" 2>&1 | Out-Null
+    & sc.exe create ps5tpm type= kernel start= boot group= "System Bus Extender" binPath= "$env:SystemRoot\System32\drivers\ps5tpm.sys" 2>&1 | Out-Null
+    & sc.exe create Ps5TpmService type= own start= auto group= "Event Log" binPath= "$env:SystemRoot\System32\ps5tpmd.exe" 2>&1 | Out-Null
+    & sc.exe failure Ps5TpmService reset= 60 actions= restart/1000/restart/2000/restart/5000 2>&1 | Out-Null
     L "v1.3 Software TPM 2.0 (ps5tpm + Ps5TpmService) installed OK"
   }
   # Ensure Microsoft Vulnerable Driver Blocklist is enabled (required by FACEIT, Vanguard, Javelin)
@@ -561,7 +615,7 @@ try {
 } catch { L ("v1.3.4 specialize UsbMsi error: " + $_.Exception.Message) }
 # PSWloader v1.3.4: inherit WinPE-selected UI language into C:\ProgramData\PSWloader\language.txt + HKLM\SOFTWARE\PSWloader\Language
 try {
-  $validLangs = @('en','de','es','fr','zh-CN')
+  $validLangs = @('en','de','es','fr','pt','zh-CN')
   $pdDir = "$env:ProgramData\PSWloader"
   $langDst = Join-Path $pdDir 'language.txt'
   $chosenLang = ''

@@ -427,7 +427,7 @@ STATIC EFI_STATUS EFIAPI Callback (CONST EFI_HII_CONFIG_ACCESS_PROTOCOL *This, E
   if (Action == EFI_BROWSER_ACTION_CHANGED && Id == PS5_RESOLUTION_KEY && Value != NULL) {   /* r5.27: full value, not 0/1 */
     STATIC EFI_GUID SetGuid = PS5_POWER_PRESET_GUID, BootNowGuid = PS5_BOOT_NOW_PROTOCOL_GUID;
     UINT32 V = Type == EFI_IFR_TYPE_NUM_SIZE_8 ? Value->u8 : Type == EFI_IFR_TYPE_NUM_SIZE_16 ? Value->u16 : Value->u32;
-    if (V > 8) V = 0;
+    if (V > 9) V = 0;
     EFI_STATUS St = gRT->SetVariable (L"Ps5Resolution", &SetGuid, EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS, sizeof (V), &V);
     PS5_BOOT_NOW_PROTOCOL *Bn = NULL; EFI_STATUS Sv = EFI_NOT_STARTED;
     if (!EFI_ERROR (St) && !EFI_ERROR (gBS->LocateProtocol (&BootNowGuid, NULL, (VOID **)&Bn)) && Bn != NULL && Bn->Revision >= 2 && Bn->SaveSettings != NULL)

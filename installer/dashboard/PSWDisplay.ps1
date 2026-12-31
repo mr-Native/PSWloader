@@ -59,6 +59,8 @@ function Get-DisplayState {
           else { 'normal' }
   $conv = Get-RegValue $PwrKey 'HdmiConverter'
   $kept = Get-RegValue $PwrKey 'HotplugKept'
+  $usbcEn = Get-RegValue $KmdKey 'Ps5UsbcDpEnable'
+  $usbcByRescue = Get-RegValue $OwnKey 'UsbcDpPausedByRescue'
   [ordered]@{
     state         = $name
     stored        = [string](Get-RegValue $OwnKey 'State')
@@ -67,6 +69,8 @@ function Get-DisplayState {
     hotplugModeSet = $hms
     hotplugMode   = $hm
     gpuDisabled   = [bool]$off
+    usbcDpPaused  = [bool]($null -ne $usbcEn -and [int]$usbcEn -eq 0)
+    usbcDpPausedByRescue = [bool]($null -ne $usbcByRescue -and [int]$usbcByRescue -ne 0)
     converter     = $(if ($conv -eq 2) { 'FLAVA3' } elseif ($conv -eq 3) { 'VERDE' } else { '' })
     firmwarePictureKept = [bool]($name -in 'keep', 'basic' -or ($name -eq 'normal' -and $kept -eq 1))
   }
@@ -95,16 +99,33 @@ function Reset-GpuBootLoopGuard {
     }
   } catch { }
 }
+function Pause-UsbcDpForRescue {
+  $cur = Get-RegValue $KmdKey 'Ps5UsbcDpEnable'
+  if ($null -eq $cur -or [int]$cur -ne 0) {
+    Set-RegDword $OwnKey 'UsbcDpPausedByRescue' 1
+    Set-RegDword $KmdKey 'Ps5UsbcDpEnable' 0
+    Write-RescueLog 'usbc: paused dual-screen output for safe display rescue (Ps5UsbcDpEnable=0)'
+  }
+}
+function Restore-UsbcDpFromRescue {
+  $byRescue = Get-RegValue $OwnKey 'UsbcDpPausedByRescue'
+  if ($null -ne $byRescue -and [int]$byRescue -ne 0) {
+    Remove-ItemProperty -Path $KmdKey -Name 'Ps5UsbcDpEnable' -Force -ErrorAction SilentlyContinue
+    Remove-ItemProperty -Path $OwnKey -Name 'UsbcDpPausedByRescue' -Force -ErrorAction SilentlyContinue
+    Write-RescueLog 'usbc: restored dual-screen output (removed rescue Ps5UsbcDpEnable=0)'
+  }
+}
 function Set-DisplayState([string]$To, [string]$Who) {
   $from = (Get-DisplayState).state
   switch ($To) {
     'normal' { Set-RegDword $KmdKey 'EnableHotplugModeSet' 7
                Set-RegDword $KmdKey 'Ps5EdidDescriptor' 1
                if ($null -ne (Get-RegValue $PwrKey 'HotplugMode')) { Remove-ItemProperty -Path $PwrKey -Name 'HotplugMode' -Force }
+               Restore-UsbcDpFromRescue
                Reset-GpuBootLoopGuard; Set-GpuEnabled $true }
-    'keep'   { Set-RegDword $KmdKey 'EnableHotplugModeSet' 0; Set-RegDword $PwrKey 'HotplugMode' 0; Reset-GpuBootLoopGuard; Set-GpuEnabled $true }
-    'basic'  { Set-RegDword $KmdKey 'EnableHotplugModeSet' 0; Set-RegDword $PwrKey 'HotplugMode' 0; Set-GpuEnabled $false }
-    'test'   { Set-RegDword $KmdKey 'EnableHotplugModeSet' 15; Set-RegDword $PwrKey 'HotplugMode' 4; Reset-GpuBootLoopGuard; Set-GpuEnabled $true }
+    'keep'   { Set-RegDword $KmdKey 'EnableHotplugModeSet' 0; Set-RegDword $PwrKey 'HotplugMode' 0; Pause-UsbcDpForRescue; Reset-GpuBootLoopGuard; Set-GpuEnabled $true }
+    'basic'  { Set-RegDword $KmdKey 'EnableHotplugModeSet' 0; Set-RegDword $PwrKey 'HotplugMode' 0; Pause-UsbcDpForRescue; Set-GpuEnabled $false }
+    'test'   { Set-RegDword $KmdKey 'EnableHotplugModeSet' 15; Set-RegDword $PwrKey 'HotplugMode' 4; Restore-UsbcDpFromRescue; Reset-GpuBootLoopGuard; Set-GpuEnabled $true }
   }
   if (-not (Test-Path -LiteralPath $OwnKey)) { New-Item -Path $OwnKey -Force | Out-Null }
   if ($To -eq 'test' -and $Confirm) {
@@ -202,6 +223,7 @@ if ($Mode -eq 'Revert') {
 # clear + UEFI resolution reset + restart without double-stepping to 'basic'.
 if ($PreApplied -eq 'keep') {
   Write-RescueLog "rescue: 3x press (pre-applied keep), finishing GPU/UEFI reset"
+  Pause-UsbcDpForRescue
   Reset-GpuBootLoopGuard
   Set-GpuEnabled $true
   Reset-FirmwareResolution

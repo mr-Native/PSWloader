@@ -546,4 +546,140 @@ static __inline int ps5_ds_bt_is_led_acl(const unsigned char *acl, unsigned int 
            ((p[41] & PS5_DS_VALID2_LIGHTBAR_SETUP) != 0u);
 }
 
+/* MediaTek (0E8D:3603/3605) discovery/LE-scan coexistence guard (VivaLaVent #265 / PSWloader #167):
+ * The PS5 MediaTek Bluetooth controllers hardly serve connected DualSense/PSVR2/BLE devices during
+ * BR/EDR inquiry (5.12 s default > 5 s DualSense timeout) or continuous LE active scans. When at least
+ * one ACL/LE connection is active, cap inquiry length to 3 (3.84 s) and double LE scan interval when
+ * interval < 2 * window so at least half the airtime stays available for active connections. */
+#define PS5_MTK_USB_VID                 0x0E8Du
+#define PS5_MTK_MAX_CONNS               16u
+#define PS5_MTK_INQUIRY_LEN_MAX         3u      /* 3 * 1.28 s = 3.84 s */
+#define PS5_MTK_LE_SCAN_INT_MAX         0x4000u /* Core Spec max scan interval */
+
+#define PS5_HCI_OP_INQUIRY              0x0401u
+#define PS5_HCI_OP_RESET                0x0C03u
+#define PS5_HCI_OP_LE_SET_SCAN_PARAM    0x200Bu
+#define PS5_HCI_OP_LE_SET_EXT_SCAN_PRM  0x2041u
+#define PS5_HCI_EV_CONN_COMPLETE_MTK    0x03u
+#define PS5_HCI_EV_DISCONN_COMPLETE_MTK 0x05u
+#define PS5_HCI_EV_LE_META_MTK          0x3Eu
+
+struct ps5_mtk_bt_quirks {
+    int enabled;
+    unsigned short handles[PS5_MTK_MAX_CONNS];
+    unsigned char valid[PS5_MTK_MAX_CONNS];
+    unsigned int active_conns;
+    unsigned int clamped_inquiries;
+    unsigned int throttled_le_scans;
+};
+
+static __inline void ps5_mtk_bt_clear_conns(struct ps5_mtk_bt_quirks *m)
+{
+    if (!m) return;
+    for (unsigned int i = 0; i < PS5_MTK_MAX_CONNS; i++) {
+        m->handles[i] = 0;
+        m->valid[i] = 0;
+    }
+    m->active_conns = 0;
+}
+
+static __inline void ps5_mtk_bt_init(struct ps5_mtk_bt_quirks *m, unsigned short vid, int enable)
+{
+    ps5_bt_wipe(m, (unsigned int)sizeof(*m));
+    if (vid == PS5_MTK_USB_VID && enable) m->enabled = 1;
+}
+
+static __inline void ps5_mtk_bt_add_conn(struct ps5_mtk_bt_quirks *m, unsigned short h)
+{
+    h &= 0x0FFFu;
+    for (unsigned int i = 0; i < PS5_MTK_MAX_CONNS; i++)
+        if (m->valid[i] && m->handles[i] == h) return;
+    for (unsigned int i = 0; i < PS5_MTK_MAX_CONNS; i++) {
+        if (!m->valid[i]) {
+            m->valid[i] = 1;
+            m->handles[i] = h;
+            m->active_conns++;
+            return;
+        }
+    }
+}
+
+static __inline void ps5_mtk_bt_del_conn(struct ps5_mtk_bt_quirks *m, unsigned short h)
+{
+    h &= 0x0FFFu;
+    for (unsigned int i = 0; i < PS5_MTK_MAX_CONNS; i++) {
+        if (m->valid[i] && m->handles[i] == h) {
+            m->valid[i] = 0;
+            m->handles[i] = 0;
+            if (m->active_conns > 0) m->active_conns--;
+            return;
+        }
+    }
+}
+
+static __inline void ps5_mtk_bt_on_event(struct ps5_mtk_bt_quirks *m, const unsigned char *ev, unsigned int len)
+{
+    if (!m || !m->enabled || !ev || len < 2u) return;
+    unsigned char evt = ev[0];
+    if (evt == PS5_HCI_EV_CONN_COMPLETE_MTK && len >= 13u && ev[2] == 0u) {
+        ps5_mtk_bt_add_conn(m, (unsigned short)(ev[3] | ((unsigned short)ev[4] << 8)));
+    } else if (evt == PS5_HCI_EV_DISCONN_COMPLETE_MTK && len >= 6u && ev[2] == 0u) {
+        ps5_mtk_bt_del_conn(m, (unsigned short)(ev[3] | ((unsigned short)ev[4] << 8)));
+    } else if (evt == PS5_HCI_EV_LE_META_MTK && len >= 4u) {
+        unsigned char sub = ev[2];
+        if ((sub == 0x01u && len >= 21u && ev[3] == 0u) ||
+            (sub == 0x0Au && len >= 33u && ev[3] == 0u)) {
+            ps5_mtk_bt_add_conn(m, (unsigned short)(ev[4] | ((unsigned short)ev[5] << 8)));
+        }
+    } else if (evt == PS5_HCI_EV_CMD_COMPLETE && len >= 6u) {
+        unsigned short op = (unsigned short)(ev[3] | ((unsigned short)ev[4] << 8));
+        if (op == PS5_HCI_OP_RESET) ps5_mtk_bt_clear_conns(m);
+    }
+}
+
+static __inline void ps5_mtk_bt_clamp_le_pair(struct ps5_mtk_bt_quirks *m, unsigned char *entry, int *changed)
+{
+    unsigned int interval = (unsigned int)(entry[0] | ((unsigned int)entry[1] << 8));
+    unsigned int window   = (unsigned int)(entry[2] | ((unsigned int)entry[3] << 8));
+    if (window > 0u && interval < window * 2u) {
+        unsigned int ni = window * 2u;
+        if (ni > PS5_MTK_LE_SCAN_INT_MAX) ni = PS5_MTK_LE_SCAN_INT_MAX;
+        entry[0] = (unsigned char)(ni & 0xFFu);
+        entry[1] = (unsigned char)((ni >> 8) & 0xFFu);
+        *changed = 1;
+        m->throttled_le_scans++;
+    }
+}
+
+/* Filter an outgoing HCI command copy in place. Returns 1 if modified, 0 otherwise. */
+static __inline int ps5_mtk_bt_filter_cmd(struct ps5_mtk_bt_quirks *m, unsigned char *cmd, unsigned int len)
+{
+    if (!m || !m->enabled || m->active_conns == 0u || !cmd || len < 3u) return 0;
+    unsigned short op = (unsigned short)(cmd[0] | ((unsigned short)cmd[1] << 8));
+    if (op == PS5_HCI_OP_INQUIRY && len >= 8u && cmd[6] > PS5_MTK_INQUIRY_LEN_MAX) {
+        cmd[6] = PS5_MTK_INQUIRY_LEN_MAX;
+        m->clamped_inquiries++;
+        return 1;
+    }
+    if (op == PS5_HCI_OP_LE_SET_SCAN_PARAM && len >= 10u) {
+        int changed = 0;
+        ps5_mtk_bt_clamp_le_pair(m, &cmd[4], &changed);
+        return changed;
+    }
+    if (op == PS5_HCI_OP_LE_SET_EXT_SCAN_PRM && len >= 6u) {
+        unsigned char phys = cmd[5];
+        unsigned int off = 6u;
+        int changed = 0;
+        for (unsigned int bit = 0; bit < 8u; bit++) {
+            if ((phys & (1u << bit)) == 0u) continue;
+            if (off + 5u > len) break;
+            if (bit == 0u || bit == 2u)
+                ps5_mtk_bt_clamp_le_pair(m, &cmd[off + 1u], &changed);
+            off += 5u;
+        }
+        return changed;
+    }
+    return 0;
+}
+
 #endif /* PS5BTX_QUIRKS_H */

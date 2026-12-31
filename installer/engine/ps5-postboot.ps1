@@ -33,29 +33,28 @@ try {
     & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $dispTool -Mode Revert -By 'postboot-kernel-revert' 2>&1 | Out-Null
     exit 0
   } elseif ($vdPending -and $dispTool) {
-    $vdBoots = [Math]::Max($(if ($vdP) { [int]$vdP.VerdeConfirmBoots } else { 0 }), $(if ($pwrVdP) { [int]$pwrVdP.VerdeConfirmBoots } else { 0 }))
+    # v1.4.3 (#155): ps5pwr.sys owns the kernel boot counter (ps5pwr\Parameters\VerdeConfirmBoots).
+    # Track ONLY the user-mode counter under SOFTWARE\PSWloader\Display so Boot 1 never double-increments 0 -> 1 -> 2 and auto-reverts prematurely.
     $vwPath = 'SOFTWARE\PSWloader\VolatileVerdeWatchdog'
     $vwExists = $false
     try { $rkVw = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($vwPath); if ($rkVw) { $vwExists = $true; $rkVw.Close() } } catch { }
     if (-not $vwExists) {
-      $vdBoots = $vdBoots + 1
+      try {
+        $bkVw = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey('SOFTWARE\PSWloader')
+        if ($bkVw) { $vkVw = $bkVw.CreateSubKey('VolatileVerdeWatchdog', $true, [Microsoft.Win32.RegistryOptions]::Volatile); if ($vkVw) { $vkVw.Close() }; $bkVw.Close() }
+      } catch { }
+      $umBoots = if ($vdP -and $null -ne $vdP.VerdeConfirmBoots) { [int]$vdP.VerdeConfirmBoots } else { 0 }
+      $umBoots = $umBoots + 1
       if (-not (Test-Path -LiteralPath $vdKey)) { New-Item -Path $vdKey -Force | Out-Null }
-      Set-ItemProperty -LiteralPath $vdKey -Name 'VerdeConfirmBoots' -Value $vdBoots -Type DWord -Force -ErrorAction SilentlyContinue
-      if (Test-Path -LiteralPath $pwrVdKey) {
-        Set-ItemProperty -LiteralPath $pwrVdKey -Name 'VerdeConfirmBoots' -Value $vdBoots -Type DWord -Force -ErrorAction SilentlyContinue
-      }
-      if ($vdBoots -ge 2) {
-        L "verde-confirm: previous test boot ($vdBoots) ended without confirmation -> auto-reverting to safe display mode"
+      Set-ItemProperty -LiteralPath $vdKey -Name 'VerdeConfirmBoots' -Value $umBoots -Type DWord -Force -ErrorAction SilentlyContinue
+      if ($umBoots -ge 2) {
+        L "verde-confirm: previous test boot ($umBoots) ended without confirmation -> auto-reverting to safe display mode"
         & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $dispTool -Mode Revert -By 'postboot-unconfirmed-boot' 2>&1 | Out-Null
         exit 0
       } else {
-        try {
-          $bkVw = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey('SOFTWARE\PSWloader')
-          if ($bkVw) { $vkVw = $bkVw.CreateSubKey('VolatileVerdeWatchdog', $true, [Microsoft.Win32.RegistryOptions]::Volatile); if ($vkVw) { $vkVw.Close() }; $bkVw.Close() }
-        } catch { }
-        $wdCmd = "Start-Sleep -Seconds 40; `$p = (Get-ItemProperty -LiteralPath '$vdKey' -Name VerdeConfirmPending -ErrorAction SilentlyContinue).VerdeConfirmPending; if ([int]`$p -eq 1) { & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '$dispTool' -Mode Revert -By 'postboot-timeout' }"
+        $wdCmd = "Start-Sleep -Seconds 60; `$p = (Get-ItemProperty -LiteralPath '$vdKey' -Name VerdeConfirmPending -ErrorAction SilentlyContinue).VerdeConfirmPending; if ([int]`$p -eq 1) { & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '$dispTool' -Mode Revert -By 'postboot-timeout' }"
         Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-Command', $wdCmd) -WindowStyle Hidden | Out-Null
-        L 'verde-confirm: armed 40 s safety-net auto-fallback watchdog (boot 1)'
+        L 'verde-confirm: armed 60 s safety-net auto-fallback watchdog (boot 1)'
       }
     }
   }
@@ -164,10 +163,28 @@ try {
       (Get-Item -LiteralPath $k64).Property | Where-Object { $_ -match '(?i)(ps5gpu|bc250kmd)\.inf' -and $_ -ne $vk64 } | ForEach-Object { Remove-ItemProperty -Path $k64 -Name $_ -Force -ErrorAction SilentlyContinue }
       New-ItemProperty -Path $k64 -Name $vk64 -Value 0 -PropertyType DWord -Force | Out-Null
       L "vulkan-sync: registered Vulkan ICD x64: $vk64"
-      foreach ($staleAdl in @("$env:SystemRoot\System32\atiadlxx.dll", "$env:SystemRoot\SysWOW64\atiadlxy.dll")) {
-        if (Test-Path -LiteralPath $staleAdl) {
-          $fv = [string](Get-Item -LiteralPath $staleAdl -ErrorAction SilentlyContinue).VersionInfo.FileVersion
-          if ($fv -match '^(0|40)\.7\.216\.') { Remove-Item -LiteralPath $staleAdl -Force -ErrorAction SilentlyContinue }
+      $dsRootAdl = Split-Path (Split-Path $vk64 -Parent) -Parent
+      foreach ($pair in @(
+        @{ DstDir = "$env:SystemRoot\System32"; AdlSrc = (Join-Path $dsRootAdl 'adl\atiadlxx.dll'); AdlName = 'atiadlxx.dll'; DxxName = 'atidxx64.dll' },
+        @{ DstDir = "$env:SystemRoot\SysWOW64"; AdlSrc = (Join-Path $dsRootAdl 'wow64\adl\atiadlxy.dll'); AdlName = 'atiadlxy.dll'; DxxName = 'atidxx32.dll' }
+      )) {
+        $adlDst = Join-Path $pair.DstDir $pair.AdlName
+        $dxxDst = Join-Path $pair.DstDir $pair.DxxName
+        $dxxSrc = Join-Path $env:ProgramData "PSWloader\drivers\ps5ags\$($pair.DxxName)"
+        if (Test-Path -LiteralPath $dxxSrc) {
+          $dxxCurCo = if (Test-Path -LiteralPath $dxxDst) { [string](Get-Item -LiteralPath $dxxDst -ErrorAction SilentlyContinue).VersionInfo.CompanyName } else { '' }
+          if (-not (Test-Path -LiteralPath $dxxDst) -or $dxxCurCo -eq 'PSWloader') {
+            Copy-Item -LiteralPath $dxxSrc -Destination $dxxDst -Force -ErrorAction SilentlyContinue
+          }
+        }
+        if ((Test-Path -LiteralPath $dxxDst) -and (Test-Path -LiteralPath $pair.AdlSrc)) {
+          $adlCurFv = if (Test-Path -LiteralPath $adlDst) { [string](Get-Item -LiteralPath $adlDst -ErrorAction SilentlyContinue).VersionInfo.FileVersion } else { '' }
+          if (-not (Test-Path -LiteralPath $adlDst) -or $adlCurFv -match '^(0|40)\.7\.216\.') {
+            Copy-Item -LiteralPath $pair.AdlSrc -Destination $adlDst -Force -ErrorAction SilentlyContinue
+          }
+        } elseif (Test-Path -LiteralPath $adlDst) {
+          $fv = [string](Get-Item -LiteralPath $adlDst -ErrorAction SilentlyContinue).VersionInfo.FileVersion
+          if ($fv -match '^(0|40)\.7\.216\.') { Remove-Item -LiteralPath $adlDst -Force -ErrorAction SilentlyContinue }
         }
       }
       $mft64 = Join-Path (Split-Path (Split-Path $vk64 -Parent) -Parent) 'mft\amdgpu_wddm_mft_h264.dll'
@@ -301,7 +318,8 @@ try {
   $desk = @(Get-Process explorer -ErrorAction SilentlyContinue).Count -gt 0
   # v1.4.13: One-shot Code 37 / missing-Active self-heal after scrubbing forbidden Parameters keys on desktop
   $activeDataOk = [bool]($a -and $d -and (Test-Path -LiteralPath $d))
-  if ($scrubbedParams.Count -gt 0 -and $desk -and $gpu.Count -and (-not $activeDataOk -or $gpu[0].Status -ne 'OK')) {
+  $gpuDisabled = [bool]($gpu.Count -and ($gpu[0].Problem -eq 'CM_PROB_DISABLED' -or $gpu[0].ConfigManagerErrorCode -in @(22, 'CM_PROB_DISABLED')))
+  if ($scrubbedParams.Count -gt 0 -and $desk -and $gpu.Count -and -not $gpuDisabled -and (-not $activeDataOk -or $gpu[0].Status -ne 'OK')) {
     $vHealSub = 'SOFTWARE\PSWloader\PendingParamHeal'
     $healDone = $false
     try { $rkH = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($vHealSub); if ($rkH) { $healDone = $true; $rkH.Close() } } catch { }
@@ -488,7 +506,19 @@ try {
       $epOk = @(Get-PnpDevice -Class AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -match 'HDMI|High Definition Audio' -and $_.Status -eq 'OK' })
       if (-not $epOk.Count) {
         & pnputil.exe /restart-device "$($hda[0].InstanceId)" 2>&1 | Out-Null
-        L "hdmi-audio: no active HDMI AudioEndpoint -> restarted $($hda[0].InstanceId) (exit $LASTEXITCODE)"
+        $rc = $LASTEXITCODE
+        Start-Sleep -Seconds 4
+        $epOk = @(Get-PnpDevice -Class AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -match 'HDMI|High Definition Audio' -and $_.Status -eq 'OK' })
+        if (-not $epOk.Count) {
+          foreach ($sn in @('AudioEndpointBuilder', 'Audiosrv')) {
+            try { Restart-Service -Name $sn -Force -ErrorAction SilentlyContinue } catch { }
+          }
+          Start-Sleep -Seconds 3
+          $epOk = @(Get-PnpDevice -Class AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -match 'HDMI|High Definition Audio' -and $_.Status -eq 'OK' })
+          L "hdmi-audio: no active HDMI AudioEndpoint -> restarted $($hda[0].InstanceId) (exit $rc) + audio services -> active=$($epOk.Count)"
+        } else {
+          L "hdmi-audio: no active HDMI AudioEndpoint -> restarted $($hda[0].InstanceId) (exit $rc) -> active=$($epOk.Count)"
+        }
       }
     }
   } catch { L "hdmi-audio check: $($_.Exception.Message)" }
@@ -862,9 +892,27 @@ try {
   }
 } catch { }
 
-# v1.4.1: one-shot per-boot Wi-Fi Code 10 (CM_PROB_FAILED_START) recovery guard for all PS5 Wi-Fi adapters
-# (MediaTek MT7921/MT7922/MT7925 on Fat C/Slim/Pro and IW620 on Fat A/B), e.g. on upgrade boot from pre-v1.4.1.
+# v1.4.1 / v1.4.3: post-boot MediaTek Wi-Fi deferred-start unlock (MtkWifiAllowStart=1) + one-shot Code 10 recovery guard
+# for all PS5 Wi-Fi adapters (MediaTek MT7961/MT7922/MT7925 on Fat C/Slim/Pro and IW620 on Fat A/B).
 try {
+  $nvBase = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Services\ps5nvmsi\Parameters', $true)
+  if ($nvBase) {
+    $nvVol = $nvBase.CreateSubKey('Volatile', $true, [Microsoft.Win32.RegistryOptions]::Volatile)
+    if ($nvVol) {
+      $nvVol.SetValue('MtkWifiAllowStart', 1, [Microsoft.Win32.RegistryValueKind]::DWord)
+      $nvVol.Close()
+    }
+    $nvBase.Close()
+  }
+  if (Test-Path -LiteralPath 'C:\ps5-work\ps5-wifiguard.exe') {
+    $mtkPend = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object {
+      $_.Status -ne 'OK' -and $_.InstanceId -match '^PCI\\VEN_14C3&DEV_(7961|7921|7922|7925|0608|0616)'
+    })
+    if ($mtkPend.Count -gt 0) {
+      & 'C:\ps5-work\ps5-wifiguard.exe' --once *>$null
+      L "wifiguard-postboot: triggered --once for $($mtkPend.Count) deferred/disabled MediaTek Wi-Fi adapter(s)"
+    }
+  }
   $wfHealKey = 'HKLM:\SOFTWARE\PSWloader\PendingWifiHeal'
   $bootId = (Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue).LastBootUpTime
   $bootTag = if ($bootId) { $bootId.ToString('yyyyMMddHHmmss') } else { 'boot' }
@@ -1059,7 +1107,7 @@ try {
     if (Test-Path -LiteralPath $dlg) {
       $spec = Join-Path $env:TEMP 'psw-wifi-coldboot.txt'
       @(
-        'PSWloader v1.4.22 - Wi-Fi Cold Restart Required'
+        'PSWloader v1.4.3 - Wi-Fi Cold Restart Required'
         'Wi-Fi requires a full cold restart'
         'OK'
         ''

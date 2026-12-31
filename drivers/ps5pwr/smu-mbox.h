@@ -90,11 +90,11 @@ int ps5_smu_blocked(void);
 #define PS5_SMU_VID_TO_MV100(vid) (155000u - 625u * (vid))
 /* v0.8 queue 3 (bc250_smu_oc api_q3.py; transport = ps5_smu_test_send) */
 #define PS5_SMU_Q3_GET_CPU_VOLTAGE 0x36u     /* arg 0 */
-#define PS5_SMU_Q3_GET_CORE_FREQ   0x43u     /* arg core 0..7 */
-#define PS5_SMU_Q3_SCALE_FVID      0x50u     /* arg signed 16 bit in the low half, -50..0 here */
-#define PS5_SMU_Q3_SET_CPU_TMAX    0x8Bu     /* arg degrees C, 70..95 here */
-#define PS5_SMU_Q3_SET_GPU_TMAX    0x8Cu
-#define PS5_SMU_Q3_SET_CPU_BOOST   0x8Fu     /* arg MHz, 3200..4000 here; 3500 = bc250_detect.py revert_defaults */
+#define PS5_SMU_Q3_GET_CORE_FREQ   0x43u     /* arg core 0..7 (retail 0x004a1400: 0xFE UnknownCmd) */
+#define PS5_SMU_Q3_SCALE_FVID      0x50u     /* arg signed 16 bit in the low half, -50..0 here (retail 0x004a1400: 0xFE UnknownCmd) */
+#define PS5_SMU_Q3_SET_CPU_TMAX    0x8Bu     /* arg degrees C, 70..95 here (hardware-verified live & independent on retail 0x840F80 FW 0x004a1400) */
+#define PS5_SMU_Q3_SET_GPU_TMAX    0x8Cu     /* arg degrees C, 70..95 here (hardware-verified live & independent on retail 0x840F80 FW 0x004a1400) */
+#define PS5_SMU_Q3_SET_CPU_BOOST   0x8Fu     /* arg MHz, 3200..4000 here; 3500 = revert_defaults (retail 0x004a1400: 0xFE UnknownCmd) */
 #define PS5_SMU_CPU_BOOST_MIN 3200u
 #define PS5_SMU_CPU_BOOST_MAX 4000u
 #define PS5_SMU_CPU_BOOST_DEFAULT 3500u

@@ -33,7 +33,7 @@ int main(int argc, char **argv) {
     id = PS5_MODE_COUNT;
     assert(!ps5_display_select_choice(&U, 5, REL, &id) && id == PS5_MODE_COUNT);           /* not offered: untouched */
     assert(!ps5_display_select_choice(&U, 3, 0, &id));                                     /* offered, no replay */
-    assert(!ps5_display_select_choice(&U, 0, REL, &id) && !ps5_display_select_choice(&U, 9, REL, &id));
+    assert(!ps5_display_select_choice(&U, 0, REL, &id) && !ps5_display_select_choice(&U, 10, REL, &id));
     /* Dell: 3440x1440@60/100, 2560x1440@120, 1080p60 */
     uint32_t md = ps5_display_choice_mask(&D, REL);
     printf("Dell choices %03x:", md); for (unsigned c = 1; c <= PS5_DISPLAY_CHOICES; c++) if (md >> c & 1) printf(" %s", ps5_set_res[c]); puts("");

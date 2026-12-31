@@ -231,13 +231,14 @@ static int upload_sdr_drm(const struct ps5_icc_io *io, struct ps5_hdmi_commands 
     return ps5_hdmi_commands_submit(io, pkt, note, note_ctx);
 }
 
-int ps5_flava3_frl_cleanup_gated(const struct ps5_hdmi_config *c, const struct ps5_icc_io *io,
-                                 struct ps5_hdmi_commands *pkt, ps5_icc_notification note, void *note_ctx,
-                                 ps5_frl_gate gate, void *gate_ctx) {
+int ps5_flava3_frl_cleanup_sleep_gated(const struct ps5_hdmi_config *c, const struct ps5_icc_io *io,
+                                       struct ps5_hdmi_commands *pkt, ps5_icc_notification note, void *note_ctx,
+                                       ps5_frl_sleep_ms sleep_fn, void *sleep_ctx,
+                                       ps5_frl_gate gate, void *gate_ctx) {
     (void)c;
     if (!io || !pkt) return -1;
     unsigned tx = 0;
-    int first = 0, r = 0;
+    int first = 0, r = 0, scdc_sent = 0;
 #define GATED_TX(st, expr) do { \
     if (gate && gate(gate_ctx, tx, (st), 0)) { r = -125; } \
     else { r = (expr); if (gate) gate(gate_ctx, tx, (st), 1); tx++; } \
@@ -249,16 +250,25 @@ int ps5_flava3_frl_cleanup_gated(const struct ps5_hdmi_config *c, const struct p
     if (!r) {
         if (!ps5_flava3_frl_scdc_write_stopped_pkt(0x31, 0x00, pkt)) {
             GATED_TX(7, ps5_hdmi_commands_submit(io, pkt, note, note_ctx));
+            if (r != -125) scdc_sent = 1;
             if (!first) first = r;
         }
     }
 #undef GATED_TX
+    /* Allow HDMI 2.1 sink to cleanly exit FRL before TMDS writes SCDC 0x20=0x03 (outside ICC lock). */
+    if (scdc_sent && sleep_fn) sleep_fn(sleep_ctx, 50);
     return first;
+}
+
+int ps5_flava3_frl_cleanup_gated(const struct ps5_hdmi_config *c, const struct ps5_icc_io *io,
+                                 struct ps5_hdmi_commands *pkt, ps5_icc_notification note, void *note_ctx,
+                                 ps5_frl_gate gate, void *gate_ctx) {
+    return ps5_flava3_frl_cleanup_sleep_gated(c, io, pkt, note, note_ctx, 0, 0, gate, gate_ctx);
 }
 
 int ps5_flava3_frl_cleanup(const struct ps5_hdmi_config *c, const struct ps5_icc_io *io,
                            struct ps5_hdmi_commands *pkt, ps5_icc_notification note, void *note_ctx) {
-    return ps5_flava3_frl_cleanup_gated(c, io, pkt, note, note_ctx, 0, 0);
+    return ps5_flava3_frl_cleanup_sleep_gated(c, io, pkt, note, note_ctx, 0, 0, 0, 0);
 }
 
 int ps5_flava3_frl_program_gated(const struct ps5_hdmi_config *c, const struct ps5_icc_io *io,
@@ -354,7 +364,7 @@ int ps5_flava3_frl_program_gated(const struct ps5_hdmi_config *c, const struct p
 
 fail:
     if (last_step) *last_step = step;
-    if (r != -125) (void)ps5_flava3_frl_cleanup_gated(c, io, pkt, note, note_ctx, gate, gate_ctx);
+    if (r != -125) (void)ps5_flava3_frl_cleanup_sleep_gated(c, io, pkt, note, note_ctx, sleep_fn, sleep_ctx, gate, gate_ctx);
     return r;
 #undef STEP_TX
 }

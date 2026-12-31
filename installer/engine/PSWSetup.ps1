@@ -502,6 +502,18 @@ function Get-NvmeInstanceKeys {
   }
   return @($out)
 }
+# A Windows on USB carries ps5m2flt on the M.2 disk itself instead of the disk class (PSWWatch Update-M2Filter)
+function Test-M2DiskFiltered {
+  $keys = @(Get-NvmeInstanceKeys)
+  foreach ($k in $keys) {
+    $pre = [string](Get-RegValue $k 'ParentIdPrefix')
+    if (-not $pre) { return $false }
+    $disks = @(Get-ChildItem "$CS\Enum\SCSI\*\*" -ErrorAction SilentlyContinue | Where-Object { ([string]$_.PSChildName).StartsWith("$pre&", [StringComparison]::OrdinalIgnoreCase) })
+    if (-not $disks.Count) { return $false }
+    foreach ($d in $disks) { if (@((Get-ItemProperty $d.PSPath -ErrorAction SilentlyContinue).UpperFilters) -notcontains 'ps5m2flt') { return $false } }
+  }
+  $keys.Count -gt 0
+}
 function Find-EspVbios {   # the firmware exports the VBIOS at every boot: \PS5VBIOS.BIN on the boot ESP (or a stick)
   $cands = @(); $free = $null
   foreach ($ep in @(Get-Partition -ErrorAction SilentlyContinue | Where-Object { [string]$_.GptType -eq '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' -or $_.IsSystem })) {
@@ -732,6 +744,8 @@ $Comp.Gpu = @{ Default = $true; Phase = 2   # bc250kmd v10.14 (release set v1.0,
     # constant-buffer Map (enableMemoryDefrag omitted: unsafe near VRAM limits on unified-memory DX11 games).
     $dxvkCfg = 'd3d11.cachedDynamicResources=a'
     if ($PSCmdlet.ShouldProcess('DXVK_CONFIG', 'set machine env')) { [Environment]::SetEnvironmentVariable('DXVK_CONFIG', $dxvkCfg, 'Machine'); Log "  set machine env DXVK_CONFIG=$dxvkCfg" }
+    # Larger Mesa/RADV shader disk cache (8 GB instead of 1 GB default) prevents eviction/recompile 1%-low stutters across games.
+    if ($PSCmdlet.ShouldProcess('MESA_SHADER_CACHE_MAX_SIZE', 'set machine env')) { [Environment]::SetEnvironmentVariable('MESA_SHADER_CACHE_MAX_SIZE', '8G', 'Machine'); Log '  set machine env MESA_SHADER_CACHE_MAX_SIZE=8G' }
     # v1.3.2: clear any stale VKD3D_CONFIG=single_queue (breaks amdgpu_wddm_d3d12.dll inline queue mode: needs 3 VkQueues, gets 1)
     if ([Environment]::GetEnvironmentVariable('VKD3D_CONFIG', 'Machine') -eq 'single_queue' -and $PSCmdlet.ShouldProcess('VKD3D_CONFIG', 'clear broken single_queue')) {
       [Environment]::SetEnvironmentVariable('VKD3D_CONFIG', $null, 'Machine'); Log '  cleared stale VKD3D_CONFIG=single_queue' }
@@ -748,6 +762,7 @@ $Comp.SelfCheck = @{ Default = $true; Phase = 2   # v0.5.6: support tool - C:\PS
                          DiagUpload = (-not (Get-PayloadEntry 'tools/selfcheck/PSWDiagUpload.ps1')) -or (Test-FileHashIs 'C:\PSWloader\selfcheck\PSWDiagUpload.ps1' (Get-PayloadEntry 'tools/selfcheck/PSWDiagUpload.ps1').sha256)
                          Launcher = Test-FileHashIs 'C:\PSWloader\selfcheck\PSWSelfCheck.cmd' (Get-PayloadEntry 'tools/selfcheck/PSWSelfCheck.cmd').sha256
                          Watch = Test-FileHashIs 'C:\PSWloader\selfcheck\PSWWatch.ps1' (Get-PayloadEntry 'tools/selfcheck/PSWWatch.ps1').sha256
+                         M2Backup = (-not (Get-PayloadEntry 'tools/selfcheck/Backup-M2PartitionTable.ps1')) -or (Test-FileHashIs 'C:\PSWloader\selfcheck\Backup-M2PartitionTable.ps1' (Get-PayloadEntry 'tools/selfcheck/Backup-M2PartitionTable.ps1').sha256)
                          WatchTask = [bool](Get-ScheduledTask -TaskName 'PSWloader Watch' -ErrorAction SilentlyContinue) } }
   Install = { Install-PayloadFile SelfCheck 'tools/selfcheck/PSWSelfCheck.ps1' 'C:\PSWloader\selfcheck\PSWSelfCheck.ps1' | Out-Null
               if (Get-PayloadEntry 'tools/selfcheck/PSWDiagUpload.ps1') {
@@ -755,6 +770,9 @@ $Comp.SelfCheck = @{ Default = $true; Phase = 2   # v0.5.6: support tool - C:\PS
               }
               Install-PayloadFile SelfCheck 'tools/selfcheck/PSWSelfCheck.cmd' 'C:\PSWloader\selfcheck\PSWSelfCheck.cmd' | Out-Null
               Install-PayloadFile SelfCheck 'tools/selfcheck/PSWWatch.ps1' 'C:\PSWloader\selfcheck\PSWWatch.ps1' | Out-Null   # v0.5.7: background log, at startup and every 10 minutes (v1.3.2: reduced from 1 min to eliminate periodic gameplay micro-stutters)
+              if (Get-PayloadEntry 'tools/selfcheck/Backup-M2PartitionTable.ps1') {
+                Install-PayloadFile SelfCheck 'tools/selfcheck/Backup-M2PartitionTable.ps1' 'C:\PSWloader\selfcheck\Backup-M2PartitionTable.ps1' | Out-Null
+              }
               # v0.6.3: the Start-menu entry "PSWloader Support" of v0.6.2 is part of the PSWloader Dashboard now (component Dashboard)
               Register-Task SelfCheck 'PSWloader Watch' (New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\PSWloader\selfcheck\PSWWatch.ps1"') `
                 @((New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 10))) `
@@ -828,12 +846,24 @@ function Get-ProxyNetInstanceKeys {
 $Comp.NetMsi = @{ Default = $true; Phase = 2
   Detect = {
     $inst = @(Get-ProxyNetInstanceKeys)
+    $wgEntry = Get-PayloadEntry 'scripts/ps5-wifiguard.exe'
     # 0.7.2: ps5nvmsi exactly once and no entry with a space (an update before 0.7.2 joined the list into one name)
     [ordered]@{ Filter = ($inst.Count -eq 0) -or (@($inst | Where-Object { $v = [string[]](Get-RegValue $_ 'LowerFilters')
                     @($v | Where-Object { $_ -ieq 'ps5nvmsi' }).Count -ne 1 -or @($v | Where-Object { $_ -match '\s' }).Count }).Count -eq 0)
                 MsiLimit1 = ($inst.Count -eq 0) -or (@($inst | Where-Object { (Get-RegValue "$_\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties" 'MessageNumberLimit') -ne 1 }).Count -eq 0)
-                DriverCurrent = ($inst.Count -eq 0) -or (Test-FileHashIs "$env:SystemRoot\System32\drivers\ps5nvmsi.sys" (Get-PayloadEntry 'drivers/ps5nvmsi/ps5nvmsi.sys').sha256) } }
+                DriverCurrent = ($inst.Count -eq 0) -or (Test-FileHashIs "$env:SystemRoot\System32\drivers\ps5nvmsi.sys" (Get-PayloadEntry 'drivers/ps5nvmsi/ps5nvmsi.sys').sha256)
+                WifiGuardExe = (-not $wgEntry) -or (Test-FileHashIs 'C:\ps5-work\ps5-wifiguard.exe' $wgEntry.sha256)
+                WifiGuardSvc = ($inst.Count -eq 0) -or (-not $wgEntry) -or ((Get-RegValue "$CS\Services\PSW-WifiGuard" 'Start') -eq 2) } }
   Install = {
+    $wgEntry = Get-PayloadEntry 'scripts/ps5-wifiguard.exe'
+    if ($wgEntry -and $PSCmdlet.ShouldProcess('PSW-WifiGuard', 'stage MediaTek Wi-Fi warm-reboot guard binary')) {
+      if (-not (Test-FileHashIs 'C:\ps5-work\ps5-wifiguard.exe' $wgEntry.sha256)) {
+        try { Stop-Service -Name 'PSW-WifiGuard' -Force -ErrorAction SilentlyContinue } catch { }
+        Get-Process -Name 'ps5-wifiguard' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 300
+      }
+      Install-PayloadFile NetMsi 'scripts/ps5-wifiguard.exe' 'C:\ps5-work\ps5-wifiguard.exe' | Out-Null
+    }
     $inst = @(Get-ProxyNetInstanceKeys)
     if ($inst.Count -eq 0) { Log '  no third-party network controller behind the proxy - nothing to do'; return }
     if (Install-PayloadFile NetMsi 'drivers/ps5nvmsi/ps5nvmsi.sys' "$env:SystemRoot\System32\drivers\ps5nvmsi.sys") { $script:RebootNeeded = $true }
@@ -853,6 +883,10 @@ $Comp.NetMsi = @{ Default = $true; Phase = 2
       $msi = "$k\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties"
       if (Set-RegValue NetMsi $msi 'MSISupported' 1 DWord) { $script:RebootNeeded = $true }
       if (Set-RegValue NetMsi $msi 'MessageNumberLimit' 1 DWord) { $script:RebootNeeded = $true } }
+    if ($wgEntry -and $PSCmdlet.ShouldProcess('PSW-WifiGuard', 'install MediaTek Wi-Fi warm-reboot guard service')) {
+      $wgo = Invoke-Tool 'C:\ps5-work\ps5-wifiguard.exe' @('--install')
+      Log "  PSW-WifiGuard service install: exit $($wgo[0])"
+    }
   }
 }
 # v0.7.3: USB 3 host controllers (PCI class 0C/03/30, service USBXHCI - not the Salina xHCI of ps5btx) that offer more than one
@@ -940,7 +974,7 @@ $Comp.Storage = @{ Phase = 2
   Default = $false   # set below from the hardware
   Detect = {
     $r = [ordered]@{}
-    $uf = @(@(Get-RegValue $DiskClass 'UpperFilters') | ForEach-Object { $_ }); $r.UpperFiltersFirst = ($uf.Count -gt 0 -and $uf[0] -ieq 'ps5m2flt')   # 0.7.2: flat (nested, [0] was the whole list)
+    $uf = @(@(Get-RegValue $DiskClass 'UpperFilters') | ForEach-Object { $_ }); $r.UpperFiltersFirst = (($uf.Count -gt 0 -and $uf[0] -ieq 'ps5m2flt') -or (Test-M2DiskFiltered))   # 0.7.2: flat (nested, [0] was the whole list)
     $r.m2fltBoot = ((Get-RegValue "$CS\Services\ps5m2flt" 'Start') -eq 0)
     $r.nvmsiBoot = ((Get-RegValue "$CS\Services\ps5nvmsi" 'Start') -eq 0)
     $r.Files = (Test-FileHashIs "$env:SystemRoot\System32\drivers\ps5m2flt.sys" (Get-PayloadEntry 'drivers/ps5m2flt/ps5m2flt.sys').sha256) -and
@@ -998,22 +1032,24 @@ $Comp.Cmos = @{ Default = $true; Phase = 2   # ps5cmos v1.5 (6ccae2fb): RTC comp
       Invoke-Tool sc.exe @('delete', 'cpuz165') | Out-Null; Add-Journal ([ordered]@{ c = 'Cmos'; t = 'removedservice'; name = 'cpuz165'; qc = $qc[1] }) }
   }
 }
-$Comp.Tpm = @{ Default = $true; Phase = 2   # software TPM 2.0 behind the firmware's TPM2/CRB table: ps5tpm.sys (demand) + Ps5TpmService (auto)
+$Comp.Tpm = @{ Default = $true; Phase = 2   # software TPM 2.0 behind the firmware's TPM2/CRB table: ps5tpm.sys (boot/System Bus Extender) + Ps5TpmService (auto/Event Log)
   Detect = { $acpi = @(Get-PciDevice 'ACPI\MSFT0101*').Count -gt 0
              [ordered]@{ DriverCurrent = (-not $acpi) -or (Test-FileHashIs "$env:SystemRoot\System32\drivers\ps5tpm.sys" (Get-PayloadEntry 'drivers/ps5tpm/ps5tpm.sys').sha256)
                          ServiceCurrent = (-not $acpi) -or (Test-FileHashIs "$env:SystemRoot\System32\ps5tpmd.exe" (Get-PayloadEntry 'drivers/ps5tpm/ps5tpmd.exe').sha256)
-                         DriverService = (-not $acpi) -or ((Get-RegValue "$CS\Services\ps5tpm" 'Type') -eq 1 -and (Get-RegValue "$CS\Services\ps5tpm" 'Start') -eq 3)
-                         TpmService = (-not $acpi) -or ((Get-RegValue "$CS\Services\Ps5TpmService" 'Type') -eq 0x10 -and (Get-RegValue "$CS\Services\Ps5TpmService" 'Start') -eq 2) } }
+                         DriverService = (-not $acpi) -or ((Get-RegValue "$CS\Services\ps5tpm" 'Type') -eq 1 -and (Get-RegValue "$CS\Services\ps5tpm" 'Start') -eq 0 -and (Get-RegValue "$CS\Services\ps5tpm" 'Group') -eq 'System Bus Extender')
+                         TpmService = (-not $acpi) -or ((Get-RegValue "$CS\Services\Ps5TpmService" 'Type') -eq 0x10 -and (Get-RegValue "$CS\Services\Ps5TpmService" 'Start') -eq 2 -and (Get-RegValue "$CS\Services\Ps5TpmService" 'Group') -eq 'Event Log') } }
   Install = {
     if (@(Get-PciDevice 'ACPI\MSFT0101*').Count -eq 0) { Log '  the firmware publishes no TPM 2.0 device - software TPM not needed'; return }
     if (Install-PayloadFile Tpm 'drivers/ps5tpm/ps5tpm.sys' "$env:SystemRoot\System32\drivers\ps5tpm.sys") { $script:RebootNeeded = $true }
     if (Install-PayloadFile Tpm 'drivers/ps5tpm/ps5tpmd.exe' "$env:SystemRoot\System32\ps5tpmd.exe") { $script:RebootNeeded = $true }
-    foreach ($s in @(@('ps5tpm', 'kernel', 'demand', 'System32\drivers\ps5tpm.sys', 'PS5 software TPM 2.0 driver'),
-                     @('Ps5TpmService', 'own', 'auto', "$env:SystemRoot\System32\ps5tpmd.exe", 'PS5 software TPM 2.0 service'))) {
-      if (-not $PSCmdlet.ShouldProcess($s[0], "service $($s[1]) $($s[2])")) { continue }
-      if ((Invoke-Tool sc.exe @('query', $s[0]))[0] -eq 0) { Invoke-Tool sc.exe @('config', $s[0], 'type=', $s[1], 'start=', $s[2], 'binPath=', $s[3]) | Out-Null }
-      else { Invoke-Tool sc.exe @('create', $s[0], 'type=', $s[1], 'start=', $s[2], 'binPath=', $s[3], 'DisplayName=', "`"$($s[4])`"") | Out-Null
+    foreach ($s in @(@('ps5tpm', 'kernel', 'boot', 'System Bus Extender', 'System32\drivers\ps5tpm.sys', 'PS5 software TPM 2.0 driver'),
+                     @('Ps5TpmService', 'own', 'auto', 'Event Log', "$env:SystemRoot\System32\ps5tpmd.exe", 'PS5 software TPM 2.0 service'))) {
+      if (-not $PSCmdlet.ShouldProcess($s[0], "service $($s[1]) $($s[2]) ($($s[3]))")) { continue }
+      if ((Invoke-Tool sc.exe @('query', $s[0]))[0] -eq 0) { Invoke-Tool sc.exe @('config', $s[0], 'type=', $s[1], 'start=', $s[2], 'group=', $s[3], 'binPath=', $s[4]) | Out-Null }
+      else { Invoke-Tool sc.exe @('create', $s[0], 'type=', $s[1], 'start=', $s[2], 'group=', $s[3], 'binPath=', $s[4], 'DisplayName=', "`"$($s[5])`"") | Out-Null
              Add-Journal ([ordered]@{ c = 'Tpm'; t = 'service'; name = $s[0] }); $script:RebootNeeded = $true } }
+    if ($PSCmdlet.ShouldProcess('Ps5TpmService', 'failure recovery')) {
+      Invoke-Tool sc.exe @('failure', 'Ps5TpmService', 'reset=', '60', 'actions=', 'restart/1000/restart/2000/restart/5000') | Out-Null }
   }
 }
 $Comp.Names = @{ Default = $true; Phase = 2   # "AMD Oberon (PS5 Custom GPU)" / "AMD Viola (PS5 Pro Custom GPU)" + generic EDID monitor/TV names (set-hw-names.ps1)
@@ -1092,19 +1128,34 @@ $Comp.System = @{ Default = $true; Phase = 2   # CrashControl (A1), PnP boot wai
     # v1.4 (#148): free-space-aware unified-memory pagefile across both NVMe and USB SSDs (prevents DX12 commit exhaustion in heavy open-world games)
     if ($PSCmdlet.ShouldProcess('PagingFiles', 'configure headroom-aware C:\pagefile.sys')) {
       try {
-        $volC = Get-Volume -DriveLetter C -ErrorAction SilentlyContinue
-        if ($volC) {
-          $curPfBytes = try { if ([IO.File]::Exists('C:\pagefile.sys')) { ([IO.FileInfo]'C:\pagefile.sys').Length } else { [int64]0 } } catch { [int64]0 }
-          $headroomBytes = [int64]$volC.SizeRemaining + $curPfBytes
-          $partC = Get-Partition -DriveLetter C -ErrorAction SilentlyContinue
-          $diskC = if ($partC) { Get-PhysicalDisk -ErrorAction SilentlyContinue | Where-Object { $_.DeviceId -eq [string]$partC.DiskNumber } | Select-Object -First 1 } else { $null }
-          $pfSpec = if ($headroomBytes -ge 56GB) { 'C:\pagefile.sys 16384 32768' }
-                    elseif ($headroomBytes -ge 28GB) { 'C:\pagefile.sys 8192 20480' }
-                    elseif ($headroomBytes -ge 16GB) { 'C:\pagefile.sys 4096 12288' }
-                    else { '' }
-          if ($pfSpec) {
-            New-ItemProperty -Path "$CS\Control\Session Manager\Memory Management" -Name 'PagingFiles' -PropertyType MultiString -Value @($pfSpec) -Force | Out-Null
-            Log "  configured dynamic pagefile: $pfSpec (headroom=$([math]::Round($headroomBytes/1GB,1)) GB, BusType=$(if ($diskC) { $diskC.BusType } else { 'unknown' }))"
+        $pswReg = 'HKLM:\SOFTWARE\PSWloader'
+        $pfDone = ((Get-ItemProperty -Path $pswReg -Name 'PagefileConfigured' -ErrorAction SilentlyContinue).PagefileConfigured -eq 1)
+        $mmKey = "$CS\Control\Session Manager\Memory Management"
+        $curCfg = ([string]((Get-ItemProperty -Path $mmKey -Name 'PagingFiles' -ErrorAction SilentlyContinue).PagingFiles -join ' ')).Trim()
+        $pfUserSet = $pfDone -or (-not [string]::IsNullOrWhiteSpace($curCfg))
+        if ($pfUserSet) {
+          if (-not $pfDone) {
+            if (-not (Test-Path $pswReg)) { New-Item -Path $pswReg -Force -ErrorAction SilentlyContinue | Out-Null }
+            Set-ItemProperty -Path $pswReg -Name 'PagefileConfigured' -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
+          }
+          Log "  preserved existing pagefile configuration: $curCfg"
+        } else {
+          $volC = Get-Volume -DriveLetter C -ErrorAction SilentlyContinue
+          if ($volC) {
+            $curPfBytes = try { if ([IO.File]::Exists('C:\pagefile.sys')) { ([IO.FileInfo]'C:\pagefile.sys').Length } else { [int64]0 } } catch { [int64]0 }
+            $headroomBytes = [int64]$volC.SizeRemaining + $curPfBytes
+            $partC = Get-Partition -DriveLetter C -ErrorAction SilentlyContinue
+            $diskC = if ($partC) { Get-PhysicalDisk -ErrorAction SilentlyContinue | Where-Object { $_.DeviceId -eq [string]$partC.DiskNumber } | Select-Object -First 1 } else { $null }
+            $pfSpec = if ($headroomBytes -ge 56GB) { 'C:\pagefile.sys 16384 32768' }
+                      elseif ($headroomBytes -ge 28GB) { 'C:\pagefile.sys 8192 20480' }
+                      elseif ($headroomBytes -ge 16GB) { 'C:\pagefile.sys 4096 12288' }
+                      else { '' }
+            if ($pfSpec) {
+              New-ItemProperty -Path $mmKey -Name 'PagingFiles' -PropertyType MultiString -Value @($pfSpec) -Force | Out-Null
+              if (-not (Test-Path $pswReg)) { New-Item -Path $pswReg -Force -ErrorAction SilentlyContinue | Out-Null }
+              Set-ItemProperty -Path $pswReg -Name 'PagefileConfigured' -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
+              Log "  configured dynamic pagefile: $pfSpec (headroom=$([math]::Round($headroomBytes/1GB,1)) GB, BusType=$(if ($diskC) { $diskC.BusType } else { 'unknown' }))"
+            }
           }
         }
       } catch { }
@@ -1147,12 +1198,39 @@ $Comp.System = @{ Default = $true; Phase = 2   # CrashControl (A1), PnP boot wai
         Set-RegValue System 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' $vk64 0 DWord | Out-Null
         $dsRoot = Split-Path (Split-Path $vk64 -Parent) -Parent
         $mft64 = Join-Path $dsRoot 'mft\amdgpu_wddm_mft_h264.dll'
-        # v1.3.4 (fixes #75): keep atiadlxx/atiadlxy in DriverStore only — copying them into System32/SysWOW64
-        # activates AMD AGS DX11 (agsDriverExtensionsDX11_CreateDevice) which fails with 0x6 without atidxx64.dll.
-        foreach ($staleAdl in @("$env:SystemRoot\System32\atiadlxx.dll", "$env:SystemRoot\SysWOW64\atiadlxy.dll")) {
-          if (Test-Path $staleAdl) {
-            $fv = [string](Get-Item $staleAdl -ErrorAction SilentlyContinue).VersionInfo.FileVersion
-            if ($fv -match '^(0|40)\.7\.216\.') { Remove-Item $staleAdl -Force -ErrorAction SilentlyContinue }
+        # Expose ADL + minimal AGS DX11 fallback shim atomically in System32/SysWOW64 so games reading
+        # RadeonSoftwareVersion via amd_ags_x64.dll -> agsInitialize() do not report "0.0.0", while
+        # agsDriverExtensionsDX11_CreateDevice() falls back cleanly to D3D11CreateDevice (#75).
+        foreach ($pair in @(
+          @{ DstDir = "$env:SystemRoot\System32"; AdlSrc = (Join-Path $dsRoot 'adl\atiadlxx.dll'); AdlName = 'atiadlxx.dll'; DxxName = 'atidxx64.dll' },
+          @{ DstDir = "$env:SystemRoot\SysWOW64"; AdlSrc = (Join-Path $dsRoot 'wow64\adl\atiadlxy.dll'); AdlName = 'atiadlxy.dll'; DxxName = 'atidxx32.dll' }
+        )) {
+          $adlDst = Join-Path $pair.DstDir $pair.AdlName
+          $dxxDst = Join-Path $pair.DstDir $pair.DxxName
+          $dxxSrc = @((Join-Path $Payload "drivers\ps5ags\$($pair.DxxName)"), (Join-Path $Data "drivers\ps5ags\$($pair.DxxName)")) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+          $dxxOk = $false
+          if ($dxxSrc) {
+            $dxxStage = Join-Path $Data "drivers\ps5ags\$($pair.DxxName)"
+            if ($dxxSrc -ne $dxxStage) {
+              New-Item -ItemType Directory -Force -Path (Split-Path $dxxStage -Parent) -ErrorAction SilentlyContinue | Out-Null
+              Copy-Item -LiteralPath $dxxSrc -Destination $dxxStage -Force -ErrorAction SilentlyContinue
+            }
+            $dxxCurCo = if (Test-Path -LiteralPath $dxxDst) { [string](Get-Item -LiteralPath $dxxDst -ErrorAction SilentlyContinue).VersionInfo.CompanyName } else { '' }
+            if (-not (Test-Path -LiteralPath $dxxDst) -or $dxxCurCo -eq 'PSWloader') {
+              Copy-Item -LiteralPath $dxxSrc -Destination $dxxDst -Force -ErrorAction SilentlyContinue
+            }
+          }
+          if (Test-Path -LiteralPath $dxxDst) {
+            $dxxOk = ($true)
+          }
+          if ($dxxOk -and (Test-Path -LiteralPath $pair.AdlSrc)) {
+            $adlCurFv = if (Test-Path -LiteralPath $adlDst) { [string](Get-Item -LiteralPath $adlDst -ErrorAction SilentlyContinue).VersionInfo.FileVersion } else { '' }
+            if (-not (Test-Path -LiteralPath $adlDst) -or $adlCurFv -match '^(0|40)\.7\.216\.') {
+              Copy-Item -LiteralPath $pair.AdlSrc -Destination $adlDst -Force -ErrorAction SilentlyContinue
+            }
+          } elseif (Test-Path -LiteralPath $adlDst) {
+            $fv = [string](Get-Item -LiteralPath $adlDst -ErrorAction SilentlyContinue).VersionInfo.FileVersion
+            if ($fv -match '^(0|40)\.7\.216\.') { Remove-Item -LiteralPath $adlDst -Force -ErrorAction SilentlyContinue }
           }
         }
       }
@@ -1724,13 +1802,14 @@ $Comp.BootMenu = @{ Default = $true; Phase = 2   # v0.5.5: Start-menu entry "PSW
 $DashFiles = @(@('PSWDashboard.ps1', 'tools/dashboard/PSWDashboard.ps1'), @('PSWLang.ps1', 'tools/dashboard/PSWLang.ps1'), @('PSWCore.psm1', 'tools/PSWCore.psm1'),
                @('PSWOverlay.exe', 'tools/dashboard/PSWOverlay.exe'),
                @('PSWController.exe', 'tools/dashboard/PSWController.exe'),
+               @('smooth.exe', 'tools/dashboard/smooth.exe'),
                @('PSWFix.ps1', 'tools/dashboard/PSWFix.ps1'),
                @('PSWPowerApply.ps1', 'tools/dashboard/PSWPowerApply.ps1'), @('PSWDisplay.ps1', 'tools/dashboard/PSWDisplay.ps1'),
                @('PSWSelfCheck.ps1', 'tools/selfcheck/PSWSelfCheck.ps1'), @('PSWDiagUpload.ps1', 'tools/selfcheck/PSWDiagUpload.ps1'), @('psw-welcome.ps1', 'scripts/psw-welcome.ps1'),
                @('psw-display.ps1', 'scripts/psw-display.ps1'),
                @('PSWUpdateRun.ps1', 'tools/dashboard/PSWUpdateRun.ps1'), @('PSWUpdateScreen.ps1', 'tools/dashboard/PSWUpdateScreen.ps1'),
                @('lang\de.json', 'tools/dashboard/lang/de.json'), @('lang\es.json', 'tools/dashboard/lang/es.json'),
-               @('lang\fr.json', 'tools/dashboard/lang/fr.json'), @('lang\zh-CN.json', 'tools/dashboard/lang/zh-CN.json'))   # PSWloader v1.3.3: updates + display rescue + i18n + FPS overlay in the Dashboard
+               @('lang\fr.json', 'tools/dashboard/lang/fr.json'), @('lang\pt.json', 'tools/dashboard/lang/pt.json'), @('lang\zh-CN.json', 'tools/dashboard/lang/zh-CN.json'))   # PSWloader v1.3.3: updates + display rescue + i18n + FPS overlay in the Dashboard
 $DashTasks = 'PSWloader Check', 'PSWloader Support Zip', 'PSWloader Boot Manager', 'PSWloader Fix', 'PSWloader Power', 'PSWloader Update', 'PSWloader Overlay Collector', 'PSWloader Diagnostics', 'PSWloader Heartbeat', 'PSWloader Controller'
 $DashLinks = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\PSWloader Dashboard.lnk", "$env:PUBLIC\Desktop\PSWloader Dashboard.lnk"
 $DashRun = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'   # v0.6.4: Dashboard at every sign-in
@@ -2282,21 +2361,35 @@ try {
               Remove-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Run" -Name 'OneDrive' -ErrorAction SilentlyContinue
               Remove-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Run" -Name 'OneDriveSetup' -ErrorAction SilentlyContinue
               $twCust = ((Get-ItemProperty -Path "$uRoot\Software\PSWloader" -Name TweaksCustomized -ErrorAction SilentlyContinue).TweaksCustomized -eq 1)
+              $visDone = ((Get-ItemProperty -Path "$uRoot\Software\PSWloader" -Name InitialVisualTweaksApplied -ErrorAction SilentlyContinue).InitialVisualTweaksApplied -eq 1)
+              $curVisualFx = (Get-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects" -Name VisualFXSetting -ErrorAction SilentlyContinue).VisualFXSetting
+              $curAnimOn = ((Get-ItemProperty -Path "$uRoot\Control Panel\Desktop\WindowMetrics" -Name MinAnimate -ErrorAction SilentlyContinue).MinAnimate -eq '1') -or
+                           ((Get-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name TaskbarAnimations -ErrorAction SilentlyContinue).TaskbarAnimations -eq 1) -or
+                           ((Get-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name ListviewAlphaSelect -ErrorAction SilentlyContinue).ListviewAlphaSelect -eq 1) -or
+                           ((Get-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" -Name EnableTransparency -ErrorAction SilentlyContinue).EnableTransparency -eq 1) -or
+                           ((Get-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\DWM" -Name EnableAeroPeek -ErrorAction SilentlyContinue).EnableAeroPeek -eq 1) -or
+                           ($null -ne $curVisualFx -and [int]$curVisualFx -in @(0, 1))
               if (Test-Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced") {
                 Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name TaskbarDa -Value 0 -Type DWord -ErrorAction SilentlyContinue
                 Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name ShowCopilotButton -Value 0 -Type DWord -ErrorAction SilentlyContinue
                 Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name Start_IrisRecommendations -Value 0 -Type DWord -ErrorAction SilentlyContinue
-                if (-not $twCust) {
+                if (-not $twCust -and -not $visDone -and -not $curAnimOn) {
                   Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name TaskbarAnimations -Value 0 -Type DWord -ErrorAction SilentlyContinue
                   Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name ListviewAlphaSelect -Value 0 -Type DWord -ErrorAction SilentlyContinue
                 }
                 Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name ListviewShadow -Value 1 -Type DWord -ErrorAction SilentlyContinue
               }
-              # v1.3.3: reclaim idle DWM/Explorer/WebView/Steam-WebView VRAM (never affects actual games)
-              if (-not (Test-Path "$uRoot\Software\Microsoft\Windows\DWM")) { New-Item -Path "$uRoot\Software\Microsoft\Windows\DWM" -Force -ErrorAction SilentlyContinue | Out-Null }
-              Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\DWM" -Name EnableAeroPeek -Value 0 -Type DWord -ErrorAction SilentlyContinue
-              Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\DWM" -Name AlwaysHibernateThumbnails -Value 0 -Type DWord -ErrorAction SilentlyContinue
-              if (-not $twCust -and (Test-Path "$uRoot\Control Panel\Desktop\WindowMetrics")) { Set-ItemProperty -Path "$uRoot\Control Panel\Desktop\WindowMetrics" -Name MinAnimate -Value '0' -Type String -ErrorAction SilentlyContinue }
+              # v1.3.3 / v1.4.3.2 (#165): reclaim idle DWM/Explorer VRAM once, never overwriting user animation preferences
+              if (-not $twCust -and -not $visDone -and -not $curAnimOn) {
+                if (-not (Test-Path "$uRoot\Software\Microsoft\Windows\DWM")) { New-Item -Path "$uRoot\Software\Microsoft\Windows\DWM" -Force -ErrorAction SilentlyContinue | Out-Null }
+                Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\DWM" -Name EnableAeroPeek -Value 0 -Type DWord -ErrorAction SilentlyContinue
+                Set-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\DWM" -Name AlwaysHibernateThumbnails -Value 0 -Type DWord -ErrorAction SilentlyContinue
+                if (Test-Path "$uRoot\Control Panel\Desktop\WindowMetrics") { Set-ItemProperty -Path "$uRoot\Control Panel\Desktop\WindowMetrics" -Name MinAnimate -Value '0' -Type String -ErrorAction SilentlyContinue }
+              }
+              if (-not $visDone) {
+                if (-not (Test-Path "$uRoot\Software\PSWloader")) { New-Item -Path "$uRoot\Software\PSWloader" -Force -ErrorAction SilentlyContinue | Out-Null }
+                Set-ItemProperty -Path "$uRoot\Software\PSWloader" -Name InitialVisualTweaksApplied -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
+              }
               if (Test-Path "$uRoot\Software\Valve\Steam") {
                 Set-ItemProperty -Path "$uRoot\Software\Valve\Steam" -Name GPUWebViews -Value 0 -Type DWord -ErrorAction SilentlyContinue
                 Set-ItemProperty -Path "$uRoot\Software\Valve\Steam" -Name H264HWAccel -Value 0 -Type DWord -ErrorAction SilentlyContinue

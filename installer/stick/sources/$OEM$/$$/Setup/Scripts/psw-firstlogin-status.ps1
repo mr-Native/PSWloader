@@ -152,7 +152,7 @@ function Set-PswDarkTitle($Window) {   # v1.2: PSWloader windows have no Windows
       $b = New-Object System.Windows.Controls.Border; $b.Width = 44; $b.Height = 30; $b.Background = [System.Windows.Media.Brushes]::Transparent; $b.Tag = $d[0]
       $t = New-Object System.Windows.Controls.TextBlock; $t.Text = [string][char]$d[1]; $t.FontFamily = 'Segoe MDL2 Assets'; $t.FontSize = 10
       $t.Foreground = (New-Object System.Windows.Media.BrushConverter).ConvertFromString('#C8CFD9'); $t.HorizontalAlignment = 'Center'; $t.VerticalAlignment = 'Center'; $b.Child = $t
-      $b.Add_MouseEnter({ $this.Background = (New-Object System.Windows.Media.BrushConverter).ConvertFromString($(if ($this.Tag -eq 'close') { '#C42B1C' } else { '#2E2E2E' })) })
+      $b.Add_MouseEnter({ $this.Background = (New-Object System.Windows.Media.BrushConverter).ConvertFromString($(if ($this.Tag -eq 'close') { '#C42B1C' } else { '#282B33' })) })
       $b.Add_MouseLeave({ $this.Background = [System.Windows.Media.Brushes]::Transparent })
       $b.Add_MouseLeftButtonDown({ $_.Handled = $true })
       $b.Add_MouseLeftButtonUp({ $pw = [System.Windows.Window]::GetWindow($this); if ($this.Tag -eq 'min') { $pw.WindowState = 'Minimized' } else { $pw.Close() } })
@@ -162,7 +162,7 @@ function Set-PswDarkTitle($Window) {   # v1.2: PSWloader windows have no Windows
     $h = (New-Object System.Windows.Interop.WindowInteropHelper $Window).EnsureHandle()
     $v = 1; [void][PswDwm.Native]::DwmSetWindowAttribute($h, 20, [ref]$v, 4)
     $v = 2; [void][PswDwm.Native]::DwmSetWindowAttribute($h, 33, [ref]$v, 4)
-    $v = 0x002C2C2C; [void][PswDwm.Native]::DwmSetWindowAttribute($h, 34, [ref]$v, 4)
+    $v = 0x00352E2B; [void][PswDwm.Native]::DwmSetWindowAttribute($h, 34, [ref]$v, 4)
   } catch { }
   $Window.Add_ContentRendered({
     try { $h = (New-Object System.Windows.Interop.WindowInteropHelper $this).Handle
@@ -173,20 +173,20 @@ function Set-PswDarkTitle($Window) {   # v1.2: PSWloader windows have no Windows
 $esc = { param($t) [Security.SecurityElement]::Escape($t) -replace "`n", '&#x0a;' }
 function New-Page($pg) {
   $btns = if ($pg.ok) {
-    "<Button x:Name=`"A`" Style=`"{StaticResource PrimBtn}`" Content=`"$(& $esc (L 'Restart now'))`" Background=`"#3B86E0`" Foreground=`"#FFFFFF`" BorderBrush=`"#3B86E0`" BorderThickness=`"1`" IsDefault=`"True`"/>" +
-    "<Button x:Name=`"C`" Style=`"{StaticResource Btn}`" Content=`"$(& $esc (L 'Later'))`" Background=`"#2B2B2B`" Foreground=`"#F3F3F3`" BorderBrush=`"#3A3A3A`" BorderThickness=`"1`" Margin=`"10,0,0,0`" IsCancel=`"True`" MinWidth=`"108`"/>"
+    "<Button x:Name=`"C`" Style=`"{StaticResource Btn}`" Content=`"$(& $esc (L 'Later'))`" Background=`"#272A31`" Foreground=`"#E8ECF2`" BorderBrush=`"#343842`" BorderThickness=`"1`" Margin=`"0,0,10,0`" IsCancel=`"True`" MinWidth=`"108`"/>" +
+    "<Button x:Name=`"A`" Style=`"{StaticResource PrimBtn}`" Content=`"$(& $esc (L 'Restart now'))`" Background=`"#3478D6`" Foreground=`"#FFFFFF`" BorderBrush=`"#3C82E2`" BorderThickness=`"1`" IsDefault=`"True`"/>"
   } else {
-    "<Button x:Name=`"A`" Style=`"{StaticResource PrimBtn}`" Content=`"$(& $esc (L 'Retry installation'))`" Background=`"#3B86E0`" Foreground=`"#FFFFFF`" BorderBrush=`"#3B86E0`" BorderThickness=`"1`" IsDefault=`"True`"/>" +
-    "<Button x:Name=`"B`" Style=`"{StaticResource Btn}`" Content=`"$(& $esc (L 'Create support zip'))`" Background=`"#2B2B2B`" Foreground=`"#F3F3F3`" BorderBrush=`"#3A3A3A`" BorderThickness=`"1`" Margin=`"10,0,0,0`"/>" +
-    "<Button x:Name=`"C`" Style=`"{StaticResource Btn}`" Content=`"$(& $esc (L 'Close'))`" Background=`"#2B2B2B`" Foreground=`"#F3F3F3`" BorderBrush=`"#3A3A3A`" BorderThickness=`"1`" Margin=`"10,0,0,0`" IsCancel=`"True`" MinWidth=`"108`"/>"
+    "<Button x:Name=`"B`" Style=`"{StaticResource Btn}`" Content=`"$(& $esc (L 'Create support zip'))`" Background=`"#272A31`" Foreground=`"#E8ECF2`" BorderBrush=`"#343842`" BorderThickness=`"1`" Margin=`"0,0,10,0`"/>" +
+    "<Button x:Name=`"C`" Style=`"{StaticResource Btn}`" Content=`"$(& $esc (L 'Close'))`" Background=`"#272A31`" Foreground=`"#E8ECF2`" BorderBrush=`"#343842`" BorderThickness=`"1`" Margin=`"0,0,10,0`" IsCancel=`"True`" MinWidth=`"108`"/>" +
+    "<Button x:Name=`"A`" Style=`"{StaticResource PrimBtn}`" Content=`"$(& $esc (L 'Retry installation'))`" Background=`"#3478D6`" Foreground=`"#FFFFFF`" BorderBrush=`"#3C82E2`" BorderThickness=`"1`" IsDefault=`"True`"/>"
   }
-  $dotCol = if ($pg.ok) { '#6CC27A' } else { '#E0A346' }
+  $dotCol = if ($pg.ok) { '#4CC37A' } else { '#DFA34A' }
   [Windows.Markup.XamlReader]::Parse(@"
-<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Background="#1E1E1E" Width="740" TextOptions.TextFormattingMode="Display" UseLayoutRounding="True" SnapsToDevicePixels="True">
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Background="#1A1C20" Width="740" TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="Grayscale" UseLayoutRounding="True" SnapsToDevicePixels="True">
   <Grid.Resources>
     <Style x:Key="Btn" TargetType="Button">
-      <Setter Property="FontFamily" Value="Segoe UI Semibold, Microsoft YaHei UI"/><Setter Property="FontSize" Value="13.5"/>
-      <Setter Property="Height" Value="36"/><Setter Property="Cursor" Value="Hand"/><Setter Property="Padding" Value="20,0"/>
+      <Setter Property="FontFamily" Value="Segoe UI Semibold, Microsoft YaHei UI"/><Setter Property="FontSize" Value="13"/>
+      <Setter Property="Height" Value="34"/><Setter Property="Cursor" Value="Hand"/><Setter Property="Padding" Value="18,0"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Button">
@@ -195,9 +195,9 @@ function New-Page($pg) {
               <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
             <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="#333333"/><Setter TargetName="B" Property="BorderBrush" Value="#444444"/></Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="#30343D"/><Setter TargetName="B" Property="BorderBrush" Value="#424754"/></Trigger>
               <Trigger Property="IsPressed" Value="True"><Setter TargetName="B" Property="Opacity" Value="0.82"/></Trigger>
-              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="B" Property="BorderBrush" Value="#F3F3F3"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="B" Property="BorderBrush" Value="#4A8FE7"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
@@ -212,9 +212,9 @@ function New-Page($pg) {
               <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
             <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="#4D94E8"/></Trigger>
-              <Trigger Property="IsPressed" Value="True"><Setter TargetName="B" Property="Background" Value="#2F75CC"/></Trigger>
-              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="B" Property="BorderBrush" Value="#FFFFFF"/></Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="#4286E4"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="B" Property="Background" Value="#2A66BA"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="B" Property="BorderBrush" Value="#74ADF0"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
@@ -222,17 +222,17 @@ function New-Page($pg) {
     </Style>
   </Grid.Resources>
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-  <StackPanel Grid.Row="0" Margin="34,28,34,26">
+  <StackPanel Grid.Row="0" Margin="30,26,30,24">
     <StackPanel Orientation="Horizontal" Margin="0,0,0,18">
-      <Grid Width="28" Height="28"><Border CornerRadius="14" Background="#3B86E0"/><Path Data="M9.2,8.4 L14.5,14 L9.2,19.6 M15.0,8.4 L20.3,14 L15.0,19.6" Stroke="#1E1E1E" StrokeThickness="2.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/></Grid>
-      <TextBlock Margin="10,0,0,0" VerticalAlignment="Center" FontFamily="Segoe UI, Microsoft YaHei UI" FontWeight="SemiBold" FontSize="18"><Run Text="PSW" Foreground="#F3F3F3"/><Run Text="loader" Foreground="#3B86E0"/></TextBlock>
+      <Grid Width="28" Height="28"><Border CornerRadius="14" Background="#3478D6"/><Path Data="M9.2,8.4 L14.5,14 L9.2,19.6 M15.0,8.4 L20.3,14 L15.0,19.6" Stroke="#1A1C20" StrokeThickness="2.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/></Grid>
+      <TextBlock Margin="10,0,0,0" VerticalAlignment="Center" FontFamily="Segoe UI, Microsoft YaHei UI" FontWeight="SemiBold" FontSize="18"><Run Text="PSW" Foreground="#F2F4F7"/><Run Text="loader" Foreground="#3478D6"/></TextBlock>
       <Ellipse Width="7" Height="7" Fill="$dotCol" VerticalAlignment="Center" Margin="14,1,0,0"/>
     </StackPanel>
-    <TextBlock Text="$(& $esc $pg.head)" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="22" Foreground="#F3F3F3" Margin="0,0,0,12" TextWrapping="Wrap"/>
-    <TextBlock Text="$(& $esc $pg.body)" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="14" LineHeight="21" Foreground="#C6C6C6" TextWrapping="Wrap"/>
+    <TextBlock Text="$(& $esc $pg.head)" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" FontSize="20" Foreground="#F2F4F7" Margin="0,0,0,10" TextWrapping="Wrap"/>
+    <TextBlock Text="$(& $esc $pg.body)" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="13.5" LineHeight="20" Foreground="#B4BAC5" TextWrapping="Wrap"/>
   </StackPanel>
-  <Border Grid.Row="1" Background="#171717" BorderBrush="#2A2A2A" BorderThickness="0,1,0,0" Padding="34,15,34,17">
-    <StackPanel Orientation="Horizontal">$btns</StackPanel>
+  <Border Grid.Row="1" Background="#141518" BorderBrush="#282B33" BorderThickness="0,1,0,0" Padding="30,14,30,16">
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">$btns</StackPanel>
   </Border>
 </Grid>
 "@)

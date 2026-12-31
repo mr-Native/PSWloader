@@ -59,11 +59,11 @@ struct ps5_fc_state {
     unsigned preset, min_pwm;           /* active power preset (0=efficiency, 1=standard, 2=oc) + board min PWM */
     int rise_now_mc, emergency_mc;      /* preset-specific instant-rise and emergency thresholds */
 };
-#define PS5_FC_RISE_HOLD_STEPS 10     /* v1.36.18: 5 s hold filters brief app/shader-compile launch spikes */
+#define PS5_FC_RISE_HOLD_STEPS 4      /* v1.36.50: 2 s hold filters brief spikes without lagging 87-91 C game ramps */
 #define PS5_FC_FALL_HOLD_STEPS 12     /* v1.36.18: 6 s hold before spinning down avoids lingering fan noise after bursts */
 #define PS5_FC_DEADBAND_PWM    5      /* v1.34.0: +-2% duty deadband prevents micro-hunting */
-#define PS5_FC_RISE_NOW_MC     93000  /* v1.36.18: instant smooth ramp only >= 93 C so 89-92 C startup spikes don't rev */
-#define PS5_FC_RISE_NOW_OC_MC  93000
+#define PS5_FC_RISE_NOW_MC     89000  /* v1.36.50: instant smooth ramp >= 89 C prevents 92.2 C lag at 17-26% fan */
+#define PS5_FC_RISE_NOW_OC_MC  89000
 void ps5_fc_init(struct ps5_fc_state *s, unsigned minimum_pwm, unsigned current_pwm);
 void ps5_fc_set_preset(struct ps5_fc_state *s, unsigned preset);
 void ps5_fc_set_custom(struct ps5_fc_state *s, const uint8_t raw[PS5_FC_CUSTOM_BYTES]);

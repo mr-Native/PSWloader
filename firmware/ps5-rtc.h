@@ -26,6 +26,7 @@
 #define PS5_RTC_MAX_UTC         4102444799LL /* 2099-12-31 */
 #define PS5_RTC_SANE_UTC        1735689600LL /* 2025-01-01 */
 #define PS5_RTC_MAX_CORRECTION  (10LL * 366LL * 86400LL)
+#define PS5_RTC_UNTESTED_MAX    (2LL * 366LL * 86400LL) /* FW 10.01/12.20 untested layouts (e.g. -365d 45m) */
 
 #define PS5_RTC_ICC_SERVICE_NVS 0x03u
 #define PS5_RTC_ICC_NVS_READ    0x0001u
@@ -97,11 +98,13 @@ static __inline uint32_t ps5_rtc_reg_checksum(const uint8_t *data, unsigned slot
 }
 
 /* Validate assembled 3072-byte NVS partition 4 registry container and extract signed correction.
- * Returns 0 on success, -1 invalid checksum, -2 unknown layout, -3 out-of-range correction. */
+ * Returns 0 on tested layout, 1 on valid untested layout (e.g. FW 10.01/12.20, |corr| <= 2 years),
+ * -1 invalid checksum, -2 invalid container (used2 out of range), -3 out-of-range correction. */
 static __inline int ps5_rtc_parse_nvs_image(const uint8_t image[PS5_RTC_REG_IMAGE_SIZE], int64_t *correction_out)
 {
     static const uint8_t head1[4] = { 0x01, 0x00, 0x30, 0x01 };
     static const uint8_t head2[4] = { 0x31, 0x00, 0x70, 0x01 };
+    int tested_layout = 1;
 
     if (!image || !correction_out) return -1;
     uint32_t sum1 = ps5_rtc_reg_checksum(image, PS5_RTC_REG_SUM1, PS5_RTC_REG_MAGIC1);
@@ -112,19 +115,27 @@ static __inline int ps5_rtc_parse_nvs_image(const uint8_t image[PS5_RTC_REG_IMAG
         ps5_rtc_be32(image + PS5_RTC_REG_SUM2) != sum2)
         return -1;
 
-    for (unsigned i = 0; i < 4u; i++) {
-        if (image[i] != head1[i] || image[6u + i] != head2[i])
-            return -2;
-    }
-    if (ps5_rtc_le32(image + PS5_RTC_REG_LAYOUT) != PS5_RTC_REG_LAYOUT_ID ||
-        ps5_rtc_le16(image + PS5_RTC_REG_USED2) >= 0xBC1u)
+    if (ps5_rtc_le16(image + PS5_RTC_REG_USED2) >= 0xBC1u)
         return -2;
 
+    for (unsigned i = 0; i < 4u; i++) {
+        if (image[i] != head1[i] || image[6u + i] != head2[i])
+            tested_layout = 0;
+    }
+    if (ps5_rtc_le32(image + PS5_RTC_REG_LAYOUT) != PS5_RTC_REG_LAYOUT_ID)
+        tested_layout = 0;
+
     int64_t corr = ps5_rtc_le64(image + PS5_RTC_REG_CORRECTION);
-    if (corr <= -PS5_RTC_MAX_CORRECTION || corr >= PS5_RTC_MAX_CORRECTION)
+    if (tested_layout) {
+        if (corr <= -PS5_RTC_MAX_CORRECTION || corr >= PS5_RTC_MAX_CORRECTION)
+            return -3;
+        *correction_out = corr;
+        return 0;
+    }
+    if (corr < -PS5_RTC_UNTESTED_MAX || corr > PS5_RTC_UNTESTED_MAX)
         return -3;
     *correction_out = corr;
-    return 0;
+    return 1;
 }
 
 /* Compute UTC Unix epoch from raw Salina counter + correction. Returns 0 if in valid [2000..2099] range. */
@@ -138,6 +149,16 @@ static __inline int ps5_rtc_compute_utc(uint32_t counter, int64_t correction, in
     if (utc < PS5_RTC_MIN_UTC || utc > PS5_RTC_MAX_UTC)
         return -1;
     *utc_out = utc;
+    return 0;
+}
+
+/* Checked UTC conversion: for untested NVS layouts, also require UTC >= 2025-01-01. */
+static __inline int ps5_rtc_compute_utc_checked(uint32_t counter, int64_t correction, int untested, int64_t *utc_out)
+{
+    if (ps5_rtc_compute_utc(counter, correction, utc_out) != 0)
+        return -1;
+    if (untested && *utc_out < PS5_RTC_SANE_UTC)
+        return -1;
     return 0;
 }
 

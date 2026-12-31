@@ -179,6 +179,157 @@ class HandoffTests(unittest.TestCase):
         code, _, _ = self.prepare([(0x40000000, 0x20000000, 1), (0x7fd6f001, 4096, 3)])
         self.assertEqual(code, -8)
 
+    def _make_hpsm_page(self, tmrs, magic=0x4d535048, version=0):
+        page = bytearray(4096)
+        struct.pack_into('<II', page, 0, magic, version)
+        for i, (addr, size) in enumerate(tmrs):
+            struct.pack_into('<QQQ', page, 0x288 + i * 24, 1, addr, size)
+        return bytes(page)
+
+    def _base_regions(self):
+        return [
+            (0x1000, 0x6f000, 1), (0x100000, 0xf00000, 1),
+            (0x1000000, 0x3f000000, 2), (0x40000000, 0x20000000, 1),
+            (0x60000000, 0x800000, 2), (0x60800000, 0x400000, 2),
+            (0x60c00000, 0x1c00000, 1), (0x62800000, 0x2000000, 2),
+            (0x64800000, 0x29000, 2), (0x64829000, 0x1b1a7000, 1),
+            (0x7fd6f000, 0x20000, 3), (0x100000000, 0x1f0000000, 1),
+            (0x2f0000000, 0x180000000, 2), (0x470000000, 0xf300000, 1),
+            (0x47f300000, 0xd00000, 2),
+        ]
+
+    def _pro_regions(self):
+        return [
+            (0x1000, 0x6f000, 1), (0x100000, 0xf00000, 1),
+            (0x1000000, 0x3f000000, 1), (0x40000000, 0x20800000, 1),
+            (0x60800000, 0x400000, 2), (0x60c00000, 0x3400000, 1),
+            (0x64000000, 0x829000, 2), (0x64829000, 0x1b1a7000, 1),
+            (0x7fd6f000, 0x20000, 3), (0x100000000, 0x1f0000000, 1),
+            (0x2f0000000, 0x180000000, 2), (0x470000000, 0xf300000, 1),
+            (0x47f300000, 0x460d00000, 2), (0x8e0000000, 0x2000000, 2),
+            (0x8e2000000, 0x1e000000, 2),
+        ]
+
+    def _run_tmr(self, regions, pages):
+        class TmrRange(ctypes.Structure):
+            _fields_ = [('start', ctypes.c_uint64), ('end', ctypes.c_uint64)]
+
+        class TmrPlan(ctypes.Structure):
+            _fields_ = [
+                ('valid', ctypes.c_uint32), ('layout', ctypes.c_uint32),
+                ('status', ctypes.c_uint32), ('count', ctypes.c_uint32),
+                ('table_pa', ctypes.c_uint64),
+                ('release_lo', ctypes.c_uint64), ('release_hi', ctypes.c_uint64),
+                ('release2_lo', ctypes.c_uint64), ('release2_hi', ctypes.c_uint64),
+                ('reclaimed_bytes', ctypes.c_uint64),
+                ('ranges', TmrRange * 64),
+            ]
+
+        READ_CB = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_uint64, ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t, ctypes.c_void_p)
+        def reader(pa, out, length, ctx):
+            blob = pages.get(pa)
+            if blob is None or length > len(blob):
+                return -1
+            ctypes.memmove(out, blob, length)
+            return 0
+        cb = READ_CB(reader)
+        disc = self.library.ps5_tmr_discover
+        disc.argtypes = [ctypes.c_void_p, ctypes.c_size_t, READ_CB, ctypes.c_void_p, ctypes.POINTER(TmrPlan)]
+        disc.restype = ctypes.c_int
+        prep = self.library.ps5_prepare_handoff_tmr
+        prep.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t,
+                         ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint, ctypes.POINTER(TmrPlan), ctypes.POINTER(Result)]
+        prep.restype = ctypes.c_int
+
+        bp = ctypes.create_string_buffer(bytes(boot_params(regions)))
+        plan = TmrPlan()
+        ok = disc(bp, 4096, cb, None, ctypes.byref(plan))
+        blob = bytes(packer.pack(fixture())[0])
+        image = ctypes.create_string_buffer(blob)
+        out = ctypes.create_string_buffer(32768)
+        result = Result()
+        rc = prep(bp, 4096, image, len(blob), out, 32768, 48, ctypes.byref(plan), ctypes.byref(result))
+        return ok, plan, rc, out.raw, result
+
+    def test_tmr_reclaim_base_slim_valid(self):
+        tmrs = [
+            (0x60800000, 0x400000), (0x64000000, 0x800000), (0x62800000, 0x1800000),
+            (0x02000000, 0x4000000),  # 64 MiB moving
+            (0x10000000, 0x2000000),  # 32 MiB moving
+            (0x20000000, 0x2000000),  # 32 MiB moving
+            (0x30000000, 0x1000000),  # 16 MiB moving
+        ]
+        ok, plan, rc, raw, result = self._run_tmr(self._base_regions(), {0x62a21000: self._make_hpsm_page(tmrs)})
+        self.assertEqual((ok, plan.valid, plan.layout, plan.status, rc), (1, 1, 1, 0, 0))
+        self.assertEqual(plan.reclaimed_bytes, (0x3fffc000 - 0x01000000) - 0x9000000)
+        off, ram, res = 0, [], []
+        while off < result.hob_bytes:
+            kind, size, _ = struct.unpack_from('<HHI', raw, off)
+            if kind == 3:
+                typ, attr, base, length = struct.unpack_from('<IIQQ', raw, off + 24)
+                (ram if typ == 0 else res).append((base, base + length))
+            off += size
+        # Reclaimed RAM must exclude every TMR, tail 0x3fffc000..0x40000000, and MP4 0x60000000..0x60800000
+        for s, e in [(0x02000000, 0x06000000), (0x10000000, 0x12000000),
+                     (0x20000000, 0x22000000), (0x30000000, 0x31000000),
+                     (0x3fffc000, 0x40000000), (0x60000000, 0x60800000)]:
+            for rs, re_ in ram:
+                self.assertFalse(rs < e and re_ > s, f'RAM [{hex(rs)},{hex(re_)}) overlaps reserved [{hex(s)},{hex(e)})')
+        self.assertIn((0x00100000, 0x02000000), ram)  # coalesced with low 1..16 MiB RAM
+        self.assertIn((0x06000000, 0x10000000), ram)
+        self.assertIn((0x12000000, 0x20000000), ram)
+        self.assertIn((0x22000000, 0x30000000), ram)
+        self.assertIn((0x31000000, 0x3fffc000), ram)
+
+    def test_tmr_reclaim_pro_ddr5_valid(self):
+        tmrs = [
+            (0x60800000, 0x400000), (0x64000000, 0x800000), (0x8e0800000, 0x1800000),
+            (0x882000000, 0x4000000), (0x890000000, 0x2000000),
+            (0x8a0000000, 0x2000000), (0x8f0000000, 0x2000000),
+        ]
+        ok, plan, rc, raw, result = self._run_tmr(self._pro_regions(), {0x8e0a21000: self._make_hpsm_page(tmrs)})
+        self.assertEqual((ok, plan.valid, plan.layout, plan.status, rc), (1, 1, 2, 0, 0))
+        self.assertEqual(plan.reclaimed_bytes, (0x8e0000000 - 0x880000000) + (0x900000000 - 0x8e2000000) - 0xa000000)
+        off, ram = 0, []
+        while off < result.hob_bytes:
+            kind, size, _ = struct.unpack_from('<HHI', raw, off)
+            if kind == 3:
+                typ, _, base, length = struct.unpack_from('<IIQQ', raw, off + 24)
+                if typ == 0:
+                    ram.append((base, base + length))
+            off += size
+        # Pro low-1 GiB stays strictly reserved for r6.2.22 32-bit DMA safety!
+        for rs, re_ in ram:
+            self.assertFalse(rs < 0x40000000 and re_ > 0x01000000)
+            self.assertFalse(rs < 0x8e2000000 and re_ > 0x8e0000000)
+        self.assertIn((0x880000000, 0x882000000), ram)
+        self.assertIn((0x8f2000000, 0x900000000), ram)
+
+    def test_tmr_reclaim_rejects_bad_tables_and_falls_back(self):
+        # Missing HPSM
+        ok, plan, rc, raw, res = self._run_tmr(self._base_regions(), {})
+        self.assertEqual((ok, plan.valid, rc), (0, 0, 0))
+        # Wrong version
+        tmrs = [(0x60800000, 0x400000), (0x64000000, 0x800000), (0x62800000, 0x1800000),
+                (0x02000000, 0x4000000), (0x10000000, 0x2000000), (0x20000000, 0x2000000), (0x30000000, 0x2000000)]
+        ok, plan, rc, _, _ = self._run_tmr(self._base_regions(), {0x62a21000: self._make_hpsm_page(tmrs, version=1)})
+        self.assertEqual((ok, plan.valid, rc), (0, 0, 0))
+        # >256 MiB overlap refused
+        big = list(tmrs) + [(0x08000000, 0x10000000)]
+        ok, plan, rc, raw, result = self._run_tmr(self._base_regions(), {0x62a21000: self._make_hpsm_page(big)})
+        self.assertEqual((ok, plan.valid, plan.status, rc), (0, 0, 13, 0))
+        # Conservative 0x01000000..0x40000000 stays reserved
+        off = 0
+        found_res = False
+        while off < result.hob_bytes:
+            kind, size, _ = struct.unpack_from('<HHI', raw, off)
+            if kind == 3:
+                typ, _, base, length = struct.unpack_from('<IIQQ', raw, off + 24)
+                if typ == 5 and base <= 0x01000000 and base + length >= 0x40000000:
+                    found_res = True
+            off += size
+        self.assertTrue(found_res)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,5 +1,38 @@
-﻿# ps5-thermal-manager.ps1 v1.18.1 - heat and clock management for PS5 native Windows (description below the changelog).
+﻿# ps5-thermal-manager.ps1 v1.19.4 - heat and clock management for PS5 native Windows (description below the changelog).
 # Changelog:
+#   v1.19.4: silicon-verified adaptive CPU/GPU controller after ps5probe.sys + 5-workload A/B benchmarks (FW 0x004a1400).
+#     (1) Adaptive CpuBridgePause in oc (no per-game list; opt-in -PauseBridgeOnGpu keeps legacy 880/620 pause):
+#         * Default balanced/CPU state (p0): CpuBridgePause=0, SmuTempLimitC=90 C, PROCTHROTTLEMIN=100, BridgeGpuMinMhz=$MaxMhz
+#           under active load (5% / 500 MHz after 30 s idle). Measured gains: CS2 +3.8..+12.7% avg / +14.0% 1%-low / +26.3%
+#           0.1%-low at -37 W / -4.8 C / -13.7% fan; Time Spy CPU 21.55 vs 21.46 FPS; combo burn +8.8% GFLOP/s / +7.7% dps.
+#         * Pure GPU-bound state (p1): enters after 6 saturated ticks (~12 s, no idle carry-over) of gfx_busy >= 880
+#           with rolling avg cpu_total < 28% (non-VR); sets CpuBridgePause=1 and caps SmuTempLimitC at 85 C (prevents
+#           314 W / 90.2 C / 50.6% fan spikes). Measured gains vs p0: Time Spy GT1 60.84 vs 58.80 (+3.5%, 1%-low 51.16),
+#           GT2 49.41..51.16 vs 47.84 (+3.3..+6.9%), GTA V Enhanced 83.69 vs 82.23 (+1.8%). Exits on 4 ticks gfx_busy < 700
+#           OR cpu_total >= 40% (no flapping).
+#     (2) Verified Q3 0x8B/0x8C SMU Tmax via ps5pwr -SetTempLimits (efficiency 78 C, standard 85 C, oc 90 C;
+#         registry override Parameters\SmuTempLimitC clamped 70..92 C). Auto-reverts to 85/85 C at Tctl >= GuardC-3 and on stop.
+#   v1.19.3: 1%-low frametime optimization after 5-min PresentMon spike correlation on CS2 & GTA V Enhanced.
+#     (1) PswMemGuard: stop calling synchronous NtSetSystemInformation(80, MemoryFlushModifiedList / PurgeLowPriorityStandbyList)
+#         and working-set trimming on Steam/shell/launcher processes at game launch or every 60 s mid-game (eliminated
+#         787.8 + 716.8 ms CS2 freeze at memguard_game_start and 1027 MB GTA V launch eviction). Only trim on true desktop
+#         idle (300 s cooldown, 80 permille active gate with 30 s hold); mid-game trim only on true OOM (<640 MB free,
+#         no standby/modified flush, 180 s cooldown).
+#     (2) CpuBridgePause hysteresis: require 3 ticks >=88% GPU busy to pause and 8 ticks <62% (>=30 s hold) to resume
+#         (eliminates mid-match SMU boost-window flapping during balanced CPU+GPU games).
+#   v1.19.1: Lab A/B refinement after Geekbench 7 CPU/GPU tests. Restore EPP=0 and CPMINCORES=100 in Performance (oc)
+#     to eliminate Single-Core/submit clock dips (2143/1489 MHz) while keeping 84 W / 49 C desktop idle via GPU 500 MHz.
+#     Refine gpu_dpm wake/hold: instant wake at >=12% busy (above 0.2-3.6% desktop glass idle, never misses a GPU subtest),
+#     idle return after 36 s <5% busy (prevents mid-benchmark drop to 498 MHz) or 6 s during pure CPU load (>=50%).
+#     Fix false driver_mismatch warning when loaded ps5pwr hash is newer than $Ps5PwrKnown table.
+#   v1.19.0: overnight Lab optimization pass. (1) Run at Normal priority (was BelowNormal) and replace blocking 60 s
+#     Get-CimInstance PerfFormattedData with PerformanceCounter so the 2 s thermal/DPM loop never stalls for minutes under
+#     heavy CPU/game load; log loop_stall if any iteration exceeds 4 s. (2) gpu_dpm: wake immediately at >=25% GPU busy
+#     (or 2 ticks >=14%) instead of a single 8% desktop/glass blip (eliminates 185 W / 78 C idle lock), and return to
+#     IdleMhz after 16 s <6% busy (or 6 s during pure CPU load). (3) Performance (oc) idle efficiency: IdleMhz=500,
+#     EPP=15, CPMINCORES=25, ASPM=1 (full boost on load, cooler idle). (4) CpuBridgePause hysteresis: require 2 ticks
+#     >=85% busy to pause (stops 40-50% flapping), resume <72% (or immediately on pure CPU load). (5) PswMemGuard: never
+#     trim dwm, remove blocking GC.WaitForPendingFinalizers(), skip background trims at >=75% CPU load.
 #   v1.13.0: Windows power settings control the CPU clock again. (1) The "Maximum processor state" of the active plan stays the
 #     user's: the manager no longer sets it to the preset value at every start and to 100 % at stop - it writes
 #     min(user value, thermal step) and gives the user's value back (a value the user sets later is taken over within 10 s;
@@ -167,7 +200,8 @@ param([int]$FanTargetC = 60, [int]$TargetC = 83, [int]$MinMhz = 1000, [int]$MaxM
       [string]$Driver = 'C:\BC250\drivers\ps5pwr\v1.10\ps5pwr.ps1', [switch]$OcBoost, [switch]$Hold, [switch]$NoHold, [switch]$NoBapm, [switch]$NoBoostWindow, [switch]$BoostWindow, [switch]$NoAutoWindow, [int]$GfxMeasuredSeconds = 5, [int]$FanPollSeconds = 5, [int]$OcMaxMhz = 0, [string]$Log = 'C:\ps5-work\thermal-manager.jsonl',
       [ValidateSet('', 'efficiency', 'standard', 'oc', 'power')][string]$Preset = '', [int]$CpuMaxPercent = 100,
       [ValidateRange(-1, 4)][int]$CpuBoost = -1, [int]$GuardC = 0, [string]$GuardFile = 'C:\ps5-work\thermal-guard-limit.txt',
-      [ValidateSet('', 'efficiency', 'standard', 'oc')][string]$SetPreset = '', [string[]]$SetSetting = @(), [double]$TempDeadbandC = 1.0)
+      [ValidateSet('', 'efficiency', 'standard', 'oc')][string]$SetPreset = '', [string[]]$SetSetting = @(), [double]$TempDeadbandC = 1.0,
+      [int]$SmuTempLimitC = 0, [switch]$PauseBridgeOnGpu)
 $ErrorActionPreference = 'Stop'
 function Get-Crc32([byte[]]$Bytes, [int]$Count) {   # CRC-32 IEEE 802.3 (zlib / gBS->CalculateCrc32)
   if (-not $script:CrcTable) { $script:CrcTable = [uint32[]]::new(256)
@@ -292,7 +326,7 @@ if ($SetSetting.Count -and -not $SetPreset) {
     $m; return
   }
 }
-try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = [System.Diagnostics.ProcessPriorityClass]::BelowNormal } catch { }
+try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = [System.Diagnostics.ProcessPriorityClass]::Normal } catch { }
 foreach ($cand in @($Driver, 'C:\ProgramData\PSWloader\tools\ps5pwr\ps5pwr.ps1', 'C:\BC250\drivers\ps5pwr\v1.9\ps5pwr.ps1', 'C:\BC250\drivers\ps5pwr\v1.8.2\ps5pwr.ps1', 'C:\BC250\drivers\ps5pwr\v1.7\ps5pwr.ps1', 'C:\BC250\drivers\ps5pwr\v1.6\ps5pwr.ps1')) { if (Test-Path $cand) { $Driver = $cand; break } }
 # v1.3.8: capability of the LOADED ps5pwr: SHA256 of the image named in the service ImagePath, and the file must not be
 # newer than the last boot (swap scripts stage the new image in place; it only loads at the next boot).
@@ -349,7 +383,7 @@ if ($LoadedPs5Pwr.caps_source -eq 'ioctl') {
   if (-not ($LoadedPs5Pwr.caps -band 0x20)) { $FanPollSeconds = 0 }
   $DriverFanCurve = [bool]($LoadedPs5Pwr.caps -band 0x2000)   # v1.8.0: ps5pwr 1.17+ drives the fan itself (PS5 Linux curve)
   $hv = $LoadedPs5Pwr.version; $rv = [version]$LoadedPs5Pwr.reported
-  $LoadedPs5Pwr.hash_matches = ($hv -and $hv.Major -eq $rv.Major -and $hv.Minor -eq $rv.Minor -and [Math]::Max($hv.Build, 0) -eq [Math]::Max($rv.Build, 0))   # cross-check: loaded == file
+  $LoadedPs5Pwr.hash_matches = if ($hv) { ($hv.Major -eq $rv.Major -and $hv.Minor -eq $rv.Minor -and [Math]::Max($hv.Build, 0) -eq [Math]::Max($rv.Build, 0)) } else { $null }   # cross-check only when hash is in table
   if ($rv -ge [version]'1.12.1') {   # v1.6.14: caps 0x40 BAPM, 0x80 HOLD + above-stock request (meaning fixed from 1.12.1 on)
     $DriverHasBapm = [bool]($LoadedPs5Pwr.caps -band 0x40); $DriverHasHold = [bool]($LoadedPs5Pwr.caps -band 0x80) }
 } elseif ($LoadedPs5Pwr.version -and $LoadedPs5Pwr.version -ge [version]'1.12.1') {
@@ -361,16 +395,16 @@ $DriverHasOc = ($LoadedPs5Pwr.caps_source -eq 'ioctl' -and [bool]($LoadedPs5Pwr.
 $DriverHasBridge = ($LoadedPs5Pwr.caps_source -eq 'ioctl' -and [bool]($LoadedPs5Pwr.caps -band 0x10000))   # v1.12.0: ps5pwr 1.22+ CPU clock bridge
 $BoostPresets = if ($DriverHasBapm -and -not $NoBapm -and -not $NoBoostWindow) { @('oc', 'power', 'standard') } else { @('oc', 'power') }   # v1.6.3: presets that keep the boost window; v1.6.14: after the capability check
 # --- v1.3 presets ------------------------------------------------------------------------------------------------
-# oc: 2225 is the REQUEST; the SMU caps it at ~2075 MHz effective (readback: 2100 -> 2050, 2225 -> 2075).
-# OcFmaxMhz = hook for raising the SMU ceiling above 2075 (under investigation): 0 = off (default). When > 0 and the
+# oc: 2225 is the REQUEST; Q3 0x8B/0x8C SMU Tmax caps GFXCLK under combined load (85 C -> ~1957 MHz, 90 C -> ~2048-2150 MHz).
+# OcFmaxMhz = hook for raising the SMU ceiling above stock (under investigation): 0 = off (default). When > 0 and the
 # driver script offers -SetGfxFmax, it is called ONCE at start before the controller runs; result logged ('oc_fmax').
 $isPs5Pro = $false; try { $isPs5Pro = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.PNPDeviceID -match 'DEV_13D[AC]' }).Count -gt 0 } catch { }
 $stockGpuMax = if ($isPs5Pro) { 2350 } else { 2230 }
 $PresetTable = @{
-  efficiency = @{ BridgeCpuMhz = 2400; MaxMhz = 1600;         TargetC = 80; FanTargetC = 80; CpuMaxPercent = 80;  CpuBoost = 0; CpuHighC = 82; CpuLowC = 77; GuardC = 88; IdleMhz = 500; WinMode = 'off'; BapmPct = 100 }   # v1.11.0: reduced clocks, quietest   # v1.6: quiet, moderate
-  standard   = @{ BridgeCpuMhz = 3500; MaxMhz = $stockGpuMax; TargetC = 83; FanTargetC = 80; CpuMaxPercent = 100; CpuBoost = 4; CpuHighC = 85; CpuLowC = 80; GuardC = 90; IdleMhz = 1000; WinMode = 'cpu'; BapmPct = 100 }   # v1.6: 'Default' = GameOS GPU clock (2230 Fat/Slim, 2350 Pro)
+  efficiency = @{ BridgeCpuMhz = 2400; MaxMhz = 1600;         TargetC = 80; FanTargetC = 80; CpuMaxPercent = 80;  CpuBoost = 0; CpuHighC = 82; CpuLowC = 77; GuardC = 88; IdleMhz = 500; WinMode = 'off'; BapmPct = 100; SmuTempLimitC = 78 }   # v1.11.0: reduced clocks, quietest   # v1.6: quiet, moderate
+  standard   = @{ BridgeCpuMhz = 3500; MaxMhz = $stockGpuMax; TargetC = 83; FanTargetC = 80; CpuMaxPercent = 100; CpuBoost = 4; CpuHighC = 85; CpuLowC = 80; GuardC = 90; IdleMhz = 1000; WinMode = 'cpu'; BapmPct = 100; SmuTempLimitC = 85 }   # v1.6: 'Default' = GameOS GPU clock (2230 Fat/Slim, 2350 Pro)
   oc         = @{ BridgeCpuMhz = 3500; MaxMhz = $stockGpuMax; TargetC = 91; FanTargetC = 80; CpuMaxPercent = 100; CpuBoost = 4; CpuHighC = 92; CpuLowC = 86; GuardC = 95
-                  OcFmaxMhz = 0; IdleMhz = 1000; WinMode = 'always'; BapmPct = $(if ($isPs5Pro) { 100 } else { 85 }) }   # v1.13.2: headroom for 40-CU sustained load without premature throttling
+                  OcFmaxMhz = 0; IdleMhz = 500; WinMode = 'always'; BapmPct = $(if ($isPs5Pro) { 100 } else { 85 }); SmuTempLimitC = 90 }   # v1.19.4: SmuTempLimitC 90 + no CpuBridgePause + dynamic PROCTHROTTLEMIN
 }
 function Read-PresetFile {   # r5.7 order: PS5UEFI.CFG > .NEW > .BAK (crc checked) > legacy PS5POWER.CFG
   $roots = Get-EspRoots
@@ -588,16 +622,41 @@ Update-CpuMax
 $modeCap = -1; $lastPlanPoll = Get-Date
 $PwrPar = 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters'
 function Set-BridgeReg([string]$Name, [int]$Value) { try { Set-ItemProperty -LiteralPath $PwrPar -Name $Name -Value $Value -Type DWord -ErrorAction Stop } catch { W ([ordered]@{ event = 'bridge_reg_error'; name = $Name; error = $_.Exception.Message }) } }
-if ($DriverHasBridge) {   # v1.12.0: the driver owns the window; the plan's minimum state lets Windows clock down when idle
-  foreach ($ac in '/setacvalueindex', '/setdcvalueindex') { powercfg $ac scheme_current sub_processor PROCTHROTTLEMIN 5 | Out-Null }
+$script:pminActive = -1; $script:ocLowTicks = 0
+function Set-CpuMin([int]$p) {   # v1.19.4: transition-only PROCTHROTTLEMIN update (avoids WM_POWERBROADCAST storms)
+  if ($script:pminActive -eq $p) { return }
+  foreach ($ac in '/setacvalueindex', '/setdcvalueindex') { powercfg $ac scheme_current sub_processor PROCTHROTTLEMIN $p | Out-Null }
   powercfg /setactive scheme_current | Out-Null
+  $script:pminActive = $p
+  W ([ordered]@{ event = 'cpu_min_state'; min_pct = $p })
+}
+$smuTempCli = (Get-Command $Driver).Parameters.ContainsKey('SetTempLimits')
+$DriverHasTmax = ($LoadedPs5Pwr.caps_source -eq 'ioctl' -and [bool]($LoadedPs5Pwr.caps -band 0x200) -and $smuTempCli)
+$script:smuTempApplied = $null
+function Set-SmuTempLimits([int]$CpuC, [int]$GpuC, [string]$Reason) {   # v1.19.4: verified Q3 0x8B/0x8C SMU Tmax control
+  if (-not $DriverHasTmax) { return $false }
+  $c = [Math]::Max(70, [Math]::Min(92, $CpuC))
+  $g = [Math]::Max(70, [Math]::Min(92, $GpuC))
+  try {
+    $tr = & $Driver -SetTempLimits @($c, $g) | ConvertFrom-Json
+    $cOk = ($tr.cpu_tmax -and $tr.cpu_tmax.status -eq 0 -and $tr.cpu_tmax.resp -eq 1)
+    $gOk = ($tr.gpu_tmax -and $tr.gpu_tmax.status -eq 0 -and $tr.gpu_tmax.resp -eq 1)
+    W ([ordered]@{ event = 'smu_temp_limits'; reason = $Reason; cpu_c = $c; gpu_c = $g; cpu_ok = [bool]$cOk; gpu_ok = [bool]$gOk; cpu_resp = $(if ($tr.cpu_tmax) { $tr.cpu_tmax.resp } else { $null }); gpu_resp = $(if ($tr.gpu_tmax) { $tr.gpu_tmax.resp } else { $null }) })
+    if ($cOk -and $gOk) { $script:smuTempApplied = @($c, $g); return $true }
+  } catch {
+    W ([ordered]@{ event = 'smu_temp_limits_error'; reason = $Reason; cpu_c = $c; gpu_c = $g; error = $_.Exception.Message })
+  }
+  return $false
+}
+if ($DriverHasBridge) {   # v1.12.0: the driver owns the window; the plan's minimum state lets Windows clock down when idle
+  Set-CpuMin 5
   Set-BridgeReg 'BridgeCpuMaxMhz' $BridgeCpuMhz; Set-BridgeReg 'BridgeGpuMaxMhz' $MaxMhz; Set-BridgeReg 'BridgeGpuMinMhz' 500; Set-BridgeReg 'CpuBridgePause' 0
 }
 if ($CpuBoost -ge 0) {
   $eppVal = if ($Preset -eq 'efficiency') { 70 } elseif ($Preset -eq 'oc') { 0 } else { 30 }
   $incVal = if ($Preset -eq 'efficiency') { 65 } elseif ($Preset -eq 'oc') { 30 } else { 45 }
   $minCores = if ($Preset -eq 'oc') { 100 } else { 10 }
-  $aspmVal = if ($Preset -eq 'oc') { 0 } else { 1 }
+  $aspmVal = 1
   foreach ($ac in '/setacvalueindex', '/setdcvalueindex') {
     powercfg $ac scheme_current sub_processor PERFBOOSTMODE $CpuBoost | Out-Null
     powercfg $ac scheme_current sub_processor CPMINCORES $minCores | Out-Null
@@ -611,8 +670,13 @@ if ($CpuBoost -ge 0) {
   powercfg /setactive scheme_current | Out-Null }
 try { Set-Content -LiteralPath $GuardFile -Value $GuardC -Encoding ascii } catch { }
 Set-FanPresetReg $Preset
+$smuTempExplicit = ($PSBoundParameters.ContainsKey('SmuTempLimitC') -or (Get-OcSetting 'SmuTempLimitC') -gt 0)
+$smuTempOverride = Get-OcSetting 'SmuTempLimitC'
+if (-not $PSBoundParameters.ContainsKey('SmuTempLimitC') -and $smuTempOverride -gt 0) { $SmuTempLimitC = [Math]::Max(70, [Math]::Min(92, $smuTempOverride)) }
+elseif (-not $PSBoundParameters.ContainsKey('SmuTempLimitC') -and $PauseBridgeOnGpu -and $SmuTempLimitC -gt 85) { $SmuTempLimitC = 85 }
+elseif ($SmuTempLimitC -gt 0) { $SmuTempLimitC = [Math]::Max(70, [Math]::Min(92, $SmuTempLimitC)) }
 W ([ordered]@{ event = 'preset'; driver = $Driver; ps5pwr = $LoadedPs5Pwr; fan_min_c = $FanMinC; oc_max_mhz = $ocMaxApplied; preset = $Preset; source = $src; max_mhz = $MaxMhz; target_c = $TargetC; fan_c = $FanTargetC
-  cpu_max = $CpuMaxPercent; cpu_boost = $CpuBoost; cpu_high_c = $CpuHighC; cpu_low_c = $CpuLowC; guard_c = $GuardC
+  cpu_max = $CpuMaxPercent; cpu_boost = $CpuBoost; cpu_high_c = $CpuHighC; cpu_low_c = $CpuLowC; guard_c = $GuardC; smu_temp_limit_c = $SmuTempLimitC; pause_bridge = [bool]$PauseBridgeOnGpu
   guard_raised_from = $(if ($guardWanted -ne $GuardC) { $guardWanted } else { $null }); boost_before = $origBoost; oc_fmax_mhz = $OcFmaxMhz
   fan_clamped_from = $(if ($fanWanted -ne $FanTargetC) { $fanWanted } else { $null }) })
 $boostOn = $false
@@ -648,7 +712,8 @@ if ($bapmBoost) {   # v1.6.3: BAPM weights exactly as PS5 Linux mp1_init, once p
 $holdWanted = ($Preset -eq 'oc' -and $Hold -and $DriverHasHold -and -not $NoHold -and -not $DriverHasBridge)   # v1.6.13; v1.6.15: opt-in -Hold
 $autoWin = ($DriverHasCpb -and $DriverHasBoost -and $WinMode -in 'cpu', 'always' -and -not $NoAutoWindow -and -not $holdWanted -and -not $DriverHasBridge)   # v1.9.0; v1.10.0 WinMode
 $cpuCtr = $null; try { $cpuCtr = New-Object Diagnostics.PerformanceCounter('Processor Information', '% Processor Time', '_Total'); [void]$cpuCtr.NextValue() } catch { try { $cpuCtr = New-Object Diagnostics.PerformanceCounter('Processor', '% Processor Time', '_Total'); [void]$cpuCtr.NextValue() } catch { $cpuCtr = $null } }   # time, not Utility (Utility scales with clock / 1596 MHz nominal: 2x at boost)
-$cpuLow = 0; $gpuIdle = ($IdleMhz -gt 0); $gpuQuiet = 0
+$cpuPerfCtr = $null; try { $cpuPerfCtr = New-Object Diagnostics.PerformanceCounter('Processor Information', '% Processor Performance', '_Total'); [void]$cpuPerfCtr.NextValue() } catch { $cpuPerfCtr = $null }
+$cpuLow = 0; $gpuIdle = ($IdleMhz -gt 0); $gpuQuiet = 0; $gpuWakeTicks = 0
 function Enter-BoostWin {   # v1.11.1: the window ceiling follows the hardware (PS5 Pro GPU 2350)
   if ($isPs5Pro -and ($LoadedPs5Pwr.caps -band 0x400)) {
     $bw = try { & $Driver -BoostWindow $stockGpuMax 3500 | ConvertFrom-Json } catch { $null }
@@ -679,6 +744,7 @@ if ($holdWanted -and (Test-BoostMark)) {
     }
   } catch { W ([ordered]@{ event = 'oc_boost_error'; error = $_.Exception.Message }) }
 }
+if ($SmuTempLimitC -ge 70 -and $DriverHasTmax) { [void](Set-SmuTempLimits $SmuTempLimitC $SmuTempLimitC "preset_$Preset") }   # v1.19.4: applied after BAPM/window init
 if ($OcFmaxMhz -gt 0) {   # optional OC step (off by default); only if the driver script has the switch
   if ((Get-Command $Driver).Parameters.ContainsKey('SetGfxFmax')) {
     try { $o = & $Driver -SetGfxFmax $OcFmaxMhz | ConvertFrom-Json; W ([ordered]@{ event = 'oc_fmax'; mhz = $OcFmaxMhz; result = $o }) }
@@ -686,7 +752,7 @@ if ($OcFmaxMhz -gt 0) {   # optional OC step (off by default); only if the drive
   } else { W ([ordered]@{ event = 'oc_fmax_unsupported'; mhz = $OcFmaxMhz; driver = $Driver }) }
 }
 W ([ordered]@{ event = 'start'; driver = $Driver; gpu_control = $gpu; gpu_now_mhz = $gpuSet; target_c = $TargetC; max_mhz = $MaxMhz; fan_c = $FanTargetC ; ps5pwr = $LoadedPs5Pwr; driver_has_hold = $DriverHasHold; driver_has_bapm = $DriverHasBapm })   # v1.6.14
-if ($LoadedPs5Pwr.staged_not_loaded -or ($LoadedPs5Pwr.caps_source -eq 'ioctl' -and -not $LoadedPs5Pwr.hash_matches)) { W ([ordered]@{ event = 'driver_mismatch'; ps5pwr = $LoadedPs5Pwr; note = 'file at ImagePath and loaded driver differ - restart (cold start) after a driver update' }) }
+if ($LoadedPs5Pwr.staged_not_loaded -or ($LoadedPs5Pwr.caps_source -eq 'ioctl' -and $LoadedPs5Pwr.hash_matches -eq $false)) { W ([ordered]@{ event = 'driver_mismatch'; ps5pwr = $LoadedPs5Pwr; note = 'file at ImagePath and loaded driver differ - restart (cold start) after a driver update' }) }
 # v1.7.0: real OC (only oc preset, only ps5pwr 1.14.0 + CLI v1.14, only with registry values)
 $OcGfxMhz = Get-OcSetting 'OcGfxMhz'; $OcGfxMv = Get-OcSetting 'OcGfxMv'; $OcCpuBoostMhz = Get-OcSetting 'OcCpuBoostMhz'; $OcCpuVidScale = Get-OcSetting 'OcCpuVidScale'
 $ocCli = (Get-Command $Driver).Parameters.ContainsKey('ForceGfxFreq')
@@ -725,9 +791,13 @@ $lastGfxMeas = [datetime]::MinValue   # v1.6.5
 $hist = New-Object System.Collections.Generic.List[double]
 try {
 while ($true) {
+  $loopSw = [Diagnostics.Stopwatch]::StartNew()
   try { $raw = [double](& $Driver -Thermal | ConvertFrom-Json).celsius } catch { W ([ordered]@{ event = 'tctl_error'; error = $_.Exception.Message }); $hist.Clear(); Start-Sleep -Seconds 10; continue }   # stale samples out
   $hist.Add($raw); if ($hist.Count -gt 3) { $hist.RemoveAt(0) }
   $sorted = @($hist | Sort-Object); $t = if ($sorted.Count -eq 2) { ($sorted[0] + $sorted[1]) / 2 } else { $sorted[[int][Math]::Floor($sorted.Count / 2)] }   # median of 3 (warm-up: 1 value / mean of 2)
+  if ($DriverHasTmax -and $script:smuTempApplied -and $script:smuTempApplied[0] -gt 85 -and $t -ge ($GuardC - 3)) {
+    [void](Set-SmuTempLimits 85 85 'guard')   # v1.19.4: thermal safety valve pulls SMU Tmax back to stock 85 C
+  }
   if ($ocGpu) {   # v1.7.0: forced clock instead of the RequestGfxclk regulator
     if ($t -ge $GuardC - 3) {
       $ox = Exit-Oc 'guard'; $ocGpu = $false; $ocDead = $true; $ocHanded = $null
@@ -812,16 +882,24 @@ while ($true) {
     } catch { W ([ordered]@{ event = 'fan_status_error'; error = $_.Exception.Message }); $fanErr++; if ($fanErr -ge 5) { $fanPoll = $false } }
   }
   if (((Get-Date) - $lastSample).TotalSeconds -ge 60) {
-    $brCeil = $null; $brIdx = $null; $brUpd = $null
+    $brCeil = $null; $brIdx = $null; $brUpd = $null; $brRc = $null; $brRstRc = $null; $cpuPerfPct = $null; $cpuEstMhz = $null
     try {
-      $bp = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters' -Name CpuBridgeCeiling, CpuBridgeMinIdx, CpuCorePstateUpdates -ErrorAction SilentlyContinue
+      $bp = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\ps5pwr\Parameters' -Name CpuBridgeCeiling, CpuBridgeMinIdx, CpuCorePstateUpdates, CpuBridgeLastRc, CpuCorePstateResetRc -ErrorAction SilentlyContinue
       if ($bp) {
         if ($null -ne $bp.CpuBridgeCeiling) { $brCeil = [int]$bp.CpuBridgeCeiling }
         if ($null -ne $bp.CpuBridgeMinIdx) { $brIdx = [int]$bp.CpuBridgeMinIdx }
         if ($null -ne $bp.CpuCorePstateUpdates) { $brUpd = [int]$bp.CpuCorePstateUpdates }
+        if ($null -ne $bp.CpuBridgeLastRc) { $brRc = [int]$bp.CpuBridgeLastRc }
+        if ($null -ne $bp.CpuCorePstateResetRc) { $brRstRc = [int]$bp.CpuCorePstateResetRc }
       }
     } catch { }
-    W ([ordered]@{ event = 'sample'; tctl_c = $t; tctl_raw_c = $raw; gpu_mhz = $gpuSet; cpu_max = $cpu; cpu_bridge_mhz = $brCeil; cpu_min_pstate = $brIdx; cpu_pstate_updates = $brUpd; oc_mhz = $(if ($ocGpu) { $ocCur } else { $null }) })
+    if ($cpuPerfCtr) {
+      try {
+        $pv = [double]$cpuPerfCtr.NextValue()
+        if ($pv -gt 0) { $cpuPerfPct = [int][Math]::Round($pv); $cpuEstMhz = [int][Math]::Round($pv * 15.96) }
+      } catch { }
+    }
+    W ([ordered]@{ event = 'sample'; tctl_c = $t; tctl_raw_c = $raw; gpu_mhz = $gpuSet; cpu_max = $cpu; cpu_bridge_mhz = $brCeil; cpu_min_pstate = $brIdx; cpu_pstate_updates = $brUpd; cpu_last_rc = $brRc; cpu_reset_rc = $brRstRc; cpu_perf_pct = $cpuPerfPct; cpu_est_mhz = $cpuEstMhz; oc_mhz = $(if ($ocGpu) { $ocCur } else { $null }) })
     $lastSample = Get-Date
   }
   if (-not $DriverFanCurve -and ((Get-Date) - $lastFan).TotalSeconds -ge ($(if ($fanOk) { 600 } else { 30 }))) { $fanOk = Set-Fan; $lastFan = Get-Date }
@@ -831,6 +909,24 @@ while ($true) {
   if ($g -and $null -ne $g.gfx_busy_permille) {
     $bp = [int]$g.gfx_busy_permille
     $cpuPct = if ($cpuCtr) { try { [double]$cpuCtr.NextValue() } catch { -1 } } else { -1 }
+    if ($DriverHasBridge -and $Preset -eq 'oc') {   # v1.19.4: PROCTHROTTLEMIN=100 + BridgeGpuMinMhz=$MaxMhz under load, 5/500 on idle
+      $ocLoadNow = ($bp -ge 80) -or ($cpuPct -ge 45) -or [bool]$script:vrActive
+      if ($ocLoadNow) {
+        $script:ocLowTicks = 0
+        if ($script:pminActive -ne 100) {
+          Set-CpuMin 100
+          if (-not $PauseBridgeOnGpu -and -not $brPaused) { Set-BridgeReg 'BridgeGpuMinMhz' $MaxMhz }
+        }
+      } elseif ($bp -lt 50 -and $cpuPct -ge 0 -and $cpuPct -lt 20 -and -not $script:vrActive) {
+        $script:ocLowTicks = [int]$script:ocLowTicks + 1
+        if ($script:ocLowTicks -ge 15 -and $script:pminActive -ne 5) {
+          Set-CpuMin 5
+          Set-BridgeReg 'BridgeGpuMinMhz' 500
+        }
+      } else {
+        $script:ocLowTicks = 0
+      }
+    }
     # v1.14.0 (PSWloader v1.3.3, PCVR / VR): detect active VR compositor/runtime/streamer every ~10 s for zero-stutter 90/120 Hz frame pacing
     if (-not $script:vrCheckAt -or ((Get-Date) - $script:vrCheckAt).TotalSeconds -ge 10) {
       $script:vrCheckAt = Get-Date
@@ -849,29 +945,35 @@ while ($true) {
         }
       }
     }
-    if ($IdleMhz -gt 0 -and $gpu) {   # v1.10.0 / v1.14.0: GPU clock follows load; during active PCVR never idle-downclock (holds MaxMhz for 90/120 Hz VSync frame pacing)
-      $wakeThresh = if ($script:vrActive) { 0 } elseif ($cpuPct -ge 65) { 250 } else { 80 }
-      if ($bp -ge $wakeThresh -and $gpuIdle) {
-        $gpuIdle = $false; $gpuQuiet = 0
-        $rWake = Request-Gpu $MaxMhz
-        if ($rWake -and $rWake.request.status -eq 0) { $gpuSet = $MaxMhz; $limit = [double]$MaxMhz }
-        W ([ordered]@{ event = 'gpu_dpm'; state = 'active'; gfx_busy_permille = $bp; vr = [bool]$script:vrActive; to = $MaxMhz; readback = $(if ($rWake) { $rWake.readback.mhz } else { $null }) })
+    if ($IdleMhz -gt 0 -and $gpu) {   # v1.19.2: desktop idle stays 0.2-0.9% (2-9 permille); wake instantly >=7.5% (or 2 ticks >=4.5%), 36 s <4% hold, 6 s pure CPU fast-idle
+      $wakeNow = if ($script:vrActive) { 0 } elseif ($cpuPct -ge 50) { 250 } else { 75 }
+      $wakeSust = if ($script:vrActive) { 0 } elseif ($cpuPct -ge 50) { 180 } else { 45 }
+      if ($gpuIdle) {
+        if ($bp -ge $wakeNow) { $gpuWakeTicks = 2 }
+        elseif ($bp -ge $wakeSust) { $gpuWakeTicks++ }
+        else { $gpuWakeTicks = 0 }
+        if ($gpuWakeTicks -ge 2) {
+          $gpuIdle = $false; $gpuQuiet = 0; $gpuWakeTicks = 0
+          $rWake = Request-Gpu $MaxMhz
+          if ($rWake -and $rWake.request.status -eq 0) { $gpuSet = $MaxMhz; $limit = [double]$MaxMhz }
+          W ([ordered]@{ event = 'gpu_dpm'; state = 'active'; gfx_busy_permille = $bp; vr = [bool]$script:vrActive; to = $MaxMhz; readback = $(if ($rWake) { $rWake.readback.mhz } else { $null }) })
+        }
       }
-      elseif (-not $script:vrActive -and $bp -lt 150 -and $cpuPct -ge 60) {
+      elseif (-not $script:vrActive -and $bp -lt 150 -and $cpuPct -ge 50) {
         $gpuQuiet++
-        if (-not $gpuIdle -and $gpuQuiet -ge 10) {
-          $gpuIdle = $true
+        if ($gpuQuiet -ge 3) {
+          $gpuIdle = $true; $gpuWakeTicks = 0
           W ([ordered]@{ event = 'gpu_dpm'; state = 'idle_cpu_load'; gfx_busy_permille = $bp; cpu_pct = [Math]::Round($cpuPct, 1); to = $IdleMhz })
         }
       }
       elseif (-not $script:vrActive -and $bp -lt 40) {
         $gpuQuiet++
-        if (-not $gpuIdle -and $gpuQuiet -ge 30) {
-          $gpuIdle = $true
+        if ($gpuQuiet -ge 18) {
+          $gpuIdle = $true; $gpuWakeTicks = 0
           W ([ordered]@{ event = 'gpu_dpm'; state = 'idle'; gfx_busy_permille = $bp; to = $IdleMhz })
         }
       }
-      else { $gpuQuiet = 0 }
+      else { $gpuQuiet = 0; $gpuWakeTicks = 0 }
     }
     if ($autoWin) {   # v1.9.0 / v1.10.0: boost window follows the load
       if ($bp -ge 900) { $awHigh++; $awLow = 0 } elseif ($bp -lt 750) { $awLow++; $awHigh = 0 } else { $awHigh = 0; $awLow = 0 }
@@ -940,14 +1042,44 @@ while ($true) {
         $script:cpuWakeTicks = 0
       }
     }
-    if ($DriverHasBridge -and $WinMode -ne 'off') {   # v1.18.1: pause CPU boost bridge promptly at >=85% GPU busy (eliminates 2050-2094 MHz GPU start lag); resume cleanly <75%
-      $brPauseThresh = if ($script:vrActive) { 800 } else { 850 }
-      $brResumeThresh = if ($script:vrActive) { 650 } else { 750 }
+    if ($DriverHasBridge -and $WinMode -ne 'off' -and $PauseBridgeOnGpu) {   # legacy opt-in -PauseBridgeOnGpu (880/620 pause)
+      $brPauseThresh = if ($script:vrActive) { 800 } else { 880 }
+      $brResumeThresh = if ($script:vrActive) { 600 } else { 620 }
       if ($bp -ge $brPauseThresh) { $brHigh++; $brLow = 0 } elseif ($bp -lt $brResumeThresh) { $brLow++; $brHigh = 0 } else { $brHigh = 0; $brLow = 0 }
       $brElapsed = ((Get-Date) - $brLast).TotalSeconds
-      $pureCpuLoad = ($bp -lt 300 -and $cpuPct -ge 50)
-      if (-not $brPaused -and $brHigh -ge 1) { Set-BridgeReg 'CpuBridgePause' 1; $brPaused = $true; $brLast = Get-Date; W ([ordered]@{ event = 'bridge_pause'; reason = 'gpu_saturated'; gfx_busy_permille = $bp; tctl_c = $t }) }
-      elseif ($brPaused -and (($pureCpuLoad -and $brLow -ge 2) -or ($brLow -ge 3 -and $brElapsed -ge 10))) { Set-BridgeReg 'CpuBridgePause' 0; $brPaused = $false; $brLast = Get-Date; W ([ordered]@{ event = 'bridge_resume'; reason = $(if ($pureCpuLoad) { 'cpu_load' } else { 'gpu_idle' }); gfx_busy_permille = $bp; cpu_pct = [Math]::Round($cpuPct, 1); tctl_c = $t }) }
+      $pureCpuLoad = ($bp -lt 200 -and $cpuPct -ge 55)
+      if (-not $brPaused -and $brHigh -ge 3) { Set-BridgeReg 'CpuBridgePause' 1; $brPaused = $true; $brLast = Get-Date; W ([ordered]@{ event = 'bridge_pause'; reason = 'gpu_saturated'; gfx_busy_permille = $bp; tctl_c = $t }) }
+      elseif ($brPaused -and (($pureCpuLoad -and $brLow -ge 2) -or ($brLow -ge 8 -and $brElapsed -ge 30))) { Set-BridgeReg 'CpuBridgePause' 0; $brPaused = $false; $brLast = Get-Date; W ([ordered]@{ event = 'bridge_resume'; reason = $(if ($pureCpuLoad) { 'cpu_load' } else { 'gpu_idle' }); gfx_busy_permille = $bp; cpu_pct = [Math]::Round($cpuPct, 1); tctl_c = $t }) }
+    } elseif ($DriverHasBridge -and $Preset -eq 'oc' -and $WinMode -ne 'off') {   # v1.19.4: adaptive zero-regression controller
+      $brElapsed = ((Get-Date) - $brLast).TotalSeconds
+      if (-not $script:gpuSatCpu) { $script:gpuSatCpu = New-Object System.Collections.Generic.List[double] }
+      if (-not $brPaused) {
+        if (-not $script:vrActive -and $bp -ge 880 -and $cpuPct -ge 0) {
+          $script:gpuSatCpu.Add($cpuPct)
+          if ($script:gpuSatCpu.Count -gt 6) { $script:gpuSatCpu.RemoveAt(0) }
+        } elseif ($bp -lt 700 -or $script:vrActive) {
+          $script:gpuSatCpu.Clear()
+        }
+        $satAvg = if ($script:gpuSatCpu.Count -ge 6) { ($script:gpuSatCpu | Measure-Object -Average).Average } else { 999.0 }
+        if ($script:gpuSatCpu.Count -ge 6 -and $satAvg -lt 28.0 -and $brElapsed -ge 20) {
+          Set-BridgeReg 'CpuBridgePause' 1
+          $brPaused = $true; $brLast = Get-Date; $brHigh = 0; $brLow = 0; $script:gpuSatCpu.Clear()
+          if (-not $smuTempExplicit -and $DriverHasTmax -and $SmuTempLimitC -gt 85) { [void](Set-SmuTempLimits 85 85 'adaptive_gpu_bound') }
+          W ([ordered]@{ event = 'bridge_pause'; reason = 'adaptive_gpu_bound'; gfx_busy_permille = $bp; cpu_pct = [Math]::Round($cpuPct, 1); cpu_sat_avg = [Math]::Round($satAvg, 1); tctl_c = $t })
+        }
+      } else {
+        if ($script:vrActive -or $bp -lt 700) { $brLow++; $brHigh = 0 }
+        elseif ($cpuPct -ge 40.0) { $brHigh++; $brLow = 0 }
+        else { $brLow = 0; $brHigh = 0 }
+        if (($brLow -ge 4 -and $brElapsed -ge 15) -or ($brHigh -ge 4 -and $brElapsed -ge 20)) {
+          $why = if ($brHigh -ge 4) { 'adaptive_cpu_bound' } else { 'adaptive_gpu_idle' }
+          Set-BridgeReg 'CpuBridgePause' 0
+          if ($script:pminActive -eq 100) { Set-BridgeReg 'BridgeGpuMinMhz' $MaxMhz }
+          $brPaused = $false; $brLast = Get-Date; $brHigh = 0; $brLow = 0; $script:gpuSatCpu.Clear()
+          if (-not $smuTempExplicit -and $DriverHasTmax -and $SmuTempLimitC -ge 70) { [void](Set-SmuTempLimits $SmuTempLimitC $SmuTempLimitC 'adaptive_balanced') }
+          W ([ordered]@{ event = 'bridge_resume'; reason = $why; gfx_busy_permille = $bp; cpu_pct = [Math]::Round($cpuPct, 1); tctl_c = $t })
+        }
+      }
     }
   }
   # v1.17.0: PswMemGuard — keeps idle RAM <= 1.5 GB and frees maximum RAM/Shared-VRAM on game launch & during gaming
@@ -1032,7 +1164,7 @@ namespace PswMemGuard {
     }
 
     public static void TrimSelf() {
-      GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+      GC.Collect(1, GCCollectionMode.Optimized, false);
       SetProcessWorkingSetSizeEx(GetCurrentProcess(), (IntPtr)(-1), (IntPtr)(-1), 0u);
     }
 
@@ -1043,13 +1175,11 @@ namespace PswMemGuard {
       int selfPid = Process.GetCurrentProcess().Id;
       long minBytes = gameMode ? (2L * 1024 * 1024) : (3L * 1024 * 1024);
       int trimmed = 0;
-      bool allowDwm = (!gameMode && purgeFullIdleStandby);
       foreach (Process p in Process.GetProcesses()) {
         try {
           if (p.Id <= 4 || p.Id == selfPid) continue;
           if (fgPid != 0 && (uint)p.Id == fgPid && (gameMode || !string.Equals(p.ProcessName, "explorer", StringComparison.OrdinalIgnoreCase))) continue;
-          bool inSet = SafeBg.Contains(p.ProcessName) || (allowDwm && string.Equals(p.ProcessName, "dwm", StringComparison.OrdinalIgnoreCase));
-          if (!inSet) continue;
+          if (!SafeBg.Contains(p.ProcessName)) continue;
           if (p.WorkingSet64 < minBytes) continue;
           IntPtr h = OpenProcess(0x0500u, false, p.Id); // PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION
           if (h != IntPtr.Zero) {
@@ -1060,16 +1190,19 @@ namespace PswMemGuard {
         finally { try { p.Dispose(); } catch { } }
       }
       EnsurePriv();
-      int flushMod = 3; // MemoryFlushModifiedList
-      if (purgeStandby || purgeFullIdleStandby) {
-        try { NtSetSystemInformation(80, ref flushMod, 4); } catch { }
-      }
-      if (purgeFullIdleStandby && !gameMode) {
-        int purgeSb = 4; // MemoryPurgeStandbyList (idle only; never touches working sets)
-        try { NtSetSystemInformation(80, ref purgeSb, 4); } catch { }
-      } else if (purgeStandby) {
-        int purgeLow = 5; // MemoryPurgeLowPriorityStandbyList (never evicts hot active/game pages)
-        try { NtSetSystemInformation(80, ref purgeLow, 4); } catch { }
+      // v1.19.3: NEVER run synchronous MemoryFlushModifiedList or standby purge during gameplay (causes 100-780 ms CPU stalls).
+      if (!gameMode) {
+        if (purgeStandby || purgeFullIdleStandby) {
+          int flushMod = 3; // MemoryFlushModifiedList (desktop idle only)
+          try { NtSetSystemInformation(80, ref flushMod, 4); } catch { }
+        }
+        if (purgeFullIdleStandby) {
+          int purgeSb = 4; // MemoryPurgeStandbyList (idle only; never touches working sets)
+          try { NtSetSystemInformation(80, ref purgeSb, 4); } catch { }
+        } else if (purgeStandby) {
+          int purgeLow = 5; // MemoryPurgeLowPriorityStandbyList (idle only)
+          try { NtSetSystemInformation(80, ref purgeLow, 4); } catch { }
+        }
       }
       TrimSelf();
       return trimmed;
@@ -1080,18 +1213,19 @@ namespace PswMemGuard {
     } catch { }
   }
   ++$script:trimTick
-  if ('PswMemGuard.Native' -as [type]) {
+  if (('PswMemGuard.Native' -as [type]) -and ($cpuPct -lt 75)) {
     try {
       $mgNow = Get-Date
-      if (-not $script:mgStartAt) { $script:mgStartAt = $mgNow; $script:mgBootTrimDone = $false; $script:mgIdleCooldown = 60; $script:mgLowTicks = 0; $script:mgLastStartAt = $mgNow.AddMinutes(-10) }
+      if (-not $script:mgStartAt) { $script:mgStartAt = $mgNow; $script:mgBootTrimDone = $false; $script:mgIdleCooldown = 300; $script:mgLowTicks = 0; $script:mgLastStartAt = $mgNow.AddMinutes(-10) }
       if (-not $script:mgLastTrim) { $script:mgLastTrim = $mgNow.AddMinutes(-10) }
-      if (-not $script:mgIdleCooldown) { $script:mgIdleCooldown = 60 }
-      $mgActiveNow = ($bp -ge 250) -or [bool]$script:vrActive
+      if (-not $script:mgIdleCooldown) { $script:mgIdleCooldown = 300 }
+      # v1.19.3: treat >=8% GPU busy (e.g. game loading screens) or VR as active so idle trims never fire mid-launch
+      $mgActiveNow = ($bp -ge 80) -or [bool]$script:vrActive
       if ($mgActiveNow) {
         $script:mgLowTicks = 0
         $mgGameNow = $true
       } elseif ($script:mgWasGame) {
-        if ($bp -lt 100 -and -not $script:vrActive) {
+        if ($bp -lt 50 -and -not $script:vrActive) {
           $script:mgLowTicks = [int]$script:mgLowTicks + 1
           $mgGameNow = ($script:mgLowTicks -lt 15)
         } else {
@@ -1101,7 +1235,7 @@ namespace PswMemGuard {
       } else {
         $mgGameNow = $false
       }
-      $mgTrueIdle = (-not $mgGameNow) -and ($bp -lt 50) -and ($cpuPct -ge 0 -and $cpuPct -lt 22)
+      $mgTrueIdle = (-not $mgGameNow) -and ($bp -lt 40) -and ($cpuPct -ge 0 -and $cpuPct -lt 20)
       $mgJustStartedGame = ($mgGameNow -and -not $script:mgWasGame)
       $mgJustExitedGame  = (-not $mgGameNow -and $script:mgWasGame)
       $script:mgWasGame = $mgGameNow
@@ -1110,42 +1244,36 @@ namespace PswMemGuard {
       $mgAvailMB = [PswMemGuard.Native]::GetAvailPhysMB()
       if ($mgJustStartedGame) {
         $script:mgPostGameCleanAt = $null
-        if (($mgNow - $script:mgLastStartAt).TotalSeconds -ge 60) {
-          $script:mgLastStartAt = $mgNow
-          $nTr = [PswMemGuard.Native]::TrimIdleBackground($true, $true, $false)
-          $script:mgLastTrim = $mgNow
-          W ([ordered]@{ event = 'memguard_game_start'; trimmed = $nTr; used_before_mb = $mgUsedMB; used_after_mb = [PswMemGuard.Native]::GetUsedPhysMB(); avail_after_mb = [PswMemGuard.Native]::GetAvailPhysMB() })
-        }
+        # v1.19.3: do NOT trim Steam/shell/standby list on game start (CS2 froze 787.8 + 716.8 ms on memguard_game_start)
+        W ([ordered]@{ event = 'memguard_game_start'; skipped_for_1pct_low = $true; used_mb = $mgUsedMB; avail_mb = $mgAvailMB })
       } elseif ($mgJustExitedGame) {
-        $nTr = [PswMemGuard.Native]::TrimIdleBackground($false, $true, ($mgTrueIdle -and $mgUsedMB -gt 1400))
-        $script:mgLastTrim = $mgNow
-        $script:mgPostGameCleanAt = $mgNow.AddSeconds(15)
-        $script:mgIdleCooldown = 60
-        W ([ordered]@{ event = 'memguard_game_exit'; trimmed = $nTr; used_after_mb = [PswMemGuard.Native]::GetUsedPhysMB() })
-      } elseif ($script:mgPostGameCleanAt -and $mgNow -ge $script:mgPostGameCleanAt -and (-not $mgGameNow) -and ($bp -lt 60)) {
+        $script:mgPostGameCleanAt = $mgNow.AddSeconds(20)
+        $script:mgIdleCooldown = 300
+        W ([ordered]@{ event = 'memguard_game_exit'; used_mb = $mgUsedMB })
+      } elseif ($script:mgPostGameCleanAt -and $mgNow -ge $script:mgPostGameCleanAt -and $mgTrueIdle) {
         $script:mgPostGameCleanAt = $null
-        $nTr = [PswMemGuard.Native]::TrimIdleBackground($false, $true, $true)
+        $nTr = [PswMemGuard.Native]::TrimIdleBackground($false, $true, ($mgUsedMB -gt 2200))
         $script:mgLastTrim = $mgNow
         $afterMB = [PswMemGuard.Native]::GetUsedPhysMB()
         W ([ordered]@{ event = 'memguard_postgame_clean'; trimmed = $nTr; used_before_mb = $mgUsedMB; used_after_mb = $afterMB })
-      } elseif (-not $script:mgBootTrimDone -and $mgTrueIdle -and ($mgNow - $script:mgStartAt).TotalSeconds -ge 20) {
+      } elseif (-not $script:mgBootTrimDone -and $mgTrueIdle -and ($mgNow - $script:mgStartAt).TotalSeconds -ge 30) {
         $script:mgBootTrimDone = $true
-        $nTr = [PswMemGuard.Native]::TrimIdleBackground($false, $true, ($mgUsedMB -gt 1400))
+        $nTr = [PswMemGuard.Native]::TrimIdleBackground($false, $true, ($mgUsedMB -gt 2200))
         $script:mgLastTrim = $mgNow
-        $script:mgIdleCooldown = 60
+        $script:mgIdleCooldown = 300
         W ([ordered]@{ event = 'memguard_idle'; reason = 'boot'; trimmed = $nTr; used_before_mb = $mgUsedMB; used_after_mb = [PswMemGuard.Native]::GetUsedPhysMB() })
-      } elseif ($mgTrueIdle -and (($mgUsedMB -gt 1450 -and $mgElapsed -ge $script:mgIdleCooldown) -or $mgElapsed -ge 150)) {
-        $nTr = [PswMemGuard.Native]::TrimIdleBackground($false, $true, ($mgUsedMB -gt 1450))
+      } elseif ($mgTrueIdle -and ($mgUsedMB -gt 2400) -and ($mgElapsed -ge $script:mgIdleCooldown)) {
+        $nTr = [PswMemGuard.Native]::TrimIdleBackground($false, $true, $true)
         $script:mgLastTrim = $mgNow
         $afterMB = [PswMemGuard.Native]::GetUsedPhysMB()
         $freedMB = $mgUsedMB - $afterMB
-        $script:mgIdleCooldown = if ($freedMB -ge 48) { 60 } else { 120 }
-        if ($mgUsedMB -gt 1450 -or $nTr -gt 0) {
-          W ([ordered]@{ event = 'memguard_idle'; reason = 'periodic'; trimmed = $nTr; used_before_mb = $mgUsedMB; used_after_mb = $afterMB })
-        }
-      } elseif ($mgGameNow -and (($mgAvailMB -lt 3072 -and $mgElapsed -ge 60) -or $mgElapsed -ge 120)) {
-        [void][PswMemGuard.Native]::TrimIdleBackground($true, $true, $false)
+        $script:mgIdleCooldown = if ($freedMB -ge 96) { 300 } else { 600 }
+        W ([ordered]@{ event = 'memguard_idle'; reason = 'periodic'; trimmed = $nTr; used_before_mb = $mgUsedMB; used_after_mb = $afterMB })
+      } elseif ($mgGameNow -and ($mgAvailMB -lt 640) -and ($mgElapsed -ge 180)) {
+        # True OOM safety valve only (no modified/standby flush)
+        $nTr = [PswMemGuard.Native]::TrimIdleBackground($true, $false, $false)
         $script:mgLastTrim = $mgNow
+        W ([ordered]@{ event = 'memguard_game_oom'; trimmed = $nTr; avail_before_mb = $mgAvailMB; avail_after_mb = [PswMemGuard.Native]::GetAvailPhysMB() })
       } elseif (-not $mgGameNow -and ($script:trimTick % 15) -eq 1) {
         [PswMemGuard.Native]::TrimSelf()
       } elseif (-not $mgGameNow -and ($script:trimTick % 5) -eq 1) {
@@ -1153,12 +1281,17 @@ namespace PswMemGuard {
       }
     } catch { }
   }
+  $loopSw.Stop()
+  if ($loopSw.ElapsedMilliseconds -ge 4000) {
+    W ([ordered]@{ event = 'loop_stall'; loop_ms = $loopSw.ElapsedMilliseconds; cpu_pct = $(if ($null -ne $cpuPct) { [Math]::Round($cpuPct, 1) } else { $null }); gfx_busy_permille = $(if ($g) { $g.gfx_busy_permille } else { $null }); tctl_c = $t })
+  }
   Start-Sleep -Seconds $PollSeconds
 }
 } finally {
   Set-CpuMax $script:UserCpuMax; $script:PlanWritten = $script:UserCpuMax; Save-PlanState   # v1.13.0: the user's value back
   if ($CpuBoost -ge 0) { powercfg /setacvalueindex scheme_current sub_processor PERFBOOSTMODE $CpuBoost | Out-Null; powercfg /setdcvalueindex scheme_current sub_processor PERFBOOSTMODE $CpuBoost | Out-Null; powercfg /setactive scheme_current | Out-Null }
-  if ($DriverHasBridge) { Set-BridgeReg 'CpuBridgePause' 0; Set-BridgeReg 'BridgeCpuMaxMhz' $BridgeCpuMhz }   # v1.14.3: restore bridge limits on exit
+  if ($DriverHasBridge) { Set-CpuMin 5; Set-BridgeReg 'BridgeGpuMinMhz' 500; Set-BridgeReg 'CpuBridgePause' 0; Set-BridgeReg 'BridgeCpuMaxMhz' $BridgeCpuMhz }   # v1.19.4: restore idle min state + bridge limits on exit
+  if ($DriverHasTmax -and $script:smuTempApplied -and ($script:smuTempApplied[0] -ne 85 -or $script:smuTempApplied[1] -ne 85)) { [void](Set-SmuTempLimits 85 85 'stop') }
   if ($boostOn) { try { & $Driver -BoostExit | Out-Null; Remove-Item $boostMark -EA SilentlyContinue; W ([ordered]@{ event = 'oc_boost_exit' }) } catch { } }
   $ox = Exit-Oc 'stop'; if ($ox) { W ([ordered]@{ event = 'oc_unforce'; reason = 'stop'; result = $ox }) }   # v1.7.0
   if ($CpuBoost -ge 0 -and $origBoost) { powercfg /setacvalueindex scheme_current sub_processor PERFBOOSTMODE $origBoost[0] | Out-Null

@@ -289,6 +289,7 @@ try {
     ($res | ConvertTo-Json -Depth 3) | Set-Content -LiteralPath $ResultFile -Encoding UTF8
     Log "PSWUpdate exit $code ($status)"
     if ($status -eq 'CANCELLED' -or $code -eq 4) {
+      Remove-Item -LiteralPath $PkgDir -Recurse -Force -ErrorAction SilentlyContinue
       Remove-Item -LiteralPath "$SetupDir\Update\reboot-pending.txt", "$SetupDir\Update\cancel.flag" -Force -ErrorAction SilentlyContinue
       Set-Status 'cancelled' 'The update was cancelled and rolled back. Your previous version is still installed.' 100 @{ version = $tag; cancellable = $false }
       exit 0

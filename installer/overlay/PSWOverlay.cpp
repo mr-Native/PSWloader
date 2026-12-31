@@ -406,6 +406,7 @@ bool IsIgnoredProcessName(const wchar_t* nameLower) {
     L"steam.exe", L"steamwebhelper.exe", L"epicgameslauncher.exe", L"battle.net.exe",
     L"upc.exe", L"eadesktop.exe", L"gogalaxy.exe", L"playnite.desktopapp.exe",
     L"pswoverlay.exe", L"pswdashboard.exe", L"pswcontroller.exe", L"pswui.exe",
+    L"smooth.exe", L"pswedition.exe", L"pswbar.exe",
     L"ds4windows.exe", L"dsx.exe", L"hwinfo64.exe", L"gpu-z.exe", L"cpuz.exe",
     L"vlc.exe", L"mpv.exe", L"obs64.exe",
     L"lockapp.exe", L"logonui.exe", L"control.exe", L"mmc.exe", L"regedit.exe",
@@ -424,7 +425,8 @@ bool IsIgnoredProcessPath(const wchar_t* pathLower) {
   if (wcsstr(pathLower, L"\\windows\\") != nullptr)
     return true;
   if (wcsstr(pathLower, L"\\program files\\pswloader\\") != nullptr ||
-      wcsstr(pathLower, L"\\programdata\\pswloader\\") != nullptr) {
+      wcsstr(pathLower, L"\\programdata\\pswloader\\") != nullptr ||
+      wcsstr(pathLower, L"\\programs\\smooth\\") != nullptr) {
     return true;
   }
   if (wcsstr(pathLower, L"\\program files\\windowsapps\\") != nullptr) {
@@ -482,6 +484,7 @@ bool IsGameSizedWindow(HWND hwnd) {
 bool IsTransientOverlayOrShellName(const wchar_t* nameLower) {
   static const wchar_t* const kTransient[] = {
     L"gameoverlayui.exe", L"steamwebhelper.exe", L"steam.exe", L"pswoverlay.exe",
+    L"smooth.exe", L"pswedition.exe", L"pswbar.exe",
     L"dwm.exe", L"shellexperiencehost.exe", L"shellhost.exe",
     L"startmenuexperiencehost.exe", L"searchhost.exe",
     L"textinputhost.exe", L"applicationframehost.exe"

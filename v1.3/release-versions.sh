@@ -4,15 +4,15 @@
 # verify-release.sh, build-release.sh, and driver signing scripts.
 # Every build FAILS HARD if any version or artifact is older than or mismatched with this spec.
 
-SPEC_RELEASE_VERSION="v1.4.21"
-SPEC_RELEASE_DATE="2026-12-26"
-SPEC_RELEASE_DATE_US="12/26/2026"
-SPEC_RELEASE_FWREV="r6.2.63"
+SPEC_RELEASE_VERSION="v1.4.4"
+SPEC_RELEASE_DATE="2026-12-31"
+SPEC_RELEASE_DATE_US="12/31/2026"
+SPEC_RELEASE_FWREV="r6.2.81"
 SPEC_MIN_FIRMWARE="r6.0.0"
 SPEC_MIN_INSTALLED="v1.3"
 SPEC_ELF_REQUIRED="1"
-SPEC_ELF_REQUIRED_REV="r6.2.63"
-SPEC_ELF_REQUIRED_VERSION="v1.4.21"
+SPEC_ELF_REQUIRED_REV="r6.2.81"
+SPEC_ELF_REQUIRED_VERSION="v1.4.4"
 
 # Required driver & user-mode versions (builds FAIL if older or mismatched)
 # v1.4-beta-r7: fixes 7 live-PS5-Pro-verified root causes over r6:
@@ -29,19 +29,19 @@ SPEC_ELF_REQUIRED_VERSION="v1.4.21"
 #  10) Unified 80 C GameOS-quiet EMC backup table across UEFI (r6.2.44), ps5pwr (1.36.12.0), and hard-freeze failsafe, plus simplified Default/Custom fan curve in ps5pwr & Dashboard
 #  11) bc250kmd 40.7.216.1307: combine patches 0007 (CLK4_CLK2_CURRENT_CNT==0 display timing fallback) + 0008 + 0009 into one binary for PS5 Pro Viola
 #  12) ps5pwr 1.36.13.0: defer PS5 Pro CPU bridge SMU calls until IOCTL_PS5PWR_GPU_FW reports viola_fw=1, wake unprimed RESP==0 via GET_VERSION (ps5_smu_wake_if_zero), and run s5_quiesce in IRP_MJ_SHUTDOWN before RLC stop (fixes warm-reentry ViolaWgpResult=-2 / CpuBridgeError=-7)
-SPEC_KMD_DRIVERVER="40.7.216.1336"
+SPEC_KMD_DRIVERVER="40.7.216.1361"
 SPEC_UMD_VERSION="40.7.216.122"
 SPEC_NAGI_UPSTREAM_REPO="D-Ogi/amdgpu-wddm"
 SPEC_NAGI_UPSTREAM_TAG="v0.7.216.122-tester.39v10"
 SPEC_NAGI_UPSTREAM_COMMIT="e5210d3a93f61b0c64e2f0c20817f640b3ab3b44"
 SPEC_NAGI_PATCHES_DIR="/root/nagi-ps5-patches"
 SPEC_NAGI_UPSTREAM_CACHE="${SPEC_NAGI_UPSTREAM_CACHE:-/root/ps5-v1.4-out/upstream-39v10}"
-SPEC_PS5PWR_DRIVERVER="1.36.29.0"
-SPEC_PS5NVMSI_VER="0.9.8.0"
+SPEC_PS5PWR_DRIVERVER="1.36.51.0"
+SPEC_PS5NVMSI_VER="0.9.12.0"
 SPEC_PS5M2FLT_VER="1.2.6.0"
 SPEC_PS5WIFI_VER="1.0.38.0"
-SPEC_PS5GBE_VER="1.0.15.0"
-SPEC_PS5BTX_VER="0.10.15.0"
+SPEC_PS5GBE_VER="1.0.17.0"
+SPEC_PS5BTX_VER="0.10.18.0"
 
 # Expected installer & thermal minimums
 SPEC_PSWSETUP_VER="0.7.3"
@@ -101,9 +101,34 @@ psw_require_latest() {
             "$PS5WIFI_VER" "$SPEC_PS5WIFI_VER" \
             "$PS5GBE_VER" "$SPEC_PS5GBE_VER" \
             "$PS5BTX_VER" "$SPEC_PS5BTX_VER" \
-            "${ALLOW_PRERELEASE:-0}" <<'PYVER'
+            "${ALLOW_PRERELEASE:-0}" \
+            "${PSW_RELEASE_CHANNEL:-}" <<'PYVER'
 import re, sys
-rv, srv, fw, sfw, kmd, skmd, pwr, spwr, umd, sumd, wifi, swifi, gbe, sgbe, btx, sbtx, allow_pre = sys.argv[1:18]
+rv, srv, fw, sfw, kmd, skmd, pwr, spwr, umd, sumd, wifi, swifi, gbe, sgbe, btx, sbtx, allow_pre, channel = sys.argv[1:19]
+
+STRICT_REL_RE = re.compile(r'^v(\d+)\.(\d+)\.(\d+)(?:-beta\.([1-9]\d*))?$')
+
+def check_strict_release_ver(label, v):
+    m = STRICT_REL_RE.match(v)
+    if not m:
+        raise SystemExit(
+            f"VERSION GATE FAILED: {label}={v!r} does not match strict SemVer ^vX.Y.Z(-beta.N)?$"
+        )
+    maj, mn, pat = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    if maj == 1 and mn == 4 and 11 <= pat <= 29:
+        raise SystemExit(
+            f"VERSION GATE FAILED: {label}={v!r} is in reserved/blocked range v1.4.11..v1.4.29 (use v1.4.4..v1.4.10 or v1.5.0)"
+        )
+    return m
+
+m_rv = check_strict_release_ver("RELEASE_VERSION", rv)
+check_strict_release_ver("SPEC_RELEASE_VERSION", srv)
+
+ch = channel.strip().lower()
+if ch == "main" and m_rv.group(4) is not None:
+    raise SystemExit(f"VERSION GATE FAILED: RELEASE_VERSION={rv!r} has -beta.N suffix on channel=main")
+if ch == "beta" and m_rv.group(4) is None:
+    raise SystemExit(f"VERSION GATE FAILED: RELEASE_VERSION={rv!r} must use -beta.N suffix on channel=beta")
 
 def pver(v):
     m = re.match(r'^\s*[vVrR]?(\d+(?:\.\d+)*)(?:-(\S+))?\s*$', v)
@@ -114,10 +139,15 @@ def pver(v):
         nums = [1, 3, 3, 1]
     elif len(nums) == 3 and nums[0] == 1 and nums[1] == 4 and 11 <= nums[2] <= 19:
         nums = [1, 4, 1, nums[2] - 10]
+    elif len(nums) == 3 and nums[0] == 1 and nums[1] == 4 and 21 <= nums[2] <= 29:
+        nums = [1, 4, 2, nums[2] - 20]
     while len(nums) < 4:
         nums.append(0)
     pre = m.group(2)
-    return (nums, pre is None, (pre or "").lower())
+    if pre is None:
+        return (nums, 1, ())
+    parts = tuple((0, int(tok)) if tok.isdigit() else (1, tok.lower()) for tok in re.findall(r'\d+|\D+', pre))
+    return (nums, 0, parts)
 
 if allow_pre != "1" and rv != srv and ("beta" in rv.lower() or "-" in rv):
     raise SystemExit(f"VERSION GATE FAILED: pre-release/beta tag {rv!r} refused for stable build (set ALLOW_PRERELEASE=1 to override)")
