@@ -1,6 +1,13 @@
 /*
  * ps5pwr - PS5 platform power/indicator driver for native Windows 11.
  *
+ * ps5pwr v1.37.0 (VERDE native HDMI 2.1 FRL, experimental opt-in): Parameters\VerdeFrl = 1 (REG_DWORD, default 0)
+ *       enables the VERDE (PS5 Slim / G05) FRL link training sequence ported from ps5-linux frl-verde.inc:
+ *       output sequence 0x84 + packet sequence 0x8a + configDpLinkTrainingVerde, waiting up to 3.5 s for link-up
+ *       (HDCP off: no event is accepted). Caps 0x04 reports native VERDE FRL; HP_VERDICT Version[15:8] reports the
+ *       trained rate (4 = 4 lanes x 8 Gbps) only when VerdeFrl=1 and the sink advertises FRL >= 4 + YCbCr 4:2:2.
+ *       Returning to TMDS runs initVerde; hotplug replay re-sends the same VERDE FRL program.
+ *
  * ps5pwr v1.36.17 (PS5 Pro Viola SMU guard + rev1.1): gate IOCTL_PS5PWR_GFXCLK and IOCTL_PS5PWR_BAPM on g_viola_fw_ready
  *       until bc250kmd confirms viola_fw=1, and pair with KMD patch 0011 disabling RLC_PG_CNTL[23] before RLC stop.
  * ps5pwr v1.36.13 (PS5 Pro warm-reentry SMU wake & shutdown ordering): probe RESP==0 via GET_VERSION (ps5_smu_wake_if_zero),
@@ -317,9 +324,9 @@ typedef struct { PS5PWR_GFXCLK_OUT b; ULONG query_mhz, freq_mhz; } PS5PWR_GFXCLK
 typedef struct { ULONG size, major, minor, patch, caps; } PS5PWR_VERSION_OUT;
 #include "../common/ps5-salina-spcie.h"
 #define PS5PWR_VER_MAJOR 1u
-#define PS5PWR_VER_MINOR 36u
-#define PS5PWR_VER_PATCH 51u
-#define PS5PWR_CAPS (0x80000000u | 0x40000000u | 0x20000000u | 0x10000000u | 0x8000000u | 0x4000000u | 0x2000000u | 0x1000000u | 0x800000u | 0x400000u | 0x200000u | 0x100000u | 0x08u | 0x10u | 0x20u | 0x40u | 0x80u | 0x100u | 0x200u | 0x400u | 0x800u | 0x1000u | 0x2000u | 0x4000u | 0x8000u | 0x10000u | 0x20000u | 0x40000u | 0x80000u)   /* v1.36.48: 0x80000000 read-only UMC GDDR6 memory clock sensor */   /* v1.36.25: 0x40000000 USB-C DP policy & status */   /* v1.36.21: 0x20000000 HP_AUDIO_REFRESH */   /* v1.36.0: 0x1000000 per-core MP1 CPU P-states 0x0B/0x0C, 0x2000000 read-only PS5 hardware RTC, 0x4000000 VERDE HDR EDID strip, 0x8000000 PS5 hardware buzzer IOCTL, 0x10000000 VERDE hotplug storm guard */   /* v1.35.0: 0x800000 FLAVA3 native FRL 4K100/120 + high-refresh TMDS */   /* v1.27.0: 0x80000 GPU_FW (Viola WGPs / SMU block) */   /* v1.24.0: 0x40000 own LED mix (Led\Mix) */   /* v1.23.0: 0x20000 LED colour + brightness */   /* v1.22.0: 0x10000 CPU clock bridge */   /* v1.21.0: 0x8000 CpbDis cleared at start */   /* v1.18.0: 0x4000 hotplug FLAVA3+VERDE, on by default */   /* v1.17.0: 0x2000 PS5 Linux fan curve in the driver */   /* v1.16.0: 0x1000 warm restart left to the firmware */   /* v1.15.0: 0x400 op 21 boost window ceiling, 0x800 BAPM op 3 GFX CAC scale */   /* v1.14.0: 0x200 OC ops 7..20 */   /* v1.13: 0x100 hotplug pick + program */
+#define PS5PWR_VER_MINOR 37u
+#define PS5PWR_VER_PATCH 0u
+#define PS5PWR_CAPS (0x04u | 0x80000000u | 0x40000000u | 0x20000000u | 0x10000000u | 0x8000000u | 0x4000000u | 0x2000000u | 0x1000000u | 0x800000u | 0x400000u | 0x200000u | 0x100000u | 0x08u | 0x10u | 0x20u | 0x40u | 0x80u | 0x100u | 0x200u | 0x400u | 0x800u | 0x1000u | 0x2000u | 0x4000u | 0x8000u | 0x10000u | 0x20000u | 0x40000u | 0x80000u)   /* v1.37.0: 0x04 VERDE native FRL 4K100/120 (VerdeFrl=1) */   /* v1.36.48: 0x80000000 read-only UMC GDDR6 memory clock sensor */   /* v1.36.25: 0x40000000 USB-C DP policy & status */   /* v1.36.21: 0x20000000 HP_AUDIO_REFRESH */   /* v1.36.0: 0x1000000 per-core MP1 CPU P-states 0x0B/0x0C, 0x2000000 read-only PS5 hardware RTC, 0x4000000 VERDE HDR EDID strip, 0x8000000 PS5 hardware buzzer IOCTL, 0x10000000 VERDE hotplug storm guard */   /* v1.35.0: 0x800000 FLAVA3 native FRL 4K100/120 + high-refresh TMDS */   /* v1.27.0: 0x80000 GPU_FW (Viola WGPs / SMU block) */   /* v1.24.0: 0x40000 own LED mix (Led\Mix) */   /* v1.23.0: 0x20000 LED colour + brightness */   /* v1.22.0: 0x10000 CPU clock bridge */   /* v1.21.0: 0x8000 CpbDis cleared at start */   /* v1.18.0: 0x4000 hotplug FLAVA3+VERDE, on by default */   /* v1.17.0: 0x2000 PS5 Linux fan curve in the driver */   /* v1.16.0: 0x1000 warm restart left to the firmware */   /* v1.15.0: 0x400 op 21 boost window ceiling, 0x800 BAPM op 3 GFX CAC scale */   /* v1.14.0: 0x200 OC ops 7..20 */   /* v1.13: 0x100 hotplug pick + program */
 #define IOCTL_PS5PWR_RTC_READ     CTL_CODE(0x8002, 0x913, METHOD_BUFFERED, FILE_READ_ACCESS)  /* v1.36.0: read-only PS5 hardware RTC = 0x8002644c */
 #define IOCTL_PS5PWR_CORE_PSTATE  CTL_CODE(0x8002, 0x914, METHOD_BUFFERED, FILE_READ_ACCESS)  /* v1.36.0: live per-core MP1 P-state query = 0x80026450 */
 #define IOCTL_PS5PWR_BUZZER       CTL_CODE(0x8002, 0x915, METHOD_BUFFERED, FILE_WRITE_ACCESS) /* v1.36.0: PS5 hardware buzzer (ICC 0x09/0x00) = 0x8002a454 */
@@ -1447,6 +1454,7 @@ static ULONG hp_arm(PEXT e, ULONG cfg)
     /* v1.36.0 (ps5-linux c8fe83a4): read registry knobs at PASSIVE_LEVEL before acquiring icc_lock (FAST_MUTEX) */
     int verde_hide_hdr = reg_dword(L"VerdeHideHdr", 1) ? 1 : 0;
     int verde_hp_guard = reg_dword(L"VerdeHotplugGuard", 1) ? 1 : 0;
+    int verde_frl = reg_dword(L"VerdeFrl", 0) ? 1 : 0;   /* EXPERIMENTAL: VERDE native HDMI 2.1 FRL (opt-in) */
     icc_acquire(e);
     if (!e->hp_stop && e->mbox) {
         icc_prepare(e);
@@ -1463,7 +1471,13 @@ static ULONG hp_arm(PEXT e, ULONG cfg)
             hp->mode = cfg;
             hp->verde_hide_hdr = verde_hide_hdr;
             hp->verde_hotplug_guard = verde_hp_guard;
+            hp->verde_frl = verde_frl;
             ps5_hp_arm_reset(hp, now_ms());              /* drop pre-arm events, then events on */
+            if (hp->cfg.converter == PS5_HP_CONVERTER_VERDE) {
+                hp->frl_rate = ps5_hp_verde_frl_rate(hp);
+                ps5_hp_log(e, "hotplug: VERDE FRL %s: VerdeFrl=%d, reported frl_rate=%u", hp->frl_rate ? "enabled" : "off/unsupported",
+                           verde_frl, hp->frl_rate);
+            }
             ev_r = ps5_hp_events(hp, &io, &g_hp_packet, 1);
         }
     }
@@ -1493,7 +1507,7 @@ static void hp_disarm(PEXT e)
         icc_io(e, &io, 12000); io.relax = icc_relax_yield;
         r = ps5_hp_events(&e->hp, &io, &g_hp_packet, 0);
     }
-    e->hp.pending = 0; e->hp.mode = 0;
+    e->hp.pending = 0; e->hp.mode = 0; e->hp.frl_active = 0;
     icc_release(e);
     ps5_hp_log(e, "hotplug: off, HDMI events off result %d", r);
 }

@@ -158,10 +158,11 @@ struct ps5_hp {
     /* v1.33 re-detection: end of the window after our own start (0 = closed); the one unplug / EDID already taken */
     uint64_t redetect_until_ms;
     int redetect_unplug, redetect_edid;
-    /* v1.35: native HDMI 2.1 FRL on FLAVA3 (4K100 VIC 117 / 4K120 VIC 118) */
-    uint8_t frl_rate;                      /* trained FRL rate from EDID byte 0 bits 3:1 (0..6) */
+    /* v1.35: native HDMI 2.1 FRL (4K100 VIC 117 / 4K120 VIC 118; FLAVA3, and VERDE with VerdeFrl=1) */
+    uint8_t frl_rate;                      /* FRL rate reported to the KMD: FLAVA3 = EDID byte 0 bits 3:1; VERDE = 4 if capable */
     uint8_t manual_used;                   /* 1 after any FLAVA3 manual mode: refresh 1440p stock counters (ps5-linux) */
-    int frl_active;                        /* 1 while FLAVA3 is driving native FRL (needs SCDC 0x31=0 on TMDS exit) */
+    int frl_active;                        /* 1 while native FRL drives the bridge (FLAVA3 needs SCDC 0x31=0 on TMDS exit; VERDE initVerde) */
+    int verde_frl;                         /* registry VerdeFrl (DWORD, default 0): 1 = allow native FRL on VERDE (experimental) */
     /* v1.36 (ps5-linux c8fe83a4): VERDE CTA HDR block strip when infoframes are off + event 3 link-up + storm guard */
     int verde_hide_hdr;                    /* 1: strip CTA HDR static metadata block from EDID on VERDE */
     int verde_hotplug_guard;               /* 1: suppress VERDE identical-EDID storms (>4 in 120 s until replug) */
@@ -193,6 +194,9 @@ void ps5_hp_log(void *ctx, const char *fmt, ...);
 void ps5_hp_note(void *context, uint8_t service, uint16_t type, const uint8_t *payload, unsigned bytes);
 /* clear queue + state machine, keep configuration; armed_ms = now (events were just enabled) */
 void ps5_hp_arm_reset(struct ps5_hp *hp, uint64_t now_ms);
+/* FRL rate ps5pwr reports for VERDE: 4 when VerdeFrl is enabled and the sink's EDID advertises FRL >= 4 (4 lanes x
+ * 8 Gbps) + YCbCr 4:2:2; 0 otherwise. FLAVA3 uses the EDID byte 0 trained-rate quirk instead. */
+uint8_t ps5_hp_verde_frl_rate(const struct ps5_hp *hp);
 /* sceControlHdmiEvent(on): packet 5/4 (code 4), the firmware's EDID-phase enable/disable */
 int ps5_hp_events(struct ps5_hp *hp, const struct ps5_icc_io *io, struct ps5_hdmi_commands *packet, int on);
 /* number of messages taken (0 also while paused); caller owns ICC */
