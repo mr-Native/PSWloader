@@ -169,7 +169,9 @@ struct ps5_mode_candidate { struct ps5_timing t; uint16_t refresh_hz; uint8_t vi
  * largest area at its highest refresh). Returns the count (<= max). */
 unsigned ps5_edid_candidates(const struct ps5_edid_info *edid, struct ps5_mode_candidate *out, unsigned max);
 /* r6.2.10: the same for a bridge; behind VERDE (PS5_BRIDGE_VERDE) without the FLAVA3 recipe rule - VERDE passes the DP timing
- * through, so every timing within the sink's TMDS limit up to 600 MHz is a candidate (e.g. 1080p240). */
+ * through, so every timing within the sink's TMDS limit up to 600 MHz is a candidate (e.g. 1080p240).
+ * ps5_edid_candidates_ex takes ps5pwr's trained FRL rate separately; with bridge == PS5_BRIDGE_VERDE the FRL VICs
+ * (4K100/120) are added when trained_frl_rate >= 4 and the sink advertises FRL + YCbCr 4:2:2 (VERDE native FRL). */
 unsigned ps5_edid_candidates_for(const struct ps5_edid_info *edid, struct ps5_mode_candidate *out, unsigned max, unsigned bridge);
 /* v1.3.3: HDMI 2.1 FRL helpers (FLAVA3 native FRL for 4K100 VIC 117/119 -> selector 10, 4K120 VIC 118/120 -> selector 11).
  * ps5_hdmi_frl_selector returns 10 or 11 for a supported FRL timing, 0 otherwise.

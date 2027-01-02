@@ -10,6 +10,7 @@
 #include "../../firmware/flava3-prepare.h"
 #include "../../firmware/flava3-video.h"
 #include "../../firmware/verde-video.h"
+#include "../../firmware/verde-frl.h"
 #include "../../firmware/ps5-display-mode.h"
 #include "../../firmware/ps5-hdmi-mode-var.h"
 
@@ -1264,6 +1265,158 @@ static void test_rapid_sink_swap_inside_guard(void)
     CHECK(HP.due_ms == 20800 + PS5_HP_PICK_GRACE_MS);
 }
 
+
+/* ------------------------------------------------------------------ v1.37 VERDE (PS5 Slim) native HDMI 2.1 FRL */
+static void verde_put_dtd(uint8_t *b, const struct ps5_timing *t)
+{
+    unsigned p = t->clock_khz / 10, hb = t->ht - t->h, vb = t->vt - t->v;
+    unsigned hf = t->hs - t->h, hw = t->he - t->hs, vf = t->vs - t->v, vw = t->ve - t->vs;
+    b[0] = p & 255; b[1] = p >> 8; b[2] = t->h & 255; b[3] = hb & 255; b[4] = ((t->h >> 8) << 4) | (hb >> 8);
+    b[5] = t->v & 255; b[6] = vb & 255; b[7] = ((t->v >> 8) << 4) | (vb >> 8);
+    b[8] = hf & 255; b[9] = hw & 255; b[10] = ((vf & 15) << 4) | (vw & 15);
+    b[11] = ((hf >> 8) << 6) | ((hw >> 8) << 4) | ((vf >> 4) << 2) | (vw >> 4);
+    b[17] = 0x18 | (t->hpos << 1) | (t->vpos << 2);
+}
+static void verde_finish_blk(uint8_t *blk) { unsigned s = 0; for (int i = 0; i < 127; i++) s += blk[i]; blk[127] = (uint8_t)(-(int)s); }
+static void make_verde_tv(uint8_t e[256], uint8_t max_frl, int y422)
+{
+    static const uint8_t hdr[8] = { 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0 };
+    const struct ps5_timing t4k60 = { 594000, 3840, 4016, 4104, 4400, 2160, 2168, 2178, 2250, 1, 1 };
+    memset(e, 0, 256);
+    memcpy(e, hdr, 8); e[18] = 1; e[19] = 4; e[126] = 1;
+    verde_put_dtd(e + 54, &t4k60);
+    verde_finish_blk(e);
+    uint8_t *x = e + 128; unsigned i = 4;
+    x[0] = 2; x[1] = 3; x[3] = y422 ? 0x70 : 0x40;
+    x[i++] = (2 << 5) | 5; x[i++] = 16; x[i++] = 63; x[i++] = 97; x[i++] = 117; x[i++] = 118;
+    { uint8_t v[] = { (3 << 5) | 7, 0x03, 0x0c, 0x00, 0x10, 0x00, 0x00, 60 }; memcpy(x + i, v, 8); i += 8; }
+    { uint8_t v[] = { (3 << 5) | 7, 0xd8, 0x5d, 0xc4, 0x01, 120, 0x88, (uint8_t)(max_frl << 4) }; memcpy(x + i, v, 8); i += 8; }
+    x[2] = (uint8_t)i;
+    verde_finish_blk(x);
+}
+static unsigned vfl_sleeps, vfl_link_after;
+static void vfl_sleep(void *ctx, unsigned ms)
+{
+    (void)ctx; (void)ms;
+    vfl_sleeps++;
+    if (vfl_link_after && vfl_sleeps == vfl_link_after) {
+        uint8_t p[4] = { 0, PS5_HP_EV_LINK_UP, 0, 0 };
+        queue_note(PS5_HP_SERVICE_HDMI, 0x8000, p, sizeof(p));
+        (void)ps5_hp_poll(&HP, &IO, 10000);
+    }
+}
+static unsigned vfl_gate_abort_at, vfl_gate_open, vfl_gate_calls;
+static int vfl_gate(void *ctx, unsigned idx, unsigned stage, int after)
+{
+    (void)ctx; (void)stage;
+    vfl_gate_calls++;
+    if (!after) {
+        if (idx == vfl_gate_abort_at) return 1;
+        CHECK(vfl_gate_open == 0); vfl_gate_open = 1;
+    } else { CHECK(vfl_gate_open == 1); vfl_gate_open = 0; }
+    return 0;
+}
+static int pkt_eq(int idx, const struct ps5_hdmi_commands *exp)
+{
+    return idx < 64 && M.sub_len[idx] == exp->used && memcmp(M.sub[idx], exp->data, exp->used) == 0;
+}
+static int buf_has(const uint8_t *hay, unsigned hlen, const uint8_t *ndl, unsigned nlen)
+{
+    for (unsigned i = 0; i + nlen <= hlen; i++) if (!memcmp(hay + i, ndl, nlen)) return 1;
+    return 0;
+}
+static void test_verde_frl(void)
+{
+    struct ps5_timing k120 = { 1188000, 3840, 4016, 4104, 4400, 2160, 2168, 2178, 2250, 1, 1 };  /* VIC 118 */
+    struct ps5_timing k60  = {  594000, 3840, 4016, 4104, 4400, 2160, 2168, 2178, 2250, 1, 1 };  /* VIC 97 */
+    unsigned st[PS5_HP_MAX_STAGES], n = 0; int res[PS5_HP_MAX_STAGES];
+    struct ps5_hdmi_commands exp;
+    uint8_t tv[256], raw[256];
+
+    /* 1. ps5_hp_verde_frl_rate: needs VerdeFrl=1, sink FRL >= 4 and YCbCr 4:2:2. */
+    mock_reset(); verde_arm(PS5_HP_REPLAY_BOOT, 1000);
+    HP.verde_frl = 1; HP.pub_bytes = 0;
+    make_verde_tv(tv, 4, 1); memcpy(HP.boot_edid, tv, 256); HP.boot_edid_bytes = 256;
+    CHECK(ps5_hp_verde_frl_rate(&HP) == 4);
+    HP.verde_frl = 0; CHECK(ps5_hp_verde_frl_rate(&HP) == 0); HP.verde_frl = 1;
+    make_verde_tv(tv, 3, 1); memcpy(HP.boot_edid, tv, 256); CHECK(ps5_hp_verde_frl_rate(&HP) == 0);
+    make_verde_tv(tv, 4, 0); memcpy(HP.boot_edid, tv, 256); CHECK(ps5_hp_verde_frl_rate(&HP) == 0);
+    make_verde_tv(tv, 4, 1);
+
+    /* 2. EDID event publishes rate 4 on VERDE when enabled; 0 when disabled or sink loses FRL. */
+    mock_reset(); verde_arm(PS5_HP_PICK, 1000); HP.verde_frl = 1;
+    raw_edid(tv, raw); queue_edid(raw, 256, 256); tick(20000);
+    CHECK(HP.frl_rate == 4 && HP.pub_bytes == 256);
+    HP.verde_frl = 0; queue_unplug(); tick(30000);
+    queue_edid(raw, 256, 256); tick(31200);
+    CHECK(HP.frl_rate == 0);
+    HP.verde_frl = 1;
+    raw_edid(tv, raw); queue_unplug(); tick(40000); queue_edid(raw, 256, 256); tick(41200);
+    CHECK(HP.frl_rate == 4);
+    make_verde_tv(tv, 3, 1); raw_edid(tv, raw); queue_unplug(); tick(50000); queue_edid(raw, 256, 256); tick(51200);
+    CHECK(HP.frl_rate == 0);
+    make_verde_tv(tv, 4, 1);
+
+    /* 3. program_timing: VERDE FRL refused unless VerdeFrl=1. */
+    mock_reset(); verde_arm(PS5_HP_REPLAY_BOOT, 1000); HP.sleep_ms = vfl_sleep; HP.verde_frl = 0;
+    CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &k120, 0, 0, st, res, &n) == PS5_HP_NO_MODE);
+    CHECK(M.submits == 0 && !HP.frl_active);
+
+    /* 4. program_timing: VERDE FRL 4K120 full sequence, link-up event seen on the first wait tick. */
+    mock_reset(); verde_arm(PS5_HP_REPLAY_BOOT, 1000);
+    HP.sleep_ms = vfl_sleep; HP.sleep_ctx = 0; HP.verde_frl = 1; vfl_sleeps = 0; vfl_link_after = 1;
+    CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &k120, 0, 0, st, res, &n) == 0);
+    CHECK(n == 1 && HP.frl_active == 1 && HP.generic == 1 && HP.source == PS5_HP_SRC_PROGRAM && HP.mode_id == PS5_MODE_COUNT);
+    CHECK(HP.gen_t.clock_khz == 1188000 && HP.gen_t.h == 3840 && HP.gen_t.v == 2160 && HP.frl_rate == 4);
+    CHECK(M.submits == 9 && M.reg_reads == 1 && vfl_sleeps == 1 && HP.verde_link_up == 1);
+    CHECK(ps5_verde_frl_init_pkt(0, &exp) == 0 && pkt_eq(0, &exp));
+    CHECK(M.sub_len[1] == 9 && M.sub[1][0] == 4 && buf_has(M.sub[1], M.sub_len[1], (const uint8_t[]){ 5, 5, 5, 1, 1 }, 5));
+    CHECK(M.sub[2][0] == 0 && M.sub_len[2] == 31 && buf_has(M.sub[2], M.sub_len[2], (const uint8_t[]){ 7, 0x90, 0x03, 0x1e, 0x04, 0x01, 0x01, 0, 0, 0 }, 10));
+    CHECK(ps5_verde_frl_output_sequence_pkt(&exp) == 0 && pkt_eq(3, &exp));
+    CHECK(ps5_verde_frl_packet_sequence_pkt(118, &exp) == 0 && pkt_eq(4, &exp));
+    CHECK(M.sub_len[5] == 28 && buf_has(M.sub[5], M.sub_len[5], (const uint8_t[]){ 3, 8, 2, 1, 0, 0x40, 0x01, 0x02 }, 8));
+    CHECK(M.sub[6][0] == 0 && M.sub_len[6] == 18 && buf_has(M.sub[6], M.sub_len[6], (const uint8_t[]){ 5, 5, 3, 1, 2 }, 5));
+    CHECK(ps5_verde_video_stage_mode(&HP.cfg, 12, 0, &exp) == 0 && pkt_eq(7, &exp));
+    CHECK(ps5_verde_video_stage_mode(&HP.cfg, 13, 0, &exp) == 0 && pkt_eq(8, &exp));
+
+    /* 5. hotplug replay of the active VERDE FRL mode resends the same 9 packets and waits for event 3 again. */
+    static uint8_t prog_pkt[9][0x7e4]; static unsigned prog_len[9];
+    for (unsigned i = 0; i < 9; i++) { memcpy(prog_pkt[i], M.sub[i], M.sub_len[i]); prog_len[i] = M.sub_len[i]; }
+    M.submits = 0; M.reg_reads = 0; vfl_sleeps = 0; vfl_link_after = 1;
+    CHECK(ps5_hp_replay(&HP, &IO, &PKT, 0, 0) == 0 && HP.frl_active == 1 && M.submits == 9 && vfl_sleeps == 1);
+    for (unsigned i = 0; i < 9 && i < M.submits; i++)
+        CHECK(M.sub_len[i] == prog_len[i] && memcmp(M.sub[i], prog_pkt[i], prog_len[i]) == 0);
+    CHECK(buf_has((const uint8_t *)last_log, (unsigned)strlen(last_log), (const uint8_t *)"VERDE FRL", 9));
+
+    /* 6. back to TMDS: cleanup initVerde is submitted first, frl_active clears, capability rate stays 4. */
+    M.submits = 0; M.reg_reads = 0;
+    CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &k60, 0, 0, st, res, &n) == 0);
+    CHECK(HP.frl_active == 0 && HP.frl_rate == 4 && HP.generic == 1 && HP.gen_t.clock_khz == 594000);
+    CHECK(M.submits >= 10 && ps5_verde_frl_init_pkt(0, &exp) == 0 && pkt_eq(0, &exp));
+    CHECK(M.sub_len[0] == 70);
+
+    /* 7. no link-up event: 3.5 s wait (35 ticks) is accepted because HDCP is off (Linux verde_wait_link). */
+    mock_reset(); verde_arm(PS5_HP_REPLAY_BOOT, 1000);
+    HP.sleep_ms = vfl_sleep; HP.verde_frl = 1; vfl_sleeps = 0; vfl_link_after = 0;
+    CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &k120, 0, 0, st, res, &n) == 0);
+    CHECK(HP.frl_active == 1 && vfl_sleeps == 35 && HP.verde_link_up == 0 && M.submits == 9);
+
+    /* 8. gate stop in the second transaction (initVerde): ABORT_STOP, no further submits and no cleanup. */
+    mock_reset(); verde_arm(PS5_HP_REPLAY_BOOT, 1000);
+    HP.sleep_ms = vfl_sleep; HP.verde_frl = 1; vfl_sleeps = 0; vfl_link_after = 1;
+    vfl_gate_abort_at = 1; vfl_gate_calls = vfl_gate_open = 0;
+    CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &k120, vfl_gate, 0, st, res, &n) == PS5_HP_ABORT_STOP);
+    CHECK(M.submits == 0 && !HP.frl_active && HP.last_stage == 2 && vfl_gate_open == 0);
+    vfl_gate_abort_at = 0xffffffffu;
+
+    /* 9. gate covers every transaction (read + 9 submits = 10 tx, 20 callbacks) and balances acquire/release. */
+    mock_reset(); verde_arm(PS5_HP_REPLAY_BOOT, 1000);
+    HP.sleep_ms = vfl_sleep; HP.verde_frl = 1; vfl_sleeps = 0; vfl_link_after = 1;
+    vfl_gate_calls = vfl_gate_open = 0;
+    CHECK(ps5_hp_program_timing(&HP, &IO, &PKT, &k120, vfl_gate, 0, st, res, &n) == 0);
+    CHECK(vfl_gate_calls == 20 && vfl_gate_open == 0 && HP.frl_active == 1);
+}
+
 int main(int argc, char **argv)
 {
     verbose = argc > 1 && !strcmp(argv[1], "-v");
@@ -1299,6 +1452,7 @@ int main(int argc, char **argv)
         { "v1.36.49 FLAVA3 FRL->TMDS 50 ms sink settle outside ICC gate (#132)", test_flava3_frl_to_tmds_settle },
         { "v1.36.24 FLAVA3+VERDE audio refresh, +600 ms defer, and HDCP event 04 unmute", test_hp_audio_refresh },
         { "v1.36.44 rapid sink swap inside guard window picks immediately", test_rapid_sink_swap_inside_guard },
+        { "v1.37 VERDE native HDMI 2.1 FRL (VerdeFrl=1) program/replay/TMDS cleanup", test_verde_frl },
     };
     for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
         int before = failures;

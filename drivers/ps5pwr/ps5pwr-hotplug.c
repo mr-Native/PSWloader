@@ -9,6 +9,7 @@
 #include "../../firmware/flava3-prepare.h"
 #include "../../firmware/flava3-video.h"
 #include "../../firmware/flava3-frl.h"
+#include "../../firmware/verde-frl.h"
 #include "../../firmware/flava3-manual.h"
 #include "../../firmware/verde-video.h"
 #include "../../firmware/ps5-display-mode.h"
@@ -22,6 +23,29 @@ static int verde(const struct ps5_hp *hp) { return hp->cfg.converter == PS5_HP_C
  * GPU driver programs is one the sink's EDID offers within its TMDS limit (ps5-display-mode.c); a sink that rejects it
  * gets the previous mode back (GPU driver 1239 verdict). The automatic pick for a new sink stays on the stock timings. */
 static int verde_drives(const struct ps5_timing *t) { return t && t->clock_khz <= 600000u; }
+/* v1.37: VERDE native HDMI 2.1 FRL (VerdeFrl=1) - FRL rate 4 (4 lanes x 8 Gbps, enough for 4K100/120 4:2:2 8 bpc). */
+uint8_t ps5_hp_verde_frl_rate(const struct ps5_hp *hp)
+{
+    struct ps5_edid_info e;
+    const uint8_t *edid;
+    unsigned bytes;
+    if (!hp || !hp->verde_frl) return 0;
+    if (hp->pub_bytes >= 128u) { edid = hp->pub_edid; bytes = hp->pub_bytes; }
+    else if (hp->boot_edid_bytes >= 128u) { edid = hp->boot_edid; bytes = hp->boot_edid_bytes; }
+    else return 0;
+    if (ps5_edid_parse(edid, bytes, &e) || !e.valid) return 0;
+    return ps5_hdmi_frl_supported(&e, 4) ? 4u : 0u;
+}
+static unsigned verde_link_count(void *ctx) { const struct ps5_hp *hp = ctx; return hp ? hp->verde_link_up : 0u; }
+/* Return the bridge to TMDS: FLAVA3 clears FRL_Rate in SCDC, VERDE runs initVerde. */
+static void frl_cleanup(struct ps5_hp *hp, const struct ps5_icc_io *io, struct ps5_hdmi_commands *packet,
+                        ps5_hp_gate gate, void *ctx)
+{
+    if (!hp->frl_active) return;
+    if (verde(hp)) (void)ps5_verde_frl_cleanup_gated(&hp->cfg, io, packet, ps5_hp_note, hp, gate, ctx);
+    else (void)ps5_flava3_frl_cleanup_sleep_gated(&hp->cfg, io, packet, ps5_hp_note, hp, hp->sleep_ms, hp->sleep_ctx, gate, ctx);
+    hp->frl_active = 0;
+}
 /* v1.33 re-detection (ps5pwr-hotplug.h): the window after our own start, and its use */
 static int redetects(const struct ps5_hp *hp) { return ps5_hp_converter_redetects(hp->cfg.converter); }
 static void redetect_open(struct ps5_hp *hp, uint64_t now_ms, unsigned window_ms)
@@ -166,6 +190,7 @@ void ps5_hp_arm_reset(struct ps5_hp *hp, uint64_t now_ms)
     hp->audio_refresh_due_ms = 0;
     hp->hdcp_abort_until_ms = 0;
     hp->hdcp_unmute_pending = 0;
+    hp->frl_active = 0;
     hp->unplug_notify_due_ms = 0;
     hp->kmd_disconnected = 0;
     hp->reconnect_pick_pending = 0;
@@ -259,6 +284,14 @@ static void edid_event(struct ps5_hp *hp, const struct ps5_hp_event *ev, uint64_
     uint32_t cur_crc = ps5_hdmi_mode_crc32(hp->pub_edid, keep);
     unsigned v = (unsigned)hp->pub_edid[8] << 8 | hp->pub_edid[9];
     hp->pub_bytes = keep; hp->pub_same = same; hp->pub_new = 1;
+    if (verde(hp)) {
+        /* VERDE boots in TMDS (EDID byte 0 has no trained FRL rate): report rate 4 once the sink advertises
+         * FRL >= 4 + YCbCr 4:2:2 and VerdeFrl=1, and keep it while FRL is being driven. */
+        uint8_t r = ps5_hp_verde_frl_rate(hp);
+        if (!hp->frl_active) hp->frl_rate = r;
+        ps5_hp_log(hp->log_ctx, "hotplug: VERDE FRL %s (reported rate %u, VerdeFrl=%d)", r ? "capable" : "not offered",
+                   hp->frl_rate, hp->verde_frl);
+    }
     /* v1.29 / v1.36.40: compare against the currently active sink (prev_edid if any hotplug EDID was already processed,
      * else boot_edid). Replugging the same sink keeps the user's running resolution via 500 ms bridge replay and notifies
      * KMD right after replay if KMD had disconnected Target 0 on unplug. */
@@ -452,18 +485,28 @@ int ps5_hp_replay(struct ps5_hp *hp, const struct ps5_icc_io *io, struct ps5_hdm
     const struct ps5_flava3_mode_x *flx = 0;
     const struct ps5_flava3_mode *vdesc;
     if (hp->source == PS5_HP_SRC_NONE) return PS5_HP_NO_MODE;
-    if (!verde(hp) && hp->generic && ps5_hdmi_frl_selector(&hp->gen_t)) {
+    if (hp->generic && ps5_hdmi_frl_selector(&hp->gen_t) && (!verde(hp) || hp->verde_frl)) {
         unsigned step = 0;
+        int link_seen = 0;
         hp->c.replays++; hp->last_stage = 0;
-        ps5_hp_log(hp->log_ctx, "hotplug: replay %u (attempt %u/%u, FLAVA3 FRL %ux%u %u kHz)",
-                   hp->c.replays, hp->attempt + 1, PS5_HP_MAX_ATTEMPTS, hp->gen_t.h, hp->gen_t.v, hp->gen_t.clock_khz);
-        result = ps5_flava3_frl_program_gated(&hp->cfg, io, packet, &hp->gen_t, ps5_hp_note, hp,
-                                              hp->sleep_ms, hp->sleep_ctx, gate, ctx, &step);
+        if (verde(hp)) {
+            ps5_hp_log(hp->log_ctx, "hotplug: replay %u (attempt %u/%u, VERDE FRL %ux%u %u kHz)",
+                       hp->c.replays, hp->attempt + 1, PS5_HP_MAX_ATTEMPTS, hp->gen_t.h, hp->gen_t.v, hp->gen_t.clock_khz);
+            result = ps5_verde_frl_program_gated(&hp->cfg, io, packet, &hp->gen_t, ps5_hp_note, hp,
+                                                 hp->sleep_ms, hp->sleep_ctx, verde_link_count, hp, gate, ctx, &step, &link_seen);
+            if (!result) ps5_hp_log(hp->log_ctx, "hotplug: VERDE FRL link-up event %s", link_seen ? "seen" : "not seen (timeout accepted, HDCP off)");
+        } else {
+            ps5_hp_log(hp->log_ctx, "hotplug: replay %u (attempt %u/%u, FLAVA3 FRL %ux%u %u kHz)",
+                       hp->c.replays, hp->attempt + 1, PS5_HP_MAX_ATTEMPTS, hp->gen_t.h, hp->gen_t.v, hp->gen_t.clock_khz);
+            result = ps5_flava3_frl_program_gated(&hp->cfg, io, packet, &hp->gen_t, ps5_hp_note, hp,
+                                                  hp->sleep_ms, hp->sleep_ctx, gate, ctx, &step);
+        }
         if (result == -125) result = PS5_HP_ABORT_STOP;
         hp->frl_active = (result == 0);
         if (result) hp->last_stage = step;
         return result;
     }
+    if (verde(hp) && hp->generic && ps5_hdmi_frl_selector(&hp->gen_t)) return PS5_HP_NO_MODE;   /* VerdeFrl was disabled */
     /* v1.18: a FLAVA3 manual-timing mode comes back with the firmware's manual bytes (stage 2), not the base recipe */
     if (!verde(hp) && !hp->bridge_null && hp->mode_id < PS5_MODE_COUNT && !ps5_flava3_modex_for((enum ps5_mode_id)hp->mode_id, &mx) && mx.manual)
         flx = &mx;
@@ -598,11 +641,7 @@ int ps5_hp_program_mode(struct ps5_hp *hp, const struct ps5_icc_io *io, struct p
     hp->unplug_notify_due_ms = 0;
     hp->audio_refresh_due_ms = 0;
     hp->hdcp_unmute_pending = 0;
-    if (!verde(hp) && hp->frl_active) {
-        (void)ps5_flava3_frl_cleanup_sleep_gated(&hp->cfg, io, packet, ps5_hp_note, hp,
-                                                 hp->sleep_ms, hp->sleep_ctx, gate, ctx);
-        hp->frl_active = 0;
-    }
+    frl_cleanup(hp, io, packet, gate, ctx);
     count = stages_for(hp, 1, mx.m.uw_geometry, stages);
     ps5_hp_log(hp->log_ctx, "hotplug: program %s bridge for mode %u (%s, %u stages%s)", verde(hp) ? "VERDE" : "FLAVA3", mode_id,
                ps5_display_modes[mode_id].name, count, mx.manual && !verde(hp) ? ", manual timing" : "");
@@ -753,6 +792,38 @@ int ps5_hp_program_timing(struct ps5_hp *hp, const struct ps5_icc_io *io, struct
     int result = 0, vic16;
     *n = 0;
     if (!t || !t->clock_khz || !t->h || !t->v) return PS5_HP_NO_MODE;
+    if (verde(hp) && ps5_hdmi_frl_selector(t)) {
+        unsigned step = 0;
+        int link_seen = 0;
+        if (!hp->verde_frl || t->clock_khz > 1200000u) {
+            ps5_hp_log(hp->log_ctx, "hotplug: program refused: %ux%u %u kHz needs VERDE FRL (VerdeFrl=%d)", t->h, t->v, t->clock_khz, hp->verde_frl);
+            return PS5_HP_NO_MODE;
+        }
+        if (hp->pending) ps5_hp_log(hp->log_ctx, "hotplug: program: scheduled replay cancelled");
+        hp->pending = 0;
+        hp->arm_probe = 0;
+        hp->unplug_notify_due_ms = 0;
+        hp->audio_refresh_due_ms = 0;
+        hp->hdcp_unmute_pending = 0;
+        frl_cleanup(hp, io, packet, gate, ctx);
+        ps5_hp_log(hp->log_ctx, "hotplug: program VERDE FRL for %ux%u %u kHz (VIC %u, sel %u)",
+                   t->h, t->v, t->clock_khz, ps5_cea_vic_of(t), ps5_hdmi_frl_selector(t));
+        result = ps5_verde_frl_program_gated(&hp->cfg, io, packet, t, ps5_hp_note, hp,
+                                             hp->sleep_ms, hp->sleep_ctx, verde_link_count, hp, gate, ctx, &step, &link_seen);
+        if (result == -125) result = PS5_HP_ABORT_STOP;
+        stages[0] = step; results[0] = result; *n = 1;
+        if (!result) {
+            hp->frl_active = 1; hp->generic = 1; hp->gen_t = *t; zero(&hp->gen_x, sizeof(hp->gen_x));
+            hp->mode_id = PS5_MODE_COUNT; hp->bridge_null = 0; zero(&hp->bridge, sizeof(hp->bridge));
+            hp->source = PS5_HP_SRC_PROGRAM; hp->frl_rate = 4;
+            ps5_hp_log(hp->log_ctx, "hotplug: VERDE FRL %ux%u %u kHz active (link-up event %s)", t->h, t->v, t->clock_khz,
+                       link_seen ? "seen" : "not seen (timeout accepted, HDCP off)");
+        } else {
+            hp->frl_active = 0; hp->last_stage = step;
+            ps5_hp_log(hp->log_ctx, "hotplug: VERDE FRL failed at step %u (%d)", step, result);
+        }
+        return result;
+    }
     if (verde(hp) && !verde_drives(t)) {
         ps5_hp_log(hp->log_ctx, "hotplug: program refused: %ux%u %u kHz is above the VERDE TMDS limit", t->h, t->v, t->clock_khz);
         return PS5_HP_NO_MODE;
@@ -795,11 +866,7 @@ int ps5_hp_program_timing(struct ps5_hp *hp, const struct ps5_icc_io *io, struct
     hp->unplug_notify_due_ms = 0;
     hp->audio_refresh_due_ms = 0;
     hp->hdcp_unmute_pending = 0;
-    if (!verde(hp) && hp->frl_active) {
-        (void)ps5_flava3_frl_cleanup_sleep_gated(&hp->cfg, io, packet, ps5_hp_note, hp,
-                                                 hp->sleep_ms, hp->sleep_ctx, gate, ctx);
-        hp->frl_active = 0;
-    }
+    frl_cleanup(hp, io, packet, gate, ctx);
     vdesc = verde_desc_timing(t, &vd);
     count = stages_for(hp, 1, mx.m.uw_geometry, stages);
     ps5_hp_log(hp->log_ctx, "hotplug: program %s bridge for %ux%u %u kHz (7227=%02x%s%s, %u stages)", verde(hp) ? "VERDE" : "FLAVA3",

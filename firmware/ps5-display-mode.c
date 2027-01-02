@@ -627,7 +627,12 @@ unsigned ps5_edid_candidates_ex(const struct ps5_edid_info *e, struct ps5_mode_c
     struct ps5_timing src[64];
     uint8_t src_synth[64];
     unsigned ns = 0, n = 0, best = 0;
-    int frl_ok = (bridge != PS5_BRIDGE_VERDE) && ps5_hdmi_frl_supported(e, trained_frl_rate);
+    /* FLAVA3: trained rate may come from the PS5 EDID byte 0 quirk. VERDE (PS5 Slim): the
+     * bridge is booted in TMDS, so FRL modes are offered only once ps5pwr reports an explicit
+     * trained/assumed rate >= 4 (VerdeFrl enabled and the sink advertises FRL + YCbCr 4:2:2). */
+    int frl_ok = (bridge == PS5_BRIDGE_VERDE)
+                     ? (trained_frl_rate >= 4 && ps5_hdmi_frl_supported(e, trained_frl_rate))
+                     : ps5_hdmi_frl_supported(e, trained_frl_rate);
     if (!e || !e->valid || !out) return 0;
     /* 1) EDID Base/CTA DTDs + DisplayID 1.3/2.0 timings (highest fidelity: panel's exact timings) */
     for (unsigned i = 0; i < e->dtd_count && ns < 64u; i++) { src[ns] = e->dtd[i]; src_synth[ns] = 0; ns++; }

@@ -76,8 +76,12 @@ int main(void) {
     n = ps5_edid_candidates_ex(&e, c, 32, 0, 4);
     CHECK(has_mode(c, n, 3840, 2160, 120, &pref) && pref == 1);
 
-    /* 3. VERDE must NOT offer FLAVA3 FRL modes (>600 MHz) */
+    /* 3. VERDE (PS5 Slim): FRL modes are offered when ps5pwr reports a trained rate >= 4, and withheld
+     *    while it reports 0 (VerdeFrl disabled / not yet capable). */
     n = ps5_edid_candidates_ex(&e, c, 32, PS5_BRIDGE_VERDE, 4);
+    CHECK(has_mode(c, n, 3840, 2160, 120, &pref) && pref == 1);
+    CHECK(has_mode(c, n, 3840, 2160, 100, 0));
+    n = ps5_edid_candidates_ex(&e, c, 32, PS5_BRIDGE_VERDE, 0);
     CHECK(!has_mode(c, n, 3840, 2160, 120, 0) && has_mode(c, n, 3840, 2160, 60, &pref) && pref == 1);
 
     /* 4. Missing YCbCr 4:2:2 or low FRL rate -> FRL withheld, 4K60 preferred */
